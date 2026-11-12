@@ -11,10 +11,11 @@ use crate::source_map::{
 };
 use baozi_import::ImportWorkClass;
 use baozi_import::authoring::{
-    AttributeSemantic, ProfileOwner, SourceObjectKind, SourceObjectLocator,
+    AttributeSemantic, ProfileOwner, ProvenanceLocalId, SourceObjectKind, SourceObjectLocator,
     StructuralSourceObjectLocator,
 };
 use baozi_import::{MeteredVec, ParseResult};
+use std::cell::OnceCell;
 
 const COMPARISONS_BETWEEN_POLLS: u64 = 64;
 
@@ -54,6 +55,15 @@ impl<'ctx, 'session, 'inv: 'session> ProfileComparisonWork<'ctx, 'session, 'inv>
 pub(super) struct SelectedSource {
     pub(super) id: SourceEntityId,
     pub(super) locator: SourceObjectLocator,
+    dependencies: OnceCell<([ProvenanceLocalId; 3], u8)>,
+}
+
+impl SelectedSource {
+    pub(super) fn dependencies(&self) -> &[ProvenanceLocalId] {
+        self.dependencies
+            .get()
+            .map_or(&[], |(values, length)| &values[..usize::from(*length)])
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -227,6 +237,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
                     SelectedSource {
                         id: source.id,
                         locator,
+                        dependencies: OnceCell::new(),
                     },
                 )?;
                 let payloads = {
@@ -285,6 +296,93 @@ impl<'scope> SelectedSourceProfile<'scope> {
 
     pub(super) fn extras(&self) -> &[SourceExtras] {
         self.extras.as_slice()
+    }
+
+    fn associate_dependencies(
+        &mut self,
+        ctx: &mut ParseContext<'_, '_>,
+        root: &json::Tables<'_>,
+        resource_count: usize,
+    ) -> Result<()> {
+        for index in 0..self.entries.len() {
+            if index % COMPARISONS_BETWEEN_POLLS as usize == 0 {
+                ctx.poll()?;
+            }
+            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+            let source = self.entries.as_slice()[index].id;
+            let parents = match source.kind {
+                SourceEntityKind::BufferView => {
+                    let view = root
+                        .buffer_views
+                        .get(source.source_index)
+                        .ok_or_else(|| gltf_parse_error("glTF source buffer view is missing"))?;
+                    [
+                        Some(entity(SourceEntityKind::Buffer, None, view.buffer.value())),
+                        None,
+                        None,
+                    ]
+                }
+                SourceEntityKind::Accessor => {
+                    let accessor = root
+                        .accessors
+                        .get(source.source_index)
+                        .ok_or_else(|| gltf_parse_error("glTF source accessor is missing"))?;
+                    [
+                        accessor.buffer_view.map(|view| view.value()),
+                        accessor
+                            .sparse
+                            .as_ref()
+                            .map(|sparse| sparse.indices.buffer_view.value()),
+                        accessor
+                            .sparse
+                            .as_ref()
+                            .map(|sparse| sparse.values.buffer_view.value()),
+                    ]
+                    .map(|view| view.map(|index| entity(SourceEntityKind::BufferView, None, index)))
+                }
+                _ => continue,
+            };
+            let mut dependencies = [ProvenanceLocalId::new(0); 3];
+            let mut length = 0;
+            for parent in parents.into_iter().flatten() {
+                let ordinal = self.required_ordinal(ctx, parent)?;
+                let dependency = ProvenanceLocalId::new(self.ordinal_source_index(
+                    ctx,
+                    resource_count,
+                    ordinal,
+                )?);
+                let mut slot = 0;
+                let mut duplicate = false;
+                while slot < length {
+                    ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+                    match dependency.cmp(&dependencies[slot]) {
+                        std::cmp::Ordering::Less => break,
+                        std::cmp::Ordering::Equal => {
+                            duplicate = true;
+                            break;
+                        }
+                        std::cmp::Ordering::Greater => slot += 1,
+                    }
+                }
+                if !duplicate {
+                    ctx.charge(ImportWorkClass::WorkUnits, to_u64(length - slot + 1))?;
+                    dependencies.copy_within(slot..length, slot + 1);
+                    dependencies[slot] = dependency;
+                    length += 1;
+                }
+            }
+            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+            self.entries.as_slice()[index]
+                .dependencies
+                .set((dependencies, length as u8))
+                .map_err(|_| {
+                    GltfFailure::internal("glTF source dependencies were already built")
+                })?;
+            #[cfg(test)]
+            tests::dependencies_associated();
+        }
+        ctx.poll()?;
+        Ok(())
     }
 
     pub(super) fn required(
@@ -613,7 +711,7 @@ impl<'scope> SelectedSourceProfile<'scope> {
     }
 
     /// Resource sources retain their existing indices. The document reuses source zero; other
-    /// declarations follow the resource sources. Normalized source provenance leaves use this
+    /// declarations follow the resource sources. Normalized source provenance nodes use this
     /// same order, while metadata explicitly references a SourceIdentityLocalId.
     pub(super) fn source_index(
         &self,
@@ -708,18 +806,25 @@ fn source_locator(source: SourceEntity, primary_len: u64) -> Result<SourceObject
     Ok(SourceObjectLocator::Structural(locator))
 }
 
-/// Called before decoder teardown. Only source ordinals, raw ranges, and canonical local owner
-/// IDs cross this boundary; no JSON or backend object is retained by the normalized model.
+/// Called before decoder teardown. Source ordinals, raw ranges, bounded dependency IDs and
+/// canonical local owner IDs survive; no JSON or backend object is retained by the model.
 pub(super) fn associate<'session>(
     ctx: &mut ParseContext<'session, '_>,
     document: &crate::document::Document<'_>,
     prepared: &PreparedDocument<'_, '_>,
     model: &mut NormalizedGltf<'session>,
 ) -> Result<()> {
+    let resource_count = model
+        .buffers
+        .external_resource_count()
+        .checked_add(model.external_images.values.len())
+        .and_then(|count| count.checked_add(1))
+        .ok_or_else(|| ctx.allocation_failure("gltf-profile-resource-count"))?;
     let profile = &mut model.sources;
     let mut ordinary = OwnerSourceRun::new(ctx)?;
     let mut suspended = OwnerSourceRun::new(ctx)?;
     let root = document.tables();
+    profile.associate_dependencies(ctx, root, resource_count)?;
     let scene_source = prepared
         .node_graph
         .selection_outcome
@@ -819,7 +924,12 @@ pub(super) fn associate<'session>(
             entity(SourceEntityKind::Image, None, index),
         )?;
         if let Some(view) = root.images.get(index).and_then(|image| image.buffer_view) {
-            link_view(ctx, profile, &mut ordinary, root, owner, view.value())?;
+            profile.link(
+                ctx,
+                &mut ordinary,
+                owner,
+                entity(SourceEntityKind::BufferView, None, view.value()),
+            )?;
         }
         profile.complete_owner(ctx, &mut ordinary, owner)?;
     }
@@ -991,7 +1101,12 @@ pub(super) fn associate<'session>(
                 .copied()
                 .chain(primitive.indices)
             {
-                link_accessor(ctx, profile, &mut ordinary, root, owner, accessor.value())?;
+                profile.link(
+                    ctx,
+                    &mut ordinary,
+                    owner,
+                    entity(SourceEntityKind::Accessor, None, accessor.value()),
+                )?;
             }
             profile.complete_owner(ctx, &mut ordinary, owner)?;
             for attribute in normalized.attributes.as_slice() {
@@ -1018,7 +1133,12 @@ pub(super) fn associate<'session>(
                     "gltf-source-attribute",
                 )?);
                 profile.link(ctx, &mut ordinary, owner, source)?;
-                link_accessor(ctx, profile, &mut ordinary, root, owner, accessor.value())?;
+                profile.link(
+                    ctx,
+                    &mut ordinary,
+                    owner,
+                    entity(SourceEntityKind::Accessor, None, accessor.value()),
+                )?;
                 profile.complete_owner(ctx, &mut ordinary, owner)?;
                 attribute_index += 1;
             }
@@ -1034,7 +1154,12 @@ pub(super) fn associate<'session>(
                         "gltf-source-morph-delta",
                     )?);
                     profile.link(ctx, &mut ordinary, owner, source)?;
-                    link_accessor(ctx, profile, &mut ordinary, root, owner, accessor.value())?;
+                    profile.link(
+                        ctx,
+                        &mut ordinary,
+                        owner,
+                        entity(SourceEntityKind::Accessor, None, accessor.value()),
+                    )?;
                     profile.complete_owner(ctx, &mut ordinary, owner)?;
                     delta_index += 1;
                 }
@@ -1070,7 +1195,12 @@ pub(super) fn associate<'session>(
             .get(index)
             .ok_or_else(|| gltf_parse_error("glTF skin source is missing"))?;
         if let Some(accessor) = skin.inverse_bind_matrices {
-            link_accessor(ctx, profile, &mut ordinary, root, owner, accessor.value())?;
+            profile.link(
+                ctx,
+                &mut ordinary,
+                owner,
+                entity(SourceEntityKind::Accessor, None, accessor.value()),
+            )?;
         }
         for node in skin.joints.iter().copied().chain(skin.skeleton) {
             profile.link(
@@ -1137,13 +1267,11 @@ pub(super) fn associate<'session>(
                 .ok_or_else(|| gltf_parse_error("glTF animation source sampler is missing"))?;
             // Omitted targets may contribute duration, but never receive a canonical channel owner.
             profile.link(ctx, &mut suspended, owner, sampler_id)?;
-            link_accessor(
+            profile.link(
                 ctx,
-                profile,
                 &mut suspended,
-                root,
                 owner,
-                sampler.input.value(),
+                entity(SourceEntityKind::Accessor, None, sampler.input.value()),
             )?;
             if retained {
                 let owner = ProfileOwner::AnimationChannel(authoring_u32(
@@ -1163,21 +1291,17 @@ pub(super) fn associate<'session>(
                     ),
                 )?;
                 profile.link(ctx, &mut ordinary, owner, sampler_id)?;
-                link_accessor(
+                profile.link(
                     ctx,
-                    profile,
                     &mut ordinary,
-                    root,
                     owner,
-                    sampler.input.value(),
+                    entity(SourceEntityKind::Accessor, None, sampler.input.value()),
                 )?;
-                link_accessor(
+                profile.link(
                     ctx,
-                    profile,
                     &mut ordinary,
-                    root,
                     owner,
-                    sampler.output.value(),
+                    entity(SourceEntityKind::Accessor, None, sampler.output.value()),
                 )?;
                 profile.complete_owner(ctx, &mut ordinary, owner)?;
             }
@@ -1193,72 +1317,4 @@ pub(super) fn associate<'session>(
         return Err(gltf_parse_error("glTF animation source map is incomplete"));
     }
     profile.finish(ctx, &ordinary, &suspended)
-}
-
-fn link_accessor<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    profile: &SelectedSourceProfile<'session>,
-    run: &mut OwnerSourceRun<'session>,
-    root: &json::Tables<'_>,
-    owner: ProfileOwner,
-    index: usize,
-) -> Result<()> {
-    profile.link(
-        ctx,
-        run,
-        owner,
-        entity(SourceEntityKind::Accessor, None, index),
-    )?;
-    let accessor = root
-        .accessors
-        .get(index)
-        .ok_or_else(|| gltf_parse_error("glTF source accessor is missing"))?;
-    if let Some(view) = accessor.buffer_view {
-        link_view(ctx, profile, run, root, owner, view.value())?;
-    }
-    if let Some(sparse) = &accessor.sparse {
-        link_view(
-            ctx,
-            profile,
-            run,
-            root,
-            owner,
-            sparse.indices.buffer_view.value(),
-        )?;
-        link_view(
-            ctx,
-            profile,
-            run,
-            root,
-            owner,
-            sparse.values.buffer_view.value(),
-        )?;
-    }
-    Ok(())
-}
-
-fn link_view<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    profile: &SelectedSourceProfile<'session>,
-    run: &mut OwnerSourceRun<'session>,
-    root: &json::Tables<'_>,
-    owner: ProfileOwner,
-    index: usize,
-) -> Result<()> {
-    profile.link(
-        ctx,
-        run,
-        owner,
-        entity(SourceEntityKind::BufferView, None, index),
-    )?;
-    let view = root
-        .buffer_views
-        .get(index)
-        .ok_or_else(|| gltf_parse_error("glTF source buffer view is missing"))?;
-    profile.link(
-        ctx,
-        run,
-        owner,
-        entity(SourceEntityKind::Buffer, None, view.buffer.value()),
-    )
 }

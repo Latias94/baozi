@@ -1,6 +1,5 @@
 mod common;
 
-use baozi_core::ProvenanceKindRef;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
     ImportDimension, ImportTerminalCause, ImportTerminalFailureClass, SceneValidationError,
@@ -62,15 +61,7 @@ fn skin_source_relations_order_joint_identities_and_deduplicate_the_skeleton() -
         let scene = report.scene();
         let skin = scene.skins().next().expect("selected skin");
         assert_eq!(skin.joint_count(), 2);
-        let sources = scene
-            .owner_provenance(skin.metadata_owner())?
-            .map(|node| {
-                let ProvenanceKindRef::Source(source) = node.kind() else {
-                    panic!("authored skin retains direct source leaves");
-                };
-                source
-            })
-            .collect::<Vec<_>>();
+        let sources = common::source_ancestors(scene, skin.metadata_owner())?;
         // Primary and external resource sources precede ordered declaration sources.
         // Node 1 is both a joint and the skeleton, and must appear only once.
         assert_eq!(

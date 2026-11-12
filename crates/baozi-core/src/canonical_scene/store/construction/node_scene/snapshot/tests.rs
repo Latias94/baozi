@@ -563,6 +563,83 @@ fn publish_scene_input(
 }
 
 #[test]
+fn source_dependency_topology_changes_the_snapshot_without_creating_operations() {
+    let factory = factory();
+    let resource = ResourceIdentity::new("fixtures/source-dependencies.glb").unwrap();
+    let resources = [ObservedResourceAuthoring::session_opaque(
+        &resource,
+        SessionOpaqueReason::CallerLabel,
+    )];
+    let format = FormatId::new("org.baozi.fixture").unwrap();
+    let locators = [
+        SourceObjectLocator::indexed(SourceObjectKind::Buffer, 0),
+        SourceObjectLocator::indexed(SourceObjectKind::Buffer, 1),
+        SourceObjectLocator::indexed(SourceObjectKind::BufferView, 2),
+    ];
+    let sources = locators.each_ref().map(|locator| {
+        SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator)
+    });
+    let first_buffer = [ProvenanceLocalId::new(0)];
+    let second_buffer = [ProvenanceLocalId::new(1)];
+    let attachment = [ProvenanceLocalId::new(2)];
+    let owners = [
+        OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &attachment),
+        OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &attachment),
+    ];
+    let mut snapshots = Vec::new();
+    for dependencies in [&[][..], &first_buffer[..], &second_buffer[..]] {
+        let provenance = [
+            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
+            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(1)),
+            ProvenanceNodeAuthoring::source_with_dependencies(
+                SourceIdentityLocalId::new(2),
+                dependencies,
+            ),
+        ];
+        let parts = publish_scene_input(
+            account(&factory),
+            SceneAuthoringBatch::new(
+                SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+                NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
+                AppearanceAuthoringBatch::empty(),
+                GeometryAuthoringBatch::empty(),
+                DeformationAuthoringBatch::empty(),
+                AnimationAuthoringBatch::empty(),
+                ProfileAuthoringBatch::new(
+                    LineageAuthoringBatch::new(&resources, &sources, &provenance, &owners),
+                    MetadataAuthoringBatch::empty(),
+                ),
+            ),
+        );
+        let snapshot = capture_node_scene(&parts.scene, snapshot_limits(4096, 64), None).unwrap();
+        assert_eq!(snapshot.totals.profile_source_count, 3);
+        assert_eq!(snapshot.totals.profile_provenance_node_count, 3);
+        assert_eq!(snapshot.totals.profile_operation_count, 0);
+        assert_eq!(snapshot.totals.profile_lineage_digest_bytes, 0);
+        assert_eq!(
+            snapshot.totals.profile_parent_reference_count,
+            dependencies.len() as u64
+        );
+        let scene = crate::ValidatedScene::from_node_scene(parts.scene);
+        let root = scene
+            .owner_provenance(scene.metadata_owner())
+            .unwrap()
+            .next()
+            .unwrap();
+        assert_eq!(root.depth(), if dependencies.is_empty() { 1 } else { 2 });
+        assert!(
+            matches!(root.kind(), crate::ProvenanceKindRef::Source(source) if source.index() == 2)
+        );
+        assert_eq!(root.parents().len(), dependencies.len());
+        snapshots.push(snapshot);
+    }
+    assert_ne!(snapshots[0].digest, snapshots[1].digest);
+    assert_eq!(snapshots[1].preview.text, snapshots[2].preview.text);
+    assert_ne!(snapshots[1].digest, snapshots[2].digest);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
 fn structural_source_snapshot_encodes_original_location_and_parent_presence() {
     let factory = factory();
 

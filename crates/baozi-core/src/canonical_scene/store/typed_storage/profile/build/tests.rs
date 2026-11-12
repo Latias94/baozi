@@ -193,35 +193,47 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
 fn fresh_dag_depths_come_from_prior_actual_rows_and_work_is_exact() {
     let identity = ResourceIdentity::new("fixtures/profile/writer.glb").unwrap();
     let format = FormatId::new("org.baozi.gltf").unwrap();
-    let locator = SourceObjectLocator::indexed(SourceObjectKind::Document, u64::MAX);
+    let locators = [
+        SourceObjectLocator::indexed(SourceObjectKind::Buffer, u64::MAX),
+        SourceObjectLocator::indexed(SourceObjectKind::BufferView, 4),
+        SourceObjectLocator::indexed(SourceObjectKind::Accessor, 7),
+    ];
     let resources = [ObservedResourceAuthoring::session_opaque(
         &identity,
         SessionOpaqueReason::CallerLabel,
     )];
-    let sources = [SourceIdentityAuthoring::new(
-        ResourceIdentityLocalId::new(0),
-        &format,
-        &locator,
-    )];
+    let sources = locators.each_ref().map(|locator| {
+        SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator)
+    });
     let parents_1 = [ProvenanceLocalId::new(0)];
     let parents_2 = [ProvenanceLocalId::new(0), ProvenanceLocalId::new(1)];
+    let parents_3 = [ProvenanceLocalId::new(2)];
+    let parents_4 = [ProvenanceLocalId::new(0), ProvenanceLocalId::new(3)];
     let kind = OperationKind::Transform;
     let nodes = [
-        ProvenanceNodeAuthoring::Source(SourceIdentityLocalId::new(0)),
+        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
+        ProvenanceNodeAuthoring::source_with_dependencies(
+            SourceIdentityLocalId::new(1),
+            &parents_1,
+        ),
+        ProvenanceNodeAuthoring::source_with_dependencies(
+            SourceIdentityLocalId::new(2),
+            &parents_2,
+        ),
         ProvenanceNodeAuthoring::Operation(ProvenanceOperationAuthoring::new(
             &kind,
             OptionsDigest::sha256([1; 32]),
-            &parents_1,
+            &parents_3,
             &[],
         )),
         ProvenanceNodeAuthoring::Operation(ProvenanceOperationAuthoring::new(
             &kind,
             OptionsDigest::sha256([2; 32]),
-            &parents_2,
+            &parents_4,
             &[],
         )),
     ];
-    let attach = [ProvenanceLocalId::new(2)];
+    let attach = [ProvenanceLocalId::new(4)];
     let owners = [
         OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &attach),
         OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &attach),
@@ -248,16 +260,20 @@ fn fresh_dag_depths_come_from_prior_actual_rows_and_work_is_exact() {
             .iter()
             .map(|row| row.depth)
             .collect::<Vec<_>>(),
-        [1, 2, 3]
+        [1, 2, 3, 4, 5]
     );
-    assert_eq!(depth, 3);
+    assert_eq!(depth, 5);
+    assert_eq!(lineage.operations.len(), 2);
+    for (index, row) in lineage.provenance[..3].iter().enumerate() {
+        assert!(matches!(row.kind, StoredProvenanceKind::Source(source) if source == index as u32));
+    }
     assert_eq!(
         lineage
             .parents
             .iter()
             .map(|reference| reference.local())
             .collect::<Vec<_>>(),
-        [0, 0, 1]
+        [0, 0, 1, 2, 0, 3]
     );
     assert_eq!(control.completed, plan.work().unwrap());
     assert_eq!(control.strings, plan.text_bytes() as u64);

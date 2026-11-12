@@ -1013,3 +1013,16 @@ all8new import/pipeline paths; shared1024import is6730.083us against739.980us As
 4878.125us against1156.104us. These are reference/diagnostic facts, not a candidate win. NativeSource
 dependencies stay the next isolated structural change; repeated schema lookup/index/decode work
 remains the following question. Final fixed110/1.2x goal is still open.
+
+NativeSource dependencies now pass all12maintained checks, including workspace2933/6skip,
+30doctests, strictlints, assets142/1skip, scene9, fuzz16/bins and ten actualarchives/offlineconsumers.
+Source authoring gains borrowed actualdependencies in the same parentpool; public Sourcekind and
+identity/metadata remain, while directglTFroots become compact. Full effective-source expectations
+and actualOperationparents remain tested. Two ordinaryscaling8rounds confirm4shared256/1024
+import/pipelinegains: shared1024import6848.021/6983.480 becomes5665.854/5672.938us. Diagnostic
+association2276.077/2295.733 becomes1133.841/1147.248us; JSON/geometrycosts remain.
+The [implementation and726rows](../reviews/2026-11-12-native-source-dependencies.md) retain fixed55
+and scalingevidence, breakingsemantics and gridextract's854.250/844.542→915.625/913.105us tradeoff.
+Retain the truthful model and measured scalinggains; immediately qualify the independentconsumer
+denseF32/F64stream copier to address extraction, then separately assess sameSHAASCIIspaningress.
+Neither draft is timed yet, and no newfull110/RSS or1.2xgoalcompletion is claimed.

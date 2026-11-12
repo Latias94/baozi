@@ -131,7 +131,10 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         let mut source_nodes = 0;
         for node in lineage.provenance_nodes() {
             let (parents, kind_cells, text) = meter.unit(|| match node {
-                ProvenanceNodeAuthoring::Source(_) => Ok((0, 1, 0)),
+                ProvenanceNodeAuthoring::Source { dependencies, .. } => {
+                    let parents = domain(dependencies.len(), "provenance parents")?;
+                    Ok((parents, add(1, parents)?, 0))
+                }
                 ProvenanceNodeAuthoring::Operation(operation) => {
                     let (text, kind_cells) = match operation.kind() {
                         OperationKind::Namespaced(name) => {

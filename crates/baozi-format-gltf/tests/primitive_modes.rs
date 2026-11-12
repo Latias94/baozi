@@ -598,19 +598,14 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
             instances[1].skin().unwrap().id()
         );
         let first = mesh.primitives().next().unwrap();
-        let first_positions: Vec<_> = scene
-            .owner_provenance(first.positions().unwrap().metadata_owner())?
-            .map(|node| node.id())
-            .collect();
+        let first_positions =
+            common::source_ancestors(scene, first.positions().unwrap().metadata_owner())?;
         let first_delta = first
             .morph_target(definition.id())
             .unwrap()
             .delta(MorphDeltaSemantic::Position)
             .unwrap();
-        let first_deltas: Vec<_> = scene
-            .owner_provenance(first_delta.metadata_owner())?
-            .map(|node| node.id())
-            .collect();
+        let first_deltas = common::source_ancestors(scene, first_delta.metadata_owner())?;
 
         for (slot, primitive) in mesh.primitives().enumerate() {
             let (_, topology, faces) = MODES[order[slot] as usize];
@@ -629,22 +624,16 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
                 Some(if slot % 2 == 0 { "first" } else { "second" })
             );
             let position = primitive.positions().unwrap();
-            let primitive_sources: Vec<_> = scene
-                .owner_provenance(primitive.metadata_owner())?
-                .map(|node| node.id())
-                .collect();
-            let position_sources: Vec<_> = scene
-                .owner_provenance(position.metadata_owner())?
-                .map(|node| node.id())
-                .collect();
+            let primitive_sources = common::source_ancestors(scene, primitive.metadata_owner())?;
+            let position_sources = common::source_ancestors(scene, position.metadata_owner())?;
             assert_eq!(position_sources.len(), 6);
             assert!(
                 position_sources
                     .iter()
                     .all(|node| primitive_sources.contains(node))
             );
-            // Only the primitive source leaf differs; document, external resource,
-            // shared accessor, buffer view and buffer leaves remain the same handles.
+            // Only the primitive declaration differs; effective ancestry still includes
+            // the shared Accessor, View, Buffer and resource sources.
             assert_eq!(
                 position_sources
                     .iter()
@@ -652,7 +641,8 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
                     .count(),
                 if slot == 0 { 6 } else { 5 }
             );
-            for id in primitive_sources {
+            for node in scene.owner_provenance(primitive.metadata_owner())? {
+                let id = node.id();
                 assert_eq!(id.generation(), scene.generation());
                 assert_eq!(scene.provenance(id)?.id(), id);
             }
@@ -705,10 +695,7 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
                 .delta(MorphDeltaSemantic::Position)
                 .unwrap();
             assert_eq!(delta.len(), 6);
-            let delta_sources: Vec<_> = scene
-                .owner_provenance(delta.metadata_owner())?
-                .map(|node| node.id())
-                .collect();
+            let delta_sources = common::source_ancestors(scene, delta.metadata_owner())?;
             assert_eq!(delta_sources.len(), 6);
             assert_eq!(
                 delta_sources

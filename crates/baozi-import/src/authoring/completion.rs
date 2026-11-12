@@ -158,7 +158,7 @@ pub(crate) fn submit(
         let provenance_index = match provenance.as_slice()[..lineage.provenance_nodes().len()]
             .iter()
             .position(
-                |node| matches!(node, ProvenanceNodeAuthoring::Source(id) if *id == source_id),
+                |node| matches!(node, ProvenanceNodeAuthoring::Source { identity, .. } if *identity == source_id),
             ) {
             Some(index) => index,
             None => {
@@ -268,8 +268,8 @@ fn existing_references_masked_by_defaults(
             context.poll()?;
             if nodes.iter().any(|node| {
                 matches!(node,
-                    ProvenanceNodeAuthoring::Source(source)
-                        if *source >= original_limit && *source < completed_limit
+                    ProvenanceNodeAuthoring::Source { identity, .. }
+                        if *identity >= original_limit && *identity < completed_limit
                 )
             }) {
                 return Ok(true);
@@ -286,7 +286,7 @@ fn existing_references_masked_by_defaults(
             }
         }
     }
-    // Operation parents must precede their own unchanged producer node ordinal. Appending tail
+    // Source and Operation parents precede their unchanged producer node ordinal. Appending tail
     // nodes cannot turn a forward parent into a valid edge, so the central check remains enough.
     if completed_provenance == lineage.provenance_nodes().len() {
         return Ok(false);

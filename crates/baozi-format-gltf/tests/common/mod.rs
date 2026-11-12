@@ -37,6 +37,29 @@ pub fn source_coordinates(locator: StructuralSourceObjectLocator) -> SourceCoord
     (locator.kind(), locator.parent_index(), locator.index())
 }
 
+pub fn source_ancestors(
+    scene: &baozi_core::ValidatedScene,
+    owner: baozi_core::EntityMetadataOwner,
+) -> TestResult<Vec<baozi_core::SourceIdentityRef<'_>>> {
+    let mut pending = scene.owner_provenance(owner)?.collect::<Vec<_>>();
+    let mut visited = Vec::new();
+    let mut sources = Vec::new();
+    while let Some(node) = pending.pop() {
+        if visited.contains(&node.id()) {
+            continue;
+        }
+        assert!(visited.len() < scene.provenance_node_count());
+        visited.push(node.id());
+        if let baozi_core::ProvenanceKindRef::Source(source) = node.kind() {
+            sources.push(source);
+        }
+        pending.extend(node.parents());
+    }
+    sources.sort_unstable_by_key(|source| source.index());
+    sources.dedup();
+    Ok(sources)
+}
+
 #[derive(Clone)]
 struct ArmedPollCancellation {
     armed: Arc<AtomicBool>,

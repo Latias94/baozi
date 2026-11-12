@@ -898,8 +898,8 @@ fn read_provenance<'scene>(
     let kind = match provenance.kind {
         StoredProvenanceKind::Source(source) => {
             let source = index(source)?;
-            if depth != 1
-                || !parents.is_empty()
+            if depth == 0
+                || parents.is_empty() != (depth == 1)
                 || source >= checked_add(segment.prefixes.sources, lineage.sources.len())?
             {
                 return Err(invariant(

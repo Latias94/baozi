@@ -378,7 +378,8 @@ Baozi keeps four concepts separate:
 - metadata stores bounded descriptive, non-behavioral values.
 
 Each scene owns an immutable provenance DAG in deterministic topological order. Imported data points
-to source leaves; generated, repaired, split, and merged data points to operation nodes and its parent
+to source declarations with shared Source dependencies; generated, repaired, split, and merged data
+points to operation nodes and their parent
 lineage. Provenance follows per-step and composed remaps. Host paths, credentials, backend handles,
 and numeric dense IDs encoded as strings are not valid public identity or metadata.
 

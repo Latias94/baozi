@@ -289,16 +289,35 @@ impl<'input> ProvenanceOperationAuthoring<'input> {
     }
 }
 
-/// A source leaf or operation node in producer-supplied topological order.
+/// A source declaration or operation node in producer-supplied topological order.
+///
+/// Source dependencies must be strictly ordered, distinct, earlier Source nodes. They describe
+/// declaration topology independently of source identity and metadata. Operation parents may
+/// reference either kind of earlier node.
 #[derive(Debug, Clone, Copy)]
 pub enum ProvenanceNodeAuthoring<'input> {
-    Source(SourceIdentityLocalId),
+    Source {
+        identity: SourceIdentityLocalId,
+        dependencies: &'input [ProvenanceLocalId],
+    },
     Operation(ProvenanceOperationAuthoring<'input>),
 }
 
 impl<'input> ProvenanceNodeAuthoring<'input> {
-    pub const fn source(source: SourceIdentityLocalId) -> Self {
-        Self::Source(source)
+    /// Authors a source declaration without dependencies.
+    pub const fn source(identity: SourceIdentityLocalId) -> Self {
+        Self::source_with_dependencies(identity, &[])
+    }
+
+    /// Authors actual source-declaration dependencies in provenance-node order.
+    pub const fn source_with_dependencies(
+        identity: SourceIdentityLocalId,
+        dependencies: &'input [ProvenanceLocalId],
+    ) -> Self {
+        Self::Source {
+            identity,
+            dependencies,
+        }
     }
 
     pub const fn operation(operation: ProvenanceOperationAuthoring<'input>) -> Self {

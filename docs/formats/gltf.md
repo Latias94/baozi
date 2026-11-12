@@ -380,11 +380,38 @@ This scan borrows source bytes, charges DecodeWork by sparse index count, and po
 at-most-4096-index chunks. It creates no auxiliary index table. Source-width primitive restart
 checks and semantic value checks then operate on the final accessor values as for dense input.
 
-The accessor's provenance includes all distinct contributing base, index and value buffer sources,
-including the primary resource for embedded bytes. The selected closure and source-object links
-retain the same full chain. Attribute, primitive, morph delta, skin and animation owners propagate
-these sources through the existing public provenance readers. Buffer sources are sorted and
-deduplicated with admitted capacity/work; even a completely replaced base remains a declared source.
+The accessor's provenance retains all distinct declared base, sparse-index and sparse-value views.
+Each View Source has its Buffer declaration as its immediate Source parent; each Accessor Source
+has its distinct declared Views as its immediate Source parents. These references remain strictly
+ordered in the existing provenance graph. Even a completely replaced base remains a declared
+source. An implicit-zero accessor without a base or sparse views has no dependency parents.
+Existing resource sources, including the primary resource for embedded bytes, retain their roles.
+
+Canonical owners attach their direct declarations. A Primitive uses its actual index and attribute
+Accessors, including JOINTS/WEIGHTS retained as influences. An Attribute or MorphDelta uses only its
+own Accessor and contextual Primitive declaration. The Primitive Source itself remains a leaf, so
+following that context does not pull sibling attributes into an Attribute's sources. Images backed
+by a view use that View directly. Skins keep their actual inverse-bind Accessor and joint/skeleton
+declarations as direct uses; the Skin Source remains a leaf. Animation clips use duration inputs,
+while retained channels use both input and output Accessors. AnimationSampler Sources remain
+leaves, preserving the clip's input-only declaration role even when the same sampler has a retained
+channel. Existing external-resource attachments are retained independently of these declaration
+roles.
+
+`owner_provenance()` and `parents()` return immediate relations. To obtain a complete effective
+source set, walk `parents()` from the owner's attachments and deduplicate shared ancestors under
+the application's own traversal and storage budget. Source identities and source-owned extras are
+independent of topology. Generated projection roots, implicit samplers and implicit materials retain
+their actual Operation kinds, options digests, evidence and direct parents; declaration dependencies
+do not create Operations.
+
+The producer records dependencies once for the already selected View/Accessor inventory before
+decoder teardown. This inventory includes duration-only animation inputs; ignored outputs and
+unselected declarations are not visited to populate dependencies. Each selected declaration keeps
+at most three dependency IDs inline. IDs use the actual resource prefix (primary, external buffers,
+external images), and normalized authoring borrows those final slices. Real direct owner uses still
+use the existing admitted sort/deduplication and owner directory. No flattened declaration closure
+is retained alongside the Source parents.
 
 These rules follow the [Khronos sparse accessor contract](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#sparse-accessors).
 They do not add new component types, extension-provided element sources or matrix forms.

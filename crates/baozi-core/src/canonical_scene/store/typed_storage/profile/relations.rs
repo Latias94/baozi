@@ -170,10 +170,11 @@ fn validate_parent_relations<C: TypedStorageValidationControl>(
 ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
     for (local, row) in lineage.provenance.iter().enumerate() {
         let parents = control.run_unit(|| {
-            Some((
-                provenance_base.checked_add(local)?,
-                row.parents.get(&lineage.parents)?,
-            ))
+            let parents = row.parents.get(&lineage.parents)?;
+            if row.depth == 0 || parents.is_empty() && row.depth != 1 {
+                return None;
+            }
+            Some((provenance_base.checked_add(local)?, parents))
         })?;
         let (global, parents) = match parents {
             Some(Some(parents)) => parents,
@@ -181,14 +182,27 @@ fn validate_parent_relations<C: TypedStorageValidationControl>(
             None => return Ok(Ok(false)),
         };
         let mut previous = None;
-        for reference in parents {
+        let mut maximum_depth = 1;
+        for (position, reference) in parents.iter().enumerate() {
             let valid = control.run_unit(|| {
-                let Some(parent) =
+                let Some((parent, parent_row)) =
                     resolve_parent(segments, ordinal, lineage, provenance_base, *reference)
                 else {
                     return false;
                 };
                 if parent >= global || previous.is_some_and(|previous| parent <= previous) {
+                    return false;
+                }
+                if matches!(row.kind, StoredProvenanceKind::Source(_))
+                    && !matches!(parent_row.kind, StoredProvenanceKind::Source(_))
+                {
+                    return false;
+                }
+                let Some(depth) = parent_row.depth.checked_add(1) else {
+                    return false;
+                };
+                maximum_depth = maximum_depth.max(depth);
+                if position + 1 == parents.len() && row.depth != maximum_depth {
                     return false;
                 }
                 previous = Some(parent);
@@ -204,27 +218,35 @@ fn validate_parent_relations<C: TypedStorageValidationControl>(
     Ok(Ok(true))
 }
 
-fn resolve_parent(
-    segments: &[StoredProfileSegment],
+fn resolve_parent<'a>(
+    segments: &'a [StoredProfileSegment],
     ordinal: usize,
-    lineage: &LineageSegment,
+    lineage: &'a LineageSegment,
     provenance_base: usize,
     reference: ProfileProvenanceRef,
-) -> Option<usize> {
+) -> Option<(usize, &'a StoredProvenance)> {
     let parent_ordinal = usize::try_from(reference.segment()).ok()?;
-    let domain = if parent_ordinal == ordinal {
-        ProfileSegmentAddressDomain::new(
-            u32::try_from(ordinal).ok()?,
-            lineage.nonce,
-            u32::try_from(provenance_base).ok()?,
-            u32::try_from(lineage.provenance.len()).ok()?,
+    let (parent_lineage, domain) = if parent_ordinal == ordinal {
+        (
+            lineage,
+            ProfileSegmentAddressDomain::new(
+                u32::try_from(ordinal).ok()?,
+                lineage.nonce,
+                u32::try_from(provenance_base).ok()?,
+                u32::try_from(lineage.provenance.len()).ok()?,
+            ),
         )
     } else if parent_ordinal < ordinal {
-        segments.get(parent_ordinal)?.domain(parent_ordinal)?
+        let segment = segments.get(parent_ordinal)?;
+        (segment.lineage.as_ref(), segment.domain(parent_ordinal)?)
     } else {
         return None;
     };
-    usize::try_from(reference.resolve(domain)?).ok()
+    let global = usize::try_from(reference.resolve(domain)?).ok()?;
+    let row = parent_lineage
+        .provenance
+        .get(usize::try_from(reference.local()).ok()?)?;
+    Some((global, row))
 }
 
 fn validate_metadata_owners<C: TypedStorageValidationControl>(

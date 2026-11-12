@@ -600,3 +600,231 @@ fn selected_inventory_preserves_nested_parent_identity_and_glb_raw_offsets_witho
     }
     Ok(())
 }
+
+#[test]
+fn borrowed_source_dependencies_keep_external_prefix_sparse_base_extras_and_image_roles()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use baozi_core::{
+        MetadataOwnerRef, MetadataValueRef, ProvenanceKindRef, ProvenanceOperationKindRef,
+    };
+    let primary = serde_json::to_vec(&serde_json::json!({
+        "asset": {"version": "2.0"}, "scene": 0,
+        "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 1}, "material": 0}]}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}, "emissiveTexture": {"index": 1}}],
+        "textures": [{"source": 0}, {"source": 1}],
+        "images": [{"uri": "image.png", "name": "external"}, {"bufferView": 3, "mimeType": "image/png"}],
+        "buffers": [
+            {"byteLength": 36, "uri": "base.bin", "extras": {"declared-base": true}},
+            {"byteLength": 4, "uri": "indices.bin"},
+            {"byteLength": 37, "uri": "values.bin"},
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": 36, "extras": "base-view"},
+            {"buffer": 1, "byteLength": 3},
+            {"buffer": 2, "byteLength": 36},
+            {"buffer": 2, "byteOffset": 36, "byteLength": 1},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0], "extras": ["sparse"],
+                "sparse": {"count": 3, "indices": {"bufferView": 1, "componentType": 5121}, "values": {"bufferView": 2}}},
+            {"componentType": 5126, "count": 3, "type": "VEC2"},
+        ],
+    }))?;
+    let mut replacements = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    replacements.push(0);
+    let io = MemoryAssetIo::new();
+    for (path, bytes) in [
+        ("source-dependencies.gltf", primary.as_slice()),
+        ("base.bin", &[0; 36][..]),
+        ("indices.bin", &[0, 1, 2, 0][..]),
+        ("values.bin", replacements.as_slice()),
+        ("image.png", &[0][..]),
+    ] {
+        io.try_insert(AssetPath::new(path)?, Arc::<[u8]>::from(bytes))?;
+    }
+    let mut registry = RegistryBuilder::new();
+    registry.register(crate::GltfImporter)?;
+    let plan = registry
+        .freeze(RegistryBuildLimits::default())?
+        .plan(&ImportRequest::new(), OptionCompileLimits::default())?;
+    let report = plan.read_asset(
+        &io,
+        AssetPath::new("source-dependencies.gltf")?,
+        ImportOperationControl::default(),
+    )?;
+    assert!(report.evidence().matches_scene(report.scene()));
+    let (scene, evidence) = report.into_parts();
+    drop((evidence, io, primary, replacements));
+
+    let coordinates = |node: baozi_core::ProvenanceRef<'_>| {
+        let ProvenanceKindRef::Source(source) = node.kind() else {
+            panic!("source dependencies must remain Source nodes");
+        };
+        let SourceObjectLocatorRef::Structural(locator) = source.locator() else {
+            panic!("declaration dependencies retain primary structural locators");
+        };
+        assert_eq!(source.resource().index(), 0);
+        assert!(source.index() >= 5);
+        (locator.kind(), locator.index())
+    };
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let direct = scene
+        .owner_provenance(primitive.positions().unwrap().metadata_owner())?
+        .collect::<Vec<_>>();
+    let accessor = direct
+        .iter()
+        .copied()
+        .find(|node| {
+            matches!(node.kind(), ProvenanceKindRef::Source(source)
+            if matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                if locator.kind() == SourceObjectKind::Accessor))
+        })
+        .unwrap();
+    assert_eq!(coordinates(accessor), (SourceObjectKind::Accessor, 0));
+    assert_eq!(accessor.depth(), 3);
+    assert_eq!(
+        accessor.parents().map(coordinates).collect::<Vec<_>>(),
+        vec![
+            (SourceObjectKind::BufferView, 0),
+            (SourceObjectKind::BufferView, 1),
+            (SourceObjectKind::BufferView, 2),
+        ]
+    );
+    for (index, view) in accessor.parents().enumerate() {
+        assert_eq!(view.depth(), 2);
+        assert_eq!(view.parents().len(), 1);
+        let buffer = view.parents().next().unwrap();
+        assert_eq!(
+            coordinates(buffer),
+            (SourceObjectKind::Buffer, index as u64)
+        );
+        assert_eq!(buffer.depth(), 1);
+        assert_eq!(buffer.parents().len(), 0);
+    }
+    let implicit_zero = scene
+        .provenance_nodes()
+        .find(|node| {
+            matches!(node.kind(), ProvenanceKindRef::Source(source)
+            if matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                if locator.kind() == SourceObjectKind::Accessor && locator.index() == 1))
+        })
+        .unwrap();
+    assert_eq!(implicit_zero.parents().len(), 0);
+    assert_eq!(implicit_zero.depth(), 1);
+    let images = scene.images().collect::<Vec<_>>();
+    let external_image = scene
+        .owner_provenance(images[0].metadata_owner())?
+        .collect::<Vec<_>>();
+    assert_eq!(external_image.len(), 3);
+    assert!(external_image.iter().any(|node| {
+        matches!(node.kind(), ProvenanceKindRef::Source(source)
+            if source.resource().index() == 4 && source.resource().identity() == "image.png")
+    }));
+    let embedded_image = scene
+        .owner_provenance(images[1].metadata_owner())?
+        .collect::<Vec<_>>();
+    assert_eq!(embedded_image.len(), 4);
+    let image_view = embedded_image
+        .iter()
+        .copied()
+        .find(|node| {
+            matches!(node.kind(), ProvenanceKindRef::Source(source)
+            if matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                if locator.kind() == SourceObjectKind::BufferView))
+        })
+        .unwrap();
+    assert_eq!(coordinates(image_view), (SourceObjectKind::BufferView, 3));
+    assert_eq!(
+        image_view.parents().map(coordinates).collect::<Vec<_>>(),
+        vec![(SourceObjectKind::Buffer, 2)]
+    );
+    for (kind, raw) in [
+        (
+            SourceObjectKind::Buffer,
+            br#"{"declared-base":true}"#.as_slice(),
+        ),
+        (SourceObjectKind::BufferView, br#""base-view""#.as_slice()),
+        (SourceObjectKind::Accessor, br#"["sparse"]"#.as_slice()),
+    ] {
+        let entry = scene
+            .metadata_entries()
+            .find(|entry| {
+                entry.key() == "org.baozi.gltf:extras"
+                    && matches!(entry.owner(), MetadataOwnerRef::SourceObject(source)
+                    if matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                        if locator.kind() == kind && locator.index() == 0))
+            })
+            .unwrap();
+        assert!(
+            matches!(entry.value(), MetadataValueRef::Bytes { media_type: "application/json", payload } if payload == raw)
+        );
+    }
+    assert!(
+        scene
+            .metadata_entries()
+            .any(|entry| entry.key() == "org.baozi.gltf:source-name"
+                && matches!(entry.value(), MetadataValueRef::String("external")))
+    );
+    let operations = scene
+        .provenance_nodes()
+        .filter_map(|node| match node.kind() {
+            ProvenanceKindRef::Operation(operation) => Some((node, operation)),
+            ProvenanceKindRef::Source(_) => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(operations.len(), 2);
+    for ((node, operation), (kind, code, digest, parents)) in operations.into_iter().zip([
+        (
+            ProvenanceOperationKindRef::Generated,
+            "org.baozi.gltf:projection-root-v1",
+            "a75232861e1b7e0e75bcb08fef6c333c6fb6800c72e71a76b2131707b68edf8e",
+            2,
+        ),
+        (
+            ProvenanceOperationKindRef::Default,
+            "org.baozi.gltf:implicit-sampler-v1",
+            "92460eb46123a64f897fea883fe3fe8cd370ef08786c8b1ab3ca88681130c026",
+            3,
+        ),
+    ]) {
+        assert_eq!(operation.kind(), kind);
+        assert_eq!(node.parents().len(), parents);
+        let actual_digest = operation
+            .options_digest()
+            .1
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        assert_eq!(actual_digest, digest);
+        let evidence = operation.evidence().collect::<Vec<_>>();
+        assert_eq!(evidence.len(), 1);
+        assert_eq!(evidence[0].code(), code);
+        assert_eq!(evidence[0].occurrence_count(), 1);
+        assert_eq!(evidence[0].digest(), Some(operation.options_digest()));
+    }
+    let snapshot = scene.capture_snapshot(baozi_import::SceneSnapshotLimits::try_new(
+        128 * 1024,
+        4096,
+        1_000_000,
+    )?)?;
+    assert_eq!(snapshot.profile_resource_count(), 5);
+    assert_eq!(snapshot.profile_operation_count(), 2);
+    assert_eq!(snapshot.profile_parent_reference_count(), 12);
+    let other = plan.read_bytes(
+        AssetPath::new("different-generation.gltf")?,
+        br#"{"asset":{"version":"2.0"}}"#,
+        ImportOperationControl::default(),
+    )?;
+    assert!(other.scene().provenance(accessor.id()).is_err());
+    assert!(
+        other
+            .scene()
+            .owner_provenance(primitive.metadata_owner())
+            .is_err()
+    );
+    Ok(())
+}

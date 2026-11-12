@@ -65,13 +65,13 @@ fn lineage() -> LineageSegment {
             },
             StoredProvenance {
                 kind: StoredProvenanceKind::Source(1),
-                depth: 1,
-                parents: TableRange::new(0, 0),
+                depth: 2,
+                parents: TableRange::new(0, 1),
             },
             StoredProvenance {
                 kind: StoredProvenanceKind::Operation(0),
-                depth: 2,
-                parents: TableRange::new(0, 2),
+                depth: 3,
+                parents: TableRange::new(1, 2),
             },
         ],
         operations: vec![StoredOperation {
@@ -86,7 +86,11 @@ fn lineage() -> LineageSegment {
         digest_byte_count: crate::provenance::DIGEST_LEN,
     };
     let domain = domain(&lineage);
-    lineage.parents = vec![domain.reference(0).unwrap(), domain.reference(1).unwrap()];
+    lineage.parents = vec![
+        domain.reference(0).unwrap(),
+        domain.reference(0).unwrap(),
+        domain.reference(1).unwrap(),
+    ];
     lineage
 }
 
@@ -124,8 +128,8 @@ fn parent_address_closure_needs_no_depth_scratch_or_allocation() {
         );
     });
     assert_eq!(allocations.count_total, 0);
-    assert_eq!(control.completed, 5);
-    assert_eq!(lineage.provenance[2].depth, 2);
+    assert_eq!(control.completed, 6);
+    assert_eq!(lineage.provenance[2].depth, 3);
 }
 
 #[test]
@@ -193,21 +197,41 @@ fn sibling_segment_nonce_cannot_resolve_in_the_current_branch() {
 #[test]
 fn parent_address_must_precede_its_child_and_follow_the_previous_parent() {
     let mut lineage = lineage();
-    lineage.parents[1] = domain(&lineage).reference(2).unwrap();
+    lineage.parents[2] = domain(&lineage).reference(2).unwrap();
     assert_eq!(
         validate_parent_relations(&mut Control::default(), &[], 0, &lineage, 0),
         Ok(Err(ProfileRelationError::Invariant)),
     );
-    lineage.parents[1] = lineage.parents[0];
+    lineage.parents[2] = lineage.parents[1];
     assert_eq!(
         validate_parent_relations(&mut Control::default(), &[], 0, &lineage, 0),
         Ok(Err(ProfileRelationError::Invariant)),
     );
-    lineage.parents[0] = domain(&lineage).reference(1).unwrap();
+    lineage.parents[1] = domain(&lineage).reference(1).unwrap();
     assert_eq!(
         validate_parent_relations(&mut Control::default(), &[], 0, &lineage, 0),
         Ok(Err(ProfileRelationError::Invariant)),
     );
+}
+
+#[test]
+fn source_parents_reject_operations_and_depths_must_follow_actual_parent_rows() {
+    let mut lineage = lineage();
+    lineage.provenance[0].kind = StoredProvenanceKind::Operation(0);
+    assert_eq!(
+        validate_parent_relations(&mut Control::default(), &[], 0, &lineage, 0),
+        Ok(Err(ProfileRelationError::Invariant)),
+    );
+    lineage.provenance[0].kind = StoredProvenanceKind::Source(0);
+    for (node, depth) in [(0, 0), (0, 2), (1, 1), (1, 3), (2, 2), (2, 4)] {
+        let original = lineage.provenance[node].depth;
+        lineage.provenance[node].depth = depth;
+        assert_eq!(
+            validate_parent_relations(&mut Control::default(), &[], 0, &lineage, 0),
+            Ok(Err(ProfileRelationError::Invariant)),
+        );
+        lineage.provenance[node].depth = original;
+    }
 }
 
 #[test]
@@ -223,7 +247,7 @@ fn owner_coverage_uses_actual_ranges_without_requiring_physical_owner_order() {
         StoredProfileOwner {
             owner: CanonicalProfileOwner::Scene,
             attachments: TableRange::new(1, 1),
-            maximum_depth: 1,
+            maximum_depth: 2,
         },
         StoredProfileOwner {
             owner: CanonicalProfileOwner::SyntheticRoot,
@@ -233,7 +257,7 @@ fn owner_coverage_uses_actual_ranges_without_requiring_physical_owner_order() {
         StoredProfileOwner {
             owner: CanonicalProfileOwner::Node(1),
             attachments: TableRange::new(2, 1),
-            maximum_depth: 2,
+            maximum_depth: 3,
         },
     ];
     assert_eq!(

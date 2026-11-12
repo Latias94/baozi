@@ -1064,6 +1064,8 @@ pub enum SceneValidationError {
     DuplicateParent { node: u32, parent: u32 },
     #[error("provenance node {node} parent {parent} is not in strictly increasing order")]
     ParentOrder { node: u32, parent: u32 },
+    #[error("source provenance node {node} references non-source parent {parent}")]
+    SourceParentNotSource { node: u32, parent: u32 },
     #[error("provenance operation {node} has {actual} evidence rows; maximum is {maximum}")]
     EvidenceLimitExceeded {
         node: u32,
@@ -1214,6 +1216,7 @@ impl SceneValidationError {
             | Self::ParentNotBeforeChild { .. }
             | Self::DuplicateParent { .. }
             | Self::ParentOrder { .. }
+            | Self::SourceParentNotSource { .. }
             | Self::EvidenceLimitExceeded { .. }
             | Self::EvidenceOrder { .. }
             | Self::OwnerOutOfRange { .. }
@@ -1406,6 +1409,7 @@ impl SceneValidationError {
             Self::ParentNotBeforeChild { .. } => "profile.parent-not-before-child",
             Self::DuplicateParent { .. } => "profile.duplicate-parent",
             Self::ParentOrder { .. } => "profile.parent-order",
+            Self::SourceParentNotSource { .. } => "profile.source-parent-not-source",
             Self::EvidenceLimitExceeded { .. } => "profile.evidence-limit-exceeded",
             Self::EvidenceOrder { .. } => "profile.evidence-order",
             Self::OwnerOutOfRange { .. } => "profile.owner-out-of-range",

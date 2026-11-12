@@ -659,9 +659,12 @@ pub(super) fn submit_parts<'session>(
                         &format,
                         &source.locator,
                     ))?;
-                    provenance_nodes.try_push_reserved(ProvenanceNodeAuthoring::source(
-                        SourceIdentityLocalId::new(local),
-                    ))?;
+                    provenance_nodes.try_push_reserved(
+                        ProvenanceNodeAuthoring::source_with_dependencies(
+                            SourceIdentityLocalId::new(local),
+                            source.dependencies(),
+                        ),
+                    )?;
                 }
             };
         }
@@ -1231,7 +1234,7 @@ pub(super) fn submit_parts<'session>(
                 ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
                 extras.source
             };
-            // Source leaves and source identities share the authoring index order. The metadata
+            // Source nodes and source identities share the authoring index order. The metadata
             // references the source identity, never a canonical entity or a provenance attachment.
             let source = selected_sources.source_index(ctx, resource_count, source_id)?;
             {

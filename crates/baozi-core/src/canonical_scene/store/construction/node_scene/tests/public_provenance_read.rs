@@ -33,7 +33,8 @@ fn provenance_scene(account: PhysicalStorageAccount) -> ValidatedScene {
     });
     let generated = OperationKind::Generated;
     let operation = OperationKind::Namespaced(NamespacedName::new("test:merge").unwrap());
-    let parents = [ProvenanceLocalId::new(0), ProvenanceLocalId::new(1)];
+    let dependencies = [ProvenanceLocalId::new(0)];
+    let parents = [ProvenanceLocalId::new(1), ProvenanceLocalId::new(2)];
     let evidence = [
         OperationEvidenceSummary::new(
             NamespacedName::new("test:first").unwrap(),
@@ -46,7 +47,10 @@ fn provenance_scene(account: PhysicalStorageAccount) -> ValidatedScene {
     ];
     let provenance = [
         ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(1)),
-        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
+        ProvenanceNodeAuthoring::source_with_dependencies(
+            SourceIdentityLocalId::new(0),
+            &dependencies,
+        ),
         ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
             &generated,
             OptionsDigest::sha256([5; 32]),
@@ -114,18 +118,30 @@ fn retained_relations_summaries_and_source_metadata_reads_allocate_nothing() {
         let first = all.next().unwrap();
         let last = all.next_back().unwrap();
         assert_eq!(all.len(), 2);
-        assert_eq!(last.depth(), 2);
+        assert_eq!(last.depth(), 3);
         assert_eq!(last.id().generation(), scene.generation());
         assert_eq!(scene.provenance(last.id()).unwrap(), last);
         assert_eq!(last.parents().len(), 2);
         let mut parents = last.parents();
-        assert_eq!(parents.clone().next().unwrap(), first);
-        assert_eq!(parents.next().unwrap(), first);
-        let other_parent = parents.next_back().unwrap();
+        let other_parent = parents.next().unwrap();
+        assert_eq!(last.parents().clone().next().unwrap(), other_parent);
+        assert_eq!(
+            parents.next_back().unwrap(),
+            scene.provenance_nodes().nth(2).unwrap()
+        );
         assert_eq!(parents.len(), 0);
         assert!(parents.next().is_none());
         assert_eq!(first.depth(), 1);
         assert_eq!(first.parents().len(), 0);
+        let mut dependencies = {
+            let temporary = scene.provenance_nodes().nth(1).unwrap();
+            assert_eq!(temporary.depth(), 2);
+            temporary.parents()
+        };
+        assert_eq!(dependencies.len(), 1);
+        assert_eq!(dependencies.clone().next_back().unwrap(), first);
+        assert_eq!(dependencies.next().unwrap(), first);
+        assert_eq!(dependencies.len(), 0);
         let ProvenanceKindRef::Source(empty_source) = first.kind() else {
             panic!("first retained node is a source")
         };
@@ -213,4 +229,26 @@ fn retained_relations_summaries_and_source_metadata_reads_allocate_nothing() {
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
+
+    let mut pending: Vec<_> = scene
+        .owner_provenance(scene.metadata_owner())
+        .unwrap()
+        .collect();
+    let mut visited = std::collections::HashSet::new();
+    let mut sources = Vec::new();
+    let mut remaining = 8;
+    while let Some(node) = pending.pop() {
+        assert!(remaining > 0);
+        remaining -= 1;
+        if !visited.insert(node.id()) {
+            continue;
+        }
+        if let ProvenanceKindRef::Source(source) = node.kind() {
+            sources.push(source.index());
+        }
+        pending.extend(node.parents());
+    }
+    sources.sort_unstable();
+    assert_eq!(sources, [0, 1]);
+    assert_eq!(visited.len(), 4);
 }

@@ -192,10 +192,12 @@ impl LineageStoragePlan {
                     construction.limits.max_provenance_depth(),
                 )?;
                 match node {
-                    ProvenanceNodeAuthoring::Source(source) if source.index() >= source_count => {
+                    ProvenanceNodeAuthoring::Source { identity, .. }
+                        if identity.index() >= source_count =>
+                    {
                         Err(ProfileAuthoringSemanticError::SourceIdentityOutOfRange {
                             node: index,
-                            source_index: source.index(),
+                            source_index: identity.index(),
                             source_count,
                         })
                     }
@@ -213,47 +215,58 @@ impl LineageStoragePlan {
             })?;
             let parents_start = storage.parents.len();
             let mut parent_maximum = 0_u32;
+            let (parents, source_node) = match node {
+                ProvenanceNodeAuthoring::Source { dependencies, .. } => (dependencies, true),
+                ProvenanceNodeAuthoring::Operation(operation) => (operation.parents(), false),
+            };
+            let mut previous = None;
+            for parent in parents.iter().copied() {
+                ensure_room(&storage.parents, p[5])?;
+                let depth = semantic_unit(control, || {
+                    if let Some(previous) = previous {
+                        if parent.index() == previous {
+                            return Err(ProfileAuthoringSemanticError::DuplicateParent {
+                                node: index,
+                                parent: parent.index(),
+                            });
+                        }
+                        if parent.index() < previous {
+                            return Err(ProfileAuthoringSemanticError::ParentOrder {
+                                node: index,
+                                parent: parent.index(),
+                            });
+                        }
+                    }
+                    if parent.index() >= index {
+                        return Err(ProfileAuthoringSemanticError::ParentNotBeforeChild {
+                            node: index,
+                            parent: parent.index(),
+                        });
+                    }
+                    let row = &storage.provenance[parent.index() as usize];
+                    if source_node && !matches!(row.kind, StoredProvenanceKind::Source(_)) {
+                        return Err(ProfileAuthoringSemanticError::SourceParentNotSource {
+                            node: index,
+                            parent: parent.index(),
+                        });
+                    }
+                    let depth = row.depth;
+                    let reference = domain.reference(parent.index()).ok_or(
+                        ProfileAuthoringSemanticError::AccountingOverflow {
+                            dimension: "fresh provenance address",
+                        },
+                    )?;
+                    storage.parents.push(reference);
+                    previous = Some(parent.index());
+                    Ok(depth)
+                })?;
+                parent_maximum = parent_maximum.max(depth);
+            }
             let kind = match node {
-                ProvenanceNodeAuthoring::Source(source) => {
-                    StoredProvenanceKind::Source(source.index())
+                ProvenanceNodeAuthoring::Source { identity, .. } => {
+                    StoredProvenanceKind::Source(identity.index())
                 }
                 ProvenanceNodeAuthoring::Operation(operation) => {
-                    let mut previous = None;
-                    for parent in operation.parents().iter().copied() {
-                        ensure_room(&storage.parents, p[5])?;
-                        let depth = semantic_unit(control, || {
-                            if let Some(previous) = previous {
-                                if parent.index() == previous {
-                                    return Err(ProfileAuthoringSemanticError::DuplicateParent {
-                                        node: index,
-                                        parent: parent.index(),
-                                    });
-                                }
-                                if parent.index() < previous {
-                                    return Err(ProfileAuthoringSemanticError::ParentOrder {
-                                        node: index,
-                                        parent: parent.index(),
-                                    });
-                                }
-                            }
-                            if parent.index() >= index {
-                                return Err(ProfileAuthoringSemanticError::ParentNotBeforeChild {
-                                    node: index,
-                                    parent: parent.index(),
-                                });
-                            }
-                            let depth = storage.provenance[parent.index() as usize].depth;
-                            let reference = domain.reference(parent.index()).ok_or(
-                                ProfileAuthoringSemanticError::AccountingOverflow {
-                                    dimension: "fresh provenance address",
-                                },
-                            )?;
-                            storage.parents.push(reference);
-                            previous = Some(parent.index());
-                            Ok(depth)
-                        })?;
-                        parent_maximum = parent_maximum.max(depth);
-                    }
                     let kind = operation_kind(&mut storage.text, p[6], operation.kind(), control)?;
                     let evidence_start = storage.evidence.len();
                     let mut previous = None;

@@ -186,10 +186,20 @@ fn generated_root_and_implicit_sampler_keep_durable_operations_and_source_parent
             snapshot.profile_provenance_node_count(),
             snapshot.profile_source_count() + operations
         );
+        // Four View-to-Buffer and four Accessor-to-View dependencies are shared once.
         // Root: document + selected scene. Default sampler: document + referencing texture.
         assert_eq!(
             snapshot.profile_parent_reference_count(),
-            (operations * 2) as u64
+            (operations * 2 + 8) as u64
+        );
+        assert_eq!(
+            report
+                .scene()
+                .provenance_nodes()
+                .filter(|node| matches!(node.kind(), baozi_core::ProvenanceKindRef::Operation(_)))
+                .map(|node| node.parents().len())
+                .sum::<usize>(),
+            operations * 2
         );
         assert_eq!(report.scene().sampler_count(), 1);
         assert_eq!(

@@ -313,10 +313,10 @@ fn source_ancestors(
             visits <= 64,
             "fixture ancestry exceeds the caller's visit budget"
         );
-        match node.kind() {
-            ProvenanceKindRef::Source(source) => sources.push(source),
-            ProvenanceKindRef::Operation(_) => pending.extend(node.parents().rev()),
+        if let ProvenanceKindRef::Source(source) = node.kind() {
+            sources.push(source);
         }
+        pending.extend(node.parents().rev());
     }
     sources
 }

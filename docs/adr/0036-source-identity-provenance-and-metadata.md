@@ -169,7 +169,13 @@ target branch; the source arena or another sibling cannot substitute as its publ
 
 The DAG is stored in deterministic topological order: every parent index is smaller than its child,
 references are in range, duplicate parent edges are invalid, and structurally identical nodes may be
-losslessly interned. Source leaves contain `SourceIdentity`; operation nodes contain operation kind,
+losslessly interned. Source nodes contain `SourceIdentity` and ordered dependencies on other Source
+nodes. Leaves have no dependencies; dependent declarations share their real input declarations
+without claiming that a processing operation occurred. Source dependencies never refer to Operation
+nodes. Both kinds use longest-path depth, so dependent declarations count toward the same provenance
+depth limit. Public owner attachments and `parents()` remain direct relationships; callers traverse
+both kinds when collecting effective sources. Source identities, locators and source metadata do not
+change when direct attachment lists become compact roots. Operation nodes contain operation kind,
 option digest, ordered qualified parent attachments, and bounded durable evidence summaries. Those
 summaries use typed codes/digests owned by the provenance node; they are never dangling IDs into an
 import or postprocess report. A report may contain richer diagnostics while the scene remains

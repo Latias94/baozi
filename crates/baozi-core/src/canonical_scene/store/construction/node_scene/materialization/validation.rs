@@ -1376,6 +1376,12 @@ pub(super) fn profile_validation_error(
             node: *node,
             parent: *parent,
         },
+        Source::SourceParentNotSource { node, parent } => {
+            SceneValidationError::SourceParentNotSource {
+                node: *node,
+                parent: *parent,
+            }
+        }
         Source::EvidenceLimitExceeded {
             node,
             actual,

@@ -62,7 +62,8 @@ impl<'s> ProvenanceRef<'s> {
         }
     }
 
-    /// Retained longest-path depth, counting this node. Source leaves have depth one.
+    /// Retained longest-path depth, counting this node. Parentless nodes have depth one;
+    /// source-declaration dependencies contribute the same way as operation parents.
     pub const fn depth(self) -> usize {
         self.node.depth()
     }
@@ -70,8 +71,9 @@ impl<'s> ProvenanceRef<'s> {
     /// Borrows immediate parents in strictly increasing retained-node order.
     ///
     /// Construction is O(1); each step resolves one edge and node in O(log segment count).
-    /// Source leaves and parentless generated operations return an empty iterator. Every parent
-    /// precedes this node. No recursive walk, deduplication or allocation occurs.
+    /// Source parents are actual source-declaration dependencies and always have Source kind.
+    /// Operation parents may have either kind. Parentless nodes return an empty iterator;
+    /// every parent precedes this node. No recursive walk, deduplication or allocation occurs.
     pub fn parents(
         self,
     ) -> impl ExactSizeIterator<Item = ProvenanceRef<'s>> + DoubleEndedIterator + Clone + 's {
@@ -113,6 +115,7 @@ impl PartialEq for ProvenanceRef<'_> {
 impl Eq for ProvenanceRef<'_> {}
 
 /// A source object or an operation retained at one provenance node.
+/// Source identity and metadata are independent of its dependency parents.
 #[derive(Debug, Clone, Copy)]
 pub enum ProvenanceKindRef<'s> {
     Source(SourceIdentityRef<'s>),
@@ -261,6 +264,7 @@ impl ValidatedScene {
     /// metadata need not be present. Owner lookup costs O(log owner count). Iteration is in
     /// strictly increasing retained-node order and costs O(log segment count) per attachment.
     /// Validated canonical owners have at least one attachment. No transitive walk is performed.
+    /// Follow `parents()` on attached Sources as well as Operations to inspect effective sources.
     pub fn owner_provenance(
         &self,
         owner: EntityMetadataOwner,

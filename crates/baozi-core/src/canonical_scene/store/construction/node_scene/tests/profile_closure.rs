@@ -1568,6 +1568,47 @@ mod actual_profile {
         )
     }
 
+    fn with_dependency_input<R>(body: impl FnOnce(ProfileAuthoringBatch<'_>) -> R) -> R {
+        with_input(|input| {
+            let lineage = input.lineage();
+            let source = lineage.source_identities()[0];
+            let locators = [
+                SourceObjectLocator::indexed(SourceObjectKind::BufferView, 4),
+                SourceObjectLocator::indexed(SourceObjectKind::Accessor, 7),
+            ];
+            let sources = [
+                source,
+                SourceIdentityAuthoring::new(source.resource(), source.format(), &locators[0]),
+                SourceIdentityAuthoring::new(source.resource(), source.format(), &locators[1]),
+            ];
+            let first = [ProvenanceLocalId::new(0)];
+            let shared = [ProvenanceLocalId::new(0), ProvenanceLocalId::new(1)];
+            let provenance = [
+                lineage.provenance_nodes()[0],
+                ProvenanceNodeAuthoring::source_with_dependencies(
+                    SourceIdentityLocalId::new(1),
+                    &first,
+                ),
+                ProvenanceNodeAuthoring::source_with_dependencies(
+                    SourceIdentityLocalId::new(2),
+                    &shared,
+                ),
+                lineage.provenance_nodes()[1],
+            ];
+            let source_attachment = [ProvenanceLocalId::new(2)];
+            let operation_attachment = [ProvenanceLocalId::new(3)];
+            let owners = [
+                OwnerProvenanceAuthoring::new(
+                    ProfileOwner::Node(NodeLocalId::new(0)),
+                    &source_attachment,
+                ),
+                OwnerProvenanceAuthoring::new(ProfileOwner::SyntheticRoot, &operation_attachment),
+                OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &operation_attachment),
+            ];
+            body(with_rows(input, &sources, &provenance, &owners))
+        })
+    }
+
     #[test]
     fn full_profile_preserves_identity_lineage_owners_and_metadata() {
         with_input(|input| {
@@ -1758,28 +1799,37 @@ mod actual_profile {
                     resource_count: 1
                 }
             ));
-            let provenance = [
-                lineage.provenance_nodes()[0],
-                lineage.provenance_nodes()[1],
+            let dependency = [ProvenanceLocalId::new(1)];
+            for invalid in [
                 ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(1)),
-            ];
-            assert!(matches!(
-                rejection(
-                    with_rows(
-                        input,
-                        lineage.source_identities(),
-                        &provenance,
-                        lineage.owner_provenance()
-                    ),
-                    &[1],
-                    SceneValidationLimits::default()
+                ProvenanceNodeAuthoring::source_with_dependencies(
+                    SourceIdentityLocalId::new(1),
+                    &dependency,
                 ),
-                ProfileAuthoringSemanticError::SourceIdentityOutOfRange {
-                    node: 2,
-                    source_index: 1,
-                    source_count: 1
-                }
-            ));
+            ] {
+                let provenance = [
+                    lineage.provenance_nodes()[0],
+                    lineage.provenance_nodes()[1],
+                    invalid,
+                ];
+                assert!(matches!(
+                    rejection(
+                        with_rows(
+                            input,
+                            lineage.source_identities(),
+                            &provenance,
+                            lineage.owner_provenance()
+                        ),
+                        &[1],
+                        SceneValidationLimits::default()
+                    ),
+                    ProfileAuthoringSemanticError::SourceIdentityOutOfRange {
+                        node: 2,
+                        source_index: 1,
+                        source_count: 1
+                    }
+                ));
+            }
             let invalid = [ProvenanceLocalId::new(2)];
             let owners = [OwnerProvenanceAuthoring::new(ProfileOwner::Scene, &invalid)];
             assert!(matches!(
@@ -1813,49 +1863,168 @@ mod actual_profile {
                 ),
                 (
                     [ProvenanceLocalId::new(0), ProvenanceLocalId::new(2)],
+                    "self",
+                ),
+                (
+                    [ProvenanceLocalId::new(0), ProvenanceLocalId::new(3)],
                     "forward",
                 ),
                 (
                     [ProvenanceLocalId::new(1), ProvenanceLocalId::new(0)],
                     "order",
                 ),
+                (
+                    [ProvenanceLocalId::new(0), ProvenanceLocalId::new(u32::MAX)],
+                    "bounds",
+                ),
             ] {
-                let provenance = [
-                    lineage.provenance_nodes()[0],
-                    lineage.provenance_nodes()[1],
-                    ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
-                        &OperationKind::Generated,
-                        OptionsDigest::sha256([0; 32]),
-                        &parents,
-                        &[],
-                    )),
-                ];
-                let error = rejection(
-                    with_rows(
-                        input,
-                        lineage.source_identities(),
-                        &provenance,
-                        lineage.owner_provenance(),
-                    ),
-                    &[1],
-                    SceneValidationLimits::default(),
-                );
-                match (expected, error) {
-                    (
-                        "duplicate",
-                        ProfileAuthoringSemanticError::DuplicateParent { node: 2, parent: 0 },
-                    )
-                    | (
-                        "forward",
-                        ProfileAuthoringSemanticError::ParentNotBeforeChild { node: 2, parent: 2 },
-                    )
-                    | (
-                        "order",
-                        ProfileAuthoringSemanticError::ParentOrder { node: 2, parent: 0 },
-                    ) => {}
-                    pair => panic!("lost authored DAG coordinates: {pair:?}"),
+                for source_node in [false, true] {
+                    let child = if source_node {
+                        ProvenanceNodeAuthoring::source_with_dependencies(
+                            SourceIdentityLocalId::new(0),
+                            &parents,
+                        )
+                    } else {
+                        ProvenanceNodeAuthoring::operation(ProvenanceOperationAuthoring::new(
+                            &OperationKind::Generated,
+                            OptionsDigest::sha256([0; 32]),
+                            &parents,
+                            &[],
+                        ))
+                    };
+                    let provenance = [
+                        lineage.provenance_nodes()[0],
+                        if source_node {
+                            ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0))
+                        } else {
+                            lineage.provenance_nodes()[1]
+                        },
+                        child,
+                        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
+                    ];
+                    let error = rejection(
+                        with_rows(
+                            input,
+                            lineage.source_identities(),
+                            &provenance,
+                            lineage.owner_provenance(),
+                        ),
+                        &[1],
+                        SceneValidationLimits::default(),
+                    );
+                    match (expected, error) {
+                        (
+                            "duplicate",
+                            ProfileAuthoringSemanticError::DuplicateParent { node: 2, parent: 0 },
+                        )
+                        | (
+                            "self",
+                            ProfileAuthoringSemanticError::ParentNotBeforeChild {
+                                node: 2,
+                                parent: 2,
+                            },
+                        )
+                        | (
+                            "forward",
+                            ProfileAuthoringSemanticError::ParentNotBeforeChild {
+                                node: 2,
+                                parent: 3,
+                            },
+                        )
+                        | (
+                            "order",
+                            ProfileAuthoringSemanticError::ParentOrder { node: 2, parent: 0 },
+                        )
+                        | (
+                            "bounds",
+                            ProfileAuthoringSemanticError::ParentNotBeforeChild {
+                                node: 2,
+                                parent: u32::MAX,
+                            },
+                        ) => {}
+                        pair => panic!(
+                            "lost authored DAG coordinates for Source={source_node}: {pair:?}"
+                        ),
+                    }
                 }
             }
+        });
+    }
+
+    #[test]
+    fn source_operation_dependency_keeps_the_authoring_cause_and_public_error_coordinates() {
+        use crate::canonical_scene::store::construction::node_scene::NodeSceneConstruction;
+
+        with_input(|input| {
+            let lineage = input.lineage();
+            let dependency = [ProvenanceLocalId::new(1)];
+            let provenance = [
+                lineage.provenance_nodes()[0],
+                lineage.provenance_nodes()[1],
+                ProvenanceNodeAuthoring::source_with_dependencies(
+                    SourceIdentityLocalId::new(0),
+                    &dependency,
+                ),
+            ];
+            let input = with_rows(
+                input,
+                lineage.source_identities(),
+                &provenance,
+                lineage.owner_provenance(),
+            );
+            assert!(matches!(
+                rejection(input, &[1], SceneValidationLimits::default()),
+                ProfileAuthoringSemanticError::SourceParentNotSource { node: 2, parent: 1 }
+            ));
+
+            let roots = [NodeLocalId::new(0)];
+            let nodes = [NodeAuthoringNode::new(
+                Presence::Absent,
+                AuthoredTransform::identity_trs(),
+                Presence::Absent,
+                Presence::Absent,
+            )];
+            let scene = SceneAuthoringBatch::new(
+                SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+                NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+                AppearanceAuthoringBatch::empty(),
+                GeometryAuthoringBatch::empty(),
+                DeformationAuthoringBatch::empty(),
+                AnimationAuthoringBatch::empty(),
+                input,
+            );
+            let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+            let before = operation.account().snapshot();
+            let construction =
+                NodeSceneConstruction::try_new(scene, SceneValidationLimits::default()).unwrap();
+            let rejection = operation
+                .with_output_execution(|execution| {
+                    construction.materialize(
+                        execution,
+                        SceneConstructionPhase::Validation,
+                        SceneConstructionUnit::WorkUnits,
+                    )
+                })
+                .err()
+                .expect("a Source must reject an Operation dependency before publication");
+            assert!(rejection.is_authoring_rejection());
+            assert!(!rejection.is_draft_built());
+            assert!(rejection.runtime_error().is_none());
+            let error = rejection.scene_validation_error().unwrap();
+            assert!(matches!(
+                error,
+                crate::SceneValidationError::SourceParentNotSource { node: 2, parent: 1 }
+            ));
+            assert_eq!(error.domain(), crate::SceneValidationDomain::Profile);
+            assert_eq!(error.code(), "profile.source-parent-not-source");
+            let after = operation.account().snapshot();
+            assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+            assert_eq!(
+                after.live_retained_allocations(),
+                before.live_retained_allocations()
+            );
+            drop(operation);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
         });
     }
 
@@ -2319,7 +2488,7 @@ mod actual_profile {
 
     #[test]
     fn provenance_depth_is_independent_of_scene_hierarchy_limits_and_includes_unreachable_nodes() {
-        with_input(|input| {
+        with_dependency_input(|input| {
             let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
             let profile = retain(
                 &mut operation,
@@ -2328,10 +2497,10 @@ mod actual_profile {
                 SceneValidationLimits::default()
                     .with_max_nodes(0)
                     .with_max_depth(0)
-                    .with_max_provenance_depth(2),
+                    .with_max_provenance_depth(3),
             )
             .unwrap();
-            assert_eq!(profile.state.as_ref().maximum_provenance_depth, 2);
+            assert_eq!(profile.state.as_ref().maximum_provenance_depth, 3);
             drop(profile);
             drop(operation);
             assert_eq!(factory.snapshot().live_accounts(), 0);
@@ -2339,12 +2508,12 @@ mod actual_profile {
                 rejection(
                     input,
                     &[1],
-                    SceneValidationLimits::default().with_max_provenance_depth(1)
+                    SceneValidationLimits::default().with_max_provenance_depth(2)
                 ),
                 ProfileAuthoringSemanticError::LimitExceeded {
                     limit: ProfileAuthoringLimit::Depth,
-                    actual: 2,
-                    maximum: 1
+                    actual: 3,
+                    maximum: 2
                 }
             ));
             let lineage = input.lineage();
@@ -2363,14 +2532,61 @@ mod actual_profile {
                         &owner_rows
                     ),
                     &[1],
-                    SceneValidationLimits::default().with_max_provenance_depth(1)
+                    SceneValidationLimits::default().with_max_provenance_depth(2)
                 ),
                 ProfileAuthoringSemanticError::LimitExceeded {
                     limit: ProfileAuthoringLimit::Depth,
-                    actual: 2,
-                    maximum: 1
+                    actual: 3,
+                    maximum: 2
                 }
             ));
+        });
+    }
+
+    #[test]
+    fn source_dependencies_count_toward_exact_reference_and_edge_limits() {
+        with_dependency_input(|input| {
+            let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+            let profile = retain(
+                &mut operation,
+                input,
+                &[1],
+                SceneValidationLimits::default()
+                    .with_max_references(13)
+                    .with_max_edges(13),
+            )
+            .expect("three source-resource links, three source identities, four parents, and three owner attachments fit exactly");
+            assert_eq!(
+                profile.state.as_ref().segments[0]
+                    .lineage
+                    .as_ref()
+                    .parents
+                    .len(),
+                4
+            );
+            drop(profile);
+            drop(operation);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+
+            for (limits, expected) in [
+                (
+                    SceneValidationLimits::default().with_max_references(12),
+                    ProfileAuthoringLimit::References,
+                ),
+                (
+                    SceneValidationLimits::default().with_max_edges(12),
+                    ProfileAuthoringLimit::Edges,
+                ),
+            ] {
+                assert!(matches!(
+                    rejection(input, &[1], limits),
+                    ProfileAuthoringSemanticError::LimitExceeded {
+                        limit,
+                        actual: 13,
+                        maximum: 12,
+                    } if limit == expected
+                ));
+            }
         });
     }
 
@@ -2450,7 +2666,7 @@ mod actual_profile {
     #[test]
     fn missing_synthetic_root_rejects_at_final_scene_relations_as_draft_built() {
         use crate::canonical_scene::store::construction::node_scene::NodeSceneConstruction;
-        with_input(|input| {
+        with_dependency_input(|input| {
             let lineage = input.lineage();
             let owners: Vec<_> = lineage
                 .owner_provenance()
@@ -2519,7 +2735,7 @@ mod actual_profile {
         for storage_first in [false, true] {
             let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
             let before = operation.account().snapshot();
-            let profile = with_input(|input| {
+            let profile = with_dependency_input(|input| {
                 let key = NamespacedName::new("test:owned").unwrap();
                 let value = String::from("retained 世界 😀");
                 let entries = [MetadataAuthoringEntry::new(
@@ -2540,6 +2756,15 @@ mod actual_profile {
             assert!(retained.live_retained_allocations() > before.live_retained_allocations());
             let inspect = |profile: &ProfileStorage| {
                 let lineage = profile.state.as_ref().segments[0].lineage.as_ref();
+                assert_eq!(lineage.provenance[2].depth, 3);
+                assert!(matches!(
+                    lineage.provenance[2].kind,
+                    StoredProvenanceKind::Source(2)
+                ));
+                let parents = lineage.provenance[2].parents.get(&lineage.parents).unwrap();
+                assert_eq!(parents.len(), 2);
+                assert_eq!(profile.resolve(parents[0]).unwrap().0, 0);
+                assert_eq!(profile.resolve(parents[1]).unwrap().0, 1);
                 assert_eq!(
                     lineage.resources[0].identity.get_str(&lineage.text),
                     Some("fixtures/profile/model.glb")
@@ -2592,7 +2817,7 @@ mod actual_profile {
     #[test]
     fn actual_normalization_initialization_is_cancellable_and_releases_partial_owners() {
         const NODES: usize = 300;
-        with_input(|input| {
+        with_dependency_input(|input| {
             let key = NamespacedName::new("test:value").unwrap();
             let entries = [MetadataAuthoringEntry::new(
                 ProfileOwner::Scene,
@@ -2892,7 +3117,7 @@ mod actual_profile {
 
     #[test]
     fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_partial_effects() {
-        with_input(|input| {
+        with_dependency_input(|input| {
             let key = NamespacedName::new("test:budget").unwrap();
             let values = [Vec3::new(-0.0, f32::from_bits(1), 1.0); 128];
             let entries = [MetadataAuthoringEntry::new(

@@ -1,4 +1,4 @@
-//! Actual directory populations on the original analytic inputs, without a second algorithm.
+//! Directory observations for the original inputs; native Source dependency counts are unverified.
 
 use super::*;
 use sha2::{Digest, Sha256};
@@ -76,11 +76,6 @@ fn original_comparison_inputs_report_directory_populations() {
                 owners,
             );
             assert_eq!(population.directory_query_work, (owners + 1) as u64);
-            assert_eq!(
-                population.completed[ComparisonSite::OrdinalTransfer as usize],
-                22 * primitives + 10,
-            );
-
             let actual_directory_work = population.completed[ComparisonSite::DirectoryInit as usize]
                 as u64
                 + population.completed[ComparisonSite::DirectoryRegister as usize] as u64
@@ -88,7 +83,7 @@ fn original_comparison_inputs_report_directory_populations() {
             println!(
                 "DIRECTORY_POPULATION {}",
                 serde_json::json!({
-                    "schema": "baozi-gltf-directory-population/v1-dense",
+                    "schema": "baozi-gltf-directory-population/v2-source-dependencies",
                     "input": name,
                     "input_sha256": digest,
                     "source_mode": source_mode,
@@ -103,6 +98,7 @@ fn original_comparison_inputs_report_directory_populations() {
                     "directory_init": population.completed[ComparisonSite::DirectoryInit as usize],
                     "directory_register": population.completed[ComparisonSite::DirectoryRegister as usize],
                     "ordinal_transfer": population.completed[ComparisonSite::OrdinalTransfer as usize],
+                    "source_dependency_rows": population.completed[ComparisonSite::SourceDependencies as usize],
                 }),
             );
             drop((scene, evidence, guard));

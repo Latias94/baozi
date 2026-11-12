@@ -438,7 +438,8 @@ kinds, text, digests and metadata payloads borrow their original retained pools.
 `scene.provenance_nodes()` exposes the finite retained inventory in topological order;
 `provenance_node_count()` gives its size. `scene.provenance(id)` checks generation and range before
 resolving one node. Attachments and parents have strictly increasing retained-node order. A parent
-always precedes its child; Source leaves have depth one and no parents. A generated Operation can
+always precedes its child. A Source retains its declaration's Source dependencies; a Source leaf
+has depth one and no parents. Source dependencies cannot point to an Operation. A generated Operation can
 also have no parents, and any Operation can have no evidence. Empty iterators preserve those facts
 without inventing a source or an evidence row. Inventory nodes can remain retained after their last
 direct owner attachment changes; a historical node does not prove that a canonical owner still
@@ -488,24 +489,20 @@ fn print_source_extras(
             return Ok(false);
         }
         remaining -= 1;
-        match node.kind() {
-            ProvenanceKindRef::Source(source) => {
-                for entry in source.metadata_entries() {
-                    if let MetadataValueRef::Bytes { media_type: "application/json", payload } =
-                        entry.value()
-                    {
-                        println!("{:?} {} {:?}", source.locator(), entry.key(), payload);
-                    }
+        if let ProvenanceKindRef::Source(source) = node.kind() {
+            for entry in source.metadata_entries() {
+                if let MetadataValueRef::Bytes { media_type: "application/json", payload } =
+                    entry.value()
+                {
+                    println!("{:?} {} {:?}", source.locator(), entry.key(), payload);
                 }
-            }
-            ProvenanceKindRef::Operation(_) => {
-                let parents = node.parents();
-                if parents.len() > max_pending - pending.len() {
-                    return Ok(false);
-                }
-                pending.extend(parents.rev());
             }
         }
+        let parents = node.parents();
+        if parents.len() > max_pending - pending.len() {
+            return Ok(false);
+        }
+        pending.extend(parents.rev());
     }
     Ok(true)
 }

@@ -71,12 +71,29 @@ fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSucc
     let animation = AnimationAuthoringBatch::empty();
     let fixture = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
     let format = FormatId::new("org.baozi.source-metadata").unwrap();
-    let locators: [_; 3] = std::array::from_fn(|index| {
-        SourceObjectLocator::indexed(SourceObjectKind::Document, index as u64)
-    });
+    let locators = [
+        SourceObjectLocator::indexed(SourceObjectKind::Buffer, 0),
+        SourceObjectLocator::indexed(SourceObjectKind::BufferView, 1),
+        SourceObjectLocator::indexed(SourceObjectKind::Accessor, 2),
+    ];
     let sources = locators.each_ref().map(|locator| {
         SourceIdentityAuthoring::new(ResourceIdentityLocalId::new(0), &format, locator)
     });
+    let buffer = [ProvenanceLocalId::new(0)];
+    let view = [ProvenanceLocalId::new(1)];
+    let provenance = [
+        ProvenanceNodeAuthoring::source(SourceIdentityLocalId::new(0)),
+        ProvenanceNodeAuthoring::source_with_dependencies(SourceIdentityLocalId::new(1), &buffer),
+        ProvenanceNodeAuthoring::source_with_dependencies(SourceIdentityLocalId::new(2), &view),
+    ];
+    let accessor = [ProvenanceLocalId::new(2)];
+    let owners: Vec<_> = fixture
+        .batch()
+        .lineage()
+        .owner_provenance()
+        .iter()
+        .map(|row| OwnerProvenanceAuthoring::new(row.owner(), &accessor))
+        .collect();
     let key = NamespacedName::new("test:extras").unwrap();
     let mime = ExtensionMediaType::new("application/json").unwrap();
     let value = ExtensionValueRef::Bytes {
@@ -91,8 +108,8 @@ fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSucc
         LineageAuthoringBatch::new(
             fixture.batch().lineage().resources(),
             &sources,
-            fixture.batch().lineage().provenance_nodes(),
-            fixture.batch().lineage().owner_provenance(),
+            &provenance,
+            &owners,
         ),
         MetadataAuthoringBatch::new(&metadata),
     );
@@ -143,6 +160,13 @@ fn assert_source_payload(profile: &ProfileStorage, expected_entries: usize) {
     );
     assert_eq!(payload.get(&profile.metadata.as_ref().bytes), Some(JSON));
     let tables = NodeSceneProfileTables::try_new(profile).unwrap();
+    let accessor = tables.provenance_at(2).unwrap();
+    assert_eq!(accessor.depth(), 3);
+    assert_eq!(accessor.parents().iter().collect::<Vec<_>>(), [Some(1)]);
+    let view = tables.provenance_at(1).unwrap();
+    assert_eq!(view.depth(), 2);
+    assert_eq!(view.parents().iter().collect::<Vec<_>>(), [Some(0)]);
+    assert_eq!(tables.provenance_at(0).unwrap().parents().len(), 0);
     // The final source remains addressable before the appended empty-source edit segment.
     assert_eq!(tables.source_at(2).unwrap().index(), 2);
     assert_eq!(
@@ -166,6 +190,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
         report: source_report,
     } = source_scene(account, false);
     let input = ValidatedScene::from_node_scene(scene);
+    let source_handle = input.provenance_nodes().nth(2).unwrap().id();
     assert_eq!(
         input.as_node_scene().read_geometry().names.as_slice(),
         b"test:metadata-basistest:metadata-sign"
@@ -198,6 +223,40 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     );
     assert_valid_profile(output.output(), plan);
     assert_source_payload(&output.output().profile, 1);
+    assert!(std::ptr::eq(
+        input.as_node_scene().tables.profile.state.as_ref().segments[0]
+            .lineage
+            .as_ref(),
+        output.output().profile.state.as_ref().segments[0]
+            .lineage
+            .as_ref(),
+    ));
+    let edited = &output.scene;
+    assert!(matches!(
+        edited.provenance(source_handle),
+        Err(crate::ProvenanceLookupError::GenerationMismatch { .. })
+    ));
+    assert_eq!(edited.provenance_node_count(), 5);
+    for node in edited.provenance_nodes().skip(3) {
+        assert_eq!(node.depth(), 4);
+        assert_eq!(node.parents().len(), 1);
+        assert_eq!(
+            node.parents().next().unwrap(),
+            edited.provenance_nodes().nth(2).unwrap()
+        );
+        let crate::ProvenanceKindRef::Operation(operation) = node.kind() else {
+            panic!("only the actual primitive and normal edits append operations")
+        };
+        assert_eq!(
+            operation.kind(),
+            crate::ProvenanceOperationKindRef::Generated
+        );
+        assert_eq!(
+            operation.options_digest(),
+            (crate::DigestAlgorithm::Sha256, [61; 32].as_slice())
+        );
+        assert_eq!(operation.evidence().len(), 0);
+    }
     assert!(
         !output
             .output()
@@ -212,6 +271,28 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 1);
+    {
+        let edited = &output.scene;
+        let mut ancestors = {
+            let temporary = edited.provenance_nodes().nth(2).unwrap();
+            temporary.parents()
+        };
+        assert_eq!(ancestors.len(), 1);
+        let view = ancestors.next().unwrap();
+        let buffer = view.parents().next().unwrap();
+        for (node, kind, index) in [
+            (view, SourceObjectKind::BufferView, 1),
+            (buffer, SourceObjectKind::Buffer, 0),
+        ] {
+            let crate::ProvenanceKindRef::Source(source) = node.kind() else {
+                panic!("shared declaration ancestors remain Sources after input teardown")
+            };
+            assert_eq!(
+                source.locator(),
+                crate::SourceObjectLocatorRef::Indexed { kind, index }
+            );
+        }
+    }
     drop(output);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
