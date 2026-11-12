@@ -1065,3 +1065,14 @@ actual bounded work and storage guards, the existing first-trusted terminal rule
 cancellation. Document changed multiply-invalid-input behavior; migrate only obsolete transcript
 assertions and retain real rejection/release/no-publication checks. The isolated implementation has
 not yet been compiled or timed. Main runtime remains `635b94a`; the 1.2x goal remains open.
+
+Native declaration-object projection now passes 565 glTF tests, strict lint/fmt, assets 144/1 skip,
+glTF conformance 8/1 skip and fuzz library 16. The combined member representation plus one bounded
+traversal per Accessor/sparse/Buffer/BufferView removes repeated lookup work and service calls.
+Two paired scaling rounds establish three gains with no repeated regression: Unique256 import
+4,697.021 / 4,694.292 becomes 4,451.042 / 4,303.521 us; its pipeline also improves. Fixed 55-path
+results have no repeated gain or loss. The [report and 346 rows](../reviews/2026-11-12-json-object-projection.md)
+include two complete 110-path rounds with 59 / 62 paths above 1.2x, 59 repeated, and five RSS passes.
+Retain this demonstrated scaling benefit while keeping the fixed small-GLB limitation explicit.
+The independent OBJ streaming cursor passes its 203 format tests and strict format lint/fmt;
+combined workspace validation is running. No OBJ cursor timing is available yet.

@@ -1,6 +1,8 @@
 use super::schema::*;
 use crate::GltfFailure;
-use crate::json_syntax::{DecodedScalars, IndexedValue, JsonIndex, ValueId, ValueKind};
+use crate::json_syntax::{
+    DecodedScalars, IndexedValue, JsonIndex, SourceMember, ValueId, ValueKind,
+};
 use baozi_import::ImportWorkClass;
 use baozi_import::ParseContext;
 use baozi_import::ParseResult;
@@ -55,55 +57,72 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         )
     }
 
-    fn key_eq<'session: 'scope>(
-        &self,
-        id: ValueId,
-        key: &str,
-        ctx: &mut ParseContext<'session, '_>,
-    ) -> ParseResult<bool> {
-        let value = self.value(id);
-        // Comparing a schema key decodes at most its expected scalars and one terminator.
-        let amount = (value.key_end - value.key_start).min((key.len() + 1) * 12);
-        ctx.charge(ImportWorkClass::WorkUnits, amount as u64)?;
-        let mut scalars = DecodedScalars::new(self.bytes, value.key_start + 1, value.key_end - 1);
-        for expected in key.chars() {
-            if scalars
-                .next_scalar()
-                .map_err(|()| self.invalid("invalid admitted key", ctx))?
-                != Some(u32::from(expected))
-            {
-                return Ok(false);
-            }
-        }
-        Ok(scalars
-            .next_scalar()
-            .map_err(|()| self.invalid("invalid admitted key", ctx))?
-            .is_none())
-    }
-
     pub(super) fn field<'session: 'scope>(
         &self,
         object: ValueId,
-        key: &str,
+        key: SourceMember,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<ValueId>> {
         self.object(object, ctx)?;
+        let key_limit = (key.as_str().len() + 1) * 12;
         for id in self.children(object) {
-            if self.key_eq(id, key, ctx)? {
+            let value = self.value(id);
+            // Preserve the original per-candidate charge before comparing the retained tag.
+            let amount = (value.key_end - value.key_start).min(key_limit);
+            ctx.charge(ImportWorkClass::WorkUnits, amount as u64)?;
+            if value.member == Some(key) {
                 return Ok(Some(id));
             }
         }
         Ok(None)
     }
 
+    fn fields<'session: 'scope, const N: usize>(
+        &self,
+        object: ValueId,
+        keys: [SourceMember; N],
+        ctx: &mut ParseContext<'session, '_>,
+    ) -> ParseResult<[Option<ValueId>; N]> {
+        self.object(object, ctx)?;
+        let mut selected = [None; N];
+        let mut children = self.children(object);
+        let mut remaining = self.value(object).child_count;
+        while remaining != 0 {
+            let count = remaining.min(32);
+            // Each admitted member follows one link and compares at most N fixed tags.
+            ctx.charge(ImportWorkClass::WorkUnits, ((N + 1) * count) as u64)?;
+            for _ in 0..count {
+                let id = children
+                    .next()
+                    .expect("admitted child count matches the indexed siblings");
+                if let Some(member) = self.value(id).member
+                    && let Some(slot) = keys.iter().position(|key| *key == member)
+                {
+                    selected[slot].get_or_insert(id);
+                }
+            }
+            remaining -= count;
+        }
+        Ok(selected)
+    }
+
+    fn required_value<'session: 'scope>(
+        &self,
+        value: Option<ValueId>,
+        key: SourceMember,
+        ctx: &mut ParseContext<'session, '_>,
+    ) -> ParseResult<ValueId> {
+        value.ok_or_else(|| self.invalid(key.as_str(), ctx))
+    }
+
     fn required<'session: 'scope>(
         &self,
         object: ValueId,
-        key: &'static str,
+        key: SourceMember,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<ValueId> {
         self.field(object, key, ctx)?
-            .ok_or_else(|| self.invalid(key, ctx))
+            .ok_or_else(|| self.invalid(key.as_str(), ctx))
     }
 
     fn children(&self, id: ValueId) -> impl Iterator<Item = ValueId> + '_ {
@@ -215,7 +234,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         id: ValueId,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<Text<'scope>>> {
-        self.field(id, "name", ctx)?
+        self.field(id, SourceMember::Name, ctx)?
             .map(|id| self.text(id, ctx))
             .transpose()
     }
@@ -268,7 +287,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn optional_id<'session: 'scope>(
         &self,
         object: ValueId,
-        key: &str,
+        key: SourceMember,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<Index>> {
         self.field(object, key, ctx)?
@@ -279,7 +298,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn required_id<'session: 'scope>(
         &self,
         object: ValueId,
-        key: &'static str,
+        key: SourceMember,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Index> {
         self.id(self.required(object, key, ctx)?, ctx)
@@ -320,7 +339,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn float_or<'session: 'scope>(
         &self,
         object: ValueId,
-        key: &str,
+        key: SourceMember,
         default: f32,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f32> {
@@ -331,11 +350,20 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn boolean_or<'session: 'scope>(
         &self,
         object: ValueId,
-        key: &str,
+        key: SourceMember,
         default: bool,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<bool> {
-        let Some(id) = self.field(object, key, ctx)? else {
+        self.boolean_value_or(self.field(object, key, ctx)?, default, ctx)
+    }
+
+    fn boolean_value_or<'session: 'scope>(
+        &self,
+        value: Option<ValueId>,
+        default: bool,
+        ctx: &mut ParseContext<'session, '_>,
+    ) -> ParseResult<bool> {
+        let Some(id) = value else {
             return Ok(default);
         };
         self.kind(
@@ -371,7 +399,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn fixed_default<'session: 'scope, const N: usize>(
         &self,
         object: ValueId,
-        key: &str,
+        key: SourceMember,
         default: [f32; N],
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<[f32; N]> {
@@ -416,7 +444,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         id: ValueId,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<List<'scope, f32>>> {
-        self.field(id, "weights", ctx)?
+        self.field(id, SourceMember::Weights, ctx)?
             .map(|id| self.list(Some(id), |id, ctx| self.float(id, ctx), ctx))
             .transpose()
     }
@@ -474,11 +502,10 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
 
     fn bounds<'session: 'scope>(
         &self,
-        object: ValueId,
-        key: &str,
+        value: Option<ValueId>,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<accessor::Bounds>> {
-        let Some(id) = self.field(object, key, ctx)? else {
+        let Some(id) = value else {
             return Ok(None);
         };
         self.kind(
@@ -510,18 +537,44 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<accessor::Accessor> {
         use accessor::Type::*;
-        self.object(id, ctx)?;
-        let _name = self.name(id, ctx)?;
+        let [
+            name,
+            view,
+            offset,
+            count,
+            component,
+            kind,
+            normalized,
+            sparse,
+            min,
+            max,
+        ] = self.fields(
+            id,
+            [
+                SourceMember::Name,
+                SourceMember::BufferView,
+                SourceMember::ByteOffset,
+                SourceMember::Count,
+                SourceMember::ComponentType,
+                SourceMember::Type,
+                SourceMember::Normalized,
+                SourceMember::Sparse,
+                SourceMember::Min,
+                SourceMember::Max,
+            ],
+            ctx,
+        )?;
+        let _name = name.map(|id| self.text(id, ctx)).transpose()?;
         Ok(accessor::Accessor {
-            buffer_view: self.optional_id(id, "bufferView", ctx)?,
-            byte_offset: self
-                .field(id, "byteOffset", ctx)?
-                .map(|id| self.size(id, ctx))
-                .transpose()?,
-            count: self.size(self.required(id, "count", ctx)?, ctx)?,
-            component_type: self.component(self.required(id, "componentType", ctx)?, ctx)?,
+            buffer_view: view.map(|id| self.id(id, ctx)).transpose()?,
+            byte_offset: offset.map(|id| self.size(id, ctx)).transpose()?,
+            count: self.size(self.required_value(count, SourceMember::Count, ctx)?, ctx)?,
+            component_type: self.component(
+                self.required_value(component, SourceMember::ComponentType, ctx)?,
+                ctx,
+            )?,
             type_: self.enum_text(
-                self.required(id, "type", ctx)?,
+                self.required_value(kind, SourceMember::Type, ctx)?,
                 &[
                     ("SCALAR", Scalar),
                     ("VEC2", Vec2),
@@ -533,13 +586,10 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 ],
                 ctx,
             )?,
-            normalized: self.boolean_or(id, "normalized", false, ctx)?,
-            sparse: self
-                .field(id, "sparse", ctx)?
-                .map(|id| self.sparse(id, ctx))
-                .transpose()?,
-            min: self.bounds(id, "min", ctx)?,
-            max: self.bounds(id, "max", ctx)?,
+            normalized: self.boolean_value_or(normalized, false, ctx)?,
+            sparse: sparse.map(|id| self.sparse(id, ctx)).transpose()?,
+            min: self.bounds(min, ctx)?,
+            max: self.bounds(max, ctx)?,
         })
     }
 
@@ -548,9 +598,30 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         id: ValueId,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<accessor::Sparse> {
-        let indices = self.required(id, "indices", ctx)?;
-        let values = self.required(id, "values", ctx)?;
-        let component_type = self.component(self.required(indices, "componentType", ctx)?, ctx)?;
+        let [indices, values, count] = self.fields(
+            id,
+            [
+                SourceMember::Indices,
+                SourceMember::Values,
+                SourceMember::Count,
+            ],
+            ctx,
+        )?;
+        let indices = self.required_value(indices, SourceMember::Indices, ctx)?;
+        let values = self.required_value(values, SourceMember::Values, ctx)?;
+        let [index_view, index_offset, component] = self.fields(
+            indices,
+            [
+                SourceMember::BufferView,
+                SourceMember::ByteOffset,
+                SourceMember::ComponentType,
+            ],
+            ctx,
+        )?;
+        let component_type = self.component(
+            self.required_value(component, SourceMember::ComponentType, ctx)?,
+            ctx,
+        )?;
         if !matches!(
             component_type,
             accessor::ComponentType::U8
@@ -563,19 +634,28 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             ));
         }
         Ok(accessor::Sparse {
-            count: self.size(self.required(id, "count", ctx)?, ctx)?,
+            count: self.size(self.required_value(count, SourceMember::Count, ctx)?, ctx)?,
             indices: accessor::Indices {
-                buffer_view: self.required_id(indices, "bufferView", ctx)?,
-                byte_offset: self
-                    .field(indices, "byteOffset", ctx)?
-                    .map_or(Ok(0), |id| self.size(id, ctx))?,
+                buffer_view: self.id(
+                    self.required_value(index_view, SourceMember::BufferView, ctx)?,
+                    ctx,
+                )?,
+                byte_offset: index_offset.map_or(Ok(0), |id| self.size(id, ctx))?,
                 component_type,
             },
-            values: accessor::Values {
-                buffer_view: self.required_id(values, "bufferView", ctx)?,
-                byte_offset: self
-                    .field(values, "byteOffset", ctx)?
-                    .map_or(Ok(0), |id| self.size(id, ctx))?,
+            values: {
+                let [view, offset] = self.fields(
+                    values,
+                    [SourceMember::BufferView, SourceMember::ByteOffset],
+                    ctx,
+                )?;
+                accessor::Values {
+                    buffer_view: self.id(
+                        self.required_value(view, SourceMember::BufferView, ctx)?,
+                        ctx,
+                    )?,
+                    byte_offset: offset.map_or(Ok(0), |id| self.size(id, ctx))?,
+                }
             },
         })
     }
@@ -631,7 +711,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<mesh::Primitive<'scope>> {
         use mesh::Mode::*;
-        let attributes_id = self.required(id, "attributes", ctx)?;
+        let attributes_id = self.required(id, SourceMember::Attributes, ctx)?;
         self.object(attributes_id, ctx)?;
         let mut attributes = ctx.vec("gltf-document-attributes");
         ctx.reserve(&mut attributes, self.value(attributes_id).child_count)?;
@@ -679,25 +759,27 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         };
         Ok(mesh::Primitive {
             attributes: mesh::Attributes(List(attributes)),
-            indices: self.optional_id(id, "indices", ctx)?,
-            material: self.optional_id(id, "material", ctx)?,
-            mode: self.field(id, "mode", ctx)?.map_or(Ok(Triangles), |id| {
-                self.enum_uint(
-                    id,
-                    &[
-                        (0, Points),
-                        (1, Lines),
-                        (2, LineLoop),
-                        (3, LineStrip),
-                        (4, Triangles),
-                        (5, TriangleStrip),
-                        (6, TriangleFan),
-                    ],
-                    ctx,
-                )
-            })?,
+            indices: self.optional_id(id, SourceMember::Indices, ctx)?,
+            material: self.optional_id(id, SourceMember::Material, ctx)?,
+            mode: self
+                .field(id, SourceMember::Mode, ctx)?
+                .map_or(Ok(Triangles), |id| {
+                    self.enum_uint(
+                        id,
+                        &[
+                            (0, Points),
+                            (1, Lines),
+                            (2, LineLoop),
+                            (3, LineStrip),
+                            (4, Triangles),
+                            (5, TriangleStrip),
+                            (6, TriangleFan),
+                        ],
+                        ctx,
+                    )
+                })?,
             targets: self
-                .field(id, "targets", ctx)?
+                .field(id, SourceMember::Targets, ctx)?
                 .map(|id| self.list(Some(id), |id, ctx| self.morph_target(id, ctx), ctx))
                 .transpose()?,
         })
@@ -741,18 +823,18 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn texture_info<'session: 'scope>(
         &self,
         id: ValueId,
-        strength_key: Option<&str>,
+        strength_key: Option<SourceMember>,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<texture::Info> {
         let transform = self
-            .field(id, "extensions", ctx)?
-            .map(|id| self.field(id, "KHR_texture_transform", ctx))
+            .field(id, SourceMember::Extensions, ctx)?
+            .map(|id| self.field(id, SourceMember::KhrTextureTransform, ctx))
             .transpose()?
             .flatten();
         Ok(texture::Info {
-            index: self.required_id(id, "index", ctx)?,
+            index: self.required_id(id, SourceMember::Index, ctx)?,
             tex_coord: self
-                .field(id, "texCoord", ctx)?
+                .field(id, SourceMember::TexCoord, ctx)?
                 .map_or(Ok(0), |id| self.id(id, ctx).map(|id| id.0))?,
             strength: strength_key.map_or(Ok(1.), |key| self.float_or(id, key, 1., ctx))?,
             transform,
@@ -774,15 +856,20 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             });
         };
         Ok(Pbr {
-            base_color_factor: self.fixed_default(id, "baseColorFactor", [1.; 4], ctx)?,
-            metallic_factor: self.float_or(id, "metallicFactor", 1., ctx)?,
-            roughness_factor: self.float_or(id, "roughnessFactor", 1., ctx)?,
+            base_color_factor: self.fixed_default(
+                id,
+                SourceMember::BaseColorFactor,
+                [1.; 4],
+                ctx,
+            )?,
+            metallic_factor: self.float_or(id, SourceMember::MetallicFactor, 1., ctx)?,
+            roughness_factor: self.float_or(id, SourceMember::RoughnessFactor, 1., ctx)?,
             base_color_texture: self
-                .field(id, "baseColorTexture", ctx)?
+                .field(id, SourceMember::BaseColorTexture, ctx)?
                 .map(|id| self.texture_info(id, None, ctx))
                 .transpose()?,
             metallic_roughness_texture: self
-                .field(id, "metallicRoughnessTexture", ctx)?
+                .field(id, SourceMember::MetallicRoughnessTexture, ctx)?
                 .map(|id| self.texture_info(id, None, ctx))
                 .transpose()?,
         })
@@ -795,11 +882,14 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     ) -> ParseResult<Material<'scope>> {
         Ok(Material {
             name: self.name(id, ctx)?,
-            pbr_metallic_roughness: self.pbr(self.field(id, "pbrMetallicRoughness", ctx)?, ctx)?,
-            emissive_factor: self.fixed_default(id, "emissiveFactor", [0.; 3], ctx)?,
-            alpha_mode: self
-                .field(id, "alphaMode", ctx)?
-                .map_or(Ok(AlphaMode::Opaque), |id| {
+            pbr_metallic_roughness: self.pbr(
+                self.field(id, SourceMember::PbrMetallicRoughness, ctx)?,
+                ctx,
+            )?,
+            emissive_factor: self.fixed_default(id, SourceMember::EmissiveFactor, [0.; 3], ctx)?,
+            alpha_mode: self.field(id, SourceMember::AlphaMode, ctx)?.map_or(
+                Ok(AlphaMode::Opaque),
+                |id| {
                     self.enum_text(
                         id,
                         &[
@@ -809,42 +899,43 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                         ],
                         ctx,
                     )
-                })?,
+                },
+            )?,
             alpha_cutoff: self
-                .field(id, "alphaCutoff", ctx)?
+                .field(id, SourceMember::AlphaCutoff, ctx)?
                 .map(|id| self.float(id, ctx))
                 .transpose()?,
-            double_sided: self.boolean_or(id, "doubleSided", false, ctx)?,
+            double_sided: self.boolean_or(id, SourceMember::DoubleSided, false, ctx)?,
             normal_texture: self
-                .field(id, "normalTexture", ctx)?
-                .map(|id| self.texture_info(id, Some("scale"), ctx))
+                .field(id, SourceMember::NormalTexture, ctx)?
+                .map(|id| self.texture_info(id, Some(SourceMember::Scale), ctx))
                 .transpose()?,
             occlusion_texture: self
-                .field(id, "occlusionTexture", ctx)?
-                .map(|id| self.texture_info(id, Some("strength"), ctx))
+                .field(id, SourceMember::OcclusionTexture, ctx)?
+                .map(|id| self.texture_info(id, Some(SourceMember::Strength), ctx))
                 .transpose()?,
             emissive_texture: self
-                .field(id, "emissiveTexture", ctx)?
+                .field(id, SourceMember::EmissiveTexture, ctx)?
                 .map(|id| self.texture_info(id, None, ctx))
                 .transpose()?,
             unlit: self
-                .field(id, "extensions", ctx)?
-                .map(|id| self.field(id, "KHR_materials_unlit", ctx))
+                .field(id, SourceMember::Extensions, ctx)?
+                .map(|id| self.field(id, SourceMember::KhrMaterialsUnlit, ctx))
                 .transpose()?
                 .flatten(),
             emissive_strength: self
-                .field(id, "extensions", ctx)?
-                .map(|id| self.field(id, super::KHR_MATERIALS_EMISSIVE_STRENGTH, ctx))
+                .field(id, SourceMember::Extensions, ctx)?
+                .map(|id| self.field(id, SourceMember::KhrMaterialsEmissiveStrength, ctx))
                 .transpose()?
                 .flatten(),
             clearcoat: self
-                .field(id, "extensions", ctx)?
-                .map(|id| self.field(id, super::KHR_MATERIALS_CLEARCOAT, ctx))
+                .field(id, SourceMember::Extensions, ctx)?
+                .map(|id| self.field(id, SourceMember::KhrMaterialsClearcoat, ctx))
                 .transpose()?
                 .flatten(),
             sheen: self
-                .field(id, "extensions", ctx)?
-                .map(|id| self.field(id, super::KHR_MATERIALS_SHEEN, ctx))
+                .field(id, SourceMember::Extensions, ctx)?
+                .map(|id| self.field(id, SourceMember::KhrMaterialsSheen, ctx))
                 .transpose()?
                 .flatten(),
         })
@@ -856,34 +947,34 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Camera<'scope>> {
         let orthographic = self
-            .field(id, "orthographic", ctx)?
+            .field(id, SourceMember::Orthographic, ctx)?
             .map(|data| -> ParseResult<_> {
                 Ok(Projection::Orthographic {
-                    xmag: self.float(self.required(data, "xmag", ctx)?, ctx)?,
-                    ymag: self.float(self.required(data, "ymag", ctx)?, ctx)?,
-                    znear: self.float(self.required(data, "znear", ctx)?, ctx)?,
-                    zfar: self.float(self.required(data, "zfar", ctx)?, ctx)?,
+                    xmag: self.float(self.required(data, SourceMember::Xmag, ctx)?, ctx)?,
+                    ymag: self.float(self.required(data, SourceMember::Ymag, ctx)?, ctx)?,
+                    znear: self.float(self.required(data, SourceMember::Znear, ctx)?, ctx)?,
+                    zfar: self.float(self.required(data, SourceMember::Zfar, ctx)?, ctx)?,
                 })
             })
             .transpose()?;
         let perspective = self
-            .field(id, "perspective", ctx)?
+            .field(id, SourceMember::Perspective, ctx)?
             .map(|data| -> ParseResult<_> {
                 Ok(Projection::Perspective {
-                    yfov: self.float(self.required(data, "yfov", ctx)?, ctx)?,
-                    znear: self.float(self.required(data, "znear", ctx)?, ctx)?,
+                    yfov: self.float(self.required(data, SourceMember::Yfov, ctx)?, ctx)?,
+                    znear: self.float(self.required(data, SourceMember::Znear, ctx)?, ctx)?,
                     aspect_ratio: self
-                        .field(data, "aspectRatio", ctx)?
+                        .field(data, SourceMember::AspectRatio, ctx)?
                         .map(|id| self.float(id, ctx))
                         .transpose()?,
                     zfar: self
-                        .field(data, "zfar", ctx)?
+                        .field(data, SourceMember::Zfar, ctx)?
                         .map(|id| self.float(id, ctx))
                         .transpose()?,
                 })
             })
             .transpose()?;
-        let kind = self.text(self.required(id, "type", ctx)?, ctx)?;
+        let kind = self.text(self.required(id, SourceMember::Type, ctx)?, ctx)?;
         let projection = match kind.as_str() {
             "orthographic" => orthographic,
             "perspective" => perspective,
@@ -907,7 +998,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f32> {
         self.object(id, ctx)?;
-        let Some(id) = self.field(id, "emissiveStrength", ctx)? else {
+        let Some(id) = self.field(id, SourceMember::EmissiveStrength, ctx)? else {
             return Ok(1.0);
         };
         let value = self.number(id, ctx)?;
@@ -994,7 +1085,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn material_unit_or<'session: 'scope>(
         &self,
         object: ValueId,
-        key: &str,
+        key: SourceMember,
         default: f32,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<f32> {
@@ -1006,7 +1097,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     fn material_extension_texture<'session: 'scope>(
         &self,
         object: ValueId,
-        key: &str,
+        key: SourceMember,
         normal: bool,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Option<texture::Info>> {
@@ -1015,7 +1106,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 let mut info = self.texture_info(id, None, ctx)?;
                 if normal {
                     info.strength = self
-                        .field(id, "scale", ctx)?
+                        .field(id, SourceMember::Scale, ctx)?
                         .map_or(Ok(1.0), |id| self.material_extension_float(id, false, ctx))?;
                 }
                 Ok(info)
@@ -1030,18 +1121,28 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     ) -> ParseResult<Clearcoat> {
         self.object(id, ctx)?;
         Ok(Clearcoat {
-            factor: self.material_unit_or(id, "clearcoatFactor", 0.0, ctx)?,
-            roughness: self.material_unit_or(id, "clearcoatRoughnessFactor", 0.0, ctx)?,
-            texture: self.material_extension_texture(id, "clearcoatTexture", false, ctx)?,
+            factor: self.material_unit_or(id, SourceMember::ClearcoatFactor, 0.0, ctx)?,
+            roughness: self.material_unit_or(
+                id,
+                SourceMember::ClearcoatRoughnessFactor,
+                0.0,
+                ctx,
+            )?,
+            texture: self.material_extension_texture(
+                id,
+                SourceMember::ClearcoatTexture,
+                false,
+                ctx,
+            )?,
             roughness_texture: self.material_extension_texture(
                 id,
-                "clearcoatRoughnessTexture",
+                SourceMember::ClearcoatRoughnessTexture,
                 false,
                 ctx,
             )?,
             normal_texture: self.material_extension_texture(
                 id,
-                "clearcoatNormalTexture",
+                SourceMember::ClearcoatNormalTexture,
                 true,
                 ctx,
             )?,
@@ -1055,7 +1156,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     ) -> ParseResult<Sheen> {
         self.object(id, ctx)?;
         let mut color = [0.0; 3];
-        if let Some(id) = self.field(id, "sheenColorFactor", ctx)? {
+        if let Some(id) = self.field(id, SourceMember::SheenColorFactor, ctx)? {
             self.kind(
                 id,
                 ValueKind::Array,
@@ -1071,11 +1172,16 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         }
         Ok(Sheen {
             color,
-            roughness: self.material_unit_or(id, "sheenRoughnessFactor", 0.0, ctx)?,
-            color_texture: self.material_extension_texture(id, "sheenColorTexture", false, ctx)?,
+            roughness: self.material_unit_or(id, SourceMember::SheenRoughnessFactor, 0.0, ctx)?,
+            color_texture: self.material_extension_texture(
+                id,
+                SourceMember::SheenColorTexture,
+                false,
+                ctx,
+            )?,
             roughness_texture: self.material_extension_texture(
                 id,
-                "sheenRoughnessTexture",
+                SourceMember::SheenRoughnessTexture,
                 false,
                 ctx,
             )?,
@@ -1089,10 +1195,12 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     ) -> ParseResult<extensions::texture::TextureTransform> {
         self.object(id, ctx)?;
         Ok(extensions::texture::TextureTransform {
-            offset: self.fixed_default(id, "offset", [0.; 2], ctx)?,
-            rotation: self.float_or(id, "rotation", 0., ctx)?,
-            scale: self.fixed_default(id, "scale", [1.; 2], ctx)?,
-            tex_coord: self.optional_id(id, "texCoord", ctx)?.map(|id| id.0),
+            offset: self.fixed_default(id, SourceMember::Offset, [0.; 2], ctx)?,
+            rotation: self.float_or(id, SourceMember::Rotation, 0., ctx)?,
+            scale: self.fixed_default(id, SourceMember::Scale, [1.; 2], ctx)?,
+            tex_coord: self
+                .optional_id(id, SourceMember::TexCoord, ctx)?
+                .map(|id| id.0),
         })
     }
 
@@ -1101,7 +1209,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         id: ValueId,
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Index> {
-        self.required_id(id, "light", ctx)
+        self.required_id(id, SourceMember::Light, ctx)
     }
 
     fn light_number<'session: 'scope>(
@@ -1139,7 +1247,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     ) -> ParseResult<Light<'scope>> {
         self.object(id, ctx)?;
         let mut color = [1.0; 3];
-        if let Some(id) = self.field(id, "color", ctx)? {
+        if let Some(id) = self.field(id, SourceMember::Color, ctx)? {
             self.kind(
                 id,
                 ValueKind::Array,
@@ -1154,15 +1262,15 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             }
         }
         let spot = self
-            .field(id, "spot", ctx)?
+            .field(id, SourceMember::Spot, ctx)?
             .map(|id| -> ParseResult<LightSpot> {
                 self.object(id, ctx)?;
                 Ok(LightSpot {
                     inner_cone_angle: self
-                        .field(id, "innerConeAngle", ctx)?
+                        .field(id, SourceMember::InnerConeAngle, ctx)?
                         .map_or(Ok(0.0), |id| self.light_number(id, ctx))?,
                     outer_cone_angle: self
-                        .field(id, "outerConeAngle", ctx)?
+                        .field(id, SourceMember::OuterConeAngle, ctx)?
                         .map_or(Ok(std::f64::consts::FRAC_PI_4), |id| {
                             self.light_number(id, ctx)
                         })?,
@@ -1171,16 +1279,16 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             .transpose()?;
         Ok(Light {
             name: self
-                .field(id, "name", ctx)?
+                .field(id, SourceMember::Name, ctx)?
                 .map(|id| self.text(id, ctx))
                 .transpose()?,
-            kind: self.text(self.required(id, "type", ctx)?, ctx)?,
+            kind: self.text(self.required(id, SourceMember::Type, ctx)?, ctx)?,
             color,
             intensity: self
-                .field(id, "intensity", ctx)?
+                .field(id, SourceMember::Intensity, ctx)?
                 .map_or(Ok(1.0), |id| self.light_number(id, ctx))?,
             range: self
-                .field(id, "range", ctx)?
+                .field(id, SourceMember::Range, ctx)?
                 .map(|id| self.light_number(id, ctx))
                 .transpose()?,
             spot,
@@ -1192,12 +1300,12 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<List<'scope, ValueId>> {
         let payload = self
-            .field(0, "extensions", ctx)?
-            .map(|id| self.field(id, super::KHR_LIGHTS_PUNCTUAL, ctx))
+            .field(0, SourceMember::Extensions, ctx)?
+            .map(|id| self.field(id, SourceMember::KhrLightsPunctual, ctx))
             .transpose()?
             .flatten();
         let lights = payload
-            .map(|id| self.required(id, "lights", ctx))
+            .map(|id| self.required(id, SourceMember::Lights, ctx))
             .transpose()?;
         if lights.is_some_and(|id| {
             self.value(id).kind == ValueKind::Array && self.value(id).child_count == 0
@@ -1221,14 +1329,14 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         self.object(0, ctx)?;
         self.version(ctx)?;
         Ok(Tables {
-            scene: self.optional_id(0, "scene", ctx)?,
+            scene: self.optional_id(0, SourceMember::Scene, ctx)?,
             scenes: self.list(
-                self.field(0, "scenes", ctx)?,
+                self.field(0, SourceMember::Scenes, ctx)?,
                 |id, ctx| {
                     let _name = self.name(id, ctx)?;
                     Ok(Scene {
                         nodes: self.list(
-                            self.field(id, "nodes", ctx)?,
+                            self.field(id, SourceMember::Nodes, ctx)?,
                             |id, ctx| self.id(id, ctx),
                             ctx,
                         )?,
@@ -1237,11 +1345,15 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 ctx,
             )?,
             nodes: self.list(
-                self.field(0, "nodes", ctx)?,
+                self.field(0, SourceMember::Nodes, ctx)?,
                 |id, ctx| {
-                    let matrix_id = self.field(id, "matrix", ctx)?;
+                    let matrix_id = self.field(id, SourceMember::Matrix, ctx)?;
                     if matrix_id.is_some() {
-                        for property in ["translation", "rotation", "scale"] {
+                        for property in [
+                            SourceMember::Translation,
+                            SourceMember::Rotation,
+                            SourceMember::Scale,
+                        ] {
                             if self.field(id, property, ctx)?.is_some() {
                                 return Err(self.invalid(
                                     "glTF node matrix and TRS properties are mutually exclusive",
@@ -1266,34 +1378,44 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                     Ok(Node {
                         name: self.name(id, ctx)?,
                         children: self.list(
-                            self.field(id, "children", ctx)?,
+                            self.field(id, SourceMember::Children, ctx)?,
                             |id, ctx| self.id(id, ctx),
                             ctx,
                         )?,
-                        mesh: self.optional_id(id, "mesh", ctx)?,
-                        skin: self.optional_id(id, "skin", ctx)?,
-                        camera: self.optional_id(id, "camera", ctx)?,
+                        mesh: self.optional_id(id, SourceMember::Mesh, ctx)?,
+                        skin: self.optional_id(id, SourceMember::Skin, ctx)?,
+                        camera: self.optional_id(id, SourceMember::Camera, ctx)?,
                         punctual_light: self
-                            .field(id, "extensions", ctx)?
-                            .map(|id| self.field(id, super::KHR_LIGHTS_PUNCTUAL, ctx))
+                            .field(id, SourceMember::Extensions, ctx)?
+                            .map(|id| self.field(id, SourceMember::KhrLightsPunctual, ctx))
                             .transpose()?
                             .flatten(),
                         matrix,
-                        translation: self.fixed_default(id, "translation", [0.; 3], ctx)?,
-                        rotation: self.fixed_default(id, "rotation", [0., 0., 0., 1.], ctx)?,
-                        scale: self.fixed_default(id, "scale", [1.; 3], ctx)?,
+                        translation: self.fixed_default(
+                            id,
+                            SourceMember::Translation,
+                            [0.; 3],
+                            ctx,
+                        )?,
+                        rotation: self.fixed_default(
+                            id,
+                            SourceMember::Rotation,
+                            [0., 0., 0., 1.],
+                            ctx,
+                        )?,
+                        scale: self.fixed_default(id, SourceMember::Scale, [1.; 3], ctx)?,
                         weights: self.weights(id, ctx)?,
                     })
                 },
                 ctx,
             )?,
             meshes: self.list(
-                self.field(0, "meshes", ctx)?,
+                self.field(0, SourceMember::Meshes, ctx)?,
                 |id, ctx| {
                     Ok(mesh::Mesh {
                         name: self.name(id, ctx)?,
                         primitives: self.list(
-                            Some(self.required(id, "primitives", ctx)?),
+                            Some(self.required(id, SourceMember::Primitives, ctx)?),
                             |id, ctx| self.primitive(id, ctx),
                             ctx,
                         )?,
@@ -1303,47 +1425,60 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 ctx,
             )?,
             accessors: self.list(
-                self.field(0, "accessors", ctx)?,
+                self.field(0, SourceMember::Accessors, ctx)?,
                 |id, ctx| self.accessor(id, ctx),
                 ctx,
             )?,
             buffers: self.list(
-                self.field(0, "buffers", ctx)?,
+                self.field(0, SourceMember::Buffers, ctx)?,
                 |id, ctx| {
-                    let _name = self.name(id, ctx)?;
+                    let [name, uri, length] = self.fields(
+                        id,
+                        [
+                            SourceMember::Name,
+                            SourceMember::Uri,
+                            SourceMember::ByteLength,
+                        ],
+                        ctx,
+                    )?;
+                    let _name = name.map(|id| self.text(id, ctx)).transpose()?;
                     Ok(Buffer {
-                        uri: self
-                            .field(id, "uri", ctx)?
-                            .map(|id| self.text(id, ctx))
-                            .transpose()?,
-                        byte_length: self
-                            .field(id, "byteLength", ctx)?
-                            .map_or(Ok(0), |id| self.size(id, ctx))?,
+                        uri: uri.map(|id| self.text(id, ctx)).transpose()?,
+                        byte_length: length.map_or(Ok(0), |id| self.size(id, ctx))?,
                     })
                 },
                 ctx,
             )?,
             buffer_views: self.list(
-                self.field(0, "bufferViews", ctx)?,
+                self.field(0, SourceMember::BufferViews, ctx)?,
                 |id, ctx| {
-                    let _name = self.name(id, ctx)?;
-                    let stride = self
-                        .field(id, "byteStride", ctx)?
-                        .map(|id| self.size(id, ctx))
-                        .transpose()?;
+                    let [name, stride, buffer, length, offset, target] = self.fields(
+                        id,
+                        [
+                            SourceMember::Name,
+                            SourceMember::ByteStride,
+                            SourceMember::Buffer,
+                            SourceMember::ByteLength,
+                            SourceMember::ByteOffset,
+                            SourceMember::Target,
+                        ],
+                        ctx,
+                    )?;
+                    let _name = name.map(|id| self.text(id, ctx)).transpose()?;
+                    let stride = stride.map(|id| self.size(id, ctx)).transpose()?;
                     if stride.is_some_and(|size| !(4..=252).contains(&size)) {
                         return Err(self.invalid("glTF byteStride must be in 4..=252", ctx));
                     }
                     Ok(buffer::View {
-                        buffer: self.required_id(id, "buffer", ctx)?,
-                        byte_length: self.size(self.required(id, "byteLength", ctx)?, ctx)?,
-                        byte_offset: self
-                            .field(id, "byteOffset", ctx)?
-                            .map(|id| self.size(id, ctx))
-                            .transpose()?,
+                        buffer: self
+                            .id(self.required_value(buffer, SourceMember::Buffer, ctx)?, ctx)?,
+                        byte_length: self.size(
+                            self.required_value(length, SourceMember::ByteLength, ctx)?,
+                            ctx,
+                        )?,
+                        byte_offset: offset.map(|id| self.size(id, ctx)).transpose()?,
                         byte_stride: stride.map(|size| size as usize),
-                        target: self
-                            .field(id, "target", ctx)?
+                        target: target
                             .map(|id| self.enum_uint(id, &[(34962, 34962), (34963, 34963)], ctx))
                             .transpose()?,
                     })
@@ -1351,57 +1486,61 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 ctx,
             )?,
             skins: self.list(
-                self.field(0, "skins", ctx)?,
+                self.field(0, SourceMember::Skins, ctx)?,
                 |id, ctx| {
                     Ok(Skin {
                         name: self.name(id, ctx)?,
                         joints: self.list(
-                            Some(self.required(id, "joints", ctx)?),
+                            Some(self.required(id, SourceMember::Joints, ctx)?),
                             |id, ctx| self.id(id, ctx),
                             ctx,
                         )?,
-                        skeleton: self.optional_id(id, "skeleton", ctx)?,
-                        inverse_bind_matrices: self.optional_id(id, "inverseBindMatrices", ctx)?,
+                        skeleton: self.optional_id(id, SourceMember::Skeleton, ctx)?,
+                        inverse_bind_matrices: self.optional_id(
+                            id,
+                            SourceMember::InverseBindMatrices,
+                            ctx,
+                        )?,
                     })
                 },
                 ctx,
             )?,
             images: self.list(
-                self.field(0, "images", ctx)?,
+                self.field(0, SourceMember::Images, ctx)?,
                 |id, ctx| {
                     Ok(Image {
                         name: self.name(id, ctx)?,
                         uri: self
-                            .field(id, "uri", ctx)?
+                            .field(id, SourceMember::Uri, ctx)?
                             .map(|id| self.text(id, ctx))
                             .transpose()?,
                         mime_type: self
-                            .field(id, "mimeType", ctx)?
+                            .field(id, SourceMember::MimeType, ctx)?
                             .map(|id| self.text(id, ctx))
                             .transpose()?,
-                        buffer_view: self.optional_id(id, "bufferView", ctx)?,
+                        buffer_view: self.optional_id(id, SourceMember::BufferView, ctx)?,
                     })
                 },
                 ctx,
             )?,
             textures: self.list(
-                self.field(0, "textures", ctx)?,
+                self.field(0, SourceMember::Textures, ctx)?,
                 |id, ctx| {
                     Ok(Texture {
                         name: self.name(id, ctx)?,
-                        source: self.required_id(id, "source", ctx)?,
-                        sampler: self.optional_id(id, "sampler", ctx)?,
+                        source: self.required_id(id, SourceMember::Source, ctx)?,
+                        sampler: self.optional_id(id, SourceMember::Sampler, ctx)?,
                     })
                 },
                 ctx,
             )?,
             samplers: self.list(
-                self.field(0, "samplers", ctx)?,
+                self.field(0, SourceMember::Samplers, ctx)?,
                 |id, ctx| {
                     Ok(Sampler {
                         name: self.name(id, ctx)?,
                         mag_filter: self
-                            .field(id, "magFilter", ctx)?
+                            .field(id, SourceMember::MagFilter, ctx)?
                             .map(|id| {
                                 self.enum_uint(
                                     id,
@@ -1411,7 +1550,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                             })
                             .transpose()?,
                         min_filter: self
-                            .field(id, "minFilter", ctx)?
+                            .field(id, SourceMember::MinFilter, ctx)?
                             .map(|id| {
                                 self.enum_uint(
                                     id,
@@ -1427,7 +1566,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                                 )
                             })
                             .transpose()?,
-                        wrap_s: self.field(id, "wrapS", ctx)?.map_or(
+                        wrap_s: self.field(id, SourceMember::WrapS, ctx)?.map_or(
                             Ok(WrappingMode::Repeat),
                             |id| {
                                 self.enum_uint(
@@ -1441,7 +1580,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                                 )
                             },
                         )?,
-                        wrap_t: self.field(id, "wrapT", ctx)?.map_or(
+                        wrap_t: self.field(id, SourceMember::WrapT, ctx)?.map_or(
                             Ok(WrappingMode::Repeat),
                             |id| {
                                 self.enum_uint(
@@ -1460,34 +1599,34 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 ctx,
             )?,
             materials: self.list(
-                self.field(0, "materials", ctx)?,
+                self.field(0, SourceMember::Materials, ctx)?,
                 |id, ctx| self.material(id, ctx),
                 ctx,
             )?,
             cameras: self.list(
-                self.field(0, "cameras", ctx)?,
+                self.field(0, SourceMember::Cameras, ctx)?,
                 |id, ctx| self.camera(id, ctx),
                 ctx,
             )?,
             lights: self.lights(ctx)?,
             animations: self.list(
-                self.field(0, "animations", ctx)?,
+                self.field(0, SourceMember::Animations, ctx)?,
                 |id, ctx| {
                     Ok(animation::Animation {
                         name: self.name(id, ctx)?,
                         channels: self.list(
-                            Some(self.required(id, "channels", ctx)?),
+                            Some(self.required(id, SourceMember::Channels, ctx)?),
                             |id, ctx| {
-                                let target = self.required(id, "target", ctx)?;
+                                let target = self.required(id, SourceMember::Target, ctx)?;
                                 Ok(animation::Channel {
-                                    sampler: self.required_id(id, "sampler", ctx)?,
+                                    sampler: self.required_id(id, SourceMember::Sampler, ctx)?,
                                     target: animation::Target {
                                         node: self
-                                            .field(target, "node", ctx)?
+                                            .field(target, SourceMember::Node, ctx)?
                                             .map(|id| self.id(id, ctx))
                                             .transpose()?,
                                         path: self.enum_text(
-                                            self.required(target, "path", ctx)?,
+                                            self.required(target, SourceMember::Path, ctx)?,
                                             &[
                                                 ("translation", animation::Property::Translation),
                                                 ("rotation", animation::Property::Rotation),
@@ -1505,14 +1644,14 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                             ctx,
                         )?,
                         samplers: self.list(
-                            Some(self.required(id, "samplers", ctx)?),
+                            Some(self.required(id, SourceMember::Samplers, ctx)?),
                             |id, ctx| {
                                 Ok(animation::Sampler {
-                                    input: self.required_id(id, "input", ctx)?,
-                                    output: self.required_id(id, "output", ctx)?,
-                                    interpolation: self.field(id, "interpolation", ctx)?.map_or(
-                                        Ok(animation::Interpolation::Linear),
-                                        |id| {
+                                    input: self.required_id(id, SourceMember::Input, ctx)?,
+                                    output: self.required_id(id, SourceMember::Output, ctx)?,
+                                    interpolation: self
+                                        .field(id, SourceMember::Interpolation, ctx)?
+                                        .map_or(Ok(animation::Interpolation::Linear), |id| {
                                             self.enum_text(
                                                 id,
                                                 &[
@@ -1525,8 +1664,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                                                 ],
                                                 ctx,
                                             )
-                                        },
-                                    )?,
+                                        })?,
                                 })
                             },
                             ctx,
@@ -1536,12 +1674,12 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 ctx,
             )?,
             extensions_used: self.list(
-                self.field(0, "extensionsUsed", ctx)?,
+                self.field(0, SourceMember::ExtensionsUsed, ctx)?,
                 |id, ctx| self.text(id, ctx),
                 ctx,
             )?,
             extensions_required: self.list(
-                self.field(0, "extensionsRequired", ctx)?,
+                self.field(0, SourceMember::ExtensionsRequired, ctx)?,
                 |id, ctx| self.text(id, ctx),
                 ctx,
             )?,
@@ -1549,9 +1687,9 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
     }
 
     fn version<'session: 'scope>(&self, ctx: &mut ParseContext<'session, '_>) -> ParseResult<()> {
-        let asset = self.required(0, "asset", ctx)?;
+        let asset = self.required(0, SourceMember::Asset, ctx)?;
         self.object(asset, ctx)?;
-        let version_id = self.required(asset, "version", ctx)?;
+        let version_id = self.required(asset, SourceMember::Version, ctx)?;
         self.kind(
             version_id,
             ValueKind::String,
@@ -1566,7 +1704,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             )
         })?;
         let minimum_text = self
-            .field(asset, "minVersion", ctx)?
+            .field(asset, SourceMember::MinVersion, ctx)?
             .map(|id| {
                 self.kind(
                     id,
@@ -1603,7 +1741,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 "asset.minVersion requires an unsupported glTF version; supported: 2.0",
             )));
         }
-        for field in ["generator", "copyright"] {
+        for field in [SourceMember::Generator, SourceMember::Copyright] {
             if let Some(id) = self.field(asset, field, ctx)? {
                 self.kind(
                     id,

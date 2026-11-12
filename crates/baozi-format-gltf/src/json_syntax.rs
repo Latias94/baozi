@@ -78,13 +78,14 @@ pub(crate) struct IndexedValue {
     pub(crate) end: usize,
     pub(crate) key_start: usize,
     pub(crate) key_end: usize,
+    pub(crate) member: Option<SourceMember>,
     pub(crate) first_child: Option<ValueId>,
     last_child: Option<ValueId>,
     pub(crate) next_sibling: Option<ValueId>,
     pub(crate) child_count: usize,
 }
 
-/// Structural storage only: unknown values and strings retain borrowed raw ranges.
+/// Structural rows retain fixed member tags; unknown values and strings keep borrowed raw ranges.
 pub(crate) struct JsonIndex<'scope> {
     pub(crate) values: MeteredVec<'scope, IndexedValue>,
 }
@@ -140,7 +141,7 @@ struct JsonFrame {
     key_start: usize,
     raw_start: usize,
     next_ordinal: usize,
-    member: SourceMember,
+    member: Option<SourceMember>,
     member_key_start: usize,
     member_key_end: usize,
     source: SourceContext,
@@ -177,8 +178,7 @@ enum SourceContext {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SourceMember {
-    Other,
+pub(crate) enum SourceMember {
     Scenes,
     Nodes,
     Meshes,
@@ -240,6 +240,190 @@ enum SourceMember {
     Range,
     InnerConeAngle,
     OuterConeAngle,
+    AlphaCutoff,
+    AlphaMode,
+    AspectRatio,
+    Attributes,
+    BaseColorFactor,
+    Buffer,
+    BufferView,
+    ByteLength,
+    ByteOffset,
+    ByteStride,
+    Camera,
+    Children,
+    ComponentType,
+    Copyright,
+    Count,
+    DoubleSided,
+    EmissiveFactor,
+    ExtensionsRequired,
+    ExtensionsUsed,
+    Generator,
+    Input,
+    Interpolation,
+    InverseBindMatrices,
+    Joints,
+    MagFilter,
+    Material,
+    Matrix,
+    Max,
+    Mesh,
+    MetallicFactor,
+    MimeType,
+    Min,
+    MinFilter,
+    MinVersion,
+    Mode,
+    Node,
+    Normalized,
+    Output,
+    Path,
+    RoughnessFactor,
+    Sampler,
+    Scene,
+    Skeleton,
+    Skin,
+    Source,
+    Strength,
+    Targets,
+    Translation,
+    Uri,
+    Version,
+    Weights,
+    WrapS,
+    WrapT,
+    Xmag,
+    Yfov,
+    Ymag,
+    Zfar,
+    Znear,
+}
+
+impl SourceMember {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Scenes => "scenes",
+            Self::Nodes => "nodes",
+            Self::Meshes => "meshes",
+            Self::Primitives => "primitives",
+            Self::Materials => "materials",
+            Self::Textures => "textures",
+            Self::Images => "images",
+            Self::Samplers => "samplers",
+            Self::Skins => "skins",
+            Self::Buffers => "buffers",
+            Self::BufferViews => "bufferViews",
+            Self::Accessors => "accessors",
+            Self::Animations => "animations",
+            Self::Channels => "channels",
+            Self::Cameras => "cameras",
+            Self::Extensions => "extensions",
+            Self::Extras => "extras",
+            Self::Asset => "asset",
+            Self::PbrMetallicRoughness => "pbrMetallicRoughness",
+            Self::BaseColorTexture => "baseColorTexture",
+            Self::MetallicRoughnessTexture => "metallicRoughnessTexture",
+            Self::NormalTexture => "normalTexture",
+            Self::OcclusionTexture => "occlusionTexture",
+            Self::EmissiveTexture => "emissiveTexture",
+            Self::Sparse => "sparse",
+            Self::Indices => "indices",
+            Self::Values => "values",
+            Self::Target => "target",
+            Self::Orthographic => "orthographic",
+            Self::Perspective => "perspective",
+            Self::KhrTextureTransform => "KHR_texture_transform",
+            Self::KhrMaterialsUnlit => "KHR_materials_unlit",
+            Self::KhrMaterialsEmissiveStrength => "KHR_materials_emissive_strength",
+            Self::EmissiveStrength => "emissiveStrength",
+            Self::KhrMaterialsClearcoat => "KHR_materials_clearcoat",
+            Self::ClearcoatFactor => "clearcoatFactor",
+            Self::ClearcoatRoughnessFactor => "clearcoatRoughnessFactor",
+            Self::ClearcoatTexture => "clearcoatTexture",
+            Self::ClearcoatRoughnessTexture => "clearcoatRoughnessTexture",
+            Self::ClearcoatNormalTexture => "clearcoatNormalTexture",
+            Self::KhrMaterialsSheen => "KHR_materials_sheen",
+            Self::SheenColorFactor => "sheenColorFactor",
+            Self::SheenRoughnessFactor => "sheenRoughnessFactor",
+            Self::SheenColorTexture => "sheenColorTexture",
+            Self::SheenRoughnessTexture => "sheenRoughnessTexture",
+            Self::Index => "index",
+            Self::TexCoord => "texCoord",
+            Self::Offset => "offset",
+            Self::Rotation => "rotation",
+            Self::Scale => "scale",
+            Self::KhrLightsPunctual => "KHR_lights_punctual",
+            Self::Lights => "lights",
+            Self::Light => "light",
+            Self::Spot => "spot",
+            Self::Name => "name",
+            Self::Type => "type",
+            Self::Color => "color",
+            Self::Intensity => "intensity",
+            Self::Range => "range",
+            Self::InnerConeAngle => "innerConeAngle",
+            Self::OuterConeAngle => "outerConeAngle",
+            Self::AlphaCutoff => "alphaCutoff",
+            Self::AlphaMode => "alphaMode",
+            Self::AspectRatio => "aspectRatio",
+            Self::Attributes => "attributes",
+            Self::BaseColorFactor => "baseColorFactor",
+            Self::Buffer => "buffer",
+            Self::BufferView => "bufferView",
+            Self::ByteLength => "byteLength",
+            Self::ByteOffset => "byteOffset",
+            Self::ByteStride => "byteStride",
+            Self::Camera => "camera",
+            Self::Children => "children",
+            Self::ComponentType => "componentType",
+            Self::Copyright => "copyright",
+            Self::Count => "count",
+            Self::DoubleSided => "doubleSided",
+            Self::EmissiveFactor => "emissiveFactor",
+            Self::ExtensionsRequired => "extensionsRequired",
+            Self::ExtensionsUsed => "extensionsUsed",
+            Self::Generator => "generator",
+            Self::Input => "input",
+            Self::Interpolation => "interpolation",
+            Self::InverseBindMatrices => "inverseBindMatrices",
+            Self::Joints => "joints",
+            Self::MagFilter => "magFilter",
+            Self::Material => "material",
+            Self::Matrix => "matrix",
+            Self::Max => "max",
+            Self::Mesh => "mesh",
+            Self::MetallicFactor => "metallicFactor",
+            Self::MimeType => "mimeType",
+            Self::Min => "min",
+            Self::MinFilter => "minFilter",
+            Self::MinVersion => "minVersion",
+            Self::Mode => "mode",
+            Self::Node => "node",
+            Self::Normalized => "normalized",
+            Self::Output => "output",
+            Self::Path => "path",
+            Self::RoughnessFactor => "roughnessFactor",
+            Self::Sampler => "sampler",
+            Self::Scene => "scene",
+            Self::Skeleton => "skeleton",
+            Self::Skin => "skin",
+            Self::Source => "source",
+            Self::Strength => "strength",
+            Self::Targets => "targets",
+            Self::Translation => "translation",
+            Self::Uri => "uri",
+            Self::Version => "version",
+            Self::Weights => "weights",
+            Self::WrapS => "wrapS",
+            Self::WrapT => "wrapT",
+            Self::Xmag => "xmag",
+            Self::Yfov => "yfov",
+            Self::Ymag => "ymag",
+            Self::Zfar => "zfar",
+            Self::Znear => "znear",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -500,6 +684,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 end: raw_start,
                 key_start: parent.map_or(0, |frame| frame.member_key_start),
                 key_end: parent.map_or(0, |frame| frame.member_key_end),
+                member: parent.and_then(|frame| frame.member),
                 first_child: None,
                 last_child: None,
                 next_sibling: None,
@@ -580,19 +765,21 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             ) => {
                 if matches!(
                     frame.member,
-                    SourceMember::Extensions | SourceMember::Extras
+                    Some(SourceMember::Extensions | SourceMember::Extras)
                 ) {
                     return self.begin_source_payload(id, SourcePayloadSite::Entity, frame, ctx);
                 }
                 if id.kind == SourceEntityKind::Light
                     && !matches!(
                         frame.member,
-                        SourceMember::Name
-                            | SourceMember::Type
-                            | SourceMember::Color
-                            | SourceMember::Intensity
-                            | SourceMember::Range
-                            | SourceMember::Spot
+                        Some(
+                            SourceMember::Name
+                                | SourceMember::Type
+                                | SourceMember::Color
+                                | SourceMember::Intensity
+                                | SourceMember::Range
+                                | SourceMember::Spot
+                        )
                     )
                 {
                     return self.begin_source_payload(id, SourcePayloadSite::Entity, frame, ctx);
@@ -619,23 +806,24 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 let unsupported = match site {
                     SourcePayloadSite::LightSpot => !matches!(
                         frame.member,
-                        SourceMember::InnerConeAngle | SourceMember::OuterConeAngle
+                        Some(SourceMember::InnerConeAngle | SourceMember::OuterConeAngle)
                     ),
                     SourcePayloadSite::ClearcoatTexture
                     | SourcePayloadSite::ClearcoatRoughnessTexture
                     | SourcePayloadSite::SheenColorTexture
-                    | SourcePayloadSite::SheenRoughnessTexture => {
-                        !matches!(frame.member, SourceMember::Index | SourceMember::TexCoord)
-                    }
+                    | SourcePayloadSite::SheenRoughnessTexture => !matches!(
+                        frame.member,
+                        Some(SourceMember::Index | SourceMember::TexCoord)
+                    ),
                     SourcePayloadSite::ClearcoatNormalTexture => !matches!(
                         frame.member,
-                        SourceMember::Index | SourceMember::TexCoord | SourceMember::Scale
+                        Some(SourceMember::Index | SourceMember::TexCoord | SourceMember::Scale)
                     ),
                     _ => false,
                 };
                 if matches!(
                     frame.member,
-                    SourceMember::Extensions | SourceMember::Extras
+                    Some(SourceMember::Extensions | SourceMember::Extras)
                 ) || unsupported
                 {
                     return self.begin_source_payload(owner, site, frame, ctx);
@@ -655,7 +843,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 },
             ) => {
                 if site == SourcePayloadSite::DocumentPunctualLights
-                    && frame.member == SourceMember::Lights
+                    && frame.member == Some(SourceMember::Lights)
                     && first == Some(b'[')
                 {
                     return Ok(SourceContext::EntityArray {
@@ -666,22 +854,26 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 let supported = match site {
                     SourcePayloadSite::MaterialUnlit => false,
                     SourcePayloadSite::MaterialEmissiveStrength => {
-                        frame.member == SourceMember::EmissiveStrength
+                        frame.member == Some(SourceMember::EmissiveStrength)
                     }
                     SourcePayloadSite::MaterialClearcoat => matches!(
                         frame.member,
-                        SourceMember::ClearcoatFactor
-                            | SourceMember::ClearcoatRoughnessFactor
-                            | SourceMember::ClearcoatTexture
-                            | SourceMember::ClearcoatRoughnessTexture
-                            | SourceMember::ClearcoatNormalTexture
+                        Some(
+                            SourceMember::ClearcoatFactor
+                                | SourceMember::ClearcoatRoughnessFactor
+                                | SourceMember::ClearcoatTexture
+                                | SourceMember::ClearcoatRoughnessTexture
+                                | SourceMember::ClearcoatNormalTexture
+                        )
                     ),
                     SourcePayloadSite::MaterialSheen => matches!(
                         frame.member,
-                        SourceMember::SheenColorFactor
-                            | SourceMember::SheenRoughnessFactor
-                            | SourceMember::SheenColorTexture
-                            | SourceMember::SheenRoughnessTexture
+                        Some(
+                            SourceMember::SheenColorFactor
+                                | SourceMember::SheenRoughnessFactor
+                                | SourceMember::SheenColorTexture
+                                | SourceMember::SheenRoughnessTexture
+                        )
                     ),
                     SourcePayloadSite::ClearcoatTextureTransform
                     | SourcePayloadSite::ClearcoatRoughnessTextureTransform
@@ -689,20 +881,24 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                     | SourcePayloadSite::SheenColorTextureTransform
                     | SourcePayloadSite::SheenRoughnessTextureTransform => matches!(
                         frame.member,
-                        SourceMember::TexCoord
-                            | SourceMember::Offset
-                            | SourceMember::Rotation
-                            | SourceMember::Scale
+                        Some(
+                            SourceMember::TexCoord
+                                | SourceMember::Offset
+                                | SourceMember::Rotation
+                                | SourceMember::Scale
+                        )
                     ),
                     SourcePayloadSite::DocumentPunctualLights => {
-                        frame.member == SourceMember::Lights
+                        frame.member == Some(SourceMember::Lights)
                     }
-                    SourcePayloadSite::NodePunctualLight => frame.member == SourceMember::Light,
+                    SourcePayloadSite::NodePunctualLight => {
+                        frame.member == Some(SourceMember::Light)
+                    }
                     _ => true,
                 };
                 if matches!(
                     frame.member,
-                    SourceMember::Extras | SourceMember::Extensions
+                    Some(SourceMember::Extras | SourceMember::Extensions)
                 ) || !supported
                 {
                     self.begin_source_payload(owner, site, frame, ctx)
@@ -754,20 +950,22 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     ) -> ScanResult<SourceContext> {
         let kind = if matches!(frame.source, SourceContext::Extensions { .. }) {
             let extension = match frame.member {
-                SourceMember::KhrTextureTransform => SourceExtensionKind::KhrTextureTransform,
-                SourceMember::KhrMaterialsUnlit => SourceExtensionKind::KhrMaterialsUnlit,
-                SourceMember::KhrMaterialsEmissiveStrength => {
+                Some(SourceMember::KhrTextureTransform) => SourceExtensionKind::KhrTextureTransform,
+                Some(SourceMember::KhrMaterialsUnlit) => SourceExtensionKind::KhrMaterialsUnlit,
+                Some(SourceMember::KhrMaterialsEmissiveStrength) => {
                     SourceExtensionKind::KhrMaterialsEmissiveStrength
                 }
-                SourceMember::KhrMaterialsClearcoat => SourceExtensionKind::KhrMaterialsClearcoat,
-                SourceMember::KhrMaterialsSheen => SourceExtensionKind::KhrMaterialsSheen,
-                SourceMember::KhrLightsPunctual => SourceExtensionKind::KhrLightsPunctual,
+                Some(SourceMember::KhrMaterialsClearcoat) => {
+                    SourceExtensionKind::KhrMaterialsClearcoat
+                }
+                Some(SourceMember::KhrMaterialsSheen) => SourceExtensionKind::KhrMaterialsSheen,
+                Some(SourceMember::KhrLightsPunctual) => SourceExtensionKind::KhrLightsPunctual,
                 _ => SourceExtensionKind::Other,
             };
             SourcePayloadKind::Extension(extension)
-        } else if frame.member == SourceMember::Extensions {
+        } else if frame.member == Some(SourceMember::Extensions) {
             SourcePayloadKind::Extensions
-        } else if frame.member == SourceMember::Extras {
+        } else if frame.member == Some(SourceMember::Extras) {
             SourcePayloadKind::Extras
         } else {
             SourcePayloadKind::ExtensionProperty
@@ -974,7 +1172,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 key_start: self.keys.len(),
                 raw_start: self.cursor,
                 next_ordinal: 0,
-                member: SourceMember::Other,
+                member: None,
                 member_key_start: 0,
                 member_key_end: 0,
                 source,
@@ -1658,9 +1856,9 @@ struct ScannedString {
     digest: [u8; 32],
 }
 
-/// Only glTF table and payload names are retained; arbitrary keys never allocate path strings.
+/// Fixed schema and source-map names share tags; arbitrary keys never allocate path strings.
 /// The extra decode is bounded by the longest recognized ASCII name, even for escaped keys.
-fn source_member(bytes: &[u8], content_start: usize, content_end: usize) -> SourceMember {
+fn source_member(bytes: &[u8], content_start: usize, content_end: usize) -> Option<SourceMember> {
     let mut scalars = DecodedScalars::new(bytes, content_start, content_end);
     let mut name = [0_u8; crate::document::KHR_MATERIALS_EMISSIVE_STRENGTH.len()];
     let mut length = 0;
@@ -1671,10 +1869,10 @@ fn source_member(bytes: &[u8], content_start: usize, content_end: usize) -> Sour
                 name[length] = scalar as u8;
                 length += 1;
             }
-            _ => return SourceMember::Other,
+            _ => return None,
         }
     }
-    match &name[..length] {
+    Some(match &name[..length] {
         b"scenes" => SourceMember::Scenes,
         b"nodes" => SourceMember::Nodes,
         b"meshes" => SourceMember::Meshes,
@@ -1736,20 +1934,81 @@ fn source_member(bytes: &[u8], content_start: usize, content_end: usize) -> Sour
         b"range" => SourceMember::Range,
         b"innerConeAngle" => SourceMember::InnerConeAngle,
         b"outerConeAngle" => SourceMember::OuterConeAngle,
-        _ => SourceMember::Other,
-    }
+        b"alphaCutoff" => SourceMember::AlphaCutoff,
+        b"alphaMode" => SourceMember::AlphaMode,
+        b"aspectRatio" => SourceMember::AspectRatio,
+        b"attributes" => SourceMember::Attributes,
+        b"baseColorFactor" => SourceMember::BaseColorFactor,
+        b"buffer" => SourceMember::Buffer,
+        b"bufferView" => SourceMember::BufferView,
+        b"byteLength" => SourceMember::ByteLength,
+        b"byteOffset" => SourceMember::ByteOffset,
+        b"byteStride" => SourceMember::ByteStride,
+        b"camera" => SourceMember::Camera,
+        b"children" => SourceMember::Children,
+        b"componentType" => SourceMember::ComponentType,
+        b"copyright" => SourceMember::Copyright,
+        b"count" => SourceMember::Count,
+        b"doubleSided" => SourceMember::DoubleSided,
+        b"emissiveFactor" => SourceMember::EmissiveFactor,
+        b"extensionsRequired" => SourceMember::ExtensionsRequired,
+        b"extensionsUsed" => SourceMember::ExtensionsUsed,
+        b"generator" => SourceMember::Generator,
+        b"input" => SourceMember::Input,
+        b"interpolation" => SourceMember::Interpolation,
+        b"inverseBindMatrices" => SourceMember::InverseBindMatrices,
+        b"joints" => SourceMember::Joints,
+        b"magFilter" => SourceMember::MagFilter,
+        b"material" => SourceMember::Material,
+        b"matrix" => SourceMember::Matrix,
+        b"max" => SourceMember::Max,
+        b"mesh" => SourceMember::Mesh,
+        b"metallicFactor" => SourceMember::MetallicFactor,
+        b"mimeType" => SourceMember::MimeType,
+        b"min" => SourceMember::Min,
+        b"minFilter" => SourceMember::MinFilter,
+        b"minVersion" => SourceMember::MinVersion,
+        b"mode" => SourceMember::Mode,
+        b"node" => SourceMember::Node,
+        b"normalized" => SourceMember::Normalized,
+        b"output" => SourceMember::Output,
+        b"path" => SourceMember::Path,
+        b"roughnessFactor" => SourceMember::RoughnessFactor,
+        b"sampler" => SourceMember::Sampler,
+        b"scene" => SourceMember::Scene,
+        b"skeleton" => SourceMember::Skeleton,
+        b"skin" => SourceMember::Skin,
+        b"source" => SourceMember::Source,
+        b"strength" => SourceMember::Strength,
+        b"targets" => SourceMember::Targets,
+        b"translation" => SourceMember::Translation,
+        b"uri" => SourceMember::Uri,
+        b"version" => SourceMember::Version,
+        b"weights" => SourceMember::Weights,
+        b"wrapS" => SourceMember::WrapS,
+        b"wrapT" => SourceMember::WrapT,
+        b"xmag" => SourceMember::Xmag,
+        b"yfov" => SourceMember::Yfov,
+        b"ymag" => SourceMember::Ymag,
+        b"zfar" => SourceMember::Zfar,
+        b"znear" => SourceMember::Znear,
+        _ => return None,
+    })
 }
 
 /// These are concrete schema property objects, not paths through arbitrary extension JSON.
 fn source_property(
     owner: SourceEntityId,
     parent_site: SourcePayloadSite,
-    member: SourceMember,
+    member: Option<SourceMember>,
     first: Option<u8>,
 ) -> SourceContext {
     if first != Some(b'{') {
         return SourceContext::Other;
     }
+    let Some(member) = member else {
+        return SourceContext::Other;
+    };
     let site = match (owner.kind, parent_site, member) {
         (SourceEntityKind::Document, SourcePayloadSite::Entity, SourceMember::Asset) => {
             SourcePayloadSite::Asset
@@ -1814,8 +2073,9 @@ fn source_property(
 /// A table is recognized only at its schema owner, never by a matching key at an arbitrary depth.
 fn source_entity_array(
     owner: SourceEntityId,
-    member: SourceMember,
+    member: Option<SourceMember>,
 ) -> Option<(SourceEntityKind, Option<usize>)> {
+    let member = member?;
     let kind = match (owner.kind, member) {
         (SourceEntityKind::Document, SourceMember::Scenes) => SourceEntityKind::Scene,
         (SourceEntityKind::Document, SourceMember::Nodes) => SourceEntityKind::Node,
@@ -3349,6 +3609,52 @@ mod tests {
     }
 
     #[test]
+    fn fixed_field_members_require_exact_decoded_spelling_and_token_bounds() {
+        for (raw, member) in [
+            (r#"vers\u0069on"#, SourceMember::Version),
+            (r#"byteOffse\u0074"#, SourceMember::ByteOffset),
+            (r#"attrib\u0075tes"#, SourceMember::Attributes),
+            (
+                r#"inverseBindMatr\u0069ces"#,
+                SourceMember::InverseBindMatrices,
+            ),
+            (r#"aspectRat\u0069o"#, SourceMember::AspectRatio),
+            (r#"interpolat\u0069on"#, SourceMember::Interpolation),
+            (r#"doubleS\u0069ded"#, SourceMember::DoubleSided),
+            (r#"str\u0065ngth"#, SourceMember::Strength),
+        ] {
+            let literal = member.as_str();
+            assert_eq!(
+                source_member(literal.as_bytes(), 0, literal.len()),
+                Some(member)
+            );
+            let adjacent = format!("!{raw}suffix");
+            assert_eq!(
+                source_member(adjacent.as_bytes(), 1, 1 + raw.len()),
+                Some(member),
+            );
+            assert_eq!(source_member(adjacent.as_bytes(), 1, adjacent.len()), None);
+        }
+        for raw in [
+            "",
+            "foo",
+            "bar",
+            "Version",
+            "byteoffset",
+            "attributesExtra",
+            r#"byteOffset\u0058"#,
+            r#"byteOffset\u0000"#,
+            r#"byteOffset\u00e9"#,
+            "byteOffseté",
+            r#"byteOffset\uD834\uDD1E"#,
+        ] {
+            assert_eq!(source_member(raw.as_bytes(), 0, raw.len()), None, "{raw}");
+        }
+        let overlong = format!("byteOffset{}", "x".repeat(64));
+        assert_eq!(source_member(overlong.as_bytes(), 0, overlong.len()), None);
+    }
+
+    #[test]
     fn clearcoat_sheen_recognition_respects_decoded_key_and_token_bounds() {
         for (raw, member) in [
             (
@@ -3385,11 +3691,11 @@ mod tests {
             ),
         ] {
             let adjacent = format!("!{raw}suffix");
-            assert_eq!(source_member(adjacent.as_bytes(), 1, 1 + raw.len()), member);
             assert_eq!(
-                source_member(adjacent.as_bytes(), 1, adjacent.len()),
-                SourceMember::Other,
+                source_member(adjacent.as_bytes(), 1, 1 + raw.len()),
+                Some(member),
             );
+            assert_eq!(source_member(adjacent.as_bytes(), 1, adjacent.len()), None);
         }
         for raw in [
             "KHR_materials_clearcoatExtra",
@@ -3400,10 +3706,7 @@ mod tests {
             "clearcoat",
             "sheen",
         ] {
-            assert_eq!(
-                source_member(raw.as_bytes(), 0, raw.len()),
-                SourceMember::Other,
-            );
+            assert_eq!(source_member(raw.as_bytes(), 0, raw.len()), None);
         }
     }
 
