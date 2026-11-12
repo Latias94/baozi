@@ -1088,3 +1088,18 @@ All seven owned paths are hash-checked and restored to `1c62f1b`; no fallback re
 verified behavior and exact CPU/assembly limits. Return to accepted-source text/line processing
 and qualify a concrete native change there. No direct-cursor speedup, full matrix rerun or 1.2x
 completion is claimed.
+
+Bounded safe UTF-8 line windows now establish three repeated gains and no regression in two
+55-path comparisons. Short lines borrow one checked window instead of repeating safe conversion
+and service calls; long crossing lines keep the original safe conversion, and actual replacement
+text reuses its owned `str`. No unsafe code, line directory, new dependency or owner is added.
+Grid128 import changes from 13,156.187 / 12,808.459 to 11,981.188 / 11,843.688 us; OBJ16384
+import becomes 2,640.708 / 2,652.438 us against 2,498.979 / 2,501.458 us Assimp. The
+[report and 346 rows](../reviews/2026-11-12-text-line-windows.md) retain the paired results and two
+complete 110-path rounds: 58 / 57 paths exceed 1.2x, 55 repeated, and five RSS cases pass. Complete
+workspace 2,937 tests/6 skips, 30 doctests, strict lints/fmt, assets 144/1 skip, scene 9, fuzz 16/bins,
+ten archives and all selected offline registry-consumer build/execution cases pass. Retain the
+measured text reduction. An isolated follow-up may use
+the frozen profile's actual newline policy and the standard library's byte delimiter search;
+it has no build/test/performance result yet. Current fixed small-STL and changed preparation
+costs need separate native CPU attribution. The 1.2x goal remains open.

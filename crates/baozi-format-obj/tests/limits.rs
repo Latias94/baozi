@@ -568,13 +568,14 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
         "x".repeat(4_096),
     );
     assert_eq!(document.len(), 16_410);
-    // Qualification and forward line discovery each admit the document bytes. Checked line
-    // conversion admits the first three content lengths before the comment grammar runs.
-    // The first two grammar scans/token bytes add 8_214; the comment's continuation is4KiB.
+    // Qualification, window UTF-8 validation and boundary discovery each admit document bytes.
+    // The first and third records cross windows and retain an actual line-local conversion;
+    // the short second/fourth records borrow their windows. The first two grammar/token scans
+    // add 8_214 bytes before the comment's two 4 KiB grammar admissions.
     let before_comment_continuation =
-        2 * document.len() as u64 + (8_198 + 7 + 8_193) + 8_214 + SCAN_CHUNK_BYTES as u64;
+        3 * document.len() as u64 + (8_198 + 8_193) + 8_214 + SCAN_CHUNK_BYTES as u64;
     let comment_complete = before_comment_continuation + SCAN_CHUNK_BYTES as u64;
-    let after_last_line_view = comment_complete + "g skipped".len() as u64;
+    let after_last_line_view = comment_complete;
     let mut limited = ResourceLimits::default();
     limited.max_decode_work = comment_complete - 1;
     let rejected = expected_failure(import_bytes_result(

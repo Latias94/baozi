@@ -1102,6 +1102,94 @@ fn valid_utf8_lines_borrow_the_source_in_both_decoding_modes() {
 }
 
 #[test]
+fn borrowed_lines_keep_utf8_and_source_ranges_across_validation_windows() {
+    let mut cases = Vec::new();
+    for character in ['é', '€', '🐉'] {
+        let prefix = 2_048 - "head\n".len() - (character.len_utf8() - 1);
+        cases.push(format!(
+            "{}{character}{}",
+            "x".repeat(prefix),
+            "y".repeat(4_097)
+        ));
+    }
+    // The CR is the last byte of a window; discovering its LF advances the window first.
+    cases.push("x".repeat(2_042));
+    for long_line in cases {
+        let long_line: &'static str = Box::leak(long_line.into_boxed_str());
+        let text: &'static str =
+            Box::leak(format!("head\n{long_line}\r\nshort\n").into_boxed_str());
+        let long_end = 5 + long_line.len();
+        let short_start = long_end + 2;
+        let lines: &'static [ExpectedLine] = Box::leak(
+            vec![
+                ExpectedLine {
+                    text: "head",
+                    raw_start: 0,
+                    raw_end: 4,
+                    raw_record_end: 5,
+                    decoded_start: 0,
+                    decoded_end: 4,
+                    decoded_record_end: 5,
+                    newline: Some(TextNewline::Lf),
+                    replacement_count: 0,
+                },
+                ExpectedLine {
+                    text: long_line,
+                    raw_start: 5,
+                    raw_end: long_end as u64,
+                    raw_record_end: short_start as u64,
+                    decoded_start: 5,
+                    decoded_end: long_end,
+                    decoded_record_end: short_start,
+                    newline: Some(TextNewline::CrLf),
+                    replacement_count: 0,
+                },
+                ExpectedLine {
+                    text: "short",
+                    raw_start: short_start as u64,
+                    raw_end: (short_start + 5) as u64,
+                    raw_record_end: text.len() as u64,
+                    decoded_start: short_start,
+                    decoded_end: short_start + 5,
+                    decoded_record_end: text.len(),
+                    newline: Some(TextNewline::Lf),
+                    replacement_count: 0,
+                },
+            ]
+            .into_boxed_slice(),
+        );
+        let profile =
+            TextProfile::builder(TextHardCaps::new(16_384, 16_384, 1_024, 1_024, 1_024).unwrap())
+                .source_encodings([TextSourceEncoding::Utf8])
+                .bom_policy(TextBomPolicy::Forbidden)
+                .newlines([TextNewline::Lf, TextNewline::CrLf])
+                .lexical_mode(TextLexicalMode::Utf8Document)
+                .decoding_modes([TextDecodingMode::RejectInvalid])
+                .control_policy(TextControlPolicy::RejectAll)
+                .build()
+                .unwrap();
+        let (importer, _) = TextInputImporter::new(
+            descriptor(profile),
+            ParserBehavior::ExpectAccepted {
+                options: TextInputOptions::new(TextDecodingMode::RejectInvalid, "window-text"),
+                expected: ExpectedAccepted {
+                    text,
+                    bom: None,
+                    lines,
+                    replacements: &[],
+                },
+            },
+        );
+        let mut limits = ResourceLimits::default();
+        limits.max_line_index_bytes = 0;
+        let report = read_bytes(&request_for(importer, limits), text.as_bytes())
+            .expect("multibyte windows and a crossing line must keep exact borrowed views");
+        assert_eq!(report.ledger().current_live_bytes(), 0);
+        assert_eq!(line_index_peak(&report), 0);
+    }
+}
+
+#[test]
 fn accepted_bom_is_classified_and_removed_without_shifting_raw_lines() {
     let profile = text_profile(
         TextBomPolicy::Accepted,

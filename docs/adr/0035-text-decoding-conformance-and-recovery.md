@@ -129,13 +129,17 @@ replacement retains original raw line/column and raw/decoded spans, so recovery 
 not depend on cursor progress. Source and session lifetimes remain distinct for short-lived dependency
 snapshots. The original source remains the authority for diagnostics.
 
-Qualification, acquired copying and forward boundary scanning poll in at-most4096-byte blocks.
-Safe `from_utf8` constructs each returned line view with before/after checkpoints; that final atomic
-conversion is bounded by the configured line length, not an internal4096-byte checkpoint. There is no
-whole-source poll-free string conversion. The API exposes line views rather than a whole decoded
-string. Fixed two-pass work totals, full line-index capacity, and allocation-free failure ordering
-are not contracts. Replacement metadata may be acquired before a later semantic rejection, and all
-actual acquired storage remains bounded and released on that exit.
+Qualification and acquired copying poll in at-most-4096-byte blocks. The forward line cursor
+validates borrowed text in UTF-8-aligned windows of at most 2048 bytes and scans record boundaries
+in those windows. Admit both byte visits before validation; their combined work is at most 4096
+bytes per batch. Short records borrow the existing checked window, while acquired decoded text
+reuses its actual `str`. A record crossing a window retains one safe `from_utf8` conversion with
+before/after checkpoints. That atomic fallback is bounded by the configured line length, not an
+internal 4096-byte checkpoint. There is no whole-source poll-free string conversion or allocated
+line directory. The API exposes line views rather than a whole decoded string. Per-line conversion
+charges, poll ordinals, fixed two-pass work totals, full line-index capacity, and allocation-free
+failure ordering are not contracts. Replacement metadata may be acquired before a later semantic
+rejection, and all actual acquired storage remains bounded and released on that exit.
 
 The reservation/ledger mechanism is owned by `baozi-operation`; `baozi-import` owns the effective
 limits and import dimension/phase interpretation. The decoder cannot consult the descriptor cap,

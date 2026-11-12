@@ -123,6 +123,13 @@ impl ConformedTextStorage<'_, '_> {
             Self::Acquired(text) => text.as_str().as_bytes(),
         }
     }
+
+    fn decoded_text(&self) -> Option<&str> {
+        match self {
+            Self::Borrowed(_) => None,
+            Self::Acquired(text) => Some(text.as_str()),
+        }
+    }
 }
 
 /// Qualified source text. Only actual UTF-8 replacement acquires decoded storage.
@@ -168,6 +175,8 @@ impl<'scope> ConformedTextInput<'scope, '_> {
             decoded_offset: 0,
             replacement_index: 0,
             admitted_end: 0,
+            utf8_start: 0,
+            utf8_text: self.text.decoded_text().unwrap_or(""),
             issuer: self.issuer,
         }
     }
@@ -483,10 +492,10 @@ impl<'input, 'scope> TextInputLine<'input, 'scope> {
     }
 }
 
-/// Forward source records with admitted boundary scans and checked, line-local UTF-8 views.
+/// Forward source records with admitted boundary scans and bounded safe UTF-8 views.
 ///
-/// Boundary scans poll at most every 4096 bytes. The final safe UTF-8 conversion is atomic and
-/// bounded by the configured maximum line length, with checkpoints before and after conversion.
+/// Short records borrow a previously checked window. A record crossing a window uses one safe
+/// conversion bounded by the configured maximum line length, with checkpoints around conversion.
 pub struct TextInputLines<'input, 'scope> {
     text: &'input [u8],
     raw_end: u64,
@@ -497,6 +506,8 @@ pub struct TextInputLines<'input, 'scope> {
     decoded_offset: usize,
     replacement_index: usize,
     admitted_end: usize,
+    utf8_start: usize,
+    utf8_text: &'input str,
     issuer: &'scope DependencyOriginIssuer,
 }
 
@@ -536,10 +547,17 @@ impl<'input, 'scope> TextInputLines<'input, 'scope> {
         };
         let record_end = content_end + newline_len;
         let content = &self.text[start..content_end];
-        context.charge(ImportWorkClass::DecodeWork, content.len() as u64)?;
-        let text = std::str::from_utf8(content)
-            .map_err(|_| context.descriptor_contract_failure("text-input-line-utf8-invalid"))?;
-        context.poll()?;
+        let text = if start >= self.utf8_start
+            && content_end <= self.utf8_start + self.utf8_text.len()
+        {
+            &self.utf8_text[start - self.utf8_start..content_end - self.utf8_start]
+        } else {
+            context.charge(ImportWorkClass::DecodeWork, content.len() as u64)?;
+            let text = std::str::from_utf8(content)
+                .map_err(|_| context.descriptor_contract_failure("text-input-line-utf8-invalid"))?;
+            context.poll()?;
+            text
+        };
         let replacement_end = self.replacement_index
             + self.replacements[self.replacement_index..]
                 .partition_point(|replacement| replacement.decoded_start < content_end);
@@ -591,14 +609,26 @@ impl<'input, 'scope> TextInputLines<'input, 'scope> {
         end: usize,
     ) -> ParseResult<()> {
         if end > self.admitted_end {
-            let next = self
-                .admitted_end
-                .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES)
+            // Validation and boundary discovery each visit this window. Together their byte
+            // work stays within the existing checkpoint bound.
+            let start = self.admitted_end;
+            let mut next = start
+                .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES / 2)
                 .min(self.text.len());
-            context.charge(
-                ImportWorkClass::DecodeWork,
-                (next - self.admitted_end) as u64,
-            )?;
+            while next < self.text.len() && self.text[next] & 0xc0 == 0x80 {
+                next -= 1;
+            }
+            if start >= self.utf8_start && next <= self.utf8_start + self.utf8_text.len() {
+                context.charge(ImportWorkClass::DecodeWork, (next - start) as u64)?;
+            } else {
+                context.charge(ImportWorkClass::DecodeWork, (2 * (next - start)) as u64)?;
+                let text = std::str::from_utf8(&self.text[start..next]).map_err(|_| {
+                    context.descriptor_contract_failure("text-input-window-utf8-invalid")
+                })?;
+                context.poll()?;
+                self.utf8_start = start;
+                self.utf8_text = text;
+            }
             self.admitted_end = next;
         }
         Ok(())
