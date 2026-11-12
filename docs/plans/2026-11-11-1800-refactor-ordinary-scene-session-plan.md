@@ -1103,3 +1103,12 @@ measured text reduction. An isolated follow-up may use
 the frozen profile's actual newline policy and the standard library's byte delimiter search;
 it has no build/test/performance result yet. Current fixed small-STL and changed preparation
 costs need separate native CPU attribution. The 1.2x goal remains open.
+
+The profile-specific standard-library LF-search candidate passes all 852 affected tests and strict
+lint/fmt, but two paired 55-path rounds find zero repeated gains and two OBJ16384 regressions.
+Import changes from 2,716.605 / 2,720.375 to 2,808.209 / 2,843.500 us; Grid128 has no qualified
+gain. Matching release assembly still calls the general CharSearcher entry. Both owned paths are
+hash-checked and restored to `b7aa582`; no profile flag/scanner is retained. The
+[decision and 126 rows](../reviews/2026-11-13-text-profile-newline.md) retain the result. Current
+post-window CPU attribution supports separating hot parsing from fresh-child fixed cost; prepare
+bounded current-source coarse spans for the latter before another implementation change.
