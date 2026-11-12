@@ -34,25 +34,40 @@ pub(crate) fn submit(
         return context.publish_scene(input);
     }
 
-    let document = context.primary_resource_identity(digest)?;
-    let locator = SourceObjectLocator::indexed(SourceObjectKind::Document, 0);
-    let document_index = lineage
+    context.poll()?;
+    // Keep the owned identity, when needed, alive through synchronous publication.
+    let document;
+    let (document_index, document_resource) = match lineage
         .resources()
         .iter()
-        .position(|resource| resource.identity() == &document.value);
+        .position(|resource| resource.identity().as_str() == context.source().as_str())
+    {
+        Some(index) => (Some(index), lineage.resources()[index]),
+        None => {
+            document = context.primary_resource_identity(digest)?;
+            let index = lineage
+                .resources()
+                .iter()
+                .position(|resource| resource.identity() == &document.value);
+            (
+                index,
+                ObservedResourceAuthoring::session_opaque(&document.value, document.reason),
+            )
+        }
+    };
+    let locator = SourceObjectLocator::indexed(SourceObjectKind::Document, 0);
     if !complete_lineage && !lineage.resources().is_empty() && document_index.is_none() {
         return context.publish_scene(input);
     }
-    let mut resources = context.vec("scene-default-resources");
-    context.extend(&mut resources, lineage.resources())?;
+    let mut completed_resources = context.vec("scene-default-resources");
+    if document_index.is_none() || !acquired.is_empty() {
+        context.extend(&mut completed_resources, lineage.resources())?;
+    }
     let resource_index = match document_index {
         Some(index) => index,
         None => {
-            let index = resources.len();
-            context.push(
-                &mut resources,
-                ObservedResourceAuthoring::session_opaque(&document.value, document.reason),
-            )?;
+            let index = completed_resources.len();
+            context.push(&mut completed_resources, document_resource)?;
             index
         }
     };
@@ -67,7 +82,7 @@ pub(crate) fn submit(
     } else {
         context.extend(&mut snapshots, profile.snapshots())?;
     }
-    if resources.len() > lineage.resources().len() {
+    if document_index.is_none() {
         context.push(
             &mut snapshots,
             ResourceSnapshotAuthoring::snapshotted(context.primary_bytes()),
@@ -79,7 +94,7 @@ pub(crate) fn submit(
     }
     for resource in acquired {
         context.push(
-            &mut resources,
+            &mut completed_resources,
             ObservedResourceAuthoring::session_opaque(
                 &resource.identity.value,
                 resource.identity.reason,
@@ -90,9 +105,14 @@ pub(crate) fn submit(
             ResourceSnapshotAuthoring::snapshotted(resource.snapshot.bytes()),
         )?;
     }
+    let resources = if document_index.is_some() && acquired.is_empty() {
+        lineage.resources()
+    } else {
+        completed_resources.as_slice()
+    };
     let resource_profile = ProfileAuthoringBatch::new(
         LineageAuthoringBatch::new(
-            resources.as_slice(),
+            resources,
             lineage.source_identities(),
             lineage.provenance_nodes(),
             lineage.owner_provenance(),
@@ -220,7 +240,7 @@ pub(crate) fn submit(
     context.extend(&mut owners, &supplied.as_slice()[next..])?;
     let profile = ProfileAuthoringBatch::new(
         LineageAuthoringBatch::new(
-            resources.as_slice(),
+            resources,
             sources.as_slice(),
             provenance.as_slice(),
             owners.as_slice(),

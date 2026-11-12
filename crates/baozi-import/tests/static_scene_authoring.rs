@@ -364,11 +364,14 @@ impl Format for CustomImporter {
             ));
         }
         if matches!(self.input, Input::FineProfile) {
-            let identity = ResourceIdentity::new(scope.source().as_str()).unwrap();
-            let resources = [ObservedResourceAuthoring::session_opaque(
-                &identity,
-                SessionOpaqueReason::CallerLabel,
-            )];
+            let (identity, reason) = match ResourceIdentity::new(scope.source().as_str()) {
+                Ok(identity) => (identity, SessionOpaqueReason::CallerLabel),
+                Err(_) => (
+                    ResourceIdentity::new("session/stl-primary").unwrap(),
+                    SessionOpaqueReason::SessionFallback,
+                ),
+            };
+            let resources = [ObservedResourceAuthoring::session_opaque(&identity, reason)];
             let format = FormatId::new(FORMAT).unwrap();
             let locator = SourceObjectLocator::indexed(SourceObjectKind::Primitive, 17);
             let sources = [SourceIdentityAuthoring::new(
@@ -635,6 +638,13 @@ fn default_document_coverage_keeps_finer_primitive_sources() {
             baozi_core::SourceObjectLocatorRef::Indexed { kind, index }
         );
         assert_eq!(source.resource().identity(), PATH);
+        assert_eq!(source.resource().index(), 0);
+        assert_eq!(
+            source.resource().stability(),
+            baozi_core::ProfileResourceStabilityRef::SessionOpaque(
+                SessionOpaqueReason::CallerLabel
+            )
+        );
     }
     assert_eq!(scene.profile_resource_count(), 1);
     assert_eq!(scene.source_identity_count(), 2);
@@ -828,6 +838,39 @@ fn unsuitable_document_paths_use_a_digest_identity_with_truthful_fallback_classi
         )
         .unwrap();
         assert_eq!(snapshot(&automatic).digest(), snapshot(&explicit).digest());
+        let fine = import_with(
+            Input::FineProfile,
+            path,
+            SOURCE,
+            ResourceLimitsOverlay::default(),
+        )
+        .unwrap();
+        let sources: Vec<_> = fine.scene().source_identities().collect();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(fine.scene().profile_resource_count(), 2);
+        assert_eq!(sources[0].resource().index(), 0);
+        assert_eq!(sources[0].resource().identity(), "session/stl-primary");
+        assert_eq!(sources[1].resource().index(), 1);
+        assert_eq!(
+            sources[1].resource().identity(),
+            explicit
+                .scene()
+                .source_identities()
+                .next()
+                .unwrap()
+                .resource()
+                .identity()
+        );
+        for source in sources {
+            assert_eq!(
+                source.resource().stability(),
+                baozi_core::ProfileResourceStabilityRef::SessionOpaque(
+                    SessionOpaqueReason::SessionFallback
+                )
+            );
+        }
+        assert_eq!(fine.ledger().current_live_bytes(), 0);
+        assert_eq!(fine.ledger().active_reservations(), 0);
     }
 }
 
