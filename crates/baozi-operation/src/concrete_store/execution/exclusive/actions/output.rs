@@ -319,6 +319,8 @@ impl<
     /// After preparation, admits the planned factory envelope upfront, consumes only returned
     /// actions, and releases unused pending work on exit.
     /// Actual backing totals are reconciled before binding the shared owner header.
+    /// The returned payload is concrete host-owned storage, with ordinary Rust destruction.
+    /// Arbitrary owning plugin payloads have no retained destructor quarantine contract.
     pub fn try_retain_storage_prepared<Prepared, T, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],

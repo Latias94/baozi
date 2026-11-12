@@ -235,45 +235,6 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
 }
 
 #[test]
-fn rejected_candidate_destruction_poison_returns_containment() {
-    struct PanicOnDrop(Arc<AtomicUsize>);
-
-    impl Drop for PanicOnDrop {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            panic!("retained candidate destructor failed");
-        }
-    }
-
-    let factory = test_factory();
-    let (mut operation, _, _) = try_operation(OperationControl::default(), &factory, 4096).unwrap();
-    let drops = Arc::new(AtomicUsize::new(0));
-    let (candidate, origin) = operation
-        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            let candidate = execution
-                .try_retain_storage::<_, u8, 0>([], 1, 0, |control| {
-                    control.run_unit(|| ())?;
-                    Ok((PanicOnDrop(Arc::clone(&drops)), 0, 0))
-                })
-                .map_err(|cause| match cause {
-                    StoreOutputStorageBuildError::Runtime(cause) => cause,
-                    StoreOutputStorageBuildError::Rejected(_) => unreachable!(),
-                })?;
-            Ok((candidate, execution.origin()))
-        })
-        .unwrap();
-    let result =
-        operation.finish_output::<_, ()>(Some((origin, candidate)), Some(17), progress(), || {
-            panic!("a rejected candidate never reserves a generation")
-        });
-    assert!(matches!(
-        result,
-        Err(StorePrepareError::FinalizationContainment(_))
-    ));
-    assert_eq!(drops.load(Ordering::Relaxed), 1);
-}
-
-#[test]
 fn direct_startup_and_execution_need_no_retained_fallback_product() {
     let (_factory, mut operation, _, work) = operation(OperationControl::default());
     let backing = operation.account().snapshot();

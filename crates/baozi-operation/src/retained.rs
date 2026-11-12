@@ -68,6 +68,8 @@ impl CanonicalLineageAuthority {
     }
 }
 
+/// Destroys host-owned backing before releasing its physical charge.
+/// Returns false only when the physical counter release remains unverified.
 pub(crate) fn release_owned_storage<T>(lease: RetainedStorageLease, value: T) -> bool {
     matches!(
         lease.bind(value).release_before_attribution(),

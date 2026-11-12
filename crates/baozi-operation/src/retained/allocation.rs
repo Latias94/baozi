@@ -1,16 +1,14 @@
 //! Allocation-bound physical leases; payloads are destroyed before their charge is refunded.
 
 use super::PhysicalStorageAccount;
-use super::account::{AccountPoisonReason, AccountPoisoned, AdmissionCharge, AdmissionError};
+use super::account::{AccountPoisoned, AdmissionCharge, AdmissionError};
 use super::final_owner::{
     FinalOwnerAllocation, FinalOwnerAllocationError, FinalOwnerInnerDrop,
     unreachable_final_owner_state,
 };
 #[cfg(test)]
 use super::take_injected_final_owner_allocation_failure;
-use crate::control::discard_untrusted_panic_payload;
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,12 +70,6 @@ pub(super) struct RetainedLeaseGuard {
     pub(super) lease: Option<RetainedLease>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RetainedLeaseReleaseOutcome {
-    Clean,
-    ChargeReleaseUnverified,
-}
-
 impl RetainedLeaseGuard {
     pub(super) const fn unarmed() -> Self {
         Self { lease: None }
@@ -94,26 +86,18 @@ impl RetainedLeaseGuard {
         }
     }
 
-    fn release_after_verified_storage_drop(&mut self) -> RetainedLeaseReleaseOutcome {
+    fn release_after_storage_drop(&mut self) -> FinalOwnerReleaseOutcome {
         let Some(mut lease) = self.lease.take() else {
-            return RetainedLeaseReleaseOutcome::Clean;
+            return FinalOwnerReleaseOutcome::Clean;
         };
-        match catch_unwind(AssertUnwindSafe(|| lease.release_retained_admission())) {
-            Ok(Ok(())) => {
+        match lease.release_retained_admission() {
+            Ok(()) => {
                 drop(lease);
-                RetainedLeaseReleaseOutcome::Clean
+                FinalOwnerReleaseOutcome::Clean
             }
-            Ok(Err(_)) => {
+            Err(_) => {
                 self.lease = Some(lease);
-                RetainedLeaseReleaseOutcome::ChargeReleaseUnverified
-            }
-            Err(payload) => {
-                let _ = lease
-                    .owner
-                    .record_poison(AccountPoisonReason::RetainedStorageReleaseUnverified);
-                std::mem::forget(lease);
-                discard_untrusted_panic_payload(payload);
-                RetainedLeaseReleaseOutcome::ChargeReleaseUnverified
+                FinalOwnerReleaseOutcome::ChargeReleaseUnverified
             }
         }
     }
@@ -130,7 +114,6 @@ impl Drop for RetainedLeaseGuard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FinalOwnerReleaseOutcome {
     Clean,
-    StorageReleaseUnverified,
     ChargeReleaseUnverified,
 }
 
@@ -165,25 +148,11 @@ impl<T> RetainedFinalOwnerInner<T> {
     }
 
     fn release_retained(&mut self) -> FinalOwnerReleaseOutcome {
-        let value = self.value.take();
-
-        let Some(value) = value else {
+        let Some(value) = self.value.take() else {
             return FinalOwnerReleaseOutcome::Clean;
         };
-        // An unrelated host unwind still permits verified payload cleanup before charge release.
-        match catch_unwind(AssertUnwindSafe(|| drop(value))) {
-            Ok(()) => match self.lease.release_after_verified_storage_drop() {
-                RetainedLeaseReleaseOutcome::Clean => FinalOwnerReleaseOutcome::Clean,
-                RetainedLeaseReleaseOutcome::ChargeReleaseUnverified => {
-                    FinalOwnerReleaseOutcome::ChargeReleaseUnverified
-                }
-            },
-            Err(payload) => {
-                observe_retained_payload_drop_failure(self.lease.get());
-                discard_untrusted_panic_payload(payload);
-                FinalOwnerReleaseOutcome::StorageReleaseUnverified
-            }
-        }
+        drop(value);
+        self.lease.release_after_storage_drop()
     }
 }
 
@@ -257,12 +226,6 @@ impl<T> UnarmedRetainedFinalOwner<T> {
 #[cfg(test)]
 pub(crate) fn test_retained_final_owner_allocator_entries() -> usize {
     RETAINED_FINAL_OWNER_ALLOCATOR_ENTRIES.with(std::cell::Cell::get)
-}
-
-fn observe_retained_payload_drop_failure(lease: &AdmissionLease<PhysicalStorageAccount>) {
-    let _ = lease
-        .owner
-        .record_poison(AccountPoisonReason::RetainedStorageReleaseUnverified);
 }
 
 impl AdmissionOwner for PhysicalStorageAccount {
@@ -382,8 +345,7 @@ pub(crate) enum RetainedAllocationError {
 }
 
 impl RetainedAllocationError {
-    /// Whether failure containment retained the physical charge because storage release was not
-    /// proven.
+    /// Whether an unresolved construction or counter-release failure retained the physical charge.
     pub const fn charge_retained(&self) -> bool {
         matches!(
             self,

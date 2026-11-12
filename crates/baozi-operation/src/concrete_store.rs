@@ -111,7 +111,8 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
             .map_err(StoreRuntimeError::Ledger)
     }
 
-    /// Releases the payload before either physical or operation accounting.
+    /// Releases host-owned storage before either physical or operation accounting.
+    /// Arbitrary payload destructor containment is not part of this integration contract.
     pub fn release_storage<T>(mut self, value: T) {
         if let Some(physical) = self.physical.take() {
             if !crate::retained::release_owned_storage(physical, value) {
@@ -125,6 +126,8 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
     /// Binds pre-admitted backing storage without allocating another owner header.
     ///
     /// Trusted adapters must consume the same qualified capacity plans used for this admission.
+    /// Payloads are Baozi's concrete storage fields; owning plugin values and destructor quarantine
+    /// are outside this internal adapter contract.
     pub fn bind_storage<T>(
         mut self,
         value: T,

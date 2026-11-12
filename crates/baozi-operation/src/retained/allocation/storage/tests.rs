@@ -124,11 +124,10 @@ fn empty_typed_table_charges_only_its_actual_shared_header() {
 }
 
 #[test]
-fn shared_header_allocation_failure_drops_payload_before_refund_or_retains_poisoned_charge() {
+fn shared_header_allocation_failure_drops_payload_before_refund_or_reports_counter_failure() {
     struct Payload {
         account: PhysicalStorageAccount,
         observed_bytes: Arc<AtomicU64>,
-        panic_on_drop: bool,
     }
     impl Drop for Payload {
         fn drop(&mut self) {
@@ -136,41 +135,45 @@ fn shared_header_allocation_failure_drops_payload_before_refund_or_retains_poiso
                 self.account.snapshot().live_retained_bytes(),
                 Ordering::Relaxed,
             );
-            assert!(!self.panic_on_drop, "typed payload destructor failed");
         }
     }
 
-    for panic_on_drop in [false, true] {
+    for counter_release_failure in [false, true] {
         let account = account(4096, 8);
         let bytes = SharedRetainedStorage::<Payload>::header_bytes().unwrap();
         let observed_bytes = Arc::new(AtomicU64::new(0));
         let payload = Payload {
             account: account.share_after_test_admission().unwrap(),
             observed_bytes: Arc::clone(&observed_bytes),
-            panic_on_drop,
         };
         let mut admission = account
             .try_admit_retained(AdmissionCharge::new(bytes, 1))
             .unwrap();
         let lease = RetainedStorageLease::from_admission(&mut admission);
+        if counter_release_failure {
+            account
+                .release_retained_charge(AdmissionCharge::new(0, 1))
+                .unwrap();
+        }
         crate::retained::fail_next_final_owner_allocation();
         let result = lease.try_bind_shared(payload);
-        let expected = if panic_on_drop {
-            RetainedAllocationError::ConstructionInvariantUnverified
+        let expected = if counter_release_failure {
+            RetainedAllocationError::ChargeReleaseUnverified
         } else {
             RetainedAllocationError::AllocationFailed
         };
         assert!(matches!(result, Err(cause) if cause == expected));
         assert_eq!(observed_bytes.load(Ordering::Relaxed), bytes);
-        assert_eq!(account.snapshot().poisoned(), panic_on_drop);
+        assert_eq!(account.snapshot().poisoned(), counter_release_failure);
         assert_eq!(
             account.snapshot().live_retained_bytes(),
-            if panic_on_drop { bytes } else { 0 }
+            if counter_release_failure { bytes } else { 0 }
         );
         assert_eq!(
-            account.snapshot().live_retained_allocations(),
-            u64::from(panic_on_drop)
+            account.snapshot().poison_event_count(),
+            u128::from(counter_release_failure)
         );
+        assert_eq!(account.snapshot().live_retained_allocations(), 0);
     }
 }
 
@@ -205,7 +208,6 @@ struct ObserveDrop<'a> {
     account: &'a PhysicalStorageAccount,
     observed_bytes: &'a AtomicU64,
     drop_count: &'a AtomicU64,
-    panic_on_drop: bool,
 }
 
 impl Drop for ObserveDrop<'_> {
@@ -216,7 +218,6 @@ impl Drop for ObserveDrop<'_> {
             Ordering::Relaxed,
         );
         self.drop_count.fetch_add(1, Ordering::Relaxed);
-        assert!(!self.panic_on_drop, "retained storage destructor failure");
     }
 }
 
@@ -233,7 +234,6 @@ fn ordinary_drop_destroys_storage_before_releasing_its_charge() {
         account: &account,
         observed_bytes: &observed,
         drop_count: &drops,
-        panic_on_drop: false,
     });
 
     assert!(storage.belongs_to(&account));
@@ -264,7 +264,6 @@ fn healthy_storage_uses_the_same_release_path_during_host_unwind() {
             account: &account,
             observed_bytes: &observed,
             drop_count: &drops,
-            panic_on_drop: false,
         });
         panic!("unrelated host unwind");
     }));
@@ -279,7 +278,7 @@ fn healthy_storage_uses_the_same_release_path_during_host_unwind() {
 }
 
 #[test]
-fn explicit_cleanup_reports_storage_failure_and_keeps_its_charge() {
+fn explicit_cleanup_reports_counter_failure_after_storage_drop() {
     let account = account(4_096, 8);
     let (capacity, plan) = byte_plan(63);
     let observed = AtomicU64::new(0);
@@ -291,24 +290,28 @@ fn explicit_cleanup_reports_storage_failure_and_keeps_its_charge() {
         account: &account,
         observed_bytes: &observed,
         drop_count: &drops,
-        panic_on_drop: true,
     });
+    // Force an allocation-counter underflow without refunding the live backing bytes.
+    account
+        .release_retained_charge(AdmissionCharge::new(0, charge.allocations))
+        .unwrap();
 
     assert!(matches!(
         storage.release_before_attribution(),
-        FinalOwnerReleaseOutcome::StorageReleaseUnverified
+        FinalOwnerReleaseOutcome::ChargeReleaseUnverified
     ));
     assert_eq!(drops.load(Ordering::Relaxed), 1);
     assert_eq!(observed.load(Ordering::Relaxed), charge.bytes);
     let retained = account.snapshot();
     assert_eq!(retained.live_retained_bytes(), charge.bytes);
-    assert_eq!(retained.live_retained_allocations(), 1);
+    assert_eq!(retained.live_retained_allocations(), 0);
+    assert_eq!(retained.poison_event_count(), 1);
     assert!(retained.poisoned());
     assert_eq!(
         retained
             .first_poison_evidence()
             .map(AccountPoisonEvidence::reason),
-        Some(AccountPoisonReason::RetainedStorageReleaseUnverified)
+        Some(AccountPoisonReason::CounterInvariantViolated)
     );
 }
 
@@ -349,7 +352,7 @@ fn move_and_cleanup_do_not_allocate_a_shared_final_owner() {
 }
 
 #[test]
-fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containment() {
+fn attributed_inline_drop_preserves_payload_order_and_retains_attribution_on_counter_failure() {
     struct AttributedDrop<'a> {
         _value: ObserveDrop<'a>,
         ledger: &'a LedgerTestProbe<Dimension>,
@@ -363,7 +366,7 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
         }
     }
 
-    for panic_on_drop in [false, true] {
+    for counter_release_failure in [false, true] {
         let account = account(4_096, 8);
         let mut ledger = ledger();
         let (capacity, plan) = byte_plan(63);
@@ -381,7 +384,6 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
                     account: &account,
                     observed_bytes: &observed_physical,
                     drop_count: &drops,
-                    panic_on_drop,
                 },
                 ledger: &probe,
                 observed: &observed_attribution,
@@ -389,6 +391,11 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
             .with_attribution(reservation.take_storage_owner());
         drop(reservation);
         storage.prepare_retained_output().unwrap();
+        if counter_release_failure {
+            account
+                .release_retained_charge(AdmissionCharge::new(0, charge.allocations))
+                .unwrap();
+        }
 
         drop(storage);
 
@@ -396,14 +403,18 @@ fn attributed_inline_drop_preserves_payload_order_rollback_and_poison_containmen
         assert_eq!(observed_physical.load(Ordering::Relaxed), charge.bytes);
         assert_eq!(observed_attribution.load(Ordering::Relaxed), charge.bytes);
         let probe = ledger.test_shared_probe();
-        let expected_bytes = if panic_on_drop { charge.bytes } else { 0 };
+        let expected_bytes = if counter_release_failure {
+            charge.bytes
+        } else {
+            0
+        };
         assert_eq!(probe.current_live_bytes(), expected_bytes);
-        assert_eq!(probe.active_reservations(), u64::from(panic_on_drop));
-        assert_eq!(account.snapshot().live_retained_bytes(), expected_bytes);
         assert_eq!(
-            account.snapshot().live_retained_allocations(),
-            u64::from(panic_on_drop)
+            probe.active_reservations(),
+            u64::from(counter_release_failure)
         );
-        assert_eq!(account.snapshot().poisoned(), panic_on_drop);
+        assert_eq!(account.snapshot().live_retained_bytes(), expected_bytes);
+        assert_eq!(account.snapshot().live_retained_allocations(), 0);
+        assert_eq!(account.snapshot().poisoned(), counter_release_failure);
     }
 }

@@ -3,15 +3,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc as StdArc, Barrier};
 use std::thread;
 
-struct PanickingDropProbe(&'static AtomicU64);
-
-impl Drop for PanickingDropProbe {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        std::panic::panic_any(vec![0_u8; 8]);
-    }
-}
-
 struct PhysicalDropObservation {
     account: PhysicalStorageAccount,
     drop_count: &'static AtomicU64,

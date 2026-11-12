@@ -603,7 +603,6 @@ mod tests {
     use super::*;
     use crate::ledger::{ImportDimension, ImportOperationControl};
     use crate::limits::ResourceLimits;
-    use crate::store::ImportParserOutcome;
     use crate::store::{ImportStoreHostError, ImportStoreSessionOwner, try_import_store_plan};
     use baozi_operation::{
         PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
@@ -909,82 +908,6 @@ mod tests {
                 })
                 .unwrap();
         });
-    }
-
-    #[test]
-    fn panicking_element_drop_keeps_actual_cover_and_contains_the_owner() {
-        struct ElementDropPanic;
-
-        struct PanickingElement<'a> {
-            observe_live_bytes: &'a dyn Fn() -> u64,
-            expected_live_bytes: u64,
-            observed: &'a std::cell::Cell<bool>,
-        }
-
-        impl Drop for PanickingElement<'_> {
-            fn drop(&mut self) {
-                assert_eq!((self.observe_live_bytes)(), self.expected_live_bytes);
-                self.observed.set(true);
-                std::panic::panic_any(ElementDropPanic);
-            }
-        }
-
-        let (finish, factory) = {
-            let mut store = StoreHarness::new();
-            let observed = std::cell::Cell::new(false);
-            store
-                .owner
-                .with_root_execution(|exec| {
-                    let storage = exec.storage_observation(ImportDimension::ScratchBytes);
-                    let baseline = exec.observation_live_bytes(&storage);
-                    let mut values = AccountedVec::new();
-                    values
-                        .try_reserve(1, "panicking-element-drop", |bytes| {
-                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
-                                .map_err(ImportStoreHostError::into_scope_abort_cause)
-                        })
-                        .unwrap();
-                    let capacity_bytes = u64::try_from(
-                        values.capacity() * std::mem::size_of::<PanickingElement<'_>>(),
-                    )
-                    .unwrap();
-                    assert_eq!(values.capacity_bytes(), capacity_bytes);
-                    let expected_live_bytes = baseline + capacity_bytes;
-                    let observe_live_bytes = || exec.observation_live_bytes(&storage);
-                    let mut values = values;
-                    values
-                        .try_push_reserved(PanickingElement {
-                            observe_live_bytes: &observe_live_bytes,
-                            expected_live_bytes,
-                            observed: &observed,
-                        })
-                        .unwrap_or_else(|_| {
-                            panic!("reserved slot must accept the panicking element")
-                        });
-
-                    drop(values);
-                    assert!(observed.get());
-                    assert_eq!(
-                        exec.observation_live_bytes(&storage),
-                        baseline + capacity_bytes
-                    );
-                    Ok::<_, ImportStoreHostError>(())
-                })
-                .unwrap();
-            let contained = store.owner.account().snapshot();
-            assert!(contained.poisoned());
-            assert_eq!(
-                contained
-                    .first_poison_evidence()
-                    .map(|evidence| evidence.reason()),
-                Some(baozi_operation::AccountPoisonReason::RetainedStorageReleaseUnverified)
-            );
-            let StoreHarness { owner, factory } = store;
-            (owner.into_finish(ImportParserOutcome::Rejected), factory)
-        };
-        drop(finish);
-
-        assert_eq!(factory.snapshot().live_accounts(), 1);
     }
 
     #[test]

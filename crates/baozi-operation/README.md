@@ -27,6 +27,11 @@ Cloning an immutable retained owner creates no two-role numerical sharing plan o
 completion transaction. Actual domain work/count admissions and bounded control govern loops;
 original account/source checks, real capacity/lease admission and last-owner release govern storage.
 
+Retained integration supports concrete Baozi storage fields. Inline and shared payloads use ordinary
+Rust destruction before checked physical and logical release; arbitrary owning plugin payloads have
+no destructor quarantine contract. Control, reader and evidence-producer extensions keep their own
+disposal boundaries. Actual account/counter and unresolved-construction failures remain separate.
+
 The admitted terminal snapshot moves with its physical owner. Postprocess projects its scalar facts
 and releases that backing immediately; retained tables and edit buffers stay charged until their
 last real owner releases storage. Physical release destroys storage before refunding its charge,

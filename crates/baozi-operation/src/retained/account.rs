@@ -272,8 +272,6 @@ impl PhysicalStorageAccountFactorySnapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AccountPoisonReason {
-    /// A retained payload, backing allocation, or final owner could not prove release.
-    RetainedStorageReleaseUnverified = 1,
     /// A coupled storage/attribution ownership graph had to be abandoned intact.
     OwnershipGraphUnverified = 3,
     /// A verified storage release found inconsistent physical accounting counters.

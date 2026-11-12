@@ -176,11 +176,20 @@ children from its exact input and builds changed children through the same opera
 no ancestor geometry directory. Removing or replacing a field releases its original charge only
 after its last actual child handle drops, independently of surviving Position or index payloads.
 
-Both ownership forms use the same storage-first release and poison handling, including ordinary
-host unwind. A destructor failure preserves uncertain charges rather than reporting clean release.
-This also applies to partially initialized buffers and private candidates before publication.
-Thread unwind by itself does not establish uncertain ownership; actual destructor failure uses the
-existing containment path while preserving every possibly live charge.
+Both ownership forms use ordinary destruction of concrete Baozi storage followed by physical and
+operation-attribution release, including during unrelated host unwind. Final shared-header extraction
+still destroys that header before refunding its charge. The retained payload graph contains private
+numeric/string/table owners, not arbitrary plugin-owned values. Hidden cross-crate generic adapters
+support those concrete producers; they provide no arbitrary-payload destructor quarantine contract.
+Remove payload-drop catches, destructor-derived poison, and uncertain-payload outcomes rather than
+adding a no-panic marker or another storage protocol. Real control, reader and evidence-producer
+destructors remain contained at their actual owning boundaries.
+
+Physical counter release still checks both subtractions before mutation and preserves its actual
+failure separately. The private counter routine invokes no payload callback, so it needs no generic
+lease-destructor catch. Unresolved construction, ownership-graph failures and terminal consistency
+remain distinct from this payload-release decision. Thread unwind alone does not establish lost
+storage, and successful cleanup releases its original charge normally.
 
 Import and postprocess use the same consuming `DirectStoreOperation`. Import owns its admitted
 account; a derived edit acquires a handle through the original account health/action gate and binds the

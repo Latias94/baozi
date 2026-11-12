@@ -191,18 +191,18 @@ fn retained_admission_accepts_exact_limits_and_rejects_excess() {
 
 #[test]
 fn shared_handles_observe_one_latched_first_event_and_exact_event_count() {
-    static DROP_COUNT: AtomicU64 = AtomicU64::new(0);
-
-    DROP_COUNT.store(0, Ordering::SeqCst);
     let factory = account_factory(1);
     let account = account(&factory, 4_096, 8);
     let observer = account
         .share_after_test_admission()
         .unwrap_or_else(|_| panic!("observer share must be admitted before poison"));
-    let first = retain(&account, empty_plan(), PanickingDropProbe(&DROP_COUNT))
-        .unwrap_or_else(|_| panic!("first poison probe must retain"));
-    let second = retain(&account, empty_plan(), PanickingDropProbe(&DROP_COUNT))
-        .unwrap_or_else(|_| panic!("second poison probe must retain"));
+    let first = retain(&account, empty_plan(), 7_u64).unwrap();
+    let second = retain(&account, empty_plan(), 11_u64).unwrap();
+    let charged = account.snapshot();
+    // Leave byte charges live while forcing both final owners' allocation-counter checks to fail.
+    account
+        .release_retained_charge(AdmissionCharge::new(0, charged.live_retained_allocations()))
+        .unwrap();
 
     drop(first);
     let after_first = account.snapshot();
@@ -212,7 +212,7 @@ fn shared_handles_observe_one_latched_first_event_and_exact_event_count() {
         after_first
             .first_poison_evidence()
             .map(AccountPoisonEvidence::reason),
-        Some(AccountPoisonReason::RetainedStorageReleaseUnverified)
+        Some(AccountPoisonReason::CounterInvariantViolated)
     );
 
     drop(second);
@@ -225,7 +225,11 @@ fn shared_handles_observe_one_latched_first_event_and_exact_event_count() {
         after_second.first_poison_evidence(),
         after_first.first_poison_evidence()
     );
-    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        after_second.live_retained_bytes(),
+        charged.live_retained_bytes()
+    );
+    assert_eq!(after_second.live_retained_allocations(), 0);
 
     let before_rejected_share = account.snapshot();
     let rejected_share = account.share_after_test_admission().unwrap_err();
@@ -515,71 +519,6 @@ fn healthy_single_and_shared_final_owners_release_during_unrelated_host_unwind()
         assert_eq!(factory.snapshot().live_accounts(), 0);
         assert_eq!(factory.snapshot().live_account_control_bytes(), 0);
     }
-}
-
-#[test]
-fn final_shared_owner_contains_payload_drop_panic_and_retains_the_lease() {
-    static DROP_COUNT: AtomicU64 = AtomicU64::new(0);
-
-    struct PanickingDrop;
-
-    impl Drop for PanickingDrop {
-        fn drop(&mut self) {
-            DROP_COUNT.fetch_add(1, Ordering::SeqCst);
-            std::panic::panic_any(vec![0_u8; 8]);
-        }
-    }
-
-    let factory = account_factory(1);
-    let account = account(&factory, 4_096, 8);
-    DROP_COUNT.store(0, Ordering::SeqCst);
-    let first = retain(&account, empty_plan(), PanickingDrop).unwrap();
-    let charged = first.allocation().charged_bytes();
-    let second = share(&first);
-    drop(first);
-
-    assert!(catch_unwind(AssertUnwindSafe(|| drop(second))).is_ok());
-    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
-    assert_eq!(account.snapshot().live_retained_bytes(), charged);
-    assert_eq!(account.snapshot().live_retained_allocations(), 1);
-    drop(account);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
-}
-
-#[test]
-fn payload_drop_panic_during_host_unwind_retains_its_charge() {
-    static DROP_COUNT: AtomicU64 = AtomicU64::new(0);
-
-    struct PanickingDrop;
-
-    impl Drop for PanickingDrop {
-        fn drop(&mut self) {
-            DROP_COUNT.fetch_add(1, Ordering::SeqCst);
-            panic!("payload destructor failure");
-        }
-    }
-
-    let factory = account_factory(1);
-    let account = account(&factory, 4_096, 8);
-    DROP_COUNT.store(0, Ordering::SeqCst);
-    let retained = retain(&account, empty_plan(), PanickingDrop).unwrap();
-    let charged_bytes = retained.allocation().charged_bytes();
-    let result = catch_unwind(AssertUnwindSafe(move || {
-        let _retained = retained;
-        panic!("unrelated host panic");
-    }));
-
-    assert_eq!(
-        result.unwrap_err().downcast_ref::<&str>(),
-        Some(&"unrelated host panic")
-    );
-    assert_eq!(DROP_COUNT.load(Ordering::SeqCst), 1);
-    let failed = account.snapshot();
-    assert!(failed.poisoned());
-    assert_eq!(failed.live_retained_bytes(), charged_bytes);
-    assert_eq!(failed.live_retained_allocations(), 1);
-    drop(account);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
 }
 
 #[test]

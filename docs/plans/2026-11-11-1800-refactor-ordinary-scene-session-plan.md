@@ -833,3 +833,23 @@ separate in both rounds. The exact two-file owned patch is reversed after candid
 the accepted runtime remains006793b. The [rejection record and110rows](../reviews/2026-11-12-borrowed-line-work-batches.md)
 preserve all absolute values. Proceed with the separately scoped canonical payload-release cut;
 do not retain the rejected work schedule or relabel its performance as accepted.
+
+
+The canonical payload-release cut is implemented. Hidden generic integration explicitly supports
+concrete host-owned storage and withdraws arbitrary payload-destructor quarantine. Payload and
+private checked-counter release catches, the destructor-derived reason/outcome/observer, and four
+obsolete tests are removed. Real counter-error lease/attribution retention, actual source/account/
+sharedcaps/final-owner order and genuine extension disposal remain. Initial workspace passes2,920
+with6skip; remaining maintained gates are running. No performance claim exists yet. Broader account
+action/event-domain replacement remains separately specified; do not merge unmeasured runtime cuts.
+
+
+Canonical payload release now passes all twelve maintained gates and final Operation257. Two
+ordinary55 comparisons pass semantics/precision with zero repeated separated gains/losses.
+Final110 rounds have68/66 paths above1.2x and65 repeated; five separate RSS cases pass3x.
+OBJ16384import2843.854/2877.896us vs2537.396/2516.896us; grid128import14366.709/14504.354us vs
+7615.270/7680.104us; GLB32import519.042/514.292us vs159.292/158.270us. No elapsed-time win is
+claimed. The [report and330 exported rows](../reviews/2026-11-12-canonical-payload-release.md)
+preserve all exactvalues/IQRs. The next ordinary-account cut removes applicationfault/event/action
+protocols with nativeMutex/invariant semantics, realcheckedcaps/rollback/lastowner and typedlocal
+completion errors; no replacementfaultlatch or quarantineevidence product is planned.

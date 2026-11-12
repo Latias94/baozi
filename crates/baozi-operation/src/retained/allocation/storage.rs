@@ -5,11 +5,12 @@
 //! shared header is unnecessary for each owned path or vector.
 
 use super::{
-    AccountPoisonReason, AdmissionCharge, FinalOwnerReleaseOutcome, MAX_RETAINED_INLINE_BYTES,
-    PhysicalStorageAccount, RetainedAllocation, RetainedAllocationError, RetainedFinalOwnerInner,
-    RetainedLeaseGuard, RetainedPayload, UnarmedRetainedFinalOwner, map_retained_final_owner_error,
+    AdmissionCharge, FinalOwnerReleaseOutcome, MAX_RETAINED_INLINE_BYTES, PhysicalStorageAccount,
+    RetainedAllocation, RetainedAllocationError, RetainedFinalOwnerInner, RetainedLeaseGuard,
+    RetainedPayload, UnarmedRetainedFinalOwner, map_retained_final_owner_error,
 };
 use crate::ledger::{RetainedStorageAttribution, RetainedStorageAttributionError};
+use crate::retained::account::AccountPoisonReason;
 use crate::retained::physical::PendingRetainedAdmission;
 use std::mem::size_of;
 
@@ -22,6 +23,10 @@ use std::mem::size_of;
 /// No consuming payload accessor or generic mutable payload borrow is provided: either could move
 /// backing storage out while leaving its lease behind. This owner is not a publication capability;
 /// its operation attribution must remain coupled by the enclosing operation-owned output.
+///
+/// This public type is hidden cross-crate integration for known host-owned payloads. Payloads are
+/// destroyed normally; quarantine of arbitrary user-defined destructors is not part of this
+/// contract. Extension owners contain their own destructor failures at their owning boundaries.
 #[must_use = "retained storage must keep its payload and physical lease together"]
 pub struct RetainedStorage<T> {
     inner: RetainedFinalOwnerInner<RetainedPayload<T>>,
@@ -32,6 +37,8 @@ pub struct RetainedStorage<T> {
 ///
 /// The shared header uses the existing final-owner mechanism and is admitted once with the
 /// table's backing capacities. Ordinary inline evidence storage does not require this header.
+/// Like [`RetainedStorage`], this hidden integration type supports known host-owned payloads and
+/// ordinary destruction, with no quarantine contract for arbitrary user-defined destructors.
 pub struct SharedRetainedStorage<T> {
     allocation: Option<RetainedAllocation<T>>,
     attribution: Option<RetainedStorageAttribution>,
@@ -97,8 +104,10 @@ impl<T> Drop for SharedRetainedStorage<T> {
             .allocation
             .take()
             .map(RetainedAllocation::release_storage);
-        if outcome.is_some_and(|outcome| !matches!(outcome, FinalOwnerReleaseOutcome::Clean))
-            && let Some(attribution) = self.attribution.take()
+        if matches!(
+            outcome,
+            Some(FinalOwnerReleaseOutcome::ChargeReleaseUnverified)
+        ) && let Some(attribution) = self.attribution.take()
         {
             std::mem::forget(attribution);
         }
@@ -122,11 +131,11 @@ impl RetainedStorageLease {
         let unarmed = match UnarmedRetainedFinalOwner::<RetainedPayload<T>>::try_allocate() {
             Ok(unarmed) => unarmed,
             Err(cause) => {
-                let release = self.bind(value).release_before_attribution();
-                return Err(if matches!(release, FinalOwnerReleaseOutcome::Clean) {
-                    map_retained_final_owner_error(cause)
-                } else {
-                    RetainedAllocationError::ConstructionInvariantUnverified
+                return Err(match self.bind(value).release_before_attribution() {
+                    FinalOwnerReleaseOutcome::Clean => map_retained_final_owner_error(cause),
+                    FinalOwnerReleaseOutcome::ChargeReleaseUnverified => {
+                        RetainedAllocationError::ChargeReleaseUnverified
+                    }
                 });
             }
         };
@@ -250,7 +259,7 @@ impl<T> RetainedStorage<T> {
     /// Destroys backing storage before the enclosing operation releases its attribution.
     pub(in crate::retained) fn release_before_attribution(mut self) -> FinalOwnerReleaseOutcome {
         let outcome = self.inner.release_retained();
-        if !matches!(outcome, FinalOwnerReleaseOutcome::Clean)
+        if matches!(outcome, FinalOwnerReleaseOutcome::ChargeReleaseUnverified)
             && let Some(attribution) = self.attribution.take()
         {
             std::mem::forget(attribution);
@@ -268,7 +277,7 @@ impl<T> AsRef<T> for RetainedStorage<T> {
 impl<T> Drop for RetainedStorage<T> {
     fn drop(&mut self) {
         let outcome = self.inner.release_retained();
-        if !matches!(outcome, FinalOwnerReleaseOutcome::Clean)
+        if matches!(outcome, FinalOwnerReleaseOutcome::ChargeReleaseUnverified)
             && let Some(attribution) = self.attribution.take()
         {
             std::mem::forget(attribution);

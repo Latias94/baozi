@@ -464,7 +464,9 @@ Negative:
 - every operation owner must supply complete dimension rows in its closed ordinal order;
 - origin-attributed numerical phase bytes and their diagnostic distinctions are unavailable;
 - actions must report completion at real semantic boundaries; and
-- uncertain destruction or ownership mismatch deliberately causes containment.
+- unresolved construction, physical counter inconsistency or ownership mismatch remains distinct
+  from ordinary destruction of concrete host-owned payloads; arbitrary payload-destructor quarantine
+  is outside the hidden integration contract.
 
 ## Risks and Mitigations
 
@@ -476,7 +478,7 @@ Negative:
 | Allocation occurs before budget admission | Critical | reserve and validate ownership before allocation/growth |
 | A container retains the executor or grows through a foreign session | High | retain an independent issuer/latch and require a matching explicit execution for growth |
 | A region leaks work or silently closes a forgotten scope | Critical | use higher-ranked region lifetimes and verify outstanding ownership before region success and terminal freeze |
-| Live bytes are refunded while storage remains reachable | Critical | release only after verified owner destruction; contain uncertain release |
+| Live bytes are refunded while storage remains reachable | Critical | couple the actual owner and lease; destroy storage before checked release; preserve unresolved construction separately |
 | Shared retained storage is charged once per Scene | High | separate operation attribution from ADR 0044 physical ownership |
 | Failure reporting allocates after exhausted work | High | admit actual bounded error/snapshot backing before callbacks and move owning facts at finish |
 | Raw ledger keys become public policy | High | expose only domain-owned dimensions and immutable snapshots |

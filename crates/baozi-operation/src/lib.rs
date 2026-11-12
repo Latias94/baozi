@@ -20,6 +20,10 @@ pub use concrete_store::{
 };
 
 /// Internal authority over the original numeric invocation and typed output owners.
+///
+/// These cross-crate adapters retain Baozi's concrete storage fields. They are not an owning
+/// plugin API and provide no quarantine contract for arbitrary payload destructors. Real control,
+/// IO and evidence-producer extensions are disposed at their own explicit boundaries.
 #[doc(hidden)]
 pub mod __retained_store_integration {
     pub mod authority {
