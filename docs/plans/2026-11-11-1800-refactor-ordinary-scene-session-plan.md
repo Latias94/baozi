@@ -1004,3 +1004,12 @@ through the existing provenance parent pool, eliminating repeated closure refere
 producer and retained-owner boundaries. Direct attachment semantics change explicitly;
 Source identities/metadata and actual Operation meaning stay intact. Core/glTF drafts are isolated
 and have no compile/test/performance qualification yet. No repeated batching ABI experiment is reopened.
+
+Current-source scaling attribution now completes9,360warm diagnostic pipelines and36original
+output/precision validations. The [scaling report and600stage rows](../reviews/2026-11-12-gltf-source-scaling.md)
+distinguish shared1024's2.28ms source association and1.05ms each formatgeometry/Coretables from
+unique256's2.00ms JSON admission and0.98ms typeddecode. A separate normal reference round validates
+all8new import/pipeline paths; shared1024import is6730.083us against739.980us Assimp, unique256
+4878.125us against1156.104us. These are reference/diagnostic facts, not a candidate win. NativeSource
+dependencies stay the next isolated structural change; repeated schema lookup/index/decode work
+remains the following question. Final fixed110/1.2x goal is still open.
