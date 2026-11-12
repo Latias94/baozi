@@ -1229,3 +1229,35 @@ Both55fixed and8dependencyroundsfind0stablegains/losses;Grid128changes11834.501â
 All4ownedpathsishashchecked/restored;nochangedfiniteactionsremain. Next test
 glTFJSONduplicatekey exactlexicalsortinginstead ofperbyteSHA256partitioning;
 sourcecontentdigestsremain. No full110/RSSonrejectedsource;acceptedb7aa582,goalopen.
+
+### Exact decoded-key sorting qualification (2026-11-13)
+
+The two-file glTF candidate deletes private per-key SHA partitions and 32-byte
+digests, sorting the existing active-object suffix by exact decoded scalars
+instead. Adjacent equality retains the earliest later duplicate's raw range;
+real source digests, admission, bounded cancellation and physical release remain.
+It removes 167 net source lines. Both 55-path fixed and eight-path dependency
+comparisons have zero repeated gains or regressions. The existing 4,096-object
+import improves from 1,062.375 to 848.979 us and 1,029.209 to 843.772 us, exceeding
+both IQRs twice; Assimp is 337.938 / 334.312 us. The
+[report and paired/full rows](../reviews/2026-11-13-json-lexical-keys.md) preserve
+the scope of that 20.1% / 18.0% gain.
+
+Two complete 110-path rounds still have 57 paths above 1.2x in each, with 55
+repeated paths; all five separate RSS cases pass 3x. Current memory GLB32 import
+is 464.021 / 471.250 us against 154.646 / 152.625 us, and Grid128 import is
+12,018.250 / 12,012.604 us against 7,503.958 / 7,425.812 us. The frozen candidate
+passes 2,935 workspace tests with six skips, 30 doctests, strict workspace and
+consumer lint/format checks, 144 assets tests with one skip, nine scene tests,
+16 fuzz tests and all fuzz binary checks. Ten real archives pass the offline
+registry rehearsal, including eight independent-format/owned-output tests.
+Retain this candidate. Continue current-source glTF CPU attribution and the
+bounded Assimp algorithm comparison after this qualification. The 1.2x
+goal remains open; this scale-specific gain does not close the ordinary gap.
+
+For subsequent private-format experiments, use affected parser tests and relevant
+public consumers first. Repeat workspace, archive and independent-format checks
+when shared contracts change or a concrete failure justifies them; complete them
+again for the final accepted state. Rebuilding every consumer and archive after
+each isolated byte-loop change is not an attribution step. Keep the ordinary
+paired comparisons, frozen source identities and actual correctness boundaries.

@@ -5,7 +5,6 @@ use crate::source_map::{
 };
 use baozi_import::ParseContext;
 use baozi_import::{ImportWorkClass, MeteredVec, ParseFailure, ParseResult};
-use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 
 #[cfg(test)]
@@ -14,7 +13,7 @@ mod control_tests;
 
 const UTF8_BOM: &[u8; 3] = &[0xef, 0xbb, 0xbf];
 const SCAN_CHUNK_BYTES: usize = 4 * 1024;
-const DUPLICATE_POLL_COMPARISONS: u64 = baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
+const KEY_COMPARE_CHUNK_BYTES: usize = SCAN_CHUNK_BYTES / 2;
 const MAX_JSON_NESTING_DEPTH: usize = 256;
 
 type ScanResult<T> = ParseResult<T>;
@@ -130,8 +129,6 @@ struct JsonKey {
     raw_end: usize,
     content_start: usize,
     content_end: usize,
-    // The digest partitions candidates only. Decoded scalar comparison remains authoritative.
-    digest: [u8; 32],
 }
 
 #[derive(Clone, Copy)]
@@ -583,7 +580,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                         ctx,
                     );
                 }
-                let key = self.scan_string(true, ctx)?;
+                let key = self.scan_string(ctx)?;
                 let member = source_member(self.bytes, key.content_start, key.content_end);
                 ctx.poll()?;
                 ctx.push(
@@ -593,7 +590,6 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                         raw_end: key.raw_end,
                         content_start: key.content_start,
                         content_end: key.content_end,
-                        digest: key.digest,
                     },
                 )?;
                 let frame = self.active_frame_mut(ctx)?;
@@ -708,7 +704,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             Some(b'[') => {
                 return self.open_container(FrameState::ArrayValueOrEnd, source, value_id, ctx);
             }
-            Some(b'"') => self.scan_string(false, ctx).map(|_| ()),
+            Some(b'"') => self.scan_string(ctx).map(|_| ()),
             Some(b't') => self.scan_literal(b"true", ctx),
             Some(b'f') => self.scan_literal(b"false", ctx),
             Some(b'n') => self.scan_literal(b"null", ctx),
@@ -1225,18 +1221,13 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         Ok(())
     }
 
-    fn scan_string(
-        &mut self,
-        hash_key: bool,
-        ctx: &mut ParseContext<'scope, '_>,
-    ) -> ScanResult<ScannedString> {
+    fn scan_string(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<ScannedString> {
         self.count_token(ctx)?;
         self.stats.strings =
             self.increment_counter(self.stats.strings, "gltf-json-strings", ctx)?;
         let raw_start = self.cursor;
         self.consume(1, ctx)?;
         let content_start = self.cursor;
-        let mut hasher = hash_key.then(Sha256::new);
 
         loop {
             let Some(byte) = self.peek() else {
@@ -1252,13 +1243,11 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 b'"' => {
                     let content_end = self.cursor;
                     self.consume(1, ctx)?;
-                    let digest = hasher.map_or([0; 32], |hasher| hasher.finalize().into());
                     return Ok(ScannedString {
                         raw_start,
                         raw_end: self.cursor,
                         content_start,
                         content_end,
-                        digest,
                     });
                 }
                 0x00..=0x1f => {
@@ -1283,25 +1272,13 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                         );
                     };
                     match escape {
-                        b'"' | b'\\' | b'/' => {
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
                             self.consume_string_bytes(content_start, 1, ctx)?;
-                            hash_scalar(&mut hasher, u32::from(escape));
-                        }
-                        b'b' | b'f' | b'n' | b'r' | b't' => {
-                            self.consume_string_bytes(content_start, 1, ctx)?;
-                            let scalar = match escape {
-                                b'b' => 0x08,
-                                b'f' => 0x0c,
-                                b'n' => 0x0a,
-                                b'r' => 0x0d,
-                                _ => 0x09,
-                            };
-                            hash_scalar(&mut hasher, scalar);
                         }
                         b'u' => {
                             self.consume_string_bytes(content_start, 1, ctx)?;
                             let first = self.scan_hex_quad(content_start, escape_start, ctx)?;
-                            let scalar = if (0xd800..=0xdbff).contains(&first) {
+                            if (0xd800..=0xdbff).contains(&first) {
                                 if self.peek() != Some(b'\\')
                                     || self.bytes.get(self.cursor + 1) != Some(&b'u')
                                 {
@@ -1325,9 +1302,6 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                                         ctx,
                                     );
                                 }
-                                0x1_0000
-                                    + ((u32::from(first) - 0xd800) << 10)
-                                    + (u32::from(low) - 0xdc00)
                             } else if (0xdc00..=0xdfff).contains(&first) {
                                 return self.syntax_error(
                                     "json-string",
@@ -1336,10 +1310,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                                     "glTF JSON contains an unpaired low surrogate",
                                     ctx,
                                 );
-                            } else {
-                                u32::from(first)
-                            };
-                            hash_scalar(&mut hasher, scalar);
+                            }
                         }
                         _ => {
                             return self.syntax_error_current(
@@ -1353,20 +1324,10 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 }
                 0x20..=0x7f => {
                     self.consume_string_bytes(content_start, 1, ctx)?;
-                    if let Some(hasher) = hasher.as_mut() {
-                        hasher.update([byte]);
-                        #[cfg(test)]
-                        control_tests::key_bytes_hashed(self.cursor, hasher);
-                    }
                 }
                 _ => {
                     let width = self.valid_utf8_scalar_width(ctx)?;
                     self.enforce_string_bytes(content_start, width, ctx)?;
-                    if let Some(hasher) = hasher.as_mut() {
-                        hasher.update(&self.bytes[self.cursor..self.cursor + width]);
-                        #[cfg(test)]
-                        control_tests::key_bytes_hashed(self.cursor + width, hasher);
-                    }
                     self.consume(width, ctx)?;
                 }
             }
@@ -1705,7 +1666,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             0xf0..=0xf4 => 4,
             _ => 1,
         };
-        // Poll before classifying or hashing this indivisible raw unit.
+        // Poll before classifying this indivisible raw unit.
         if self.cursor - self.polled_cursor + width > SCAN_CHUNK_BYTES {
             self.flush(ctx)?;
         }
@@ -1853,7 +1814,6 @@ struct ScannedString {
     raw_end: usize,
     content_start: usize,
     content_end: usize,
-    digest: [u8; 32],
 }
 
 /// Fixed schema and source-map names share tags; arbitrary keys never allocate path strings.
@@ -2113,114 +2073,97 @@ fn validate_duplicate_keys(
     stats: JsonStats,
 ) -> ParseResult<()> {
     let end = keys.len();
-    if end - start > 1 {
-        let mut comparisons = 0_u64;
-        keys.try_sort_range_unstable_by(
-            start..end,
-            |left, right| -> Result<Ordering, ParseFailure> {
-                if comparisons.is_multiple_of(DUPLICATE_POLL_COMPARISONS) {
-                    ctx.poll()?;
-                }
-
-                let ordering = {
-                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                    left.digest
-                        .cmp(&right.digest)
-                        .then_with(|| left.raw_start.cmp(&right.raw_start))
-                };
-                comparisons += 1;
-                Ok(ordering)
-            },
-        )?;
+    if end - start < 2 {
+        return Ok(());
     }
+    let mut compared_bytes = 0;
+    keys.try_sort_range_unstable_by(start..end, |left, right| {
+        Ok::<_, ParseFailure>(
+            decoded_keys_cmp(ctx, bytes, left, right, &mut compared_bytes)?
+                .then_with(|| left.raw_start.cmp(&right.raw_start)),
+        )
+    })?;
 
-    let keys = &keys.as_slice()[start..];
-    let mut group_start = 0usize;
-    while group_start < keys.len() {
-        ctx.poll()?;
-        let group_end = {
-            let mut end = group_start + 1;
-            while end < keys.len() {
-                if (end - group_start - 1)
-                    .is_multiple_of(baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS)
-                {
-                    ctx.poll()?;
-                }
-
-                let same = {
-                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                    keys[end].digest == keys[group_start].digest
-                };
-                if !same {
-                    break;
-                }
-                end += 1;
-            }
-            end
-        };
-
-        for left in group_start..group_end {
-            for right in left + 1..group_end {
-                if decoded_keys_equal(ctx, bytes, &keys[left], &keys[right])? {
-                    let duplicate = keys[right];
-                    let byte_offset = raw_base
-                        .checked_add(to_u64(duplicate.raw_start))
-                        .ok_or_else(|| ctx.allocation_failure("gltf-json-byte-offset"))?;
-                    let byte_length = duplicate
-                        .raw_end
-                        .checked_sub(duplicate.raw_start)
-                        .map(to_u64)
-                        .ok_or_else(|| ctx.allocation_failure("gltf-json-key-range"))?;
-                    // Rejection during scanning precedes admit's publication of syntax counters.
-                    ctx.charge_batch([
-                        (ImportWorkClass::Tokens, stats.tokens),
-                        (ImportWorkClass::Records, stats.containers),
-                    ])?;
-                    return Err(ctx.format_failure(GltfFailure::invalid_json(
-                        "json-object-key",
-                        byte_offset,
-                        byte_length,
-                        "glTF JSON object contains a duplicate key",
-                    )));
-                }
-            }
+    let mut duplicate: Option<JsonKey> = None;
+    for pair in keys.as_slice()[start..].windows(2) {
+        if decoded_keys_cmp(ctx, bytes, &pair[0], &pair[1], &mut compared_bytes)? == Ordering::Equal
+            && duplicate.is_none_or(|current| pair[1].raw_start < current.raw_start)
+        {
+            duplicate = Some(pair[1]);
         }
-        group_start = group_end;
     }
-
+    ctx.poll()?;
+    if let Some(duplicate) = duplicate {
+        let byte_offset = raw_base
+            .checked_add(to_u64(duplicate.raw_start))
+            .ok_or_else(|| ctx.allocation_failure("gltf-json-byte-offset"))?;
+        let byte_length = duplicate
+            .raw_end
+            .checked_sub(duplicate.raw_start)
+            .map(to_u64)
+            .ok_or_else(|| ctx.allocation_failure("gltf-json-key-range"))?;
+        // Rejection during scanning precedes admit's publication of syntax counters.
+        ctx.charge_batch([
+            (ImportWorkClass::Tokens, stats.tokens),
+            (ImportWorkClass::Records, stats.containers),
+        ])?;
+        return Err(ctx.format_failure(GltfFailure::invalid_json(
+            "json-object-key",
+            byte_offset,
+            byte_length,
+            "glTF JSON object contains a duplicate key",
+        )));
+    }
     Ok(())
 }
 
-fn decoded_keys_equal(
+fn decoded_keys_cmp(
     ctx: &mut ParseContext<'_, '_>,
     bytes: &[u8],
     left: &JsonKey,
     right: &JsonKey,
-) -> ParseResult<bool> {
+    compared_bytes: &mut usize,
+) -> ParseResult<Ordering> {
+    ctx.charge(ImportWorkClass::WorkUnits, 1)?;
     let mut left = DecodedScalars::new(bytes, left.content_start, left.content_end);
     let mut right = DecodedScalars::new(bytes, right.content_start, right.content_end);
     let mut left_admitted = left.cursor;
     let mut right_admitted = right.cursor;
     loop {
-        // Keep each escaped surrogate pair indivisible while charging bounded raw byte blocks.
+        // Admit both raw windows before decoding even an indivisible surrogate pair.
         if left.cursor.saturating_add(12).min(left.end) > left_admitted
             || right.cursor.saturating_add(12).min(right.end) > right_admitted
         {
-            let left_len = (left.end - left_admitted).min(SCAN_CHUNK_BYTES / 2);
-            let right_len = (right.end - right_admitted).min(SCAN_CHUNK_BYTES / 2);
-            ctx.charge(ImportWorkClass::WorkUnits, to_u64(left_len + right_len))?;
-            left_admitted += left_len;
-            right_admitted += right_len;
+            let left_end = left
+                .cursor
+                .saturating_add(KEY_COMPARE_CHUNK_BYTES)
+                .min(left.end);
+            let right_end = right
+                .cursor
+                .saturating_add(KEY_COMPARE_CHUNK_BYTES)
+                .min(right.end);
+            ctx.charge(
+                ImportWorkClass::WorkUnits,
+                to_u64((left_end - left_admitted) + (right_end - right_admitted)),
+            )?;
+            left_admitted = left_end;
+            right_admitted = right_end;
         }
-        match (left.next_scalar(), right.next_scalar()) {
-            (Ok(Some(left)), Ok(Some(right))) if left == right => {}
-            (Ok(None), Ok(None)) => {
-                ctx.poll()?;
-                return Ok(true);
-            }
-            (Ok(_), Ok(_)) => {
-                ctx.poll()?;
-                return Ok(false);
+        // A pair consumes at most 24 raw bytes, including two escaped surrogate pairs.
+        if *compared_bytes > SCAN_CHUNK_BYTES - 24 {
+            ctx.poll()?;
+            *compared_bytes = 0;
+        }
+        let left_start = left.cursor;
+        let right_start = right.cursor;
+        let scalars = (left.next_scalar(), right.next_scalar());
+        *compared_bytes += (left.cursor - left_start) + (right.cursor - right_start);
+        match scalars {
+            (Ok(left), Ok(right)) => {
+                let ordering = left.cmp(&right);
+                if ordering != Ordering::Equal || left.is_none() {
+                    return Ok(ordering);
+                }
             }
             _ => {
                 return Err(ctx.format_failure(GltfFailure::invalid_json(
@@ -2318,17 +2261,6 @@ impl<'bytes> DecodedScalars<'bytes> {
         }
         Ok(value)
     }
-}
-
-fn hash_scalar(hasher: &mut Option<Sha256>, scalar: u32) {
-    let Some(hasher) = hasher.as_mut() else {
-        return;
-    };
-    let Some(character) = char::from_u32(scalar) else {
-        return;
-    };
-    let mut encoded = [0_u8; 4];
-    hasher.update(character.encode_utf8(&mut encoded).as_bytes());
 }
 
 const fn hex_value(byte: u8) -> Option<u8> {
