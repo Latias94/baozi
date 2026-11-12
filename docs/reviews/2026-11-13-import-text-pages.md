@@ -96,3 +96,40 @@ and `1edf31ee00f5e2f40afe49aee7552e3078f30791ea97dff40f23a1fef5b7f133`.
 No new production candidate, complete110/RSS qualification or1.2-times completion
 is claimed. Next locate actual first-touch functions and remaining user work
 before another structural edit; the three small construction cuts stay rejected.
+
+## Coarse first-touch locations
+
+A subsequent isolated build adds minor-fault deltas to the existing twenty
+whole-phase boundaries. Two rounds of the original four cases/23freshchildren,
+excluding three and retaining20, pass all184 original output/precision checks.
+Each successful child records every boundary exactly once; immediate-child fault
+residuals are nonnegative. Diagnostic-only libc FFI is scoped to the isolated
+marker module; main's unsafe prohibition and dependencies remain unchanged.
+Syscalls and marker state can affect first-use behavior, so do not use these
+span timings as ordinary latency or add independent medians as saved time.
+
+STL1 minor-fault medians match between rounds:
+
+| Actual boundary | Minor faults R1 / R2 |
+| --- | ---: |
+| Bootstrap | 3 / 3 |
+| Entry | 4 / 4 |
+| Primary binding/hash | 9 / 9 |
+| Detection/selection | 9 / 9 |
+| Parser including submission | 42 / 42 |
+| Parser outside submission | 12 / 12 |
+| Table construction | 26 / 26 |
+| Node compile / spatial / node retain | 4+5+2 / 4+5+2 |
+| Appearance / geometry / deformation | 3+2+4 / 3+2+4 |
+| Animation / profile | 1+5 / 1+5 |
+| Remaining relations / finish / terminal / report | 0+0+0+0 / 0+0+0+0 |
+
+GLB32 has129parser faults,31table faults and96/97parser-outside-submission
+faults. First-use demand is distributed; the remaining central/terminal path
+is not its leading location. The [200 domain rows](2026-11-13-import-domain-faults.csv)
+and `small-domain-faults-*` artifacts retain absolute counts, IQRs and exact
+source/build identity. Binary SHA-256 is
+`be7d238c47d28446679e36c74a17336ef1078ade0b0cc610fcfef20a6fc0f45a`.
+No new ordinary performance qualification is claimed. The next independent
+bounded candidates target the measured large-OBJ line scan and payload-independent
+factory code duplication; neither changes the official clock or skips work.
