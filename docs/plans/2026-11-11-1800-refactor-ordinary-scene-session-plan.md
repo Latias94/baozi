@@ -1409,3 +1409,18 @@ retain the remaining 1.9463 / 1.9417 Object4096 ratio. Complete110 rounds leave
 Retain this representation cut. The overall goal stays open. Next validate
 the independently located OBJ bounded-chunk slice representation; its isolated
 one-function draft has no executed correctness or performance result yet.
+
+### Reject actual chunk slices in OBJ token scanning (2026-11-13)
+
+The one-function candidate passes all 197 OBJ tests, strict affected lint and
+formatting. Its ordinary machine code removes the targeted repeated bounds
+sequence in the ASCII token loop, with parse span 16608 to 16680 bytes. The
+first four-path comparison has zero repeated gains or regressions: Grid128
+import changes 11780.458 / 11675.854 to 11941.250 / 11616.125 us. The
+[eight paired rows and linked evidence](../reviews/2026-11-13-obj-token-chunk-slices.md)
+retain the result. The one owned file is hash-checked and restored; no larger
+campaign is justified. Current OBJ inspection finds one conversion per numeric
+field and distinct source/output index spaces. Do not reopen a fused parser
+without new evidence. Next check actual Rust layout for dense-only inline
+storage within existing sparse-arm capacity, before selecting any capacity or
+implementation. Accepted runtime remains 794eeab; the 1.2-times goal stays open.
