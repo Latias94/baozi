@@ -1180,3 +1180,17 @@ increases substantially, so faults are not the entire explanation. Next use one
 identical binary's no-import text/stack pretouch contrasts to classify the cost;
 no hidden warmup or ordinaryclockchange is proposed. Goal and accepted runtime
 remain unchanged.
+
+### Text/stack contrast and Assimp counter control (2026-11-13)
+
+One identical accepted-source diagnostic binary passes288children/19872imports
+andfullSceneDigestpairs across no-import text/stack/neither/both pretouchmodes.
+STLimport68minor faults/32us systemCPU becomes5–5.5/3.5–4 afterreadonlyTEXTtouch;
+stackalone retains64/28.5–30.5. Pretouch itself incurs199/207faults outsideclock,
+so this locates cost and never qualifies as anoptimization. UnmodifiedAssimp6.0.6
+staticlibrary diagnostic passes368originalchecks:STLimport12.521/11.938us4faults,
+wholepipeline33.916/34.895us28faults;OBJ1import787/751.854us1036faults. The
+[896+112row report](../reviews/2026-11-13-import-text-pages.md) preservesmethodsandlimits.
+The bounded initialization comparison findsno newcheapdutydeletion:registrations,
+compiledoptionsandaccountfactory arealreadyplanowned. Continueactualfirst-touch
+function/userwork attribution; donotmoveclock,warmuporrevive3rejectedcuts.
