@@ -647,7 +647,7 @@ coupling that forces unchanged-field copies. Decide move/exclusive replacement v
 field sharing from actual current consumers, physical leases and original-Scene error behavior.
 A generic sharing framework or universal copy-on-write mechanism is not a prerequisite.
 
-### Assimp-shaped geometry field storage — implementation in progress
+### Assimp-shaped geometry field storage — implemented and measured
 
 Base is `856eecc`. The user confirms that necessary coupling may be replaced outright. Adopt
 Assimp 6.0.6's separate field replacement boundary (`GenVertexNormalsProcess.cpp` and `mesh.h`),
@@ -661,9 +661,9 @@ The common types, fresh writer, Selected writer, Space writer and semantic reade
 implemented. The first Core library check exposed a missing bounded-execution method and a moved
 non-Copy primitive access; the parent uses the existing Copy-action interface and captures the
 topology before moving the row. The second check passes, with three newly test-only helpers being
-removed from production compilation. Full test/consumer/lint/archive and ordinary timing remain
-pending. Existing test-only Normal/Tangent/Triangulation facades are being retired rather than
-ported as compatibility implementations. Meaningful field/precision/projection/failure coverage
+removed from production compilation. The full verification and timing results follow below.
+Existing test-only Normal/Tangent/Triangulation facades are retired rather than ported as
+compatibility implementations. Meaningful field/precision/projection/failure coverage
 migrates to the actual selection and retention path. The truthful work contract advances to v16.
 
 Required boundary evidence includes same-source payload address reuse, independent replaced-field
@@ -681,7 +681,7 @@ The final two 110-lane rounds have 71/110 paths above 1.2x in each round and 70 
 the separate five-case whole-child RSS ratios are 0.625x, 0.753x, 1.828x, 0.930x and 1.552x.
 Compared with the previous complete source (72/68 paths above 1.2x), this is not a goal-complete
 latency result. The full report and absolute medians are in
-`docs/reviews/2026-11-12-field-owned-geometry.md` and its 110-row CSV.
+`docs/reviews/2026-11-12-field-owned-geometry.md` and its 220-row complete CSV.
 
 The next narrow, Assimp-shaped experiment is bounded contiguous value copying in the fresh geometry
 writer. Assimp fills independent arrays in contiguous slices; Baozi currently invokes one control

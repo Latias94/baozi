@@ -38,7 +38,7 @@ use the new action name without a numeric compatibility conversion.
 
 ## Verification boundary
 
-This is not yet a complete qualification or a performance result.
+The final integrated source passes the maintained verification gates and is measured below.
 
 - The first Core library check exposes a nonexistent output `run_bounded` call and access to a
   moved non-Copy primitive. The parent uses the existing bounded Copy-action interface and
@@ -92,6 +92,8 @@ ThinLTO, one codegen unit, System allocator, unwind mode, corpus, clocks and twe
 observations per ordinary lane. The two affected 55-lane rounds have 35/55 and 37/55 paths above
 1.2x, 13/55 and 14/55 above 3x, no repeated statistically separated gain and no repeated
 statistically separated regression. The affected result therefore does not qualify a speedup.
+The [affected A/B export](2026-11-12-field-owned-geometry-memory-lanes.csv) contains all 110
+round/lane rows, original medians, IQRs and per-pair differences.
 
 The complete 110-lane result is 71/110 above 1.2x in both rounds, with 70 repeated breaches; the
 older complete source was 72/110 and 68/110. Above 3x, the candidate is 21/110 and 23/110 versus
@@ -111,7 +113,7 @@ microseconds; each pair is Baozi / Assimp for rounds one and two.
 | STL one facet import | 121.166 / 16.521 | 103.979 / 16.709 | -13.1 / -40.1 |
 | PLY F64 neighbors pipeline | 171.562 / 150.625 | 185.063 / 150.521 | -40.3 / +10.1 |
 
-The exact 110-row export is
+The 220-row export contains all 110 lanes from each complete round:
 [field-owned-geometry-final-lanes.csv](2026-11-12-field-owned-geometry-final-lanes.csv);
 machine-local summaries are `field-owned-geometry-final-summary.json` and the two ordinary reports.
 The five separate Darwin whole-child RSS medians are: OBJ 16,384 16,777,216 / 26,853,376 bytes
