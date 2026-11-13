@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-12
+updated: 2026-11-13
 authors:
   - Codex
 decision_type: architecture
@@ -134,7 +134,7 @@ dimension queries lower to positions at the private boundary; no runtime Store d
 dimension directory, vocabulary translation or copied terminal row directory is constructed.
 The state slot is an ordinary exclusively accessed value, without a whole-owner `RefCell` or a
 saved host that parser containers can reacquire. Execution regions borrow disjoint work, storage,
-and control views from the existing dormant owner. Short per-service cells and ADR 0047's numeric
+and control views from the original direct operation. Short per-service cells and ADR 0047's numeric
 work borrows do not become an alternate owner. Lifecycle transitions borrow the admitted cell
 instead of moving the full state through the outer import frames. Before terminal preparation, the session
 extracts the original operation and pending candidate together, destroys the empty cell allocation,

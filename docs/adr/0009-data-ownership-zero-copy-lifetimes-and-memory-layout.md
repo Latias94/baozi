@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-11-11
+updated: 2026-11-13
 authors:
   - Codex
 decision_type: architecture
@@ -57,35 +57,34 @@ Core policy:
 
 ```mermaid
 flowchart LR
-    Input[Primary and dependency snapshots] --> Parser[Parser backend]
-    Parser --> Borrowed[Internal borrowed views]
-    Parser --> Decode[Decode and validate]
-    Decode --> Author[Bounded core authoring capability]
-    Author --> Storage[Core-owned retained construction storage]
-    Storage --> Draft[Non-owning SceneDraft descriptor]
-    Draft --> Validator[Matching construction owner and central validator]
-    Validator --> Scene[Owned ValidatedScene]
-    Scene --> User[Read views or SceneEdit]
-
-    Borrowed -. dropped after import .-> Parser
+    Input[Primary and dependency snapshots] --> Parser[Format-owned parser]
+    Parser --> Borrowed[Borrowed slices and numerical sources]
+    Borrowed --> Submit[ParseContext synchronous submit]
+    Submit --> Storage[Checked retained table writes]
+    Storage --> Relations[Actual destination relations]
+    Relations --> Pending[Session-owned private candidate]
+    Pending --> Finish[Final control and generation]
+    Finish --> Scene[Owned ValidatedScene]
+    Scene --> User[Read views or explicit edits]
 ```
 
 ```mermaid
 sequenceDiagram
     participant User
-    participant Importer
+    participant Session as Import session
     participant Parser
-    participant Construction as Core SceneConstruction
-    participant Scene
+    participant Context as ParseContext
+    participant Core as Checked Scene construction
 
-    User->>Importer: read_memory(&[u8])
-    Importer->>Parser: parse with temporary views
-    Importer->>Construction: retain opaque owner
-    Parser->>Construction: author through bounded borrowed capability
-    Construction-->>Importer: non-owning SceneDraft descriptor
-    Importer->>Construction: consume exact descriptor and prepare
-    Construction->>Scene: central validation and pure success handoff
-    Importer-->>User: validated scene with no input lifetime
+    User->>Session: read_memory(bytes)
+    Session->>Parser: parse(options, context)
+    Parser->>Context: submit borrowed authoring input
+    Context->>Core: build under the original operation
+    Core-->>Context: private candidate after actual relations
+    Context-->>Parser: ParseResult of unit
+    Parser-->>Session: ParseResult of unit
+    Session->>Session: release parser scratch and finish original operation
+    Session-->>User: ValidatedScene with no input lifetime
 ```
 
 ## Public Ownership Rules
@@ -154,15 +153,17 @@ be added internally later, but it must not change public semantics.
 
 ### Canonical Construction Boundary
 
-Producer input may remain borrowed only while one authoring call is active. The core-owned
-construction lifecycle copies, converts, or admits canonical data into Baozi-owned retained storage
-before returning a draft descriptor.
+Producer slices and numerical sources may remain borrowed through synchronous submission.
+Core copies or converts their values into its actual checked retained tables. The direct import
+session privately retains the resulting candidate after destination relations succeed; the parser
+receives only `ParseResult<()>`. There is no public draft descriptor or later descriptor/owner pair.
 
-`SceneDraft` owns no payload and carries no input lifetime. Its matching construction owner remains
-inside the host lifecycle until central preparation consumes both. A published `ValidatedScene` may
-use immutable shared backing only through Baozi's hidden retained-storage mechanism and never borrows
-parser input, resource snapshots, parser ASTs, or backend objects. No concrete backing type is part of
-the public contract.
+Parser acceptance is separate from submission. Failure or panic after submit still prevents
+publication. The session releases parser scratch, observes final control, admits generation and
+finishes the original operation before returning a `ValidatedScene`. The published Scene may use
+immutable shared backing through Baozi's hidden retained-storage mechanism and never borrows
+parser input, resource snapshots, parser ASTs or backend objects. No concrete backing type is part
+of the public contract. ADRs 0045 and 0046 own the complete construction and lifecycle rules.
 
 The bounded authoring surface may perform representation-preserving canonicalization. Source repair
 requires diagnostics and provenance, while semantic normalization belongs to ADR 0013 postprocess.
@@ -371,6 +372,14 @@ Negative:
    storage layout to satisfy inspection.
 
 ## Amendment History
+
+### 2026-11-13: Describe the direct submission lifetime
+
+- Replace the retired draft-descriptor exchange in the current diagrams and construction rules
+  with synchronous submission and the direct session's private candidate.
+- Borrowed numerical sources end at submission; actual retained owners remain input-independent.
+- The earlier amendment entries below describe their historical interfaces. Current construction
+  and completion authority belongs to ADRs 0045 and 0046.
 
 ### 2026-08-19: Resolve ownership questions after the canonical cutover
 

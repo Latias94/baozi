@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-08-01
+updated: 2026-11-13
 authors:
   - Codex
 decision_type: architecture
@@ -48,8 +48,9 @@ Baozi will use parser tooling selectively behind format crate boundaries.
 
 Core rules:
 
-- every parser remains format-owned and converts tool-native state into a format-private normalized
-  model, Baozi-owned diagnostics/loss facts, and a `SceneDraft` through the selected `ParseScope`
+- every parser remains format-owned, interprets its source and submits borrowed authoring input
+  through `ParseContext`; private normalized rows, events or bound numerical sources are choices
+  driven by actual source shape, not required public models
 - parser tooling and backend selection are private implementation details; public features select
   admitted format capabilities and never expose a backend choice
 - simple formats should start with small hand-written parsers when that yields clearer limits and
@@ -60,20 +61,21 @@ Core rules:
   because generated code can make resource limits and error mapping less obvious
 - generated parsers must be checked in only when generation is deterministic and the generator is
   also available through a documented development workflow
-- parser adapters obtain primary/dependency snapshots, selected options, work charges, live
-  reservations, diagnostics, cancellation, progress, and a bounded borrow of core-owned Scene
-  authoring only through their selected `ParseScope`; they receive no raw `AssetIo`, mutable import
-  coordinator, retained owner, or ledger
-- the import session owns the opaque `SceneConstruction` continuation; the parser returns only its
-  branded, non-owning `SceneDraft` descriptor, and core's central validator is the sole proof
-  constructor
+- parser adapters obtain primary/dependency snapshots, metered storage, diagnostics, cancellation
+  and synchronous Scene submission through `ParseContext`; typed options arrive through the
+  registered format contract, and no raw `AssetIo`, mutable coordinator, retained owner or ledger
+  is exposed to the parser
+- `Format::parse` returns `ParseResult<()>`. Submission builds checked final tables and actual
+  relations under the session's original operation, which retains the private candidate. Parser
+  acceptance, final control and generation remain session responsibilities; a parser supplies no
+  validation proof or public draft descriptor
 - first-party and admitted parser paths cooperatively honor checked charges/reservations or reviewed
   conservative allowances; hostile or untrusted parser code requires process isolation because an
   in-process API cannot prevent arbitrary allocation, looping, abort, or process exit
 
-### ParseScope-Bound Metered Storage
+### Session-Bound Metered Storage
 
-Format-owned parsers compose the ParseScope-bound metered storage governed exclusively by ADR 0047.
+Format-owned parsers use the session-bound metered storage governed by ADR 0047.
 Parser tooling does not create a second capacity, reservation, transfer, rollback, or release
 protocol. A format-specific wrapper may add source semantics, but all storage accounting remains
 behind ADR 0047's `baozi-import` interface.
@@ -87,57 +89,49 @@ Recommended first choices by format shape:
 | Simple line/token text, such as early OBJ/MTL slices | Hand-written scanner or `winnow`/`nom` if it improves error handling |
 | Grammar-heavy text with nested constructs | `pest` or `lalrpop` only after MSRV/license/WASM review |
 | Token-heavy text where lexer clarity matters | `logos` plus Baozi-owned parser state machine |
-| XML/JSON/container formats | Use domain libraries for XML/JSON/container decoding, then Baozi-owned normalization |
+| XML/JSON/container formats | Choose a bounded owned decoder or domain library for the actual source, with format-owned interpretation |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    Session[Import session owns SceneConstruction] --> Scope[Selected ParseScope]
-    Scope --> Input[Immutable primary/dependency snapshots]
-    Scope --> Capabilities[Options, budget, diagnostics, control]
-    Scope --> Storage[ADR 0047-owned metered storage]
-    Input --> FormatCrate[baozi-format-*]
-    Capabilities --> FormatCrate
-    Storage --> FormatCrate
-    FormatCrate --> Tool{Parser implementation}
-    Tool -->|hand-written| Owned[Owned scanner/parser]
-    Tool -->|combinator| Combinator[winnow / nom]
-    Tool -->|binary helper| Binary[binrw module]
-    Tool -->|grammar/lexer| Generated[pest / logos / lalrpop]
-    Owned --> Adapter[Format-owned adapter]
-    Combinator --> Adapter
-    Binary --> Adapter
-    Generated --> Adapter
-    Adapter --> Normalized[Private normalized model/events]
-    Normalized --> Author[Borrowed bounded authoring capability]
-    Author --> Draft[Branded SceneDraft descriptor]
-    Draft --> Session
-    Session --> Validator[Core validator]
-    Validator --> Validated[ValidatedScene or core failure]
+    Session[Direct import session] --> Context[ParseContext]
+    Context --> Input[Immutable primary and dependency snapshots]
+    Context --> Services[Budget, storage, diagnostics and control]
+    Input --> Format[Format-owned parser]
+    Services --> Format
+    Format --> Tool{Private implementation}
+    Tool --> Owned[Owned decoder]
+    Tool --> Combinator[Combinator or binary helper]
+    Tool --> Generated[Generated parser or lexer]
+    Owned --> Author[Borrowed authoring input]
+    Combinator --> Author
+    Generated --> Author
+    Author --> Submit[Synchronous submit]
+    Submit --> Core[Checked tables and destination relations]
+    Core --> Pending[Private session candidate]
+    Pending --> Finish[Parser acceptance, final control and generation]
+    Finish --> Scene[ValidatedScene or typed failure]
 ```
 
 ```mermaid
 sequenceDiagram
     participant Session as Import session
     participant Format as Format crate
-    participant Scope as ParseScope
-    participant Tool as Parser tool
-    participant Construction as Core SceneConstruction
-    participant Validator as Core validator
+    participant Context as ParseContext
+    participant Tool as Private parser tool
+    participant Core as Checked Scene construction
 
-    Session->>Construction: create exact session-owned continuation
-    Session->>Format: parse(selected ParseScope)
-    Format->>Scope: snapshots/options/checked capabilities
-    Scope-->>Format: bounded capability views
+    Session->>Format: parse(typed options, context)
+    Format->>Context: snapshots and bounded services
     Format->>Tool: parse bounded input
-    Tool-->>Format: private AST/events/errors
-    Format->>Scope: charge work/obtain metered storage/emit diagnostics
-    Format->>Construction: author through ParseScope's bounded borrow
-    Construction-->>Format: branded SceneDraft descriptor
-    Format-->>Session: ParseResult<SceneDraft>
-    Session->>Validator: consume exact continuation plus descriptor
-    Validator-->>Session: ValidatedScene or core-owned failure
+    Tool-->>Format: private data or format-owned failure
+    Format->>Context: submit borrowed authoring input
+    Context->>Core: use original operation to write and close relations
+    Core-->>Context: private candidate or typed rejection
+    Context-->>Format: ParseResult of unit
+    Format-->>Session: ParseResult of unit
+    Session->>Session: accept parser result and finish original operation
 ```
 
 ## Adoption Checklist
@@ -229,7 +223,7 @@ Decision: chosen.
 | WASM hygiene | Format bytes path compiles for `wasm32-unknown-unknown` | target-specific `cargo check` |
 | Error quality | Malformed inputs return stable format causes or bounded diagnostics | malformed fixture tests |
 | Resource control | Admitted adapters charge or reserve before input-derived work/allocation | budget tests, allocation probes, fuzz seeds |
-| Validation authority | Parser APIs return only the branded `SceneDraft` descriptor, never the construction owner or parser-supplied proof | API-shape, foreign-descriptor, and invalid-draft tests |
+| Validation authority | Parsers return unit and submit input through the original session; no construction owner or parser-supplied proof escapes | Public API, rejected submission, post-submit failure and wrong-session tests |
 
 ## Risks and Mitigations
 
@@ -238,7 +232,7 @@ Decision: chosen.
 | Parser tool raises MSRV | High | Medium | Gate additions through ADR 0007 and dependency metadata review |
 | Tool AST leaks into public API | High | Low | Keep tools private to format crates and convert immediately |
 | Generated parser hides allocation behavior | Medium | Medium | Require resource-limit tests and fuzz seeds before maturity promotion |
-| Different parser styles fragment maintenance | Medium | Medium | Keep `ParseScope`, diagnostics, snapshots, budgets, and central validation shared |
+| Different parser styles fragment maintenance | Medium | Medium | Keep `ParseContext`, diagnostics, snapshots, budgets and checked completion shared |
 | A hostile in-process extension ignores cooperative limits | Critical | Medium | Treat extensions as trusted code; require process isolation for hostile plugins |
 | Tool is not WASM-friendly | High | Medium | Require bytes-path target check before enabling the format feature |
 
@@ -265,6 +259,15 @@ Negative:
 - crates.io API: [`lalrpop`](https://crates.io/api/v1/crates/lalrpop)
 
 ## Amendment History
+
+### 2026-11-13: Use the implemented direct parser contract
+
+- Replace current ParseScope/draft-descriptor choreography with `Format::parse` returning unit,
+  `ParseContext` services and synchronous submission under the original direct session.
+- Keep parser tooling private without mandating a normalized model that merely transports data.
+  Borrowed slices and bounded numerical sources reach the same checked final storage.
+- Earlier amendment entries describe the former interface. ADRs 0045–0047 govern the implemented
+  ownership, completion, cancellation and accounting rules.
 
 ### 2026-08-01: Align parser tooling with the opaque construction boundary
 

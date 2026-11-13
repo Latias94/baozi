@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-12
+updated: 2026-11-13
 authors:
   - Codex
 decision_type: architecture
@@ -164,7 +164,7 @@ bytes and allocator slack remain distinct.
 Text cursors, source-scope builders and dependency handles retain genuine source/IO/issuer and
 storage lifetimes. Their advancement receives the current context. Payloads drop before capacity
 reservations; parser scratch is released before terminal freeze. Retained failure and result
-storage keep their actual owners. Submission uses the same dormant operation and the common
+storage keep their actual owners. Submission uses the same direct operation and the common
 authoring completion path, without a second construction ledger.
 
 ### Work, Storage and Outcome Observations
@@ -529,8 +529,8 @@ Negative:
   preserves actual metadata/physical coverage, and creates no interim full snapshot or fallback owner.
 - Import execution borrows disjoint capabilities from an ordinary admitted state slot, without a
   whole-owner `RefCell`, saved parser host, or second work backend.
-- Region-bound parser groups/scopes use the existing channels and preserve ordered admission,
-  completed prefixes, parent/child rules, failure precedence, and outstanding-scope detection.
+- Direct parser services and retained factories preserve ordered admission, completed prefixes,
+  failure precedence and outstanding-work detection without public parent/child execution roles.
 - Containers retain independent session identity and actual reservations, receive the current
   context for growth, and retain no work or control authority.
 - Attempted, consumed, live and peak stay distinct from actual output/evidence observations.
