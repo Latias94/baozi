@@ -1800,3 +1800,36 @@ runtime before selecting a direct numerical destination. Keep original source/da
 and public clocks. Whole normalization/submission spans include necessary profile, node and
 other-domain work; do not treat them as removable numerical staging. No new sharing model,
 proof inheritance, validation-off mode or generic producer framework follows from this audit.
+
+### Measure geometry versus profile before the next interface cut (2026-11-13)
+
+The current-source [four-region capture](../reviews/2026-11-13-geometry-source-regions.md)
+completes 230 checked fresh imports without production changes, per-item clocks, priming or
+omitted services. Shared1024 format geometry costs 471/479us and actual Core geometry 757/765us;
+the two regions cover 39.0/39.5% of this diagnostic's import. Its format source profile is 142/143us
+and retained Core profile 380/376us. Unique256 geometry covers only 14.6/14.5%, with 126/125us in
+format geometry and 189/188us in Core geometry. GLB32 geometry covers about 20.7%; STL1 actual
+Core geometry is 4.2us. All these regions contain necessary work and are not available savings.
+
+Proceed with one bounded direct base-geometry destination design and complete implementation,
+priced first on Shared1024 with Unique256 and small formats as distinct controls. The required
+deletion is format F32/U32 numerical transport, its ranges as transport and final replay copying;
+include indices/custom U32 so the old glTF numerical pool does not survive beside a new path.
+Retain real descriptors, original source ordinals and independent final owners. Slice-producing
+formats/fixtures remain genuine consumers of one common checked final writer, not a glTF fallback.
+
+Resolve these three actual interface issues first: bound source bytes must live through writing
+without a self-referential owner; conversion and destination work must borrow the same original
+operation, with no recursive ParseContext or second executor; source-owned format failures must
+escape with their original details while runtime/ledger first causes and real DraftBuilt facts
+remain exact. A pre-bound accessor can carry immutable byte slices and copied interpretation
+without retaining a generic JSON tree. The existing failure-storage loan is distinct from ordinary
+parser mutation and remains available for terminal format evidence; do not create another failure
+registry or an unadmitted boxed error to bridge the call.
+
+Do not pad work removed with staging, trust a producer's finite flag, omit projected-source
+qualification, expose mutable final vectors or infer field equality from pointer/range identity.
+Use actual checked destination mutation and exact emission completion. Keep full necessary
+pre-IO qualification, sparse ordering, precise values and source failure coordinates. Qualify
+the complete source-to-final path before ordinary comparison. No speedup is established yet;
+this cut cannot explain Unique256's or STL1's whole remaining latency gap.
