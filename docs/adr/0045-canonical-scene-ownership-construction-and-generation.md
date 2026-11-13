@@ -160,8 +160,26 @@ The public parser contract is `Format::parse(...) -> ParseResult<()>`. The outer
 `ParseContext::submit(StaticSceneBuilder<'_>)` and `submit_complete(SceneAuthoringBatch<'_>)` also
 return `ParseResult<()>`; they install the session's private pending owner rather than returning a
 descriptor. There is no public `SceneDraft` or parser-held candidate to return, clone, or pair later.
-Execution regions end before submission consumes the dormant construction authority. Parser-local
-storage may remain alive to supply borrowed authoring input and is released before direct completion.
+Parser service loans end before synchronous construction borrows the same original operation.
+Parser-local storage may remain alive to supply borrowed authoring input and is released before
+direct completion.
+
+Geometry input may borrow slices or a `GeometryValueSource<T, E>`. The latter supplies bounded
+scalar reads to the existing checked writer, avoiding a complete transport-only numerical vector.
+The field factory admits its full read/write work and physical allocation before the first read;
+Core keeps final finite, index and relation checks. Byte interpretation and source-specific rules
+remain in the format. E is Copy at the retained factory boundary and may borrow producer data;
+only the synchronous authoring/construction values carry it. Final tables and candidates carry
+neither E nor reader/input references. Count mismatches are typed geometry errors; a source error
+keeps its original value and cannot claim a completed draft. PLY-style row accumulation remains
+a slice consumer of the same writer.
+
+The source error type specializes only the geometry step. Source-independent construction before
+and after it uses two fixed function pointers supplied by the operation's owning crate. Import
+defines concrete forwarding functions once; Core still owns domain order, actual node compiler
+and table state, Validate, relation failure recovery and candidate construction. These hidden
+phase calls move existing owners without another allocation. Keeping this concrete call root
+prevents format-local instantiation of unrelated node/deformation/profile algorithms.
 
 Submission and parser acceptance remain independent. Missing or repeated submission, a latched
 failure, parser error or panic after submission, and extension poison cannot publish. The concrete

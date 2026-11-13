@@ -372,6 +372,24 @@ pub enum SceneValidationError {
     ZeroAttributeLanes { attribute: usize },
     #[error("attribute {attribute} scalar count is not divisible by lane count {lanes}")]
     AttributeScalarShape { attribute: usize, lanes: u8 },
+    #[error(
+        "attribute {attribute} source at scalar {scalar_offset} returned {actual} scalars; requested {expected}"
+    )]
+    AttributeSourceCount {
+        attribute: usize,
+        scalar_offset: usize,
+        expected: usize,
+        actual: usize,
+    },
+    #[error(
+        "primitive {primitive} index source at scalar {scalar_offset} returned {actual} indices; requested {expected}"
+    )]
+    IndexSourceCount {
+        primitive: usize,
+        scalar_offset: usize,
+        expected: usize,
+        actual: usize,
+    },
     #[error("attribute {attribute} uses unsupported built-in domain or scalar format")]
     AttributeSchema { attribute: usize },
     #[error("attribute {attribute} has invalid tangent conventions: {source}")]
@@ -1210,6 +1228,8 @@ impl SceneValidationError {
             | Self::AttributeOrder { .. }
             | Self::ZeroAttributeLanes { .. }
             | Self::AttributeScalarShape { .. }
+            | Self::AttributeSourceCount { .. }
+            | Self::IndexSourceCount { .. }
             | Self::AttributeSchema { .. }
             | Self::TangentConventions { .. }
             | Self::NonFiniteAttributeValue { .. }
@@ -1396,6 +1416,8 @@ impl SceneValidationError {
             Self::AttributeOrder { .. } => "geometry.attribute-order",
             Self::ZeroAttributeLanes { .. } => "geometry.zero-attribute-lanes",
             Self::AttributeScalarShape { .. } => "geometry.attribute-scalar-shape",
+            Self::AttributeSourceCount { .. } => "geometry.attribute-source-count",
+            Self::IndexSourceCount { .. } => "geometry.index-source-count",
             Self::AttributeSchema { .. } => "geometry.attribute-schema",
             Self::TangentConventions { .. } => "geometry.tangent-conventions",
             Self::NonFiniteAttributeValue { .. } => "geometry.non-finite-attribute-value",

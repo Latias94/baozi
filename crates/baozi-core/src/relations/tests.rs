@@ -20,7 +20,9 @@ use crate::__scene_integration::authoring::{
     SessionOpaqueReason, SourceIdentityAuthoring, SourceObjectKind, SourceObjectLocator,
     SpatialAuthoringBatch,
 };
-use crate::__scene_integration::integration::{SceneConstruction, scene_output_lineage};
+use crate::__scene_integration::integration::{
+    SceneCommonFunctions, SceneConstruction, scene_output_lineage,
+};
 use crate::SceneValidationLimits;
 
 const UNLIMITED: RelationsQueryLimits = RelationsQueryLimits::new(u64::MAX, u64::MAX);
@@ -176,7 +178,12 @@ fn publish_scene(
     let mut operation = test_owner(account);
     let candidate = operation
         .with_output_execution(|execution| {
-            construction.materialize(execution, Phase::Validate, Unit::Work)
+            construction.materialize(
+                execution,
+                SceneCommonFunctions::core(),
+                Phase::Validate,
+                Unit::Work,
+            )
         })
         .unwrap();
     let completed = candidate

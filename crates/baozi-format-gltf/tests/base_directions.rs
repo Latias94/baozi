@@ -118,6 +118,14 @@ fn admitted(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
     failure.ledger().dimension(dimension).unwrap().attempted()
 }
 
+fn completed_work(failure: &ImportFailure) -> u64 {
+    failure
+        .ledger()
+        .dimension(ImportDimension::WorkUnits)
+        .unwrap()
+        .consumed()
+}
+
 fn assert_released(failure: &ImportFailure) {
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
@@ -174,7 +182,7 @@ fn float_base_directions_reject_zero_and_nonunit_dense_and_sparse_values() -> Te
 }
 
 #[test]
-fn invalid_directions_in_one_batch_share_one_work_admission() -> TestResult<()> {
+fn invalid_directions_in_one_source_read_share_one_completed_prefix() -> TestResult<()> {
     for accessor in [1, 2] {
         let mut prefixes = Vec::new();
         for row in [0, 2] {
@@ -186,10 +194,10 @@ fn invalid_directions_in_one_batch_share_one_work_admission() -> TestResult<()> 
                 GltfFailureCode::InvalidAccessor,
                 Some("unit length"),
             )?;
-            prefixes.push(admitted(&failure, ImportDimension::WorkUnits));
+            prefixes.push(completed_work(&failure));
             assert_released(&failure);
         }
-        // Both invalid samples fall inside the same admitted element batch.
+        // Both invalid samples reject the same real source read action before any scalar write.
         assert_eq!(prefixes[1], prefixes[0]);
     }
     Ok(())
@@ -267,42 +275,72 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
         }
         let document = serde_json::to_vec(&document)?;
         let (control, polls) = controlled_import(None);
-        let (result, _) = import_assets_result_with_control(
+        let (result, diagnostics) = import_assets_result_with_control(
             SOURCE,
             [(SOURCE, document.clone()), (BINARY, binary.clone())],
             sidecar_options(),
             control,
         )?;
+        assert!(diagnostics.is_empty());
         let malformed = expected_error(result)?;
         assert_gltf_failure(
             &malformed,
             GltfFailureCode::InvalidAccessor,
             Some("unit length"),
         )?;
+        assert_accessor_index(&malformed, accessor)?;
+        assert_released(&malformed);
+        assert!(malformed.scene_validation_error().is_none());
+        // Row 256 starts the final source block for both three- and four-lane directions.
+        // A returned source rejection completes that one read action but no scalar writes.
+        let expected_work = completed_work(&malformed)
+            .checked_sub(1)
+            .expect("the malformed source read must execute one real action");
+        let expected_admitted = admitted(&malformed, ImportDimension::WorkUnits);
         let mut low = 1;
         let mut high = polls.load(Ordering::SeqCst);
         assert!(high > 0);
-        let expected_cells = if accessor == 1 { 513 } else { 770 };
-        // Locate the collector's row-256 poll rather than the later known-error exit poll.
-        // The iterator may decode row 256; validation/storage/completion must not run.
+        // Locate the original operation's poll before the final read can validate row 256.
         while low < high {
             let middle = low + (high - low) / 2;
             let (control, _) = controlled_import(Some(middle));
-            let (result, _) = import_assets_result_with_control(
+            let (result, diagnostics) = import_assets_result_with_control(
                 SOURCE,
                 [(SOURCE, document.clone()), (BINARY, binary.clone())],
                 sidecar_options(),
                 control,
             )?;
+            assert!(diagnostics.is_empty());
             let cancelled = expected_error(result)?;
-            if admitted(&cancelled, ImportDimension::AttributeCells) >= expected_cells {
+            assert_released(&cancelled);
+            if completed_work(&cancelled) >= expected_work {
                 high = middle;
             } else {
                 low = middle + 1;
             }
         }
         let cancel_on = low;
-        let mut work_prefix = None;
+        assert!(cancel_on > 1);
+        let (control, polls) = controlled_import(Some(cancel_on - 1));
+        let (result, diagnostics) = import_assets_result_with_control(
+            SOURCE,
+            [(SOURCE, document.clone()), (BINARY, binary.clone())],
+            sidecar_options(),
+            control,
+        )?;
+        assert!(diagnostics.is_empty());
+        let previous = expected_error(result)?;
+        assert!(
+            matches!(previous.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(),
+                ScopeAbortCause::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal,
+                })
+            ))
+        );
+        assert_eq!(polls.load(Ordering::SeqCst), cancel_on - 1);
+        assert!(completed_work(&previous) < expected_work);
+        assert_released(&previous);
         for binary in [valid_binary, binary] {
             let (control, polls) = controlled_import(Some(cancel_on));
             let (result, diagnostics) = import_assets_result_with_control(
@@ -324,11 +362,12 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
             ));
             assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
 
-            let current = admitted(&cancelled, ImportDimension::WorkUnits);
-            if let Some(expected) = work_prefix {
-                assert_eq!(current, expected);
-            }
-            work_prefix = Some(current);
+            assert_eq!(completed_work(&cancelled), expected_work);
+            assert_eq!(
+                admitted(&cancelled, ImportDimension::WorkUnits),
+                expected_admitted
+            );
+            assert!(cancelled.scene_validation_error().is_none());
             assert_released(&cancelled);
         }
     }

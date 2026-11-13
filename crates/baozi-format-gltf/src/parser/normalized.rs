@@ -1,10 +1,10 @@
-//! Canonical authoring from the owned, backend-independent glTF model.
+//! Canonical authoring from glTF descriptors and borrowed numerical sources.
 
 use super::{
-    Result, authoring_u32, gltf_parse_error, model::*, morph, poll_parser_loop, source_profile,
-    to_u64, uri,
+    Result, accessor::AttributeSource, authoring_u32, gltf_parse_error, model::*, morph,
+    poll_parser_loop, source_profile, to_u64, uri,
 };
-use crate::FORMAT_ID;
+use crate::{FORMAT_ID, GltfFailure};
 use baozi_import::ImportWorkClass;
 use baozi_import::ParseContext;
 use baozi_import::authoring::*;
@@ -14,7 +14,7 @@ mod tests;
 
 pub(super) fn submit<'session>(
     context: &mut ParseContext<'session, '_>,
-    model: &NormalizedGltf<'session>,
+    model: &NormalizedGltf<'session, '_>,
 ) -> Result<()> {
     let NormalizedGltf {
         sources: selected_sources,
@@ -194,38 +194,33 @@ pub(super) fn submit<'session>(
                         {
                             ctx.charge(ImportWorkClass::WorkUnits, to_u64(attribute_batch.len()))?;
                             for attribute in attribute_batch {
-                                let mut authored = match &attribute.values {
-                                    AttributeValues::F32(values) => {
-                                        GeometryAttributeAuthoring::f32(
+                                let source = geometry_storage
+                                    .bindings
+                                    .attributes
+                                    .as_slice()
+                                    .get(attribute.source)
+                                    .ok_or_else(|| {
+                                        gltf_parse_error(
+                                            "glTF attribute binding table is incomplete",
+                                        )
+                                    })?;
+                                let mut authored = match source {
+                                    AttributeSource::F32(source) => {
+                                        GeometryAttributeAuthoring::f32_source(
                                             attribute.semantic.clone(),
                                             AttributeDomain::Vertex,
                                             attribute.lanes,
-                                            geometry_storage
-                                                .f32_values
-                                                .as_slice()
-                                                .get(values.clone())
-                                                .ok_or_else(|| {
-                                                    gltf_parse_error(
-                                                        "glTF F32 attribute range is out of bounds",
-                                                    )
-                                                })?,
-                                            Presence::Absent,
+                                            attribute.logical_count,
+                                            source,
                                         )
                                     }
-                                    AttributeValues::U32(values) => {
-                                        GeometryAttributeAuthoring::u32(
+                                    AttributeSource::U32(source) => {
+                                        GeometryAttributeAuthoring::u32_source(
                                             attribute.semantic.clone(),
                                             AttributeDomain::Vertex,
                                             attribute.lanes,
-                                            geometry_storage
-                                                .u32_values
-                                                .as_slice()
-                                                .get(values.clone())
-                                                .ok_or_else(|| {
-                                                    gltf_parse_error(
-                                                        "glTF U32 attribute range is out of bounds",
-                                                    )
-                                                })?,
+                                            attribute.logical_count,
+                                            source,
                                         )
                                     }
                                 };
@@ -241,32 +236,32 @@ pub(super) fn submit<'session>(
                                 attributes.try_push_reserved(authored)?;
                             }
                         }
-                        let indices = if primitive.has_indices {
-                            Presence::Present(
-                                geometry_storage
-                                    .u32_values
-                                    .as_slice()
-                                    .get(primitive.indices.clone())
-                                    .ok_or_else(|| {
-                                        gltf_parse_error("glTF index range is out of bounds")
-                                    })?,
-                            )
-                        } else {
-                            Presence::Absent
-                        };
-                        primitives.try_push_reserved(GeometryPrimitiveAuthoring::new(
-                            primitive.topology,
-                            indices,
-                            primitive.material_assignment,
-                            AuthoringRange::new(
-                                attribute_offset,
-                                authoring_u32(
-                                    ctx,
-                                    primitive.attributes.len(),
-                                    "gltf-complete-batch-attribute-count",
-                                )?,
-                            ),
-                        ))?;
+                        let mut authored: GeometryPrimitiveAuthoring<'_, GltfFailure> =
+                            GeometryPrimitiveAuthoring::new(
+                                primitive.topology,
+                                Presence::Absent,
+                                primitive.material_assignment,
+                                AuthoringRange::new(
+                                    attribute_offset,
+                                    authoring_u32(
+                                        ctx,
+                                        primitive.attributes.len(),
+                                        "gltf-complete-batch-attribute-count",
+                                    )?,
+                                ),
+                            );
+                        if let Some((count, index)) = &primitive.indices {
+                            let source = geometry_storage
+                                .bindings
+                                .indices
+                                .as_slice()
+                                .get(*index)
+                                .ok_or_else(|| {
+                                gltf_parse_error("glTF index binding table is incomplete")
+                            })?;
+                            authored = authored.with_indices_source(*count, source);
+                        }
+                        primitives.try_push_reserved(authored)?;
                     }
                 }
                 let mut authored = GeometryLogicalMeshAuthoring::new(AuthoringRange::new(

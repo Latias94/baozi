@@ -79,6 +79,24 @@ pub(in crate::canonical_scene::store) enum GeometryAuthoringSemanticError {
     ZeroAttributeLanes { attribute: usize },
     #[error("attribute {attribute} scalar count is not divisible by lane count {lanes}")]
     AttributeScalarShape { attribute: usize, lanes: u8 },
+    #[error(
+        "attribute {attribute} source at scalar {scalar_offset} returned {actual} scalars; requested {expected}"
+    )]
+    AttributeSourceCount {
+        attribute: usize,
+        scalar_offset: usize,
+        expected: usize,
+        actual: usize,
+    },
+    #[error(
+        "primitive {primitive} index source at scalar {scalar_offset} returned {actual} indices; requested {expected}"
+    )]
+    IndexSourceCount {
+        primitive: usize,
+        scalar_offset: usize,
+        expected: usize,
+        actual: usize,
+    },
     #[error("attribute {attribute} uses unsupported built-in domain or scalar format")]
     AttributeSchema { attribute: usize },
     #[error("attribute {attribute} has invalid tangent conventions: {source}")]

@@ -26,6 +26,7 @@ use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionTerminal, NodeSceneDraftBuild, NodeSceneSuccessParts,
     NodeSceneTestTransaction, SceneStorage,
 };
+use crate::canonical_scene::store::production::input::geometry::GeometryIndicesAuthoring;
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationAuthoringFailure, AnimationAuthoringSemanticError,
     AnimationChannelAuthoring, AnimationClipAuthoring, AnimationExtrapolation,
@@ -680,8 +681,11 @@ fn encode_gltf_source(
     });
     encoder.list(geometry.primitives(), |encoder, primitive| {
         encode_topology(encoder, primitive.topology());
-        encoder.presence(primitive.indices(), |encoder, indices| {
-            encode_u32_slice(encoder, indices);
+        encoder.presence(primitive.indices(), |encoder, indices| match indices {
+            GeometryIndicesAuthoring::Slice(indices) => encode_u32_slice(encoder, indices),
+            GeometryIndicesAuthoring::Source { .. } => {
+                panic!("the wire fixture encodes borrowed slices; sources run only in checked construction")
+            }
         });
         match primitive.material_assignment() {
             crate::MaterialAssignment::Unspecified => encoder.u8(0),
@@ -729,6 +733,12 @@ fn encode_gltf_source(
                 encoder.u8(4);
                 encoder.u8(lanes);
                 encode_i32_slice(encoder, values);
+            }
+            GeometryAttributePayloadAuthoring::SourceF32 { .. }
+            | GeometryAttributePayloadAuthoring::SourceF64 { .. }
+            | GeometryAttributePayloadAuthoring::SourceU32 { .. }
+            | GeometryAttributePayloadAuthoring::SourceI32 { .. } => {
+                panic!("the wire fixture encodes borrowed slices; sources run only in checked construction")
             }
             GeometryAttributePayloadAuthoring::SparseF32 {
                 lanes,

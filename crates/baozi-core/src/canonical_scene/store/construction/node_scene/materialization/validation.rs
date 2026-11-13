@@ -338,6 +338,28 @@ pub(super) fn geometry_validation_error(
                 lanes: *lanes,
             }
         }
+        Source::AttributeSourceCount {
+            attribute,
+            scalar_offset,
+            expected,
+            actual,
+        } => SceneValidationError::AttributeSourceCount {
+            attribute: *attribute,
+            scalar_offset: *scalar_offset,
+            expected: *expected,
+            actual: *actual,
+        },
+        Source::IndexSourceCount {
+            primitive,
+            scalar_offset,
+            expected,
+            actual,
+        } => SceneValidationError::IndexSourceCount {
+            primitive: *primitive,
+            scalar_offset: *scalar_offset,
+            expected: *expected,
+            actual: *actual,
+        },
         Source::AttributeSchema { attribute } => SceneValidationError::AttributeSchema {
             attribute: *attribute,
         },

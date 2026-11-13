@@ -101,6 +101,18 @@ the public parser interface.
   Formats construct no Store publication assembly, fallback, or terminal numerical product.
   A submission followed by error or panic is
   still a failed import; catching a terminal capability failure cannot restore success.
+- For fixed byte blocks or bound Accessors, use `GeometryValueSource` with the attribute
+  `f32_source`/`f64_source`/`u32_source`/`i32_source` constructors and
+  `with_indices_source`. Core reads bounded scalar chunks synchronously during submission and
+  owns the final allocation and value/index checks. Keep the bytes and readers alive until that
+  call returns; they do not enter the Scene. Return the actual requested scalar count. A reader
+  implements the source with a closure or a private type and receives no host or final vector.
+  Its conversion runs under the original operation's bounded work; do not recursively borrow
+  `ParseContext` or charge removed staging copies. Use `Infallible` for prevalidated byte views,
+  or a `Copy + FormatFailureEvidenceProducer` error to preserve format-specific details through
+  the existing bounded error capture. Slice inputs remain appropriate when parsing actually
+  collects rows, as in PLY. `StaticSceneBuilder::new` supports empty and slice-only submissions
+  without a type annotation; `with_geometry` infers a numerical source's error type.
 - Preserve checks against original source coordinates and widths before projection discards data.
   Core's closed writers qualify local values and actual destination relations; parsers construct no
   retained validation proof or encoded record directory. The original operation owns bounded work,

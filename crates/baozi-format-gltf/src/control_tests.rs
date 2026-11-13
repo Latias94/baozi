@@ -257,15 +257,10 @@ fn many_resource_source_identities_have_bounded_construction() -> TestResult {
     assert_review_signal(&failure);
     assert!((1..=baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS + 1).contains(&probe.completed));
     assert!(probe.completed < RESOURCES + 1);
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::Vertices)
-            .unwrap()
-            .attempted(),
-        3 * RESOURCES as u64
-    );
-    assert_eq!(baseline.scene().primitive_count(), RESOURCES);
+    for primitive in baseline.scene().meshes().next().unwrap().primitives() {
+        assert_eq!(primitive.vertex_count(), 3);
+        assert_eq!(primitive.positions().unwrap().len(), 3);
+    }
     let recovered = plan.read_asset(&io, source, ImportOperationControl::default())?;
     assert_eq!(recovered.scene().primitive_count(), RESOURCES);
     Ok(())

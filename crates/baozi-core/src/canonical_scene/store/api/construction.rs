@@ -5,6 +5,7 @@
 //! an operation, store key, physical account, or outcome authority. The import session supplies
 //! its sole direct operation for construction and consumes that operation to complete the Scene.
 
+use std::convert::Infallible;
 use std::fmt;
 
 use super::super::construction::SceneConstructionStartError as CoreSceneConstructionStartError;
@@ -26,16 +27,16 @@ use crate::validation_control::SceneValidationLimits;
 /// }
 /// ```
 #[must_use = "a SceneConstruction must be submitted to one import session owner"]
-pub struct SceneConstruction<'input>(NodeSceneConstruction<'input>);
+pub struct SceneConstruction<'input, E = Infallible>(NodeSceneConstruction<'input, E>);
 
-impl<'input> SceneConstruction<'input> {
+impl<'input, E: Copy> SceneConstruction<'input, E> {
     /// Admits a complete authoring batch without acquiring operation or storage authority.
     #[allow(
         clippy::result_large_err,
         reason = "the bounded construction error remains allocation-free across the hidden seam"
     )]
     pub fn try_new(
-        input: SceneAuthoringBatch<'input>,
+        input: SceneAuthoringBatch<'input, E>,
         validation_limits: SceneValidationLimits,
     ) -> Result<Self, SceneConstructionStartError> {
         NodeSceneConstruction::try_new(input, validation_limits)
@@ -46,7 +47,7 @@ impl<'input> SceneConstruction<'input> {
     /// Transfers the description to the concrete construction session.
     pub(in crate::canonical_scene::store) fn into_node_scene_construction(
         self,
-    ) -> NodeSceneConstruction<'input> {
+    ) -> NodeSceneConstruction<'input, E> {
         self.0
     }
 }

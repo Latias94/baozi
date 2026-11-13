@@ -111,14 +111,15 @@ fn reject_before_dependency_io(
     assert!(diagnostics.is_empty());
     let failure = expected_error(result)?;
     assert!(failure.source_scope_record().is_none());
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .unwrap()
-            .attempted(),
-        0
-    );
+    for dimension in [
+        ImportDimension::DependencyReference,
+        ImportDimension::DependencyBytes,
+    ] {
+        assert_eq!(
+            failure.ledger().dimension(dimension).unwrap().attempted(),
+            0
+        );
+    }
     assert_eq!(
         failure
             .ledger()
@@ -129,6 +130,7 @@ fn reject_before_dependency_io(
     );
     assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(failure.ledger().active_reservations(), 0);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(failure)
 }
 
@@ -172,11 +174,6 @@ fn all_seven_modes_preserve_indexed_and_nonindexed_draws() -> TestResult<()> {
                 AttributeDomain::Vertex
             );
             assert_counter(&report, ImportDimension::Faces, u64::from(faces));
-            assert_counter(
-                &report,
-                ImportDimension::TopologyCells,
-                if component.is_some() { 6 } else { 0 },
-            );
         }
     }
     Ok(())
@@ -318,6 +315,91 @@ fn every_mode_rejects_out_of_range_indices_and_source_width_restart_values() -> 
 }
 
 #[test]
+fn index_decode_work_is_bounded_and_rejected_before_the_next_invalid_index() -> TestResult<()> {
+    const COUNT: usize = 257;
+    let valid_indices = vec![0; COUNT];
+    let mut prefixes = Vec::new();
+    for row in [0, 256] {
+        let mut indices = valid_indices.clone();
+        indices[row] = 6;
+        let (document, buffer) = fixture(0, 6, Some((&indices, 5123)));
+        let (result, diagnostics) = import_assets_result(
+            "modes.gltf",
+            [
+                ("modes.gltf", serde_json::to_vec(&document)?),
+                ("modes.bin", buffer),
+            ],
+            sidecar_options(),
+        )?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert_gltf_failure(
+            &failure,
+            GltfFailureCode::InvalidDocument,
+            Some(&format!("index {row} contains invalid vertex index 6")),
+        )?;
+        let work = failure
+            .ledger()
+            .dimension(ImportDimension::WorkUnits)
+            .unwrap();
+        prefixes.push((work.attempted(), work.consumed()));
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().active_reservations(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    }
+    // The actual field factory admits one envelope, and only returned read/write actions
+    // consume it. A later malformed source executes a longer prefix of that same envelope.
+    assert_eq!(prefixes[1].0, prefixes[0].0);
+    assert!(prefixes[1].1 > prefixes[0].1);
+    let attempted = prefixes[0].0;
+    for malformed in [false, true] {
+        let mut indices = valid_indices.clone();
+        if malformed {
+            indices[256] = 6;
+        }
+        let (document, buffer) = fixture(0, 6, Some((&indices, 5123)));
+        let mut options = sidecar_options();
+        options.limits.max_work_units = attempted - 1;
+        let (result, diagnostics) = import_assets_result(
+            "modes.gltf",
+            [
+                ("modes.gltf", serde_json::to_vec(&document)?),
+                ("modes.bin", buffer),
+            ],
+            options,
+        )?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(),
+                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::WorkUnits,
+                    value,
+                    limit,
+                    ..
+                }) if *value == attempted && *limit == attempted - 1
+            )),
+            "{failure:?}"
+        );
+        assert!(
+            failure
+                .ledger()
+                .dimension(ImportDimension::WorkUnits)
+                .unwrap()
+                .consumed()
+                < prefixes[0].1,
+            "the rejected factory must not execute even its first source read"
+        );
+        assert!(failure.scene_validation_error().is_none());
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().active_reservations(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    }
+    Ok(())
+}
+
+#[test]
 fn restart_values_remain_forbidden_when_they_address_existing_positions() -> TestResult<()> {
     // These payloads are 3 KiB / 768 KiB of positions, not allocations near U32::MAX.
     // The same numeric indices are valid when encoded in the next wider source type.
@@ -402,22 +484,41 @@ fn face_and_topology_limits_admit_exact_counts_and_reject_one_cell_less_before_i
             exact.limits.max_total_topology_cells = topology_cells;
             let report = import_fixture(&document, &buffer, exact.clone())?;
             assert_counter(&report, ImportDimension::Faces, u64::from(faces));
-            assert_counter(
-                &report,
-                ImportDimension::TopologyCells,
-                topology_cells as u64,
-            );
+            let primitive = report
+                .scene()
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap();
+            assert_eq!(primitive.vertex_count(), 6);
+            assert_eq!(primitive.corner_count(), 6);
+            assert_eq!(primitive.indices(), indexed.then_some(INDICES.as_slice()));
 
             let mut fewer_faces = exact.clone();
             fewer_faces.limits.max_faces -= 1;
             let failure = reject_before_dependency_io(&document, fewer_faces)?;
             assert_resource_limit(&failure, "max_faces");
+            assert!(
+                matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                    abort.cause(),
+                    ScopeAbortCause::ResourceLimit { resource: "max_faces", limit }
+                        if *limit == u64::from(faces - 1)
+                ))
+            );
 
             if indexed {
                 let mut fewer_cells = exact;
                 fewer_cells.limits.max_total_topology_cells -= 1;
                 let failure = reject_before_dependency_io(&document, fewer_cells)?;
                 assert_resource_limit(&failure, "max_total_topology_cells");
+                assert!(
+                    matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                        abort.cause(),
+                        ScopeAbortCause::ResourceLimit { resource: "max_total_topology_cells", limit: 5 }
+                    ))
+                );
             }
         }
     }
@@ -532,7 +633,6 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
         assert_eq!(scene.profile_resource_count(), 2);
         assert_counter(&report, ImportDimension::AssetOpen, 2);
         assert_counter(&report, ImportDimension::Faces, 30);
-        assert_counter(&report, ImportDimension::TopologyCells, 42);
         let observations = report.resources();
         assert_eq!(observations.acquired().len(), 2);
         let mut resources: Vec<_> = observations

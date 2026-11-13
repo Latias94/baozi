@@ -43,17 +43,21 @@ domain writes/relations and direct edits. Subsequent changes remove generic prov
 compulsory source hashing, glTF JSON index replay, unseen progress history and empty private phase
 witnesses. Their individual qualifications remain in the ordinary-session execution record.
 
-The latest fully measured runtime `6699294`, followed by evidence-only `1227f4d`, has two complete 110-path
-comparisons and five same-method RSS cases in the
-[responsibility audit](../reviews/2026-11-13-repeated-responsibilities-audit.md). It passes all
-comparison semantics and precision checks; remaining ratios and absolute times are reported there.
-The [geometry/source capture](../reviews/2026-11-13-geometry-source-regions.md) identifies glTF
-numerical transport followed by Core copying as an architectural candidate. It does not select
-a new shared interface or price the entire measured regions as removable work. Close current
-product/extension and package evidence, and require concrete adapter calls before promoting
-that candidate. The active goal remains unfinished while those finite obligations are open.
+The [direct numerical source qualification](../reviews/2026-11-13-direct-numeric-sources.md)
+now supplies the latest implemented source and complete comparison evidence. It removes glTF's
+two submission-only numerical pools and the independent binary fixture's three numerical vectors
+through the existing checked writer. Both actual callers establish the common source boundary;
+PLY remains a slice consumer. Concrete Import common-stage roots prevent unrelated builder
+specialization, and actual Accessor/role reuse limits metadata duplication. Final validation
+includes the full workspace, focused final follow-up, independent consumers and ten real archives
+with 445 exact Rust source members. Two complete 110-path rounds retain all semantics/precision;
+55/52 paths exceed 1.2x and 17/18 exceed 3x, with five RSS cases below 3x. These remaining values
+are explicit; this is not a universal speedup claim or completion of a historical timing ceiling.
 The [product/extension checkpoint](../reviews/2026-11-13-product-and-extension-checkpoint.md)
-records the actual requirement-to-consumer mapping and the common-versus-format responsibility cut.
+records the requirement-to-consumer mapping and the common-versus-format responsibility cut.
+A bounded next glTF question is moving mutable cursor/bounds state out of every persistent binding
+into the active field's extraction lifetime. It is not implemented by this qualification. The
+active goal remains open while that concrete cost and final requirement audit are being handled.
 
 ---
 
@@ -453,7 +457,15 @@ Do not delete layered borrowed adapters merely because they are verbose: prove t
 
 **Dependencies:** U1–U8.
 
-**Current checkpoint (2026-11-11):** Qualified runtime is `ec1ab0e`, documented in
+**Current checkpoint (2026-11-13):** The [direct source report](../reviews/2026-11-13-direct-numeric-sources.md)
+records the implemented shared input and actual glTF/external calls, complete deletion, both
+measured counter-costs and their bounded corrections. Correctness and actual archive acceptance
+pass; final two-round full110/RSS and all absolute values are retained. The remaining unique-source
+metadata lifecycle has a concrete source explanation and is the next bounded format-local cut.
+Do not replace that inquiry with an unbounded compiler-profile or ratio search. Earlier checkpoints
+below keep their original source and threshold decisions.
+
+**Historical checkpoint (2026-11-11):** Qualified runtime was `ec1ab0e`, documented in
 [control extension ownership](../reviews/2026-11-11-control-extension-owners.md).
 Its verification includes 3,679 workspace tests, 78 doctests, strict lint/format,
 142 asset-consumer tests, nine scene-consumer tests, and the offline archive/external

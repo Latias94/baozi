@@ -129,10 +129,7 @@ pub(super) fn build_rows<'scope>(
                 .weights()
                 .ok_or_else(|| gltf_parse_error("glTF weight accessor encoding is invalid"))?;
             {
-                ctx.charge_batch([
-                    (ImportWorkClass::AttributeStreams, 2),
-                    (ImportWorkClass::WorkUnits, 8),
-                ])?;
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 8)])?;
                 {
                     let joint_bounds = accessor::MeshAccessorBounds::new(
                         joint_source.row(),
@@ -180,7 +177,6 @@ pub(super) fn build_rows<'scope>(
                 poll_parser_loop(ctx, actions)?;
                 let (joints, weights, raw_sum) = {
                     ctx.charge_batch([
-                        (ImportWorkClass::AttributeCells, 2),
                         (ImportWorkClass::InfluenceCells, 4),
                         (ImportWorkClass::WorkUnits, 12),
                     ])?;

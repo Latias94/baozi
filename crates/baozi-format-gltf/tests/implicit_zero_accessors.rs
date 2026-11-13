@@ -632,14 +632,16 @@ fn implicit_logical_counts_are_admitted_before_any_vertex_materialization() -> T
         let (report, diagnostics) =
             import_assets(source, [(source, bytes.clone())], exact.clone())?;
         assert!(diagnostics.is_empty());
-        assert_eq!(
-            report
-                .ledger()
-                .dimension(ImportDimension::Vertices)
-                .unwrap()
-                .attempted(),
-            17
-        );
+        let primitive = report
+            .scene()
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap();
+        assert_eq!(primitive.vertex_count(), 17);
+        assert_eq!(primitive.positions().unwrap().len(), 17);
         assert_released(&report);
 
         exact.limits.max_vertices = 16;
@@ -647,14 +649,23 @@ fn implicit_logical_counts_are_admitted_before_any_vertex_materialization() -> T
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_resource_limit(&failure, "max_vertices");
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::Vertices)
-                .unwrap()
-                .attempted(),
-            0
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(),
+                ScopeAbortCause::ResourceLimit { resource: "max_vertices", limit: 16 }
+            ))
         );
+        assert!(failure.source_scope_record().is_none());
+        for dimension in [
+            ImportDimension::DependencyReference,
+            ImportDimension::DependencyBytes,
+        ] {
+            assert_eq!(
+                failure.ledger().dimension(dimension).unwrap().attempted(),
+                0
+            );
+        }
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_failure_released(&failure);
     }
 

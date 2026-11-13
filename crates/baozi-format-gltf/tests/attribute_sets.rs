@@ -2,7 +2,7 @@ mod common;
 
 use baozi_core::{AttributeElement, AttributeSemanticRef};
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::ImportDimension;
+use baozi_import::{ImportCause, ImportDimension, ScopeAbortCause};
 use common::{
     TestResult, assert_gltf_failure, assert_resource_limit, expected_error, import_assets,
     import_assets_result, sidecar_options,
@@ -132,13 +132,34 @@ fn gaps_invalid_spelling_and_huge_sparse_indices_fail_before_dependency_io() -> 
 
 #[test]
 fn actual_attribute_stream_and_cell_limits_are_checked_before_dependency_io() -> TestResult<()> {
-    let (document, _) = fixture(nine_sets());
-    for resource in [
-        "max_vertex_attribute_streams_per_mesh",
-        "max_total_vertex_attribute_streams",
-        "max_total_vertex_attribute_cells",
+    let (document, binary) = fixture(nine_sets());
+    let mut exact = sidecar_options();
+    exact.limits.max_vertex_attribute_streams_per_mesh = 19;
+    exact.limits.max_total_vertex_attribute_streams = 19;
+    exact.limits.max_total_vertex_attribute_cells = 57;
+    let (report, diagnostics) = import_assets(
+        SOURCE,
+        [(SOURCE, serde_json::to_vec(&document)?), (BUFFER, binary)],
+        exact.clone(),
+    )?;
+    assert!(diagnostics.is_empty());
+    let primitive = report
+        .scene()
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap();
+    assert_eq!(primitive.vertex_count(), 3);
+    assert_eq!(primitive.attributes().len(), 19);
+
+    for (resource, limit) in [
+        ("max_vertex_attribute_streams_per_mesh", 18),
+        ("max_total_vertex_attribute_streams", 18),
+        ("max_total_vertex_attribute_cells", 56),
     ] {
-        let mut options = sidecar_options();
+        let mut options = exact.clone();
         match resource {
             "max_vertex_attribute_streams_per_mesh" => {
                 options.limits.max_vertex_attribute_streams_per_mesh = 18
@@ -153,23 +174,35 @@ fn actual_attribute_stream_and_cell_limits_are_checked_before_dependency_io() ->
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_resource_limit(&failure, resource);
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(),
+                ScopeAbortCause::ResourceLimit { resource: actual, limit: actual_limit }
+                    if *actual == resource && *actual_limit == limit
+            )),
+            "{failure:?}"
         );
+        assert!(failure.source_scope_record().is_none());
+        for dimension in [
+            ImportDimension::DependencyReference,
+            ImportDimension::DependencyBytes,
+        ] {
+            assert_eq!(
+                failure.ledger().dimension(dimension).unwrap().attempted(),
+                0
+            );
+        }
         assert_eq!(
             failure
                 .ledger()
-                .dimension(ImportDimension::AttributeCells)
+                .dimension(ImportDimension::AssetOpen)
                 .unwrap()
-                .attempted(),
-            0
+                .consumed(),
+            1
         );
         assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().active_reservations(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
     Ok(())
 }

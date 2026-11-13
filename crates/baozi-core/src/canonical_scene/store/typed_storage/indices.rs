@@ -8,10 +8,13 @@ use baozi_operation::CapacityPlan;
 #[cfg(test)]
 use super::build::append;
 use super::build::{BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate};
-use super::geometry::build::GeometryStorageBuildError;
+use super::geometry::build::{
+    GeometryConstructionError, GeometryStorageBuildError, append_source_chunks,
+};
 use super::geometry::error::GeometryAuthoringSemanticError;
 use super::{StoredPrimitiveView, TableRange};
 use crate::canonical_scene::store::production::Presence;
+use crate::canonical_scene::store::production::input::geometry::GeometryValueSource;
 
 /// The vertex domain was checked before this span was written. Pool values cannot be mutated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,32 +203,80 @@ impl GeometryU32Pool {
         };
         let start = self.values.len();
         for (chunk_index, chunk) in values.chunks(Self::INDICES_PER_ACTION).enumerate() {
-            control
-                .run_bounded_unit(
-                    chunk.len() as u16,
-                    || -> Result<(), GeometryStorageBuildError<C::Error>> {
-                        if let Some(offset) = chunk.iter().position(|&index| index >= vertex_count)
-                        {
-                            return Err(GeometryAuthoringSemanticError::VertexIndexOutOfRange {
-                                primitive,
-                                corner: chunk_index * Self::INDICES_PER_ACTION + offset,
-                                index: chunk[offset],
-                                vertex_count,
-                            }
-                            .into());
-                        }
-                        if !self.try_extend_tuple(chunk, plan) {
-                            return Err(TypedStorageBuildError::Invariant.into());
-                        }
-                        Ok(())
-                    },
-                )
-                .map_err(TypedStorageBuildError::Control)??;
+            self.append_authored_chunk(
+                plan,
+                primitive,
+                vertex_count,
+                chunk_index * Self::INDICES_PER_ACTION,
+                chunk,
+                control,
+            )?;
         }
         Ok(Some(PrimitiveIndices {
             range: TableRange::new(start, values.len()),
             vertex_count,
         }))
+    }
+
+    pub(in crate::canonical_scene::store) fn append_authored_indices_source<
+        C: TypedStorageBuildControl,
+        E,
+    >(
+        &mut self,
+        plan: CapacityPlan,
+        primitive: usize,
+        vertex_count: u32,
+        count: u32,
+        source: &dyn GeometryValueSource<u32, E>,
+        control: &mut C,
+    ) -> Result<PrimitiveIndices, GeometryConstructionError<C::Error, E>> {
+        let start = self.values.len();
+        append_source_chunks(
+            source,
+            count as usize,
+            |scalar_offset, expected, actual| GeometryAuthoringSemanticError::IndexSourceCount {
+                primitive,
+                scalar_offset,
+                expected,
+                actual,
+            },
+            control,
+            |offset, chunk, control| {
+                self.append_authored_chunk(plan, primitive, vertex_count, offset, chunk, control)
+            },
+        )?;
+        Ok(PrimitiveIndices {
+            range: TableRange::new(start, count as usize),
+            vertex_count,
+        })
+    }
+
+    fn append_authored_chunk<C: TypedStorageBuildControl>(
+        &mut self,
+        plan: CapacityPlan,
+        primitive: usize,
+        vertex_count: u32,
+        scalar_offset: usize,
+        chunk: &[u32],
+        control: &mut C,
+    ) -> Result<(), GeometryStorageBuildError<C::Error>> {
+        control
+            .run_bounded_unit(chunk.len() as u16, || {
+                if let Some(offset) = chunk.iter().position(|&index| index >= vertex_count) {
+                    return Err(GeometryAuthoringSemanticError::VertexIndexOutOfRange {
+                        primitive,
+                        corner: scalar_offset + offset,
+                        index: chunk[offset],
+                        vertex_count,
+                    }
+                    .into());
+                }
+                if !self.try_extend_tuple(chunk, plan) {
+                    return Err(TypedStorageBuildError::Invariant.into());
+                }
+                Ok(())
+            })
+            .map_err(TypedStorageBuildError::Control)?
     }
 
     /// New or remapped indices qualify at the same action that writes each value.

@@ -1467,24 +1467,17 @@ fn quantized_logical_vertex_limits_do_not_shrink_with_the_source_scalar_width() 
         )?;
         if limit == 3 {
             let report = result?;
-            assert_eq!(
-                report
-                    .ledger()
-                    .dimension(ImportDimension::Vertices)
-                    .unwrap()
-                    .attempted(),
-                3
-            );
-            let positions = report
+            let primitive = report
                 .scene()
                 .meshes()
                 .next()
                 .unwrap()
                 .primitives()
                 .next()
-                .unwrap()
-                .positions()
                 .unwrap();
+            assert_eq!(primitive.vertex_count(), 3);
+            let positions = primitive.positions().unwrap();
+            assert_eq!(positions.len(), 3);
             let AttributeData::DenseF32 { values, lanes: 3 } = positions.data() else {
                 panic!("F32x3");
             };
@@ -1492,6 +1485,13 @@ fn quantized_logical_vertex_limits_do_not_shrink_with_the_source_scalar_width() 
         } else {
             let failure = expected_error(result)?;
             assert_resource_limit(&failure, "max_vertices");
+            assert!(
+                matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                    abort.cause(),
+                    ScopeAbortCause::ResourceLimit { resource: "max_vertices", limit: 2 }
+                ))
+            );
+            assert!(failure.source_scope_record().is_none());
             assert_eq!(
                 failure
                     .ledger()
@@ -1502,6 +1502,7 @@ fn quantized_logical_vertex_limits_do_not_shrink_with_the_source_scalar_width() 
             );
             assert_eq!(failure.ledger().current_live_bytes(), 0);
             assert_eq!(failure.ledger().active_reservations(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())

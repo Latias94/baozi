@@ -32,13 +32,13 @@ use baozi_import::{
     FormatOptionSchemaKey, ImportWorkClass, MeteredVec, OptionCompileError, OptionCompileScope,
     ParseContext, ParseResult, Probe, ReadConfidence, ReadHint, RegistryBuildScope,
 };
+use std::convert::Infallible;
 use std::num::NonZeroU32;
 
 pub const FORMAT_ID: &str = "dev.baozi.consumer.external";
 const MAGIC: &[u8; 4] = b"BXSC";
 const VERSION: u8 = 1;
 const DEFAULT_VERTEX_CAP: u32 = 4;
-const BATCH: usize = 256;
 
 pub fn format_id() -> FormatId {
     FormatId::new(FORMAT_ID).expect("static format ID")
@@ -204,10 +204,31 @@ impl<'a> Cursor<'a> {
         ))
     }
 
-    fn f64(&mut self, context: &mut ParseContext<'_, '_>) -> ParseResult<f64> {
-        Ok(f64::from_le_bytes(
-            self.take(context, 8)?.try_into().unwrap(),
-        ))
+    fn numeric_span(
+        &mut self,
+        context: &mut ParseContext<'_, '_>,
+        count: u32,
+        lanes: usize,
+        width: usize,
+    ) -> ParseResult<&'a [u8]> {
+        context.charge(ImportWorkClass::WorkUnits, 1)?;
+        let start = self.offset;
+        let end = usize::try_from(count)
+            .ok()
+            .and_then(|count| count.checked_mul(lanes))
+            .and_then(|count| count.checked_mul(width))
+            .and_then(|count| start.checked_add(count));
+        let bytes = end
+            .and_then(|end| self.bytes.get(start..end))
+            .ok_or_else(|| {
+                context.format_failure(Failure {
+                    code: "external.truncated",
+                    // Match the original scalar reads, including partially present scalars.
+                    offset: start + (self.bytes.len() - start) / width * width,
+                })
+            })?;
+        self.offset += bytes.len();
+        Ok(bytes)
     }
 
     fn reference(&mut self, context: &mut ParseContext<'_, '_>) -> ParseResult<&'a str> {
@@ -245,6 +266,32 @@ impl<'a> Cursor<'a> {
             }));
         }
         Ok(())
+    }
+}
+
+fn f64_source(bytes: &[u8]) -> impl Fn(usize, &mut [f64]) -> Result<usize, Infallible> + '_ {
+    move |scalar_offset, destination: &mut [f64]| {
+        let count = destination
+            .len()
+            .min((bytes.len() / 8).saturating_sub(scalar_offset));
+        for (index, value) in destination[..count].iter_mut().enumerate() {
+            let start = (scalar_offset + index) * 8;
+            *value = f64::from_le_bytes(bytes[start..start + 8].try_into().unwrap());
+        }
+        Ok(count)
+    }
+}
+
+fn u32_source(bytes: &[u8]) -> impl Fn(usize, &mut [u32]) -> Result<usize, Infallible> + '_ {
+    move |scalar_offset, destination: &mut [u32]| {
+        let count = destination
+            .len()
+            .min((bytes.len() / 4).saturating_sub(scalar_offset));
+        for (index, value) in destination[..count].iter_mut().enumerate() {
+            let start = (scalar_offset + index) * 4;
+            *value = u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap());
+        }
+        Ok(count)
     }
 }
 
@@ -386,38 +433,10 @@ fn parse(context: &mut ParseContext<'_, '_>, options: &ExternalOptions) -> Parse
         ),
     ])?;
     let reference = cursor.reference(context)?;
-    let mut positions = context.vec::<[f64; 3]>("external-positions");
-    let mut indices = context.vec::<u32>("external-indices");
-    let mut uvs = context.vec::<[f64; 2]>("external-corner-uvs");
-    context.reserve(&mut positions, vertices as usize)?;
-    context.reserve(&mut indices, corners as usize)?;
-    context.reserve(&mut uvs, corners as usize)?;
-    for start in (0..vertices as usize).step_by(BATCH) {
-        let count = BATCH.min(vertices as usize - start);
-        context.charge(ImportWorkClass::Records, count as u64)?;
-        for _ in 0..count {
-            let value = [
-                cursor.f64(context)?,
-                cursor.f64(context)?,
-                cursor.f64(context)?,
-            ];
-            positions.try_push_reserved(value)?;
-        }
-    }
-    for start in (0..corners as usize).step_by(BATCH) {
-        let count = BATCH.min(corners as usize - start);
-        context.charge(ImportWorkClass::WorkUnits, count as u64)?;
-        for _ in 0..count {
-            indices.try_push_reserved(cursor.u32(context)?)?;
-        }
-    }
-    for start in (0..corners as usize).step_by(BATCH) {
-        let count = BATCH.min(corners as usize - start);
-        context.charge(ImportWorkClass::Records, count as u64)?;
-        for _ in 0..count {
-            uvs.try_push_reserved([cursor.f64(context)?, cursor.f64(context)?])?;
-        }
-    }
+    let positions = f64_source(cursor.numeric_span(context, vertices, 3, 8)?);
+    let indices = u32_source(cursor.numeric_span(context, corners, 1, 4)?);
+    let uvs = f64_source(cursor.numeric_span(context, corners, 2, 8)?);
+    context.charge(ImportWorkClass::WorkUnits, 1)?;
     cursor.finish(context)?;
     let Some(appearance) = read_material(context, reference, exit)? else {
         // Deliberately hide the dependency error: terminal host state must still reject success.
@@ -431,25 +450,28 @@ fn parse(context: &mut ParseContext<'_, '_>, options: &ExternalOptions) -> Parse
         Presence::Absent,
     )];
     let attributes = [
-        GeometryAttributeAuthoring::f64(
+        GeometryAttributeAuthoring::f64_source(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
             3,
-            positions.as_slice().as_flattened(),
+            vertices,
+            &positions,
         ),
-        GeometryAttributeAuthoring::f64(
+        GeometryAttributeAuthoring::f64_source(
             AttributeSemantic::Texcoord(0),
             AttributeDomain::Corner,
             2,
-            uvs.as_slice().as_flattened(),
+            corners,
+            &uvs,
         ),
     ];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::TriangleList,
-        Presence::Present(indices.as_slice()),
+        Presence::Absent,
         MaterialAssignment::Authored(MaterialLocalId::new(0)),
         AuthoringRange::new(0, 2),
-    )];
+    )
+    .with_indices_source(corners, &indices)];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let instances = [GeometryMeshInstanceAuthoring::new(
         NodeLocalId::new(0),

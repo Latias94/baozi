@@ -197,11 +197,12 @@ fn complete_projection_source_qualification_is_cancellable_before_observing_disc
     let mut values = [1.0_f32; 258];
     values[257] = f32::NAN;
     for selectors in [&[0_u32][..], &[][..]] {
-        let payload = GeometryAttributePayloadAuthoring::DenseF32 {
-            lanes: 3,
-            source_values: &values,
-            source_indices: Presence::Present(selectors),
-        };
+        let payload: GeometryAttributePayloadAuthoring<'_> =
+            GeometryAttributePayloadAuthoring::DenseF32 {
+                lanes: 3,
+                source_values: &values,
+                source_indices: Presence::Present(selectors),
+            };
         let plans = payload_capacities(payload, attribute_shape(8, payload).unwrap()).unwrap();
         let mut pool = FiniteScalarPool::allocate::<u64>(plans[0]).unwrap();
         let mut control = Control {
@@ -235,11 +236,12 @@ fn complete_projection_source_qualification_is_cancellable_before_observing_disc
 fn complete_projected_field_keeps_selector_order_and_original_scalar_bits() {
     let source = [-0.0_f32, f32::from_bits(1), 2.0, 3.0, 4.0, 5.0];
     let selectors = [1, 0, 1];
-    let payload = GeometryAttributePayloadAuthoring::DenseF32 {
-        lanes: 3,
-        source_values: &source,
-        source_indices: Presence::Present(&selectors),
-    };
+    let payload: GeometryAttributePayloadAuthoring<'_> =
+        GeometryAttributePayloadAuthoring::DenseF32 {
+            lanes: 3,
+            source_values: &source,
+            source_indices: Presence::Present(&selectors),
+        };
     let shape = attribute_shape(7, payload).unwrap();
     let plans = payload_capacities(payload, shape).unwrap();
     let mut control = Control::default();
@@ -277,13 +279,14 @@ fn complete_projected_field_keeps_selector_order_and_original_scalar_bits() {
 fn complete_sparse_field_retains_native_precision_and_all_three_actual_backings() {
     let source = [f64::from_bits(1), 1.0e200];
     let default = [-0.0_f64, -f64::from_bits(1)];
-    let payload = GeometryAttributePayloadAuthoring::SparseF64 {
-        lanes: 2,
-        logical_count: 4,
-        indices: &[1],
-        values: &source,
-        default: &default,
-    };
+    let payload: GeometryAttributePayloadAuthoring<'_> =
+        GeometryAttributePayloadAuthoring::SparseF64 {
+            lanes: 2,
+            logical_count: 4,
+            indices: &[1],
+            values: &source,
+            default: &default,
+        };
     let shape = attribute_shape(7, payload).unwrap();
     let plans = payload_capacities(payload, shape).unwrap();
     let mut control = Control::default();
@@ -344,7 +347,7 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
         ),
     ] {
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-        let primitives = [GeometryPrimitiveAuthoring::new(
+        let primitives: [GeometryPrimitiveAuthoring<'_>; 1] = [GeometryPrimitiveAuthoring::new(
             topology,
             indices,
             crate::MaterialAssignment::Unspecified,
@@ -418,14 +421,55 @@ fn discarded_nonfinite_source_rejection_releases_the_root_and_previous_field() {
     assert!(matches!(
         rejected,
         Err(StoreOutputStorageBuildError::Rejected(
-            GeometryAuthoringSemanticError::NonFiniteAttributeValue {
-                attribute: 1,
-                scalar: 2
-            },
+            GeometryConstructionRejection::Semantic(
+                GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                    attribute: 1,
+                    scalar: 2
+                }
+            ),
         )),
     ));
     let after = operation.account().snapshot();
     assert!(after.total_admitted_retained_bytes() > before.total_admitted_retained_bytes());
+    assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        before.live_retained_allocations()
+    );
+}
+
+#[test]
+fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() {
+    let reads = std::cell::Cell::new(0);
+    let source = |_: usize, destination: &mut [f32]| {
+        reads.set(reads.get() + 1);
+        destination.fill(0.0);
+        Ok::<_, Infallible>(destination.len())
+    };
+    let attribute = GeometryAttributeAuthoring::f32_source(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        32,
+        &source,
+    );
+    let payload = attribute.payload();
+    let shape = attribute_shape(0, payload).unwrap();
+    assert_eq!(shape.payload_work, 96 + 3);
+    let mut operation = fixture_operation();
+    let before = operation.account().snapshot();
+    let result = operation.with_output_execution(|execution| {
+        execution.tighten_remaining_work(shape.payload_work - 1)?;
+        retain_payload(payload, 0, shape, execution).map_err(map_geometry_build)
+    });
+    assert!(matches!(
+        result,
+        Err(StoreOutputStorageBuildError::Runtime(
+            StoreRuntimeError::Ledger(_)
+        ))
+    ));
+    assert_eq!(reads.get(), 0);
+    let after = operation.account().snapshot();
     assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
     assert_eq!(
         after.live_retained_allocations(),

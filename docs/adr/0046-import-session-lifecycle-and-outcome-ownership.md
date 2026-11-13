@@ -204,12 +204,21 @@ enter the terminal result.
 
 `ParseContext::submit(StaticSceneBuilder<'_>)` and `submit_complete(SceneAuthoringBatch<'_>)` return
 `ParseResult<()>`. Both inputs pass through one authoring completion path before canonical
-construction. Missing deformation tables align with geometry; missing owner coverage uses the
-actual document identity/digest. Existing finer source locators and local IDs remain intact.
+construction. Missing deformation tables align with geometry; actual document/resource identities
+and direct source origins supply present source facts without an all-owner coverage or digest proof.
+Existing finer source locators and local IDs remain intact.
 Metadata, deformation and animation compose over the same data-only tables. Authoring allocations
-are admitted by host writers before submission consumes the dormant owner.
+are admitted by host writers before synchronous construction borrows the original operation.
 Complex scenes stage owned payloads and descriptor tables in outer locals, then borrow those tables
 for the final batch. No self-referential prepared object or second canonical model is required.
+
+Numerical sources may decode from stable bytes during submission instead of staging complete
+value arrays. Their Copy error type implements `FormatFailureEvidenceProducer`, with Infallible
+for readers whose checked byte views cannot reject. A returned source error stops ordinary work
+and retains its actual completed boundary. The host then uses the original operation's narrow
+failure-storage loan to capture the original format code and details. This loan admits and polls
+actual error storage after a provisional Requested cause without reopening body execution.
+Trusted Control/Ledger/ProductGraph precedence and bounded callback containment remain unchanged.
 
 Submission synchronously materializes and centrally validates the candidate, retaining its linear
 owner privately in the session. Animation local facts are checked in its actual writer; after all

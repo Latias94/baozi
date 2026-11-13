@@ -1,5 +1,7 @@
 //! Borrowed static Scene input with session-owned resource snapshots.
 
+use std::convert::Infallible;
+
 use super::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, CameraProjection, DeformationAuthoringBatch,
     GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
@@ -27,15 +29,15 @@ static UNKNOWN_SPACE: SceneSpace = SceneSpace::UNKNOWN;
 /// All input passes through the same checked Scene construction and publication boundary.
 #[derive(Debug, Clone, Copy)]
 #[must_use = "submit borrowed static Scene input through ParseContext::submit"]
-pub struct StaticSceneBuilder<'input> {
+pub struct StaticSceneBuilder<'input, E = Infallible> {
     scene_space: &'input SceneSpace,
     cameras: &'input [CameraProjection],
     lights: &'input [LightDefinition],
     roots: Presence<&'input [NodeLocalId]>,
     nodes: &'input [NodeAuthoringNode<'input>],
     logical_meshes: &'input [GeometryLogicalMeshAuthoring<'input>],
-    primitives: &'input [GeometryPrimitiveAuthoring<'input>],
-    attributes: &'input [GeometryAttributeAuthoring<'input>],
+    primitives: &'input [GeometryPrimitiveAuthoring<'input, E>],
+    attributes: &'input [GeometryAttributeAuthoring<'input, E>],
     mesh_instances: &'input [GeometryMeshInstanceAuthoring],
     images: &'input [ImageAuthoring<'input>],
     samplers: &'input [SamplerAuthoring],
@@ -73,7 +75,9 @@ impl<'input> StaticSceneBuilder<'input> {
             profile: ProfileAuthoringBatch::empty(),
         }
     }
+}
 
+impl<'input, E: Copy> StaticSceneBuilder<'input, E> {
     /// Uses explicit source space declarations without transforming any input.
     pub const fn with_scene_space(mut self, scene_space: &'input SceneSpace) -> Self {
         self.scene_space = scene_space;
@@ -92,18 +96,32 @@ impl<'input> StaticSceneBuilder<'input> {
     }
 
     /// Borrows the existing flat geometry tables in their producer-local order.
-    pub const fn with_geometry(
-        mut self,
+    pub const fn with_geometry<S: Copy>(
+        self,
         logical_meshes: &'input [GeometryLogicalMeshAuthoring<'input>],
-        primitives: &'input [GeometryPrimitiveAuthoring<'input>],
-        attributes: &'input [GeometryAttributeAuthoring<'input>],
+        primitives: &'input [GeometryPrimitiveAuthoring<'input, S>],
+        attributes: &'input [GeometryAttributeAuthoring<'input, S>],
         mesh_instances: &'input [GeometryMeshInstanceAuthoring],
-    ) -> Self {
-        self.logical_meshes = logical_meshes;
-        self.primitives = primitives;
-        self.attributes = attributes;
-        self.mesh_instances = mesh_instances;
-        self
+    ) -> StaticSceneBuilder<'input, S> {
+        StaticSceneBuilder {
+            scene_space: self.scene_space,
+            cameras: self.cameras,
+            lights: self.lights,
+            roots: self.roots,
+            nodes: self.nodes,
+            logical_meshes,
+            primitives,
+            attributes,
+            mesh_instances,
+            images: self.images,
+            samplers: self.samplers,
+            textures: self.textures,
+            bindings: self.bindings,
+            materials: self.materials,
+            deformation: self.deformation,
+            animations: self.animations,
+            profile: self.profile,
+        }
     }
 
     /// Borrows appearance tables. Session images resolve their referenced resource snapshots.
@@ -152,7 +170,7 @@ impl<'input> StaticSceneBuilder<'input> {
         self
     }
 
-    pub(crate) const fn into_batch(self) -> SceneAuthoringBatch<'input> {
+    pub(crate) const fn into_batch(self) -> SceneAuthoringBatch<'input, E> {
         SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(self.scene_space, self.cameras, self.lights),
             NodeAuthoringBatch::new(self.roots, self.nodes),

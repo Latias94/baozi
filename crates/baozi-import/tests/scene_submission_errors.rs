@@ -19,12 +19,14 @@ use baozi_import::authoring::{
     NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
     PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, SamplerAuthoring,
     SamplerLocalId, SamplerState, SceneAuthoringBatch, SceneSpace, ShadingModel, SkinAuthoring,
-    SkinMatrixSpaces, SpatialAuthoringBatch, TextureAuthoring, TextureBlendOperation,
-    TextureChannelSwizzle, TextureLocalId, TextureRole, TextureStrength, TextureTransform,
+    SkinMatrixSpaces, SpatialAuthoringBatch, StaticSceneBuilder, TextureAuthoring,
+    TextureBlendOperation, TextureChannelSwizzle, TextureLocalId, TextureRole, TextureStrength,
+    TextureTransform,
 };
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
-    DetectionScope, Format, FormatCapability, FormatDescriptor, FormatEncoding, ImportCause,
+    DetectionScope, Format, FormatCapability, FormatDescriptor, FormatEncoding,
+    FormatFailureDetailSink, FormatFailureDetailValue, FormatFailureEvidenceProducer, ImportCause,
     ImportConfigOverlay, ImportDimension, ImportFailure, ImportOperationControl, ImportPhase,
     ImportRequest, ImportRequestLayer, ImportTerminalCause, ImportTerminalFailureClass,
     NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult,
@@ -59,6 +61,8 @@ enum Input {
     InvalidSceneSpace,
     InvalidProfileOwner,
     InvalidMetadataValue,
+    NumericalSourceFailure,
+    NumericalSourcePanic,
 }
 
 struct CustomImporter {
@@ -100,6 +104,9 @@ impl Format for CustomImporter {
     fn parse(&self, _options: &Self::Options, scope: &mut ParseContext<'_, '_>) -> ParseResult<()> {
         let result = match self.input {
             Input::InvalidParent => support::submit_invalid_parent_scene(scope),
+            Input::NumericalSourceFailure | Input::NumericalSourcePanic => {
+                submit_numerical_source(scope, self.input)
+            }
             _ => submit_triangle(scope, self.input),
         };
         if result.is_err()
@@ -109,6 +116,68 @@ impl Format for CustomImporter {
         }
         result
     }
+}
+
+#[derive(Clone, Copy)]
+struct NumericalFailure {
+    scalar: usize,
+}
+
+impl FormatFailureEvidenceProducer for NumericalFailure {
+    fn code(&self) -> &str {
+        "test.numerical_source"
+    }
+
+    fn visit_details(&self, sink: &mut dyn FormatFailureDetailSink) {
+        sink.unsigned("scalar", self.scalar as u64);
+    }
+}
+
+fn submit_numerical_source(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResult<()> {
+    let values = [0.0_f32; 96];
+    let source = |offset: usize, destination: &mut [f32]| -> Result<usize, NumericalFailure> {
+        if (offset..offset + destination.len()).contains(&73) {
+            if matches!(input, Input::NumericalSourcePanic) {
+                panic!("format numerical reader panicked at scalar 73");
+            }
+            return Err(NumericalFailure { scalar: 73 });
+        }
+        destination.copy_from_slice(&values[offset..offset + destination.len()]);
+        Ok(destination.len())
+    };
+    let roots = [NodeLocalId::new(0)];
+    let nodes = [NodeAuthoringNode::new(
+        Presence::Absent,
+        AuthoredTransform::identity_trs(),
+        Presence::Absent,
+        Presence::Absent,
+    )];
+    let attributes = [GeometryAttributeAuthoring::f32_source(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        32,
+        &source,
+    )];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        baozi_import::authoring::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(0),
+        LogicalMeshLocalId::new(0),
+    )];
+    scope.submit(
+        StaticSceneBuilder::new(Presence::Present(&roots), &nodes).with_geometry(
+            &meshes,
+            &primitives,
+            &attributes,
+            &instances,
+        ),
+    )
 }
 
 fn submit_triangle(scope: &mut ParseContext<'_, '_>, input: Input) -> ParseResult<()> {
@@ -475,6 +544,62 @@ fn assert_requested_failure(failure: &ImportFailure) {
 #[test]
 fn valid_custom_triangle_is_accepted() {
     import(Input::Triangle).expect("the same fixture with valid source data must publish");
+}
+
+#[test]
+fn numerical_source_failure_keeps_original_format_detail_without_a_built_draft() {
+    let failure = failure(Input::NumericalSourceFailure);
+    let ImportCause::Format(envelope) = failure.cause() else {
+        panic!("the source must keep its format error: {failure}");
+    };
+    assert_eq!(envelope.code(), "test.numerical_source");
+    assert_eq!(envelope.details().len(), 1);
+    assert_eq!(envelope.details().get(0).unwrap().key(), "scalar");
+    assert!(matches!(
+        envelope.details().get(0).unwrap().value(),
+        FormatFailureDetailValue::Unsigned(73)
+    ));
+    assert_eq!(
+        failure.cause().owner(),
+        CauseOwner::Format(envelope.format().clone())
+    );
+    assert!(failure.scene_validation_error().is_none());
+    assert_eq!(
+        failure.last_completed().phase(),
+        ImportPhase::SelectionCompleted
+    );
+    assert!(matches!(
+        failure.ledger().terminal_cause(),
+        ImportTerminalCause::Failure(terminal)
+            if terminal.class() == ImportTerminalFailureClass::Requested
+                && terminal.code() == 0x5343_1110
+    ));
+    assert!(failure.terminal_control_cause().is_none());
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    assert_eq!(failure.ledger().active_reservations(), 0);
+}
+
+#[test]
+fn numerical_source_panic_is_contained_before_any_scene_is_published() {
+    let failure = failure(Input::NumericalSourcePanic);
+    assert!(
+        matches!(
+            failure.cause(),
+            ImportCause::OperationTerminal(terminal)
+                if terminal.class() == ImportTerminalFailureClass::ProductGraph
+                    && terminal.code() == 0x544f_5554
+        ),
+        "the closed factory must retain its panic rejection: {failure:?}"
+    );
+    assert!(failure.scene_validation_error().is_none());
+    assert_eq!(
+        failure.last_completed().phase(),
+        ImportPhase::SelectionCompleted
+    );
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    assert_eq!(failure.ledger().active_reservations(), 0);
 }
 
 #[test]

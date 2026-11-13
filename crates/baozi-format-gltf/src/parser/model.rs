@@ -1,13 +1,12 @@
-//! Owned glTF meaning and session snapshot references after backend teardown.
+//! Owned glTF descriptors and borrowed numerical sources after document teardown.
 
 //!
-//! Every collection uses the import session's admitted storage. No decoder handle or
-//! decoder-dependent borrow is retained by this model.
+//! Every collection uses the import session's admitted storage. Numerical cursors retain
+//! immutable byte views and copied interpretation, with no borrow of the typed document.
 
-use super::{animation, lights, morph, source_profile, uri};
+use super::{accessor, animation, lights, morph, source_profile, uri};
 use baozi_import::authoring::*;
 use baozi_import::{DependencySnapshot, MeteredString, MeteredVec};
-use std::ops::Range;
 
 #[allow(
     clippy::large_enum_variant,
@@ -63,31 +62,31 @@ impl BufferSet<'_> {
     }
 }
 
-pub(super) struct NormalizedGltf<'scope> {
+pub(super) struct NormalizedGltf<'scope, 'bytes> {
     pub(super) sources: source_profile::SelectedSourceProfile<'scope>,
     pub(super) appearance: AppearanceStorage<'scope>,
-    pub(super) geometry: GeometryStorage<'scope>,
+    pub(super) geometry: GeometryStorage<'scope, 'bytes>,
     pub(super) cameras: CameraStorage<'scope>,
     pub(super) lights: lights::LightStorage<'scope>,
     pub(super) nodes: NodeStorage<'scope>,
     pub(super) skins: SkinStorage<'scope>,
     pub(super) instance_deformations: MeteredVec<'scope, InstanceDeformationStorage<'scope>>,
-    pub(super) buffers: BufferResources<'scope>,
+    pub(super) buffers: BufferResources<'scope, 'bytes>,
     pub(super) external_images: ExternalImageResources<'scope>,
     pub(super) animations: animation::AnimationStorage<'scope>,
     pub(super) morphs: morph::MorphStorage<'scope>,
 }
 
-pub(super) struct BufferResource<'scope> {
+pub(super) struct BufferResource<'bytes> {
     pub(super) source_index: usize,
-    pub(super) identity: uri::ProfileIdentity<'scope>,
+    pub(super) identity: &'bytes ResourceIdentity,
 }
 
-pub(super) struct BufferResources<'scope> {
-    pub(super) values: MeteredVec<'scope, BufferResource<'scope>>,
+pub(super) struct BufferResources<'scope, 'bytes> {
+    pub(super) values: MeteredVec<'scope, BufferResource<'bytes>>,
 }
 
-impl BufferResources<'_> {
+impl BufferResources<'_, '_> {
     pub(super) fn external_resource_count(&self) -> usize {
         self.values.len()
     }
@@ -97,7 +96,7 @@ impl BufferResources<'_> {
             .as_slice()
             .iter()
             .rev()
-            .map(|resource| (resource.source_index, resource.identity.value()))
+            .map(|resource| (resource.source_index, resource.identity))
     }
 }
 
@@ -187,21 +186,16 @@ pub(super) struct AppearanceStorage<'scope> {
     pub(super) material_ids: MeteredVec<'scope, Option<MaterialLocalId>>,
 }
 
-pub(super) enum AttributeValues {
-    F32(Range<usize>),
-    U32(Range<usize>),
-}
-
 pub(super) struct AttributeStorage {
     pub(super) semantic: AttributeSemantic,
     pub(super) lanes: u8,
-    pub(super) values: AttributeValues,
+    pub(super) logical_count: u32,
+    pub(super) source: usize,
 }
 
 pub(super) struct PrimitiveStorage<'scope> {
     pub(super) topology: GeometryTopologyAuthoring<'static>,
-    pub(super) has_indices: bool,
-    pub(super) indices: Range<usize>,
+    pub(super) indices: Option<(u32, usize)>,
     pub(super) material_assignment: MaterialAssignment<MaterialLocalId>,
     pub(super) attributes: MeteredVec<'scope, AttributeStorage>,
     pub(super) influence_offsets: MeteredVec<'scope, u32>,
@@ -213,11 +207,10 @@ pub(super) struct LogicalMeshStorage<'scope> {
     pub(super) primitives: MeteredVec<'scope, PrimitiveStorage<'scope>>,
 }
 
-pub(super) struct GeometryStorage<'scope> {
+pub(super) struct GeometryStorage<'scope, 'bytes> {
     pub(super) logical_meshes: MeteredVec<'scope, LogicalMeshStorage<'scope>>,
     pub(super) logical_mesh_ids: MeteredVec<'scope, Option<LogicalMeshLocalId>>,
-    pub(super) f32_values: MeteredVec<'scope, f32>,
-    pub(super) u32_values: MeteredVec<'scope, u32>,
+    pub(super) bindings: accessor::BindingSet<'scope, 'bytes>,
 }
 
 pub(super) struct MeshInstanceStorage {

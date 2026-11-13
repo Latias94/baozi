@@ -1,3 +1,5 @@
+use std::convert::Infallible;
+
 use baozi_operation::__retained_store_integration::authority::{
     SharedRetainedStorage, StoreOutputStorageBuildError,
 };
@@ -11,7 +13,9 @@ use crate::canonical_scene::store::production::input::geometry::{
     GeometryTopologyAuthoring, LogicalMeshLocalId,
 };
 use crate::canonical_scene::store::production::{NodeLocalId, Presence};
-use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+use crate::canonical_scene::store::typed_storage::geometry::build::{
+    GeometryConstruction, GeometryConstructionRejection,
+};
 use crate::canonical_scene::store::typed_storage::geometry::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
@@ -111,7 +115,9 @@ fn reject_geometry(
     let map: Vec<_> = (1..=authored_node_count as u32).collect();
     let mut operation = fixture_operation();
     match operation.with_output_execution(|execution| construction.retain(execution, &map)) {
-        Err(StoreOutputStorageBuildError::Rejected(error)) => error,
+        Err(StoreOutputStorageBuildError::Rejected(GeometryConstructionRejection::Semantic(
+            error,
+        ))) => error,
         Err(error) => panic!("expected semantic error, got {error:?}"),
         Ok(_) => panic!("expected checked geometry rejection"),
     }
@@ -640,10 +646,12 @@ fn measure_counts_only_descriptor_lengths_and_write_checks_original_float_values
     assert!(matches!(
         operation.with_output_execution(|execution| construction.retain(execution, &[])),
         Err(StoreOutputStorageBuildError::Rejected(
-            GeometryAuthoringSemanticError::NonFiniteAttributeValue {
-                attribute: 0,
-                scalar: 1
-            }
+            GeometryConstructionRejection::Semantic(
+                GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                    attribute: 0,
+                    scalar: 1
+                }
+            )
         ))
     ));
 }
@@ -852,10 +860,10 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
         .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
             let storage = construction.retain(execution, &[])?;
-            Ok::<_, StoreOutputStorageBuildError<GeometryAuthoringSemanticError, Dimension>>((
-                storage,
-                execution.consumed_work()? - before,
-            ))
+            Ok::<
+                _,
+                StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, Dimension>,
+            >((storage, execution.consumed_work()? - before))
         })
         .unwrap();
     let StoredAttributePayload::DenseF32(values) = storage.as_ref().attributes[0].payload.as_ref()
@@ -923,10 +931,10 @@ fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
         .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
             let storage = construction.retain(execution, &[])?;
-            Ok::<_, StoreOutputStorageBuildError<GeometryAuthoringSemanticError, Dimension>>((
-                storage,
-                execution.consumed_work()? - before,
-            ))
+            Ok::<
+                _,
+                StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, Dimension>,
+            >((storage, execution.consumed_work()? - before))
         })
         .unwrap();
     // Core's construction limit covers measurement and actual retained writes.
@@ -1072,11 +1080,13 @@ fn source_owner_mapping_keeps_original_producer_ids_and_defers_destination_relat
     assert!(matches!(
         operation.with_output_execution(|execution| measure(input).retain(execution, &[1])),
         Err(StoreOutputStorageBuildError::Rejected(
-            GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
-                instance: 0,
-                owner: 1,
-                node_count: 1,
-            }
+            GeometryConstructionRejection::Semantic(
+                GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
+                    instance: 0,
+                    owner: 1,
+                    node_count: 1,
+                }
+            )
         ))
     ));
 }
@@ -1356,10 +1366,10 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
         .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
             let storage = construction.retain(execution, &[])?;
-            Ok::<_, StoreOutputStorageBuildError<GeometryAuthoringSemanticError, Dimension>>((
-                storage,
-                execution.consumed_work()? - before,
-            ))
+            Ok::<
+                _,
+                StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, Dimension>,
+            >((storage, execution.consumed_work()? - before))
         })
         .unwrap();
     let (storage, lineage) = finish_output(operation, storage);

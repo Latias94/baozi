@@ -41,9 +41,9 @@ pub(in crate::canonical_scene::store) enum GeometryRelationError {
 impl GeometryRelationError {
     /// Recover producer coordinates only on failure. Canonical node indices never
     /// stand in for producer IDs; synthetic/private corruption remains an invariant.
-    pub(in crate::canonical_scene::store) fn into_authoring(
+    pub(in crate::canonical_scene::store) fn into_authoring<E>(
         self,
-        input: GeometryAuthoringBatch<'_>,
+        input: GeometryAuthoringBatch<'_, E>,
     ) -> Option<GeometryAuthoringSemanticError> {
         use GeometryAuthoringSemanticError as Error;
 

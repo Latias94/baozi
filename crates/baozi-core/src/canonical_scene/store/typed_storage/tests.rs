@@ -362,7 +362,8 @@ fn relation_failures_recover_original_authoring_coordinates_only_on_failure() {
         NodeLocalId::new(19),
         LogicalMeshLocalId::new(3),
     )];
-    let input = GeometryAuthoringBatch::new(&[], &primitives, &[], &instances);
+    let input: GeometryAuthoringBatch<'_> =
+        GeometryAuthoringBatch::new(&[], &primitives, &[], &instances);
     assert!(matches!(
         GeometryRelationError::Material {
             primitive: 1,

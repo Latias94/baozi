@@ -422,10 +422,13 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
             .with_output_execution(|execution| {
                 let before = execution.consumed_work()?;
                 let storage = construction.retain(execution, &[])?;
-                Ok::<_, StoreOutputStorageBuildError<GeometryAuthoringSemanticError, Dimension>>((
-                    storage,
-                    execution.consumed_work()? - before,
-                ))
+                Ok::<
+                    _,
+                    StoreOutputStorageBuildError<
+                        GeometryConstructionRejection<Infallible>,
+                        Dimension,
+                    >,
+                >((storage, execution.consumed_work()? - before))
             })
             .unwrap();
         let (retained, lineage) = finish_output(operation, retained);

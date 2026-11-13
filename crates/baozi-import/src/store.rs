@@ -312,16 +312,17 @@ pub(crate) fn scene_validation_limits(limits: &ResourceLimits) -> SceneValidatio
 }
 
 #[derive(Debug)]
-pub(crate) enum ImportStoreActivationError {
+pub(crate) enum ImportStoreActivationError<E = std::convert::Infallible> {
     StoreUnavailable(ImportStoreHostError),
     Control(ControlCause),
     Ledger(LedgerCause<ImportDimension>),
     AuthoringRejected,
     SceneValidation(baozi_core::SceneValidationError),
+    Source(E),
     MaterializationFailed,
 }
 
-impl fmt::Display for ImportStoreActivationError {
+impl<E> fmt::Display for ImportStoreActivationError<E> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StoreUnavailable(cause) => cause.fmt(formatter),
@@ -331,6 +332,7 @@ impl fmt::Display for ImportStoreActivationError {
                 formatter.write_str("canonical Scene authoring was rejected")
             }
             Self::SceneValidation(cause) => cause.fmt(formatter),
+            Self::Source(_) => formatter.write_str("canonical numerical source rejected input"),
             Self::MaterializationFailed => {
                 formatter.write_str("canonical Scene materialization prepared a terminal failure")
             }
@@ -338,14 +340,14 @@ impl fmt::Display for ImportStoreActivationError {
     }
 }
 
-impl std::error::Error for ImportStoreActivationError {
+impl<E: fmt::Debug> std::error::Error for ImportStoreActivationError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::StoreUnavailable(cause) => Some(cause),
             Self::Control(cause) => Some(cause),
             Self::Ledger(cause) => Some(cause),
             Self::SceneValidation(cause) => Some(cause),
-            Self::AuthoringRejected | Self::MaterializationFailed => None,
+            Self::AuthoringRejected | Self::MaterializationFailed | Self::Source(_) => None,
         }
     }
 }

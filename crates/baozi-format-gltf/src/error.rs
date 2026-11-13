@@ -76,7 +76,7 @@ impl GltfFailureCode {
 }
 
 /// Synchronous glTF-owned producer sealed into host-owned bounded evidence by the import scope.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct GltfFailure {
     metadata: u8,
     subject: Option<&'static str>,
@@ -277,6 +277,7 @@ impl FormatFailureEvidenceProducer for GltfFailure {
     }
 }
 
+#[derive(Clone, Copy)]
 struct BoundedReason {
     bytes: [u8; MAX_REASON_BYTES],
     state: u8,

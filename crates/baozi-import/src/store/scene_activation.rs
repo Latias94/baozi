@@ -1,8 +1,14 @@
-use baozi_core::__scene_integration::integration::{SceneCandidate, SceneConstruction};
+use baozi_core::__scene_integration::integration::{
+    SceneCandidate, SceneCommonFunctions, SceneCommonInput, SceneConstruction,
+    SceneConstructionRejection, SceneGeometryOutput, SceneHead, SceneTailRejection,
+    finish_scene_tail,
+};
+use baozi_operation::__retained_store_integration::authority::StoreOutputExecution;
 use baozi_operation::{ControlCause, FinalProgress, StoreCompletionError};
 
 use crate::ledger::{
-    ImportDimension, ImportLedgerSnapshot, ImportProgressPhase, ImportProgressUnit,
+    ImportDimension, ImportLedgerSnapshot, ImportOperationOwner, ImportProgressPhase,
+    ImportProgressUnit,
 };
 
 use super::{
@@ -17,6 +23,42 @@ mod transition_tests;
 pub(super) const IMPORT_SCENE_NOT_SUBMITTED_CODE: u32 = 0x494d_0002;
 const IMPORT_SCENE_DUPLICATE_CODE: u32 = 0x494d_0003;
 const IMPORT_SCENE_PARSER_REJECTED_CODE: u32 = 0x494d_0004;
+
+type ImportSceneExecution<'op> = StoreOutputExecution<
+    'op,
+    ImportOperationOwner,
+    ImportProgressPhase,
+    ImportProgressUnit,
+    ImportDimension,
+>;
+
+const IMPORT_SCENE_COMMON: SceneCommonFunctions<
+    ImportOperationOwner,
+    ImportProgressPhase,
+    ImportProgressUnit,
+    ImportDimension,
+> = SceneCommonFunctions::new(build_scene_head, finish_import_scene_tail);
+
+fn build_scene_head<'input>(
+    execution: &mut ImportSceneExecution<'_>,
+    input: SceneCommonInput<'input>,
+    limits: baozi_core::SceneValidationLimits,
+) -> Result<
+    SceneHead<'input, ImportOperationOwner, ImportDimension>,
+    SceneConstructionRejection<ImportDimension>,
+> {
+    SceneHead::build(execution, input, limits)
+}
+
+fn finish_import_scene_tail(
+    execution: &mut ImportSceneExecution<'_>,
+    head: SceneHead<'_, ImportOperationOwner, ImportDimension>,
+    geometry: SceneGeometryOutput,
+    phase: ImportProgressPhase,
+    unit: ImportProgressUnit,
+) -> Result<SceneCandidate, SceneTailRejection<ImportDimension>> {
+    finish_scene_tail(execution, head, geometry, phase, unit)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ImportParserOutcome {
@@ -72,10 +114,10 @@ impl ImportStoreSessionOwner {
         }
     }
 
-    pub(crate) fn submit_scene(
+    pub(crate) fn submit_scene<E: Copy>(
         &mut self,
-        construction: SceneConstruction<'_>,
-    ) -> Result<(), ImportStoreActivationError> {
+        construction: SceneConstruction<'_, E>,
+    ) -> Result<(), ImportStoreActivationError<E>> {
         let data = &mut self.storage[0];
         if !matches!(data.pending, ImportPendingScene::Unsubmitted) {
             data.submission_rejected.set(true);
@@ -88,6 +130,7 @@ impl ImportStoreSessionOwner {
         match data.operation.with_output_execution(|execution| {
             construction.materialize(
                 execution,
+                IMPORT_SCENE_COMMON,
                 ImportProgressPhase::Validate,
                 ImportProgressUnit::WorkUnits,
             )
@@ -101,15 +144,20 @@ impl ImportStoreSessionOwner {
                 data.operation
                     .record_requested_failure(rejection.stable_code());
                 let detail = rejection.scene_validation_error();
+                let source_error = rejection.source_error();
                 let control_cause = rejection.control_cause().cloned();
                 let ledger_cause = match rejection.runtime_error() {
                     Some(baozi_operation::StoreRuntimeError::Ledger(cause)) => Some(cause.clone()),
                     _ => None,
                 };
-                let cause_authority = match (detail, ledger_cause.is_some()) {
-                    (Some(detail), _) => ImportStoreFailureCauseAuthority::SceneValidation(detail),
-                    (None, true) => ImportStoreFailureCauseAuthority::OriginalImport,
-                    (None, false) => ImportStoreFailureCauseAuthority::OperationTerminal,
+                let cause_authority = match (detail, ledger_cause.is_some(), source_error.is_some())
+                {
+                    (_, _, true) => ImportStoreFailureCauseAuthority::OriginalImport,
+                    (Some(detail), _, false) => {
+                        ImportStoreFailureCauseAuthority::SceneValidation(detail)
+                    }
+                    (None, true, false) => ImportStoreFailureCauseAuthority::OriginalImport,
+                    (None, false, false) => ImportStoreFailureCauseAuthority::OperationTerminal,
                 };
                 data.pending = ImportPendingScene::Rejected {
                     code: rejection.stable_code(),
@@ -125,6 +173,8 @@ impl ImportStoreSessionOwner {
                     ImportStoreActivationError::SceneValidation(detail)
                 } else if let Some(cause) = ledger_cause {
                     ImportStoreActivationError::Ledger(cause)
+                } else if let Some(cause) = source_error {
+                    ImportStoreActivationError::Source(cause)
                 } else if rejection.is_authoring_rejection() {
                     ImportStoreActivationError::AuthoringRejected
                 } else {

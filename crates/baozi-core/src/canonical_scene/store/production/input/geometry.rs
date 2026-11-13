@@ -1,7 +1,76 @@
+use std::convert::Infallible;
+use std::fmt;
+
 use crate::attribute::{AttributeDomain, AttributeSemantic, TangentConventions};
 
 use super::appearance::MaterialLocalId;
 use super::{NodeLocalId, Presence};
+
+/// A borrowed numerical source read synchronously by the checked geometry writer.
+///
+/// Offsets and returned counts are scalar counts, independent of attribute lanes.
+/// Each field starts at offset zero and advances in contiguous bounded chunks. Each call must
+/// fill exactly the requested destination and return its length; a different count is a typed
+/// geometry rejection. Conversion and source-specific checks belong to the reader. Core checks
+/// final finite values, index domains and cardinality before publishing any Scene.
+///
+/// The source and its borrowed input only need to live through synchronous submission. Final
+/// storage retains neither. Readers run under the original operation's admitted work and must
+/// bound their work to the requested chunk; they must not reenter the import context. A closure
+/// implementing `Fn(usize, &mut [T]) -> Result<usize, E>` also implements this trait.
+pub trait GeometryValueSource<T, E = Infallible> {
+    fn read(&self, scalar_offset: usize, destination: &mut [T]) -> Result<usize, E>;
+}
+
+impl<T, E, F> GeometryValueSource<T, E> for F
+where
+    F: Fn(usize, &mut [T]) -> Result<usize, E>,
+{
+    fn read(&self, scalar_offset: usize, destination: &mut [T]) -> Result<usize, E> {
+        self(scalar_offset, destination)
+    }
+}
+
+pub(in crate::canonical_scene::store) struct GeometrySource<'a, T, E> {
+    pub(in crate::canonical_scene::store) reader: &'a dyn GeometryValueSource<T, E>,
+}
+
+impl<T, E> Copy for GeometrySource<'_, T, E> {}
+impl<T, E> Clone for GeometrySource<'_, T, E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T, E> fmt::Debug for GeometrySource<'_, T, E> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("GeometrySource")
+    }
+}
+
+/// A single optional index stream; slice and source ownership cannot overlap.
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) enum GeometryIndicesAuthoring<'a, E> {
+    Slice(&'a [u32]),
+    Source {
+        count: u32,
+        source: GeometrySource<'a, u32, E>,
+    },
+}
+
+impl<E> Copy for GeometryIndicesAuthoring<'_, E> {}
+impl<E> Clone for GeometryIndicesAuthoring<'_, E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<E> GeometryIndicesAuthoring<'_, E> {
+    pub(in crate::canonical_scene::store) const fn len(self) -> usize {
+        match self {
+            Self::Slice(values) => values.len(),
+            Self::Source { count, .. } => count as usize,
+        }
+    }
+}
 
 /// One contiguous input range checked while writing its actual owner table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,8 +121,8 @@ pub enum GeometryTopologyAuthoring<'a> {
 }
 
 /// Borrowed canonical attribute payload, before retained leaf construction.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::canonical_scene::store) enum GeometryAttributePayloadAuthoring<'a> {
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) enum GeometryAttributePayloadAuthoring<'a, E = Infallible> {
     DenseF32 {
         lanes: u8,
         source_values: &'a [f32],
@@ -70,6 +139,26 @@ pub(in crate::canonical_scene::store) enum GeometryAttributePayloadAuthoring<'a>
     DenseI32 {
         lanes: u8,
         values: &'a [i32],
+    },
+    SourceF32 {
+        lanes: u8,
+        logical_count: u32,
+        source: GeometrySource<'a, f32, E>,
+    },
+    SourceF64 {
+        lanes: u8,
+        logical_count: u32,
+        source: GeometrySource<'a, f64, E>,
+    },
+    SourceU32 {
+        lanes: u8,
+        logical_count: u32,
+        source: GeometrySource<'a, u32, E>,
+    },
+    SourceI32 {
+        lanes: u8,
+        logical_count: u32,
+        source: GeometrySource<'a, i32, E>,
     },
     SparseF32 {
         lanes: u8,
@@ -101,16 +190,23 @@ pub(in crate::canonical_scene::store) enum GeometryAttributePayloadAuthoring<'a>
     },
 }
 
+impl<E> Copy for GeometryAttributePayloadAuthoring<'_, E> {}
+impl<E> Clone for GeometryAttributePayloadAuthoring<'_, E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
 /// One primitive-owned built-in or namespaced custom attribute descriptor.
-#[derive(Debug, PartialEq)]
-pub struct GeometryAttributeAuthoring<'a> {
+#[derive(Debug)]
+pub struct GeometryAttributeAuthoring<'a, E = Infallible> {
     semantic: AttributeSemantic,
     domain: AttributeDomain,
-    payload: GeometryAttributePayloadAuthoring<'a>,
+    payload: GeometryAttributePayloadAuthoring<'a, E>,
     tangent_conventions: Option<TangentConventions>,
 }
 
-impl<'a> GeometryAttributeAuthoring<'a> {
+impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
     pub const fn f32(
         semantic: AttributeSemantic,
         domain: AttributeDomain,
@@ -304,6 +400,104 @@ impl<'a> GeometryAttributeAuthoring<'a> {
             },
         }
     }
+}
+
+impl<'a, E> GeometryAttributeAuthoring<'a, E> {
+    /// Authors final F32 tuples from a borrowed bounded source.
+    pub const fn f32_source(
+        semantic: AttributeSemantic,
+        domain: AttributeDomain,
+        lanes: u8,
+        logical_count: u32,
+        source: &'a dyn GeometryValueSource<f32, E>,
+    ) -> Self {
+        Self {
+            tangent_conventions: if matches!(&semantic, AttributeSemantic::Tangent) {
+                Some(TangentConventions::UNKNOWN)
+            } else {
+                None
+            },
+            semantic,
+            domain,
+            payload: GeometryAttributePayloadAuthoring::SourceF32 {
+                lanes,
+                logical_count,
+                source: GeometrySource { reader: source },
+            },
+        }
+    }
+
+    /// Authors final F64 tuples from a borrowed bounded source.
+    pub const fn f64_source(
+        semantic: AttributeSemantic,
+        domain: AttributeDomain,
+        lanes: u8,
+        logical_count: u32,
+        source: &'a dyn GeometryValueSource<f64, E>,
+    ) -> Self {
+        Self {
+            tangent_conventions: if matches!(&semantic, AttributeSemantic::Tangent) {
+                Some(TangentConventions::UNKNOWN)
+            } else {
+                None
+            },
+            semantic,
+            domain,
+            payload: GeometryAttributePayloadAuthoring::SourceF64 {
+                lanes,
+                logical_count,
+                source: GeometrySource { reader: source },
+            },
+        }
+    }
+
+    /// Authors final U32 tuples from a borrowed bounded source.
+    pub const fn u32_source(
+        semantic: AttributeSemantic,
+        domain: AttributeDomain,
+        lanes: u8,
+        logical_count: u32,
+        source: &'a dyn GeometryValueSource<u32, E>,
+    ) -> Self {
+        Self {
+            tangent_conventions: if matches!(&semantic, AttributeSemantic::Tangent) {
+                Some(TangentConventions::UNKNOWN)
+            } else {
+                None
+            },
+            semantic,
+            domain,
+            payload: GeometryAttributePayloadAuthoring::SourceU32 {
+                lanes,
+                logical_count,
+                source: GeometrySource { reader: source },
+            },
+        }
+    }
+
+    /// Authors final I32 tuples from a borrowed bounded source.
+    pub const fn i32_source(
+        semantic: AttributeSemantic,
+        domain: AttributeDomain,
+        lanes: u8,
+        logical_count: u32,
+        source: &'a dyn GeometryValueSource<i32, E>,
+    ) -> Self {
+        Self {
+            tangent_conventions: if matches!(&semantic, AttributeSemantic::Tangent) {
+                Some(TangentConventions::UNKNOWN)
+            } else {
+                None
+            },
+            semantic,
+            domain,
+            payload: GeometryAttributePayloadAuthoring::SourceI32 {
+                lanes,
+                logical_count,
+                source: GeometrySource { reader: source },
+            },
+        }
+    }
 
     /// Declares construction and reconstruction conventions for this exact tangent attribute.
     ///
@@ -329,21 +523,28 @@ impl<'a> GeometryAttributeAuthoring<'a> {
 
     pub(in crate::canonical_scene::store) const fn payload(
         &self,
-    ) -> GeometryAttributePayloadAuthoring<'a> {
+    ) -> GeometryAttributePayloadAuthoring<'a, E> {
         self.payload
     }
 }
 
 /// One primitive descriptor using flat attribute ownership ranges.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct GeometryPrimitiveAuthoring<'a> {
+#[derive(Debug)]
+pub struct GeometryPrimitiveAuthoring<'a, E = Infallible> {
     topology: GeometryTopologyAuthoring<'a>,
-    indices: Presence<&'a [u32]>,
+    indices: Presence<GeometryIndicesAuthoring<'a, E>>,
     material: crate::MaterialAssignment<MaterialLocalId>,
     attributes: AuthoringRange,
 }
 
-impl<'a> GeometryPrimitiveAuthoring<'a> {
+impl<E> Copy for GeometryPrimitiveAuthoring<'_, E> {}
+impl<E> Clone for GeometryPrimitiveAuthoring<'_, E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, E> GeometryPrimitiveAuthoring<'a, E> {
     pub const fn new(
         topology: GeometryTopologyAuthoring<'a>,
         indices: Presence<&'a [u32]>,
@@ -352,17 +553,37 @@ impl<'a> GeometryPrimitiveAuthoring<'a> {
     ) -> Self {
         Self {
             topology,
-            indices,
+            indices: match indices {
+                Presence::Absent => Presence::Absent,
+                Presence::Present(values) => {
+                    Presence::Present(GeometryIndicesAuthoring::Slice(values))
+                }
+            },
             material,
             attributes,
         }
+    }
+
+    /// Replaces the primitive's index stream with a borrowed source.
+    pub const fn with_indices_source(
+        mut self,
+        count: u32,
+        source: &'a dyn GeometryValueSource<u32, E>,
+    ) -> Self {
+        self.indices = Presence::Present(GeometryIndicesAuthoring::Source {
+            count,
+            source: GeometrySource { reader: source },
+        });
+        self
     }
 
     pub(in crate::canonical_scene::store) const fn topology(self) -> GeometryTopologyAuthoring<'a> {
         self.topology
     }
 
-    pub(in crate::canonical_scene::store) const fn indices(self) -> Presence<&'a [u32]> {
+    pub(in crate::canonical_scene::store) const fn indices(
+        self,
+    ) -> Presence<GeometryIndicesAuthoring<'a, E>> {
         self.indices
     }
 
@@ -431,23 +652,32 @@ impl GeometryMeshInstanceAuthoring {
 }
 
 /// Borrowed, flat geometry-domain input supplied by a format adapter.
-#[derive(Debug, Clone, Copy)]
-pub struct GeometryAuthoringBatch<'a> {
+#[derive(Debug)]
+pub struct GeometryAuthoringBatch<'a, E = Infallible> {
     logical_meshes: &'a [GeometryLogicalMeshAuthoring<'a>],
-    primitives: &'a [GeometryPrimitiveAuthoring<'a>],
-    attributes: &'a [GeometryAttributeAuthoring<'a>],
+    primitives: &'a [GeometryPrimitiveAuthoring<'a, E>],
+    attributes: &'a [GeometryAttributeAuthoring<'a, E>],
     mesh_instances: &'a [GeometryMeshInstanceAuthoring],
 }
 
-impl<'a> GeometryAuthoringBatch<'a> {
+impl<E> Copy for GeometryAuthoringBatch<'_, E> {}
+impl<E> Clone for GeometryAuthoringBatch<'_, E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a> GeometryAuthoringBatch<'a, Infallible> {
     pub const fn empty() -> Self {
         Self::new(&[], &[], &[], &[])
     }
+}
 
+impl<'a, E> GeometryAuthoringBatch<'a, E> {
     pub const fn new(
         logical_meshes: &'a [GeometryLogicalMeshAuthoring<'a>],
-        primitives: &'a [GeometryPrimitiveAuthoring<'a>],
-        attributes: &'a [GeometryAttributeAuthoring<'a>],
+        primitives: &'a [GeometryPrimitiveAuthoring<'a, E>],
+        attributes: &'a [GeometryAttributeAuthoring<'a, E>],
         mesh_instances: &'a [GeometryMeshInstanceAuthoring],
     ) -> Self {
         Self {
@@ -462,11 +692,11 @@ impl<'a> GeometryAuthoringBatch<'a> {
         self.logical_meshes
     }
 
-    pub const fn primitives(self) -> &'a [GeometryPrimitiveAuthoring<'a>] {
+    pub const fn primitives(self) -> &'a [GeometryPrimitiveAuthoring<'a, E>] {
         self.primitives
     }
 
-    pub const fn attributes(self) -> &'a [GeometryAttributeAuthoring<'a>] {
+    pub const fn attributes(self) -> &'a [GeometryAttributeAuthoring<'a, E>] {
         self.attributes
     }
 

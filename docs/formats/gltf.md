@@ -513,6 +513,24 @@ document borrows these surfaces and the source index; it never materializes an e
   parser body; they do not claim that an unobserved body physically completed. Attempted caps
   still apply to every dimension. Actual host IO, canonical publication and retained work keep
   their own consumed evidence, while cancellation stops at the next bounded checkpoint.
+- Geometry preflight checks `max_vertices`, `max_vertex_attribute_streams_per_mesh` (per primitive),
+  `max_total_vertex_attribute_streams`, `max_total_vertex_attribute_cells`, and
+  `max_total_topology_cells` with checked arithmetic before buffer dependency IO and full numeric
+  storage allocation. glTF does not also emit `Vertices`, `AttributeStreams`, `AttributeCells`, or
+  `TopologyCells` during decoding. All base attributes, custom U32 values and explicit indices use
+  borrowed `GeometryValueSource` descriptors. The checked writer's original operation admits
+  bounded source reads and final writes; the eliminated full F32/U32 transport pools and their
+  decode/copy admissions are absent. Sparse qualification retains `DecodeWork`, and influence
+  decoding retains its `WorkUnits` and `InfluenceCells` admissions.
+- Source bindings retain immutable buffer spans and copied interpretation, with only one tuple,
+  bounds and cursor state per actual Accessor/interpretation binding. Fields referencing that same
+  binding reuse the reader; Position, Normal, Tangent, Color, data and index-position-domain roles
+  remain distinct. They validate stored and decoded values, complete tuple
+  semantics and final bounds even when scalar blocks cross tuple boundaries. Reading offset zero
+  restarts that same source for another actual field. Buffer owners live through synchronous
+  submission, while the typed document and prepared contracts are released beforehand. Source
+  failures preserve the original glTF code, accessor index and bounded reason through the existing
+  format-failure capture path; they do not produce a Scene validation result.
 
 These contracts are exercised by `crates/baozi-format-gltf/tests/text_preflight.rs` and
 `crates/baozi-format-gltf/tests/limits.rs`.
@@ -629,8 +647,8 @@ with the explicit restrictions listed below.
 - Literal `.` and `..` path segments remain subject to the existing logical path normalization,
   root-escape checks, and dependency authorization. The resolver and input graph receive the
   once-decoded logical reference. Every dependency is still acquired through the primary origin
-  capability and its declared role; decoding grants no resource authority. Primary input hashing
-  continues to cover the original JSON bytes. Only selected resources enter this URI policy.
+  capability and its declared role; decoding grants no resource authority. The primary resource
+  observation describes the original JSON byte snapshot. Only selected resources enter this URI policy.
 - Embedded data URLs retain the bounded base64-only profile. The case-insensitive `;base64` marker
   must be the final metadata item immediately before the comma; a media type merely named `base64`
   is not that marker. Non-base64 and percent-encoded data URL spellings are explicitly unsupported
@@ -641,6 +659,6 @@ The narrow regression cases are in `crates/baozi-format-gltf/tests/version_uri.r
 and source-profile semantics are outside this bounded version/URI change.
 
 Canonical source resource labels reversibly escape literal `%`, `#`, and `?` in normalized
-filenames. This label is distinct from the dependency path and manifest identity: a file named
+filenames. This label is distinct from the dependency path and acquired-resource identity: a file named
 `base#.png` is opened under that exact filename, while its canonical logical label contains
 `base%23.png`. Label allocation remains admitted for the lifetime of its authoring owner.

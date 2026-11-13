@@ -2,7 +2,7 @@
 
 use super::{
     ControlCause, LedgerCause, LiveReservation, OperationOwner, OperationPollCheckpoint,
-    PreparationFailureCode, StoreExecutionState, checked_action_debt,
+    PreparationFailureClass, PreparationFailureCode, StoreExecutionState, checked_action_debt,
     record_terminal_cause_with_precedence,
 };
 use crate::ledger::ExclusiveStorage;
@@ -58,6 +58,23 @@ pub(crate) fn check_service_state<D>(
     recorded: impl FnOnce() -> Option<ControlCause>,
 ) -> Result<(), ExecutionError<D>> {
     if failure.get().is_some() || state.get() != StoreExecutionState::Running {
+        return Err(recorded().map_or(ExecutionError::Stopped, ExecutionError::Control));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_failure_storage_state<D>(
+    failure: &Cell<Option<PreparationFailureCode>>,
+    state: &Cell<StoreExecutionState>,
+    recorded: impl FnOnce() -> Option<ControlCause>,
+) -> Result<(), ExecutionError<D>> {
+    if !matches!(
+        state.get(),
+        StoreExecutionState::Running | StoreExecutionState::KnownError
+    ) || failure
+        .get()
+        .is_some_and(|cause| cause.class() != PreparationFailureClass::Requested)
+    {
         return Err(recorded().map_or(ExecutionError::Stopped, ExecutionError::Control));
     }
     Ok(())

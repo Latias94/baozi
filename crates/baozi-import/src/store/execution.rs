@@ -351,8 +351,6 @@ impl ImportStoreSessionOwner {
             importer_boundary,
             ..
         } = &mut self.storage[0];
-        operation.with_service_execution(importer_boundary, |numeric| {
-            Ok(action(numeric.failure_storage()))
-        })
+        operation.with_failure_storage(importer_boundary, action)
     }
 }

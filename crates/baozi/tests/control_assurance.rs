@@ -692,9 +692,14 @@ fn assert_parser_admission_survives_rollback(
             "{label}: admitted {key:?} work must survive rollback"
         );
     }
+    // Validate and final cancellation follow the same actual completed table owners as success.
+    let output = dimension(ledger, ImportDimension::CanonicalOutputBytes);
+    let built = dimension(baseline, ImportDimension::CanonicalOutputBytes);
+    assert_eq!(output.peak_live_bytes(), built.peak_live_bytes(), "{label}");
     assert!(
-        dimension(ledger, ImportDimension::Vertices).attempted()
-            >= fixture.expected.positions as u64
+        output.peak_live_bytes()
+            >= (fixture.expected.positions * 3 * std::mem::size_of::<f32>()) as u64,
+        "{label}"
     );
     assert!(
         dimension(ledger, ImportDimension::Faces).attempted() >= TRIANGLES as u64,

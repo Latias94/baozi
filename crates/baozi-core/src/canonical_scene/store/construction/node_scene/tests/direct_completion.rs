@@ -1,8 +1,10 @@
+use std::cell::{Cell, RefCell};
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, StoreExecutionPolicy,
+    DirectStoreOperation, StoreExecutionPolicy, StoreOutputExecution,
 };
 use baozi_operation::{
     CancellationOrigin, ControlCause, DimensionPolicy, LedgerLimits, LedgerSnapshot,
@@ -11,21 +13,24 @@ use baozi_operation::{
     StoreTerminalCause,
 };
 
-use super::super::materialization::build_scene_tables;
 use super::{CancelOnSignalPoll, profile_fixture, single_trs_batch, test_account, test_factory};
 use crate::__scene_integration::integration::{
-    SceneCandidate, SceneConstruction, SceneConstructionRejection, SceneDirectCompletion,
+    SceneCandidate, SceneCommonFunctions, SceneConstruction, SceneConstructionRejection,
+    SceneDirectCompletion,
 };
 use crate::SceneValidationLimits;
+use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
 use crate::canonical_scene::store::construction::{
     GENERATION_EXHAUSTED_CODE, SceneConstructionOwner, SceneConstructionPhase,
     SceneConstructionUnit, final_progress,
 };
 use crate::canonical_scene::store::production::{
-    AnimationAuthoringBatch, AppearanceAuthoringBatch, DeformationAuthoringBatch,
-    GeometryAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
-    SceneAuthoringBatch, SpatialAuthoringBatch,
+    AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
+    GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, NodeAuthoringBatch, NodeAuthoringNode,
+    NodeLocalId, Presence, SceneAuthoringBatch, SpatialAuthoringBatch,
 };
+use crate::canonical_scene::store::typed_storage::{SceneTables, StoredAttributePayload};
 use crate::entity::AuthoredTransform;
 use crate::identity::SceneGenerationId;
 use crate::scene_space::SceneSpace;
@@ -101,9 +106,16 @@ fn materialize_nodes(
     operation: &mut SceneOperation,
     nodes: NodeAuthoringBatch<'_>,
 ) -> Result<SceneCandidate, SceneConstructionRejection<Dimension>> {
+    materialize_geometry(operation, nodes, GeometryAuthoringBatch::empty())
+}
+
+fn materialize_geometry<E: Copy>(
+    operation: &mut SceneOperation,
+    nodes: NodeAuthoringBatch<'_>,
+    geometry: GeometryAuthoringBatch<'_, E>,
+) -> Result<SceneCandidate, SceneConstructionRejection<Dimension, E>> {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let appearance = AppearanceAuthoringBatch::empty();
-    let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
     let animation = AnimationAuthoringBatch::empty();
     let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
@@ -123,10 +135,524 @@ fn materialize_nodes(
     operation.with_output_execution(|execution| {
         construction.materialize(
             execution,
+            SceneCommonFunctions::core(),
             SceneConstructionPhase::Validation,
             SceneConstructionUnit::WorkUnits,
         )
     })
+}
+
+#[test]
+fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
+    let (factory, mut operation) = operation(OperationControl::default());
+    let (candidate, expected_positions) = {
+        let mut positions = vec![1.0_f64; 69];
+        positions[..3].copy_from_slice(&[-0.0, f64::from_bits(1), 1.0e200]);
+        let expected = positions
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>();
+        let position_reads = RefCell::new(Vec::new());
+        let position_source = |offset: usize, destination: &mut [f64]| {
+            assert!(!destination.is_empty() && destination.len() <= 32);
+            position_reads
+                .borrow_mut()
+                .push((offset, destination.len()));
+            destination.copy_from_slice(&positions[offset..offset + destination.len()]);
+            Ok::<_, Infallible>(destination.len())
+        };
+        let texcoords = [-0.0_f32; 46];
+        let texcoord_source = |offset: usize, destination: &mut [f32]| {
+            destination.copy_from_slice(&texcoords[offset..offset + destination.len()]);
+            Ok::<_, Infallible>(destination.len())
+        };
+        let unsigned = [u32::MAX; 23];
+        let unsigned_source = |offset: usize, destination: &mut [u32]| {
+            destination.copy_from_slice(&unsigned[offset..offset + destination.len()]);
+            Ok::<_, Infallible>(destination.len())
+        };
+        let signed = [i32::MIN; 23];
+        let signed_source = |offset: usize, destination: &mut [i32]| {
+            destination.copy_from_slice(&signed[offset..offset + destination.len()]);
+            Ok::<_, Infallible>(destination.len())
+        };
+        let indices = (0..67).map(|index| index % 23).collect::<Vec<u32>>();
+        let index_reads = RefCell::new(Vec::new());
+        let index_source = |offset: usize, destination: &mut [u32]| {
+            assert!(!destination.is_empty() && destination.len() <= 32);
+            index_reads.borrow_mut().push((offset, destination.len()));
+            destination.copy_from_slice(&indices[offset..offset + destination.len()]);
+            Ok::<_, Infallible>(destination.len())
+        };
+        let attributes = [
+            GeometryAttributeAuthoring::f64_source(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                23,
+                &position_source,
+            ),
+            GeometryAttributeAuthoring::f32_source(
+                AttributeSemantic::Texcoord(0),
+                AttributeDomain::Vertex,
+                2,
+                23,
+                &texcoord_source,
+            ),
+            GeometryAttributeAuthoring::u32_source(
+                AttributeSemantic::Custom(CustomAttributeSemantic::new("fixture:a").unwrap()),
+                AttributeDomain::Vertex,
+                1,
+                23,
+                &unsigned_source,
+            ),
+            GeometryAttributeAuthoring::i32_source(
+                AttributeSemantic::Custom(CustomAttributeSemantic::new("fixture:b").unwrap()),
+                AttributeDomain::Vertex,
+                1,
+                23,
+                &signed_source,
+            ),
+        ];
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 4),
+        )
+        .with_indices_source(67, &index_source)];
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+        let candidate = materialize_geometry(
+            &mut operation,
+            single_trs_batch(),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        )
+        .unwrap();
+        assert_eq!(*position_reads.borrow(), [(0, 32), (32, 32), (64, 5)]);
+        assert_eq!(*index_reads.borrow(), [(0, 32), (32, 32), (64, 3)]);
+        (candidate, expected)
+    };
+    let stored = candidate.candidate.tables.geometry.as_ref();
+    let StoredAttributePayload::DenseF64(positions) = stored.attributes[0].payload.as_ref() else {
+        panic!("the F64 source must retain its original scalar width");
+    };
+    assert_eq!(
+        positions
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        expected_positions
+    );
+    let StoredAttributePayload::DenseF32(texcoords) = stored.attributes[1].payload.as_ref() else {
+        panic!("the F32 source must retain its original scalar width");
+    };
+    assert!(
+        texcoords
+            .iter()
+            .all(|value| value.to_bits() == (-0.0_f32).to_bits())
+    );
+    let StoredAttributePayload::DenseU32(unsigned) = stored.attributes[2].payload.as_ref() else {
+        panic!("the U32 source must retain its original scalar width");
+    };
+    assert_eq!(unsigned, &[u32::MAX; 23]);
+    let StoredAttributePayload::DenseI32(signed) = stored.attributes[3].payload.as_ref() else {
+        panic!("the I32 source must retain its original scalar width");
+    };
+    assert_eq!(signed, &[i32::MIN; 23]);
+    assert_eq!(
+        stored.primitives[0].indices().unwrap(),
+        (0..67).map(|index| index % 23).collect::<Vec<u32>>()
+    );
+    assert!(!std::ptr::eq(
+        stored.attributes[0].payload.as_ref(),
+        stored.attributes[1].payload.as_ref()
+    ));
+    let completed = candidate
+        .complete_direct(operation, final_progress())
+        .unwrap();
+    let scene = completed
+        .scene
+        .as_ref()
+        .expect("owned source values must publish");
+    assert!(scene.as_node_scene().semantic_view().is_ok());
+    assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+    drop(completed);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_prior_owners() {
+    #[derive(Clone, Copy)]
+    struct SourceFailure<'a>(&'a str);
+
+    let context = String::from("borrowed decoder failure");
+    let reads = RefCell::new(Vec::new());
+    let position_source = |_: usize, destination: &mut [f64]| {
+        destination.fill(0.0);
+        Ok::<_, SourceFailure<'_>>(destination.len())
+    };
+    let failing_source = |offset: usize, destination: &mut [f64]| {
+        reads.borrow_mut().push(offset);
+        if offset == 32 {
+            return Err(SourceFailure(context.as_str()));
+        }
+        destination.fill(0.0);
+        Ok(destination.len())
+    };
+    let attributes = [
+        GeometryAttributeAuthoring::f64_source(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            23,
+            &position_source,
+        ),
+        GeometryAttributeAuthoring::f64_source(
+            AttributeSemantic::Texcoord(0),
+            AttributeDomain::Vertex,
+            2,
+            23,
+            &failing_source,
+        ),
+    ];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 2),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let (factory, mut operation) = operation(OperationControl::default());
+    let before = operation.account().snapshot();
+    let rejection = materialize_geometry(
+        &mut operation,
+        single_trs_batch(),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+    )
+    .err()
+    .expect("the original source error must reject construction");
+    let source_error = rejection
+        .source_error()
+        .expect("the original source error must survive");
+    assert!(std::ptr::eq(source_error.0, context.as_str()));
+    assert_eq!(*reads.borrow(), [0, 32]);
+    assert_eq!(rejection.stable_code(), 0x5343_1110);
+    assert!(rejection.is_authoring_rejection());
+    assert!(!rejection.is_draft_built());
+    assert!(rejection.scene_validation_error().is_none());
+    assert!(rejection.runtime_error().is_none());
+    let after = operation.account().snapshot();
+    assert!(after.total_admitted_retained_bytes() > before.total_admitted_retained_bytes());
+    assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+    assert_eq!(
+        after.live_retained_allocations(),
+        before.live_retained_allocations()
+    );
+    let completed = operation
+        .finish_output::<(), ()>(
+            None,
+            Some(rejection.stable_code()),
+            final_progress(),
+            || panic!("source rejection cannot reserve a generation"),
+        )
+        .unwrap();
+    let StoreTerminalCause::Failure(failure) = completed.terminal_cause else {
+        panic!("source rejection must keep its requested failure");
+    };
+    assert_eq!(failure.class(), StorePreparationFailureClass::Requested);
+    assert_eq!(failure.code(), 0x5343_1110);
+    assert!(completed.output.is_none());
+    assert_eq!(completed.snapshot.as_ref().active_reservations(), 0);
+    assert_eq!(completed.snapshot.as_ref().current_live_bytes(), 0);
+    drop(completed);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
+}
+
+#[test]
+fn direct_source_short_and_excess_counts_are_typed_geometry_rejections() {
+    for excess in [false, true] {
+        for index_stream in [false, true] {
+            let attribute_source = |_: usize, destination: &mut [f32]| {
+                destination.fill(0.0);
+                Ok::<_, Infallible>(if excess {
+                    destination.len() + 1
+                } else {
+                    destination.len() - 1
+                })
+            };
+            let index_source = |_: usize, destination: &mut [u32]| {
+                destination.fill(0);
+                Ok::<_, Infallible>(if excess {
+                    destination.len() + 1
+                } else {
+                    destination.len() - 1
+                })
+            };
+            let attributes = [if index_stream {
+                GeometryAttributeAuthoring::f32(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    &[0.0; 9],
+                    Presence::Absent,
+                )
+            } else {
+                GeometryAttributeAuthoring::f32_source(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    3,
+                    &attribute_source,
+                )
+            }];
+            let primitive = GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::Points,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(0, 1),
+            );
+            let primitives = [if index_stream {
+                primitive.with_indices_source(3, &index_source)
+            } else {
+                primitive
+            }];
+            let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+            let (factory, mut operation) = operation(OperationControl::default());
+            let before = operation.account().snapshot();
+            let rejection = materialize_geometry(
+                &mut operation,
+                single_trs_batch(),
+                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            )
+            .err()
+            .expect("a source must return exactly the requested count");
+            let detail = rejection
+                .scene_validation_error()
+                .expect("count mismatch is a real Core semantic error");
+            if index_stream {
+                assert!(
+                    matches!(detail, crate::SceneValidationError::IndexSourceCount {
+                    primitive: 0, scalar_offset: 0, expected: 3, actual,
+                } if actual == if excess { 4 } else { 2 })
+                );
+            } else {
+                assert!(
+                    matches!(detail, crate::SceneValidationError::AttributeSourceCount {
+                    attribute: 0, scalar_offset: 0, expected: 9, actual,
+                } if actual == if excess { 10 } else { 8 })
+                );
+            }
+            assert!(rejection.source_error().is_none());
+            assert!(!rejection.is_draft_built());
+            assert_eq!(
+                operation.account().snapshot().live_retained_bytes(),
+                before.live_retained_bytes()
+            );
+            assert_eq!(
+                operation.account().snapshot().live_retained_allocations(),
+                before.live_retained_allocations()
+            );
+            drop(operation);
+            assert_eq!(factory.snapshot().live_accounts(), 0);
+        }
+    }
+}
+
+#[test]
+fn direct_sources_cannot_bypass_finite_values_or_vertex_index_checks() {
+    for f64_width in [false, true] {
+        let source32 = |offset: usize, destination: &mut [f32]| {
+            destination.fill(0.0);
+            if offset == 32 {
+                destination[0] = f32::NAN;
+            }
+            Ok::<_, Infallible>(destination.len())
+        };
+        let source64 = |offset: usize, destination: &mut [f64]| {
+            destination.fill(0.0);
+            if offset == 32 {
+                destination[0] = f64::INFINITY;
+            }
+            Ok::<_, Infallible>(destination.len())
+        };
+        let attributes = [if f64_width {
+            GeometryAttributeAuthoring::f64_source(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                11,
+                &source64,
+            )
+        } else {
+            GeometryAttributeAuthoring::f32_source(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                11,
+                &source32,
+            )
+        }];
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 1),
+        )];
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+        let (_, mut operation) = operation(OperationControl::default());
+        let before = operation.account().snapshot();
+        let rejection = materialize_geometry(
+            &mut operation,
+            single_trs_batch(),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        )
+        .err()
+        .unwrap();
+        assert!(matches!(
+            rejection.scene_validation_error(),
+            Some(crate::SceneValidationError::NonFiniteAttributeValue {
+                attribute: 0,
+                scalar: 32,
+            })
+        ));
+        assert!(rejection.source_error().is_none());
+        assert_eq!(
+            operation.account().snapshot().live_retained_bytes(),
+            before.live_retained_bytes()
+        );
+        assert_eq!(
+            operation.account().snapshot().live_retained_allocations(),
+            before.live_retained_allocations()
+        );
+    }
+    let index_source = |offset: usize, destination: &mut [u32]| {
+        destination.fill(0);
+        if offset == 32 {
+            destination[0] = 1;
+        }
+        Ok::<_, Infallible>(destination.len())
+    };
+    let attributes = [GeometryAttributeAuthoring::f32(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        &[0.0; 3],
+        Presence::Absent,
+    )];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )
+    .with_indices_source(33, &index_source)];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let (_, mut operation) = operation(OperationControl::default());
+    let before = operation.account().snapshot();
+    let rejection = materialize_geometry(
+        &mut operation,
+        single_trs_batch(),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        rejection.scene_validation_error(),
+        Some(crate::SceneValidationError::VertexIndexOutOfRange {
+            primitive: 0,
+            corner: 32,
+            index: 1,
+            vertex_count: 1,
+        })
+    ));
+    assert!(rejection.source_error().is_none());
+    assert_eq!(
+        operation.account().snapshot().live_retained_bytes(),
+        before.live_retained_bytes()
+    );
+    assert_eq!(
+        operation.account().snapshot().live_retained_allocations(),
+        before.live_retained_allocations()
+    );
+}
+
+#[test]
+fn direct_source_reads_stop_at_the_original_cancellation_frontier() {
+    for cancel_before_read in [true, false] {
+        let cancellation = baozi_operation::CancellationToken::new();
+        let control = OperationControl::default().with_cancellation(cancellation.clone());
+        let (factory, mut operation) = operation(control);
+        let before = operation.account().snapshot();
+        if cancel_before_read {
+            cancellation.cancel();
+        }
+        let reads = Cell::new(0);
+        let source = |_: usize, destination: &mut [f32]| {
+            reads.set(reads.get() + 1);
+            destination.fill(0.0);
+            cancellation.cancel();
+            Ok::<_, Infallible>(destination.len())
+        };
+        let attributes = [GeometryAttributeAuthoring::f32_source(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            512,
+            &source,
+        )];
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 1),
+        )];
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+        let rejection = materialize_geometry(
+            &mut operation,
+            single_trs_batch(),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        )
+        .err()
+        .expect("cancellation must interrupt the original source writer");
+        if cancel_before_read {
+            assert_eq!(reads.get(), 0);
+        } else {
+            assert!(
+                (1..=4).contains(&reads.get()),
+                "source reads must honor the existing bounded cancellation debt"
+            );
+        }
+        assert!(matches!(
+            rejection.control_cause(),
+            Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            })
+        ));
+        assert!(!rejection.is_draft_built());
+        assert!(rejection.source_error().is_none());
+        assert_eq!(
+            operation.account().snapshot().live_retained_bytes(),
+            before.live_retained_bytes()
+        );
+        assert_eq!(
+            operation.account().snapshot().live_retained_allocations(),
+            before.live_retained_allocations()
+        );
+        let completed = operation
+            .finish_output::<(), ()>(
+                None,
+                Some(rejection.stable_code()),
+                final_progress(),
+                || panic!("an interrupted source has no generation to reserve"),
+            )
+            .unwrap();
+        assert_eq!(completed.control_cause.as_ref(), rejection.control_cause());
+        assert!(completed.output.is_none());
+        assert_eq!(completed.snapshot.as_ref().active_reservations(), 0);
+        assert_eq!(completed.snapshot.as_ref().current_live_bytes(), 0);
+        drop(completed);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+    }
 }
 
 fn with_skinned_points<R>(
@@ -609,6 +1135,7 @@ fn invalid_direct_origin_releases_previously_built_geometry() {
         .with_output_execution(|execution| {
             construction.materialize(
                 execution,
+                SceneCommonFunctions::core(),
                 SceneConstructionPhase::Validation,
                 SceneConstructionUnit::WorkUnits,
             )
@@ -701,6 +1228,7 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
         .with_output_execution(|execution| {
             construction.materialize(
                 execution,
+                SceneCommonFunctions::core(),
                 SceneConstructionPhase::Validation,
                 SceneConstructionUnit::WorkUnits,
             )
@@ -740,8 +1268,84 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
-#[test]
-fn direct_core_work_limit_includes_construction_sizing_initialization_and_relations() {
+fn declared_construction_work(
+    execution: &mut StoreOutputExecution<
+        '_,
+        SceneConstructionOwner,
+        SceneConstructionPhase,
+        SceneConstructionUnit,
+        Dimension,
+    >,
+    input: SceneAuthoringBatch<'_>,
+    tables: &SceneTables,
+) -> u64 {
+    use super::super::SceneEvidenceCounts;
+    use crate::canonical_scene::store::production::{
+        AppearanceConstruction, DeformationConstruction, NodeConstruction, ProfileOwnerCatalog,
+        ScopedAuthoringControl, SpatialConstruction,
+    };
+    use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
+    use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+    use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
+
+    // Read the existing domain budgets; successful writers may retire reserved work unused.
+    // These measurements do not build another set of tables or replace materialization.
+    let limits = SceneValidationLimits::default();
+    let mut control = ScopedAuthoringControl::new(execution);
+    let nodes = NodeConstruction::compile(input.nodes(), limits, &mut control).unwrap();
+    let spatial = SpatialConstruction::measure(input.spatial(), limits, &mut control).unwrap();
+    let appearance = AppearanceConstruction::measure(
+        input.appearance(),
+        input.profile().resource_snapshots(),
+        limits,
+        &mut control,
+    )
+    .unwrap();
+    let geometry = GeometryConstruction::measure(input.geometry(), limits, &mut control).unwrap();
+    let deformation = DeformationConstruction::measure(
+        input.deformation(),
+        tables.geometry.as_ref(),
+        nodes.canonical_index_by_local(),
+        limits,
+        &mut control,
+    )
+    .unwrap();
+    let animation =
+        AnimationConstruction::measure(input.animations(), limits, &mut control).unwrap();
+    let owners = SceneEvidenceCounts::from_tables(tables)
+        .and_then(SceneEvidenceCounts::profile_owner_layout)
+        .unwrap();
+    let profile = ProfileConstruction::measure(
+        input.profile(),
+        ProfileOwnerCatalog::new(nodes.canonical_index_by_local(), owners),
+        limits,
+        &mut control,
+    )
+    .unwrap();
+    [
+        nodes.construction_work(),
+        spatial.construction_work(),
+        appearance.construction_work(),
+        geometry.construction_work(),
+        deformation.construction_work(),
+        animation.construction_work(),
+        profile.construction_work(),
+    ]
+    .into_iter()
+    .try_fold(0_u64, u64::checked_add)
+    .unwrap()
+}
+
+fn actual_validation_work(
+    execution: &mut StoreOutputExecution<
+        '_,
+        SceneConstructionOwner,
+        SceneConstructionPhase,
+        SceneConstructionUnit,
+        Dimension,
+    >,
+    tables: &SceneTables,
+) -> Result<(u64, u64), SceneConstructionRejection<Dimension>> {
     use super::super::SceneEvidenceCounts;
     use super::super::scratch::{initialization_work, relation_scratch_capacities};
     use crate::canonical_scene::store::typed_storage::{
@@ -750,6 +1354,49 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
         geometry::relations::geometry_relation_work, profile::relations::profile_relation_work,
         spatial::relations::spatial_relation_work,
     };
+
+    let before_sizing = execution.consumed_work()?;
+    let deformation = tables
+        .deformation
+        .as_ref()
+        .relation_requirements(execution, u64::MAX)
+        .map_err(StoreRuntimeError::from)?
+        .expect("the actual skinned points must have valid sizing requirements");
+    assert!(deformation.sizing_work > 0);
+    assert_eq!(
+        execution.consumed_work()? - before_sizing,
+        deformation.sizing_work
+    );
+    let capacities = relation_scratch_capacities(tables, deformation).unwrap();
+    let initialization = initialization_work(&capacities).unwrap();
+    assert!(initialization > 0);
+    let owners = SceneEvidenceCounts::from_tables(tables)
+        .and_then(SceneEvidenceCounts::profile_owner_layout)
+        .unwrap();
+    // Measure the validation portion from actual tables, independently of Core admission.
+    let relations = [
+        spatial_relation_work(tables.nodes.as_ref(), tables.spatial.as_ref()).unwrap(),
+        appearance_relation_work(tables.appearance.rows.as_ref()).unwrap(),
+        geometry_relation_work(tables.geometry.as_ref()).unwrap(),
+        deformation.relation_work(),
+        animation_relation_work(
+            tables.animation.as_ref().clips.len(),
+            tables.animation.as_ref().channels.len(),
+        )
+        .unwrap(),
+        profile_relation_work(&tables.profile, owners).unwrap(),
+    ]
+    .into_iter()
+    .sum::<u64>();
+    assert!(relations > 0);
+    Ok((
+        deformation.sizing_work,
+        deformation.sizing_work + initialization + relations,
+    ))
+}
+
+#[test]
+fn direct_core_work_limit_includes_construction_sizing_initialization_and_relations() {
     use crate::{SceneValidationDomain, SceneValidationError, SceneValidationLimit};
 
     with_skinned_points(1, |input| {
@@ -757,50 +1404,22 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
         let (baseline_factory, mut baseline) = operation(OperationControl::default());
         let (construction_work, sizing_work, scene_work) = baseline
             .with_output_execution(|execution| {
-                let (tables, construction_work) = build_scene_tables(input, limits, execution)?;
-                execution
-                    .report_progress(
+                let candidate = SceneConstruction::try_new(input, limits)
+                    .unwrap()
+                    .materialize(
+                        execution,
+                        SceneCommonFunctions::core(),
                         SceneConstructionPhase::Validation,
                         SceneConstructionUnit::WorkUnits,
-                        0,
-                        None,
-                    )
-                    .map_err(StoreRuntimeError::from)?;
-                let deformation = tables
-                    .deformation
-                    .as_ref()
-                    .relation_requirements(execution, u64::MAX)
-                    .map_err(StoreRuntimeError::from)?
-                    .expect("the actual skinned point must have valid sizing requirements");
-                assert!(deformation.sizing_work > 0);
-                let capacities = relation_scratch_capacities(&tables, deformation).unwrap();
-                let initialization = initialization_work(&capacities).unwrap();
-                assert!(initialization > 0);
-
-                let owners = SceneEvidenceCounts::from_tables(&tables)
-                    .and_then(SceneEvidenceCounts::profile_owner_layout)
-                    .unwrap();
-                // Derive the boundary from actual domain helpers, independently of admission.
-                let relations = [
-                    spatial_relation_work(tables.nodes.as_ref(), tables.spatial.as_ref()).unwrap(),
-                    appearance_relation_work(tables.appearance.rows.as_ref()).unwrap(),
-                    geometry_relation_work(tables.geometry.as_ref()).unwrap(),
-                    deformation.relation_work(),
-                    animation_relation_work(
-                        tables.animation.as_ref().clips.len(),
-                        tables.animation.as_ref().channels.len(),
-                    )
-                    .unwrap(),
-                    profile_relation_work(&tables.profile, owners).unwrap(),
-                ]
-                .into_iter()
-                .sum::<u64>();
-                assert!(relations > 0);
-                let scene_work =
-                    construction_work + deformation.sizing_work + initialization + relations;
+                    )?;
+                let (sizing_work, validation_work) =
+                    actual_validation_work(execution, &candidate.candidate.tables)?;
+                let construction_work =
+                    declared_construction_work(execution, input, &candidate.candidate.tables);
+                let scene_work = construction_work.checked_add(validation_work).unwrap();
                 Ok::<_, SceneConstructionRejection<Dimension>>((
                     construction_work,
-                    deformation.sizing_work,
+                    sizing_work,
                     scene_work,
                 ))
             })
@@ -821,6 +1440,7 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
             let result = operation.with_output_execution(|execution| {
                 construction.materialize(
                     execution,
+                    SceneCommonFunctions::core(),
                     SceneConstructionPhase::Validation,
                     SceneConstructionUnit::WorkUnits,
                 )
@@ -891,33 +1511,23 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
         let (baseline_factory, mut baseline) = operation(OperationControl::default());
         let (construction_consumed, sizing_work) = baseline
             .with_output_execution(|execution| {
-                let (tables, _) = build_scene_tables(input, limits, execution)?;
-                let construction_consumed = execution.consumed_work()?;
-                execution
-                    .report_progress(
+                let candidate = SceneConstruction::try_new(input, limits)
+                    .unwrap()
+                    .materialize(
+                        execution,
+                        SceneCommonFunctions::core(),
                         SceneConstructionPhase::Validation,
                         SceneConstructionUnit::WorkUnits,
-                        0,
-                        None,
-                    )
-                    .map_err(StoreRuntimeError::from)?;
-                assert_eq!(execution.consumed_work()?, construction_consumed);
-                let actual = tables.deformation.as_ref();
+                    )?;
+                let scene_consumed = execution.consumed_work()?;
+                let actual = candidate.candidate.tables.deformation.as_ref();
                 assert_eq!(actual.influence_vertex_offsets.len(), vertex_count + 1);
                 assert_eq!(actual.influence_joints.len(), vertex_count);
-                let requirements = actual
-                    .relation_requirements(execution, u64::MAX)
-                    .map_err(StoreRuntimeError::from)?
-                    .expect("the actual CSR groups must have valid sizing requirements");
-                assert!(requirements.sizing_work > vertex_count as u64);
-                assert_eq!(
-                    execution.consumed_work()? - construction_consumed,
-                    requirements.sizing_work
-                );
-                Ok::<_, SceneConstructionRejection<Dimension>>((
-                    construction_consumed,
-                    requirements.sizing_work,
-                ))
+                let (sizing_work, validation_work) =
+                    actual_validation_work(execution, &candidate.candidate.tables)?;
+                assert!(sizing_work > vertex_count as u64);
+                let construction_consumed = scene_consumed.checked_sub(validation_work).unwrap();
+                Ok::<_, SceneConstructionRejection<Dimension>>((construction_consumed, sizing_work))
             })
             .unwrap();
         drop(baseline);
@@ -955,6 +1565,7 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                 .with_output_execution(|execution| {
                     let result = construction.materialize(
                         execution,
+                        SceneCommonFunctions::core(),
                         SceneConstructionPhase::Validation,
                         SceneConstructionUnit::WorkUnits,
                     );
@@ -1032,12 +1643,24 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
         let (baseline_factory, mut baseline) = operation(OperationControl::default());
         let (construction_work, construction_consumed) = baseline
             .with_output_execution(|execution| {
-                let (tables, construction_work) = build_scene_tables(input, limits, execution)?;
-                let construction_consumed = execution.consumed_work()?;
-                let actual = tables.deformation.as_ref();
+                let candidate = SceneConstruction::try_new(input, limits)
+                    .unwrap()
+                    .materialize(
+                        execution,
+                        SceneCommonFunctions::core(),
+                        SceneConstructionPhase::Validation,
+                        SceneConstructionUnit::WorkUnits,
+                    )?;
+                let scene_consumed = execution.consumed_work()?;
+                let actual = candidate.candidate.tables.deformation.as_ref();
                 assert_eq!(actual.logical_morphs.len(), 1);
                 assert_eq!(actual.primitives.len(), 1);
                 assert_eq!(actual.influence_vertex_offsets.len(), vertex_count + 1);
+                let (_, validation_work) =
+                    actual_validation_work(execution, &candidate.candidate.tables)?;
+                let construction_consumed = scene_consumed.checked_sub(validation_work).unwrap();
+                let construction_work =
+                    declared_construction_work(execution, input, &candidate.candidate.tables);
                 Ok::<_, SceneConstructionRejection<Dimension>>((
                     construction_work,
                     construction_consumed,
@@ -1073,6 +1696,7 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
             .with_output_execution(|execution| {
                 let result = construction.materialize(
                     execution,
+                    SceneCommonFunctions::core(),
                     SceneConstructionPhase::Validation,
                     SceneConstructionUnit::WorkUnits,
                 );

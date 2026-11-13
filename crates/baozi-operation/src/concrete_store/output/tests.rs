@@ -140,6 +140,85 @@ fn returned_typed_build_error_stops_later_work_without_an_exit_poll() {
 }
 
 #[test]
+fn returned_build_rejection_can_retain_failure_storage_without_resuming_execution() {
+    for cancel in [false, true] {
+        let factory = test_factory();
+        let token = CancellationToken::new();
+        let (mut operation, keys) = direct_operation(
+            OperationControl::default().with_cancellation(token.clone()),
+            test_account(&factory),
+            32,
+        );
+        let error =
+            operation.with_output_execution::<(), StoreRuntimeError<TestDimension>>(|execution| {
+                execution.run_unit(|| ())?;
+                Err(StoreRuntimeError::SuccessOutcomeRejected)
+            });
+        assert_eq!(error, Err(StoreRuntimeError::SuccessOutcomeRejected));
+        operation.record_requested_failure(73);
+        let before = operation.account().snapshot();
+        if cancel {
+            token.cancel();
+        }
+        let boundary = StoreImporterBoundary::default();
+        assert!(boundary.begin());
+        let result = operation
+            .with_failure_storage(&boundary, |mut storage| {
+                storage.reserve(keys.dimension, 17, 1)
+            })
+            .unwrap();
+        if cancel {
+            assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
+        } else {
+            let reservation = result.unwrap();
+            assert_eq!(
+                operation.account().snapshot().live_retained_bytes(),
+                before.live_retained_bytes() + 17,
+            );
+            reservation.release_storage(());
+        }
+        assert_eq!(
+            operation.account().snapshot().live_retained_bytes(),
+            before.live_retained_bytes(),
+        );
+        let mut resumed = false;
+        assert!(
+            operation
+                .with_output_execution::<(), StoreRuntimeError<TestDimension>>(|_| {
+                    resumed = true;
+                    Ok(())
+                })
+                .is_err()
+        );
+        assert!(!resumed);
+        let finished = operation
+            .finish_without_output(Some(73), test_final_progress())
+            .unwrap();
+        let StoreTerminalCause::Failure(cause) = finished.terminal_cause else {
+            panic!("failed execution cannot publish success");
+        };
+        if cancel {
+            assert_eq!(cause.class(), crate::StorePreparationFailureClass::Control);
+        } else {
+            assert_eq!(
+                cause.class(),
+                crate::StorePreparationFailureClass::Requested
+            );
+            assert_eq!(cause.code(), 73);
+        }
+        let work = finished
+            .snapshot
+            .as_ref()
+            .dimension(keys.work_dimension)
+            .unwrap();
+        assert_eq!((work.attempted(), work.consumed()), (1, 1));
+        assert!(finished.output.is_none());
+        drop(finished);
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+    }
+}
+
+#[test]
 fn final_cancellation_drops_the_real_candidate_before_any_generation_callback() {
     let factory = test_factory();
     let drops = Arc::new(AtomicUsize::new(0));

@@ -22,8 +22,8 @@ mod direct;
 pub(crate) use direct::{DirectOperation, DirectOperationFinished};
 mod execution;
 pub(crate) use execution::{
-    ExecutionError, ExecutionOrdinaryStorage, check_execution_state, check_service_state,
-    poll_execution,
+    ExecutionError, ExecutionOrdinaryStorage, check_execution_state, check_failure_storage_state,
+    check_service_state, poll_execution,
 };
 mod invocation;
 use invocation::{InvocationLifecycle, OperationInvocationView};

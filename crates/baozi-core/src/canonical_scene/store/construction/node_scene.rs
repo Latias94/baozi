@@ -15,7 +15,10 @@ mod geometry;
 mod materialization;
 pub(in crate::canonical_scene::store) mod node_spatial;
 pub(in crate::canonical_scene::store) use materialization::NodeSceneConstruction;
-pub use materialization::SceneConstructionRejection;
+pub use materialization::{
+    SceneCommonFunctions, SceneCommonInput, SceneConstructionRejection, SceneGeometryOutput,
+    SceneHead, SceneHeadFunction, SceneTailFunction, SceneTailRejection, finish_scene_tail,
+};
 mod profile;
 mod publication;
 pub use publication::{SceneCandidate, SceneDirectCompletion};

@@ -7,6 +7,13 @@ use crate::document::mesh_encoding::{
     MeshAttributeUse, MeshEncodingClass, mesh_attribute_encoding,
 };
 
+mod source;
+pub(super) use source::{AttributeSource, BindingBuilder, BindingSet};
+#[cfg(test)]
+pub(super) use source::{FloatAttributeSource, IndexSource};
+
+type SourceResult<T> = std::result::Result<T, GltfFailure>;
+
 // Baozi's FLOAT base-direction admission policy, not a glTF-specified epsilon.
 // Quantized directions and signed morph displacements have separate contracts.
 const FLOAT_BASE_DIRECTION_SQUARED_LENGTH_TOLERANCE: f64 = 1.0e-4;
@@ -177,11 +184,11 @@ impl<const N: usize> MeshAccessorBounds<N> {
         accessor: &json::accessor::Accessor,
         index: usize,
         required: bool,
-    ) -> Result<Self> {
+    ) -> SourceResult<Self> {
         use json::accessor::ComponentType as C;
         let invalid = |reason| GltfFailure::invalid_accessor(Some(index), reason);
         if required && (accessor.min.is_none() || accessor.max.is_none()) {
-            return Err(invalid("POSITION accessor requires min and max bounds").into());
+            return Err(invalid("POSITION accessor requires min and max bounds"));
         }
         let integer_range = match accessor.component_type {
             C::I8 => Some((-128.0, 127.0)),
@@ -189,34 +196,33 @@ impl<const N: usize> MeshAccessorBounds<N> {
             C::I16 => Some((-32768.0, 32767.0)),
             C::U16 => Some((0.0, 65535.0)),
             C::F32 => None,
-            C::U32 => return Err(invalid("U32 is not a mesh attribute encoding").into()),
+            C::U32 => return Err(invalid("U32 is not a mesh attribute encoding")),
         };
-        let convert = |bounds: Option<json::accessor::Bounds>| -> Result<Option<[f32; N]>> {
+        let convert = |bounds: Option<json::accessor::Bounds>| -> SourceResult<Option<[f32; N]>> {
             let Some(bounds) = bounds else {
                 return Ok(None);
             };
             if bounds.len != N {
-                return Err(
-                    invalid("mesh accessor bounds lane count differs from its shape").into(),
-                );
+                return Err(invalid(
+                    "mesh accessor bounds lane count differs from its shape",
+                ));
             }
             let mut result = [0.0; N];
             for (lane, output) in result.iter_mut().enumerate() {
                 let value = bounds.values[lane];
                 if !value.is_finite() {
-                    return Err(invalid("mesh accessor bounds must be finite").into());
+                    return Err(invalid("mesh accessor bounds must be finite"));
                 }
                 if let Some((minimum, maximum)) = integer_range
                     && (value.fract() != 0.0 || value < minimum || value > maximum)
                 {
                     return Err(invalid(
                         "mesh accessor bounds must be integral stored component values",
-                    )
-                    .into());
+                    ));
                 }
                 *output = value as f32;
                 if !output.is_finite() {
-                    return Err(invalid("mesh accessor bounds exceed the F32 domain").into());
+                    return Err(invalid("mesh accessor bounds exceed the F32 domain"));
                 }
             }
             Ok(Some(result))
@@ -226,7 +232,7 @@ impl<const N: usize> MeshAccessorBounds<N> {
         if let Some((minimum, maximum)) = declared_min.zip(declared_max)
             && (0..N).any(|lane| minimum[lane] > maximum[lane])
         {
-            return Err(invalid("mesh accessor bounds must be ordered min <= max").into());
+            return Err(invalid("mesh accessor bounds must be ordered min <= max"));
         }
         Ok(Self {
             index,
@@ -239,24 +245,30 @@ impl<const N: usize> MeshAccessorBounds<N> {
         })
     }
 
-    pub(super) fn observe(&mut self, sample: &crate::document::read::Sample<N>) -> Result<()> {
+    pub(super) fn reset_observed(&mut self) {
+        self.minimum = [f32::INFINITY; N];
+        self.maximum = [f32::NEG_INFINITY; N];
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        sample: &crate::document::read::Sample<N>,
+    ) -> SourceResult<()> {
         if sample.decoded.iter().any(|value| !value.is_finite()) {
             return Err(GltfFailure::invalid_accessor(
                 Some(self.index),
                 "mesh accessor values must be finite",
-            )
-            .into());
+            ));
         }
         self.observe_stored(sample.stored)
     }
 
-    pub(super) fn observe_stored(&mut self, stored: [f32; N]) -> Result<()> {
+    pub(super) fn observe_stored(&mut self, stored: [f32; N]) -> SourceResult<()> {
         if stored.iter().any(|value| !value.is_finite()) {
             return Err(GltfFailure::invalid_accessor(
                 Some(self.index),
                 "mesh accessor stored values must be finite",
-            )
-            .into());
+            ));
         }
         if self.check_data && (self.declared_min.is_some() || self.declared_max.is_some()) {
             for ((minimum, maximum), value) in
@@ -269,7 +281,7 @@ impl<const N: usize> MeshAccessorBounds<N> {
         Ok(())
     }
 
-    pub(super) fn finish(&self) -> Result<()> {
+    pub(super) fn finish(&self) -> SourceResult<()> {
         if self.check_data
             && (self
                 .declared_min
@@ -281,179 +293,10 @@ impl<const N: usize> MeshAccessorBounds<N> {
             return Err(GltfFailure::invalid_accessor(
                 Some(self.index),
                 "mesh accessor bounds do not match the stored values",
-            )
-            .into());
+            ));
         }
         Ok(())
     }
-}
-
-pub(super) fn append_mesh_attribute<'session, const N: usize>(
-    ctx: &mut ParseContext<'session, '_>,
-    accessor: crate::document::Accessor<'_>,
-    buffers: &[Option<BufferData<'_>>],
-    semantic: Semantic,
-    expected: usize,
-    output: &mut MeteredVec<'session, f32>,
-) -> Result<std::ops::Range<usize>> {
-    let invalid = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
-    let mut bounds = MeshAccessorBounds::<N>::new(
-        accessor.row(),
-        accessor.index(),
-        semantic == Semantic::Positions,
-    )?;
-    let mut values = bind(ctx, accessor, buffers)?
-        .samples::<N>()
-        .ok_or_else(|| invalid("mesh accessor shape differs from its checked contract"))?;
-    let direction_reason = match (accessor.row().component_type, &semantic) {
-        (json::accessor::ComponentType::F32, Semantic::Normals) => {
-            Some("NORMAL must be unit length")
-        }
-        (json::accessor::ComponentType::F32, Semantic::Tangents) => {
-            Some("TANGENT XYZ must be unit length")
-        }
-        _ => None,
-    };
-    let pad_alpha = matches!(semantic, Semantic::Colors(_)) && N == 3;
-    ctx.charge(ImportWorkClass::AttributeStreams, 1)?;
-    ctx.poll()?;
-    let value_start = output.len();
-    for start in (0..expected).step_by(GEOMETRY_POLL_INTERVAL) {
-        let count = (expected - start).min(GEOMETRY_POLL_INTERVAL);
-        ctx.charge_batch([
-            (
-                ImportWorkClass::Vertices,
-                if semantic == Semantic::Positions {
-                    to_u64(count)
-                } else {
-                    0
-                },
-            ),
-            (ImportWorkClass::AttributeCells, to_u64(count)),
-            (ImportWorkClass::WorkUnits, to_u64(count) * to_u64(N)),
-        ])?;
-        for _ in 0..count {
-            let sample = values
-                .next()
-                .ok_or_else(|| invalid("mesh accessor differs from its admitted count"))?;
-            bounds.observe(&sample)?;
-            if semantic == Semantic::Tangents
-                && sample
-                    .decoded
-                    .get(3)
-                    .is_none_or(|&sign| sign != -1.0 && sign != 1.0)
-            {
-                return Err(invalid("TANGENT W must be -1 or +1").into());
-            }
-            if let Some(reason) = direction_reason {
-                let [x, y, z, ..] = sample.decoded.as_slice() else {
-                    return Err(invalid("base direction sample lacks XYZ components").into());
-                };
-                let (x, y, z) = (f64::from(*x), f64::from(*y), f64::from(*z));
-                let squared_length = (x * x + y * y) + z * z;
-                if (squared_length - 1.0).abs() > FLOAT_BASE_DIRECTION_SQUARED_LENGTH_TOLERANCE {
-                    return Err(invalid(reason).into());
-                }
-            }
-            output.try_extend_from_slice_reserved(&sample.decoded)?;
-            if pad_alpha {
-                output.try_push_reserved(1.0)?;
-            }
-        }
-    }
-    if values.next().is_some() {
-        return Err(invalid("mesh accessor exceeds its admitted count").into());
-    }
-    bounds.finish()?;
-    ctx.poll()?;
-    Ok(value_start..output.len())
-}
-
-pub(super) fn append_custom_attribute<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    accessor: crate::document::Accessor<'_>,
-    buffers: &[Option<BufferData<'_>>],
-    semantic: Semantic,
-    expected: usize,
-    f32_values: &mut MeteredVec<'session, f32>,
-    u32_values: &mut MeteredVec<'session, u32>,
-) -> Result<(u8, AttributeValues)> {
-    use json::accessor::Type;
-    let lanes = match accessor.row().type_ {
-        Type::Scalar => 1,
-        Type::Vec2 => 2,
-        Type::Vec3 => 3,
-        Type::Vec4 => 4,
-        _ => {
-            return Err(GltfFailure::invalid_accessor(
-                Some(accessor.index()),
-                "invalid custom attribute shape",
-            )
-            .into());
-        }
-    };
-    let values = match lanes {
-        1 => append_custom_values::<1>(
-            ctx, accessor, buffers, semantic, expected, f32_values, u32_values,
-        ),
-        2 => append_custom_values::<2>(
-            ctx, accessor, buffers, semantic, expected, f32_values, u32_values,
-        ),
-        3 => append_custom_values::<3>(
-            ctx, accessor, buffers, semantic, expected, f32_values, u32_values,
-        ),
-        4 => append_custom_values::<4>(
-            ctx, accessor, buffers, semantic, expected, f32_values, u32_values,
-        ),
-        _ => unreachable!("checked custom attribute lane count"),
-    }?;
-    Ok((lanes, values))
-}
-
-fn append_custom_values<'session, const N: usize>(
-    ctx: &mut ParseContext<'session, '_>,
-    accessor: crate::document::Accessor<'_>,
-    buffers: &[Option<BufferData<'_>>],
-    semantic: Semantic,
-    expected: usize,
-    f32_values: &mut MeteredVec<'session, f32>,
-    u32_values: &mut MeteredVec<'session, u32>,
-) -> Result<AttributeValues> {
-    if accessor.row().component_type == json::accessor::ComponentType::F32
-        || accessor.row().normalized
-    {
-        return append_mesh_attribute::<N>(ctx, accessor, buffers, semantic, expected, f32_values)
-            .map(AttributeValues::F32);
-    }
-    let invalid = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
-    let mut bounds = MeshAccessorBounds::<N>::new(accessor.row(), accessor.index(), false)?;
-    let mut values = bind(ctx, accessor, buffers)?
-        .unsigned::<N>()
-        .ok_or_else(|| invalid("custom integer accessor differs from its checked contract"))?;
-    ctx.charge(ImportWorkClass::AttributeStreams, 1)?;
-    ctx.poll()?;
-    let value_start = u32_values.len();
-    for start in (0..expected).step_by(GEOMETRY_POLL_INTERVAL) {
-        let count = (expected - start).min(GEOMETRY_POLL_INTERVAL);
-        ctx.charge_batch([
-            (ImportWorkClass::AttributeCells, to_u64(count)),
-            (ImportWorkClass::WorkUnits, to_u64(count) * to_u64(N)),
-        ])?;
-        for _ in 0..count {
-            let value = values.next().ok_or_else(|| {
-                invalid("custom integer accessor is shorter than its admitted count")
-            })?;
-            // U8/U16 bounds are exact in F32; retained payloads stay in the integer domain.
-            bounds.observe_stored(value.map(|lane| lane as f32))?;
-            u32_values.try_extend_from_slice_reserved(&value)?;
-        }
-    }
-    if values.next().is_some() {
-        return Err(invalid("custom integer accessor exceeds its admitted count").into());
-    }
-    bounds.finish()?;
-    ctx.poll()?;
-    Ok(AttributeValues::U32(value_start..u32_values.len()))
 }
 
 /// Track distinct selected vertex accessors per view without comparing accessor pairs.

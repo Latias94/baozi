@@ -1,3 +1,5 @@
+use std::convert::Infallible;
+
 use crate::entity::AuthoredTransform;
 
 pub(in crate::canonical_scene::store) mod animation;
@@ -274,18 +276,25 @@ impl<'a> ResourceSnapshotAuthoringTable<'a> {
 /// publication cannot observe a node graph without its spatial foundation or
 /// the appearance, geometry, deformation, and animation domains that qualify
 /// the same Scene, or without its source identities and metadata.
-#[derive(Debug, Clone, Copy)]
-pub struct SceneAuthoringBatch<'a> {
+#[derive(Debug)]
+pub struct SceneAuthoringBatch<'a, E = Infallible> {
     spatial: spatial::SpatialAuthoringBatch<'a>,
     nodes: NodeAuthoringBatch<'a>,
     appearance: appearance::AppearanceAuthoringBatch<'a>,
-    geometry: geometry::GeometryAuthoringBatch<'a>,
+    geometry: geometry::GeometryAuthoringBatch<'a, E>,
     deformation: deformation::DeformationAuthoringBatch<'a>,
     animations: animation::AnimationAuthoringBatch<'a>,
     profile: ProfileAuthoringBatch<'a>,
 }
 
-impl<'a> SceneAuthoringBatch<'a> {
+impl<E> Copy for SceneAuthoringBatch<'_, E> {}
+impl<E> Clone for SceneAuthoringBatch<'_, E> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, E> SceneAuthoringBatch<'a, E> {
     pub const fn with_deformation(
         mut self,
         deformation: deformation::DeformationAuthoringBatch<'a>,
@@ -303,7 +312,7 @@ impl<'a> SceneAuthoringBatch<'a> {
         spatial: spatial::SpatialAuthoringBatch<'a>,
         nodes: NodeAuthoringBatch<'a>,
         appearance: appearance::AppearanceAuthoringBatch<'a>,
-        geometry: geometry::GeometryAuthoringBatch<'a>,
+        geometry: geometry::GeometryAuthoringBatch<'a, E>,
         deformation: deformation::DeformationAuthoringBatch<'a>,
         animations: animation::AnimationAuthoringBatch<'a>,
         profile: ProfileAuthoringBatch<'a>,
@@ -331,7 +340,7 @@ impl<'a> SceneAuthoringBatch<'a> {
         self.appearance
     }
 
-    pub const fn geometry(self) -> geometry::GeometryAuthoringBatch<'a> {
+    pub const fn geometry(self) -> geometry::GeometryAuthoringBatch<'a, E> {
         self.geometry
     }
 

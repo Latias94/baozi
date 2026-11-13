@@ -4,8 +4,9 @@ use baozi_core::AttributeElement;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, Mat4, MorphDeltaSemantic, Vec3};
 use baozi_import::{
-    AnimationTarget, EntityMetadataOwner, FormatFailureDetailValue, ImportDimension, ImportFailure,
-    ImportReport, SourceObjectKind, SourceObjectLocatorRef, SourceScopeEntityKind,
+    AnimationTarget, EntityMetadataOwner, FormatFailureDetailValue, ImportCause, ImportDimension,
+    ImportFailure, ImportReport, ScopeAbortCause, SourceObjectKind, SourceObjectLocatorRef,
+    SourceScopeEntityKind,
 };
 use common::{
     SourceCoordinates, TestResult, assert_gltf_failure, assert_resource_limit, expected_error,
@@ -947,26 +948,42 @@ fn sparse_logical_vertex_and_morph_budgets_are_admitted_before_dependency_io() -
     for morph in [false, true] {
         let (mut document, _) = sparse_triangle(5125, false)?;
         let mut options = sidecar_options();
-        let (dimension, limit) = if morph {
+        let (resource, limit) = if morph {
             document["meshes"][0]["weights"] = json!([0.25]);
             document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION": 0}]);
             // Two definition/default cells, one target cell and nine delta scalars.
             options.limits.max_morph_cells = 11;
-            (ImportDimension::MorphCells, "max_morph_cells")
+            ("max_morph_cells", 11)
         } else {
             options.limits.max_vertices = 2;
-            (ImportDimension::Vertices, "max_vertices")
+            ("max_vertices", 2)
         };
         let (result, diagnostics) =
             import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
-        assert_resource_limit(&failure, limit);
+        assert_resource_limit(&failure, resource);
+        assert!(
+            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                abort.cause(),
+                ScopeAbortCause::ResourceLimit { resource: actual, limit: actual_limit }
+                    if *actual == resource && *actual_limit == limit
+            ))
+        );
         assert_no_dependency_io(&failure);
-        let cells = failure.ledger().dimension(dimension).unwrap();
-        // Format-local preflight rejects before the materialization ledger action begins.
-        assert_eq!(cells.attempted(), 0);
-        assert_eq!(cells.consumed(), 0);
+        assert!(failure.source_scope_record().is_none());
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().active_reservations(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
+        if morph {
+            let cells = failure
+                .ledger()
+                .dimension(ImportDimension::MorphCells)
+                .unwrap();
+            // Format-local preflight rejects before the morph materialization action begins.
+            assert_eq!(cells.attempted(), 0);
+            assert_eq!(cells.consumed(), 0);
+        }
     }
     Ok(())
 }

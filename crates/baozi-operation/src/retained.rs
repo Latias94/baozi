@@ -30,8 +30,8 @@ use final_owner::{
 pub(crate) use operation::{
     DirectOperation, DirectOperationFinished, ExclusiveOperationParts, ExecutionError,
     ExecutionOrdinaryStorage, ORDINARY_WORK_PERMIT_ABANDONED_CODE, StoreExecutionState,
-    check_execution_state, check_service_state, checked_action_debt, poll_execution,
-    record_terminal_cause_with_precedence,
+    check_execution_state, check_failure_storage_state, check_service_state, checked_action_debt,
+    poll_execution, record_terminal_cause_with_precedence,
 };
 pub(crate) use operation_start::RetainedWriterError;
 pub use physical::{

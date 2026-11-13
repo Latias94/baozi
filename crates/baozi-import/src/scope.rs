@@ -427,17 +427,26 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             .map_err(|cause| latch_abort(self.terminal, cause.into_scope_abort_cause()))
     }
 
-    pub fn submit(&mut self, input: crate::authoring::StaticSceneBuilder<'_>) -> ParseResult<()> {
+    pub fn submit<E: Copy + FormatFailureEvidenceProducer>(
+        &mut self,
+        input: crate::authoring::StaticSceneBuilder<'_, E>,
+    ) -> ParseResult<()> {
         self.submit_complete(input.into_batch())
     }
 
-    pub fn submit_complete(&mut self, input: SceneAuthoringBatch<'_>) -> ParseResult<()> {
+    pub fn submit_complete<E: Copy + FormatFailureEvidenceProducer>(
+        &mut self,
+        input: SceneAuthoringBatch<'_, E>,
+    ) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;
         self.check_execution_running()?;
         self.complete_authoring(input)
     }
 
-    pub(crate) fn publish_scene(&mut self, input: SceneAuthoringBatch<'_>) -> ParseResult<()> {
+    pub(crate) fn publish_scene<E: Copy + FormatFailureEvidenceProducer>(
+        &mut self,
+        input: SceneAuthoringBatch<'_, E>,
+    ) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;
         self.check_execution_running()?;
         self.with_operation(|exec| {
@@ -476,6 +485,9 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                     }
                     crate::store::ImportStoreActivationError::SceneValidation(detail) => {
                         return latch_abort(terminal, ScopeAbortCause::SceneValidation(detail));
+                    }
+                    crate::store::ImportStoreActivationError::Source(cause) => {
+                        return self.format_failure(cause);
                     }
                     crate::store::ImportStoreActivationError::AuthoringRejected => {
                         "canonical-scene-authoring-rejected"

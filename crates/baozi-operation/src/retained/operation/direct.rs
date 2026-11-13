@@ -158,6 +158,17 @@ where
         self.common.view().into_service_parts(&self.account)
     }
 
+    pub(crate) fn failure_storage_parts(
+        &mut self,
+    ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
+        check_failure_storage_state(
+            &self.common.lifecycle.sticky_terminal_cause,
+            &self.common.lifecycle.execution_state,
+            || self.common.coordinator.recorded_control_cause(),
+        )?;
+        self.common.view().into_service_parts(&self.account)
+    }
+
     pub(crate) fn admit_service_work<const N: usize>(
         &mut self,
         positions: [usize; N],

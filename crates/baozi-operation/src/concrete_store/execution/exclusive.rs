@@ -578,19 +578,24 @@ impl<
         bytes: u64,
         allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreInvocationError<D>> {
-        if self.parts.ordinary.failure.get().is_some()
-            || !matches!(
-                self.parts.ordinary.execution_state.get(),
-                StoreExecutionState::Running | StoreExecutionState::KnownError
-            )
-        {
-            return Err(StoreRuntimeError::ExecutionStopped);
-        }
+        crate::retained::check_failure_storage_state(
+            self.parts.ordinary.failure,
+            self.parts.ordinary.execution_state,
+            || self.parts.ordinary.poll.recorded_control_cause(),
+        )
+        .map_err(map_execution_error)?;
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.ordinary.storage.validate_position(dimension),
         )?;
-        self.prescribed_exit_checkpoint()?;
+        self.parts.ordinary.poll.poll().map_err(|cause| {
+            record(
+                self.parts.ordinary.failure,
+                PreparationFailureCode::from_control(&cause),
+            );
+            StoreRuntimeError::Control(cause)
+        })?;
+        self.parts.ordinary.debt.set(0);
         self.retain_backing(dimension, bytes, allocations)
     }
 
@@ -754,6 +759,25 @@ impl<
             .map_err(map_execution_error)?;
         let context = bind_invocation_context(parts, Some(boundary));
         execute_invocation_region(context, RegionPolicy::Service, body)
+    }
+
+    /// Captures bounded error evidence after a returned rejection without reopening body work.
+    pub fn with_failure_storage<R>(
+        &mut self,
+        boundary: &StoreImporterBoundary,
+        body: impl for<'borrow, 'op> FnOnce(StoreFailureStorage<'borrow, 'op, O, PP, U, D>) -> R,
+    ) -> Result<R, StoreInvocationError<D>> {
+        let parts = self
+            .raw
+            .as_mut()
+            .expect("live direct operation")
+            .failure_storage_parts()
+            .map_err(map_execution_error)?;
+        let mut context = bind_invocation_context(parts, Some(boundary));
+        let mut guard = InvocationRegionGuard::new(&context);
+        let result = body(context.failure_storage());
+        guard.resolved = true;
+        Ok(result)
     }
 }
 

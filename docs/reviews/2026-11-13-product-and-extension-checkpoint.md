@@ -16,6 +16,9 @@ priority explicitly. This checkpoint does not claim comparative usability from a
 | Reports accumulated replay machinery without an application consumer | Retain actual resources, origins and requests; remove transcript/hash proof products | An observation needs a real use; auditability does not require replay infrastructure |
 | Parsing was organized around a generic structural index and later replay | glTF builds typed declarations from the Reader's current event | Choose an intermediate representation for its consumers, not for an imagined generic parser |
 | Presentation state existed with no observer | Poll actual control without maintaining invisible progress history | Cancellation is an execution responsibility; presentation state belongs to an observer |
+| Submission-only numerical pools duplicated final storage | Read bounded native scalars through the existing checked destination writer | Generalize the common ownership boundary only after complete calls from two real adapters |
+| One format error type specialized unrelated construction algorithms | Keep typed source errors in geometry, with concrete common construction roots | Carry a type only through the work whose behavior depends on it |
+| Replacing small ranges with large per-field readers increased peak heap | Reuse the same actual glTF Accessor and interpretation binding | Price metadata and capacity growth, as well as the payload copy being removed |
 
 These principles have different scopes. The session and destination checks are common mechanisms.
 glTF JSON, Accessor normalization and sparse rules remain private format behavior. Their measured
@@ -23,21 +26,34 @@ cost does not make them public concepts.
 
 ## Check the actual data shapes before changing construction
 
-glTF currently decodes complete base geometry into F32/U32 pools. Their only downstream consumer
-reconstructs slices for final Core copying. PLY instead collects row-ordered mixed properties and
-variable-length face lists in its accumulators. The independent binary fixture has fixed F64/U32
-blocks. All reach the same final value/index/cardinality and ownership checks.
+glTF previously decoded complete base geometry into F32/U32 transport pools whose only downstream
+consumer reconstructed slices for final Core copying. The independent binary fixture likewise
+collected three complete numerical vectors. Both now use synchronous `GeometryValueSource<T, E>`
+reads into the original checked geometry writer. PLY still collects row-ordered mixed properties
+and variable-length face lists in its actual accumulators and uses the slice constructors. All
+three routes reach the same finite/index/cardinality and final-ownership checks.
 
 Assimp 6.0.6's [glTF importer](../../repo-ref/assimp/code/AssetLib/glTF2/glTF2Importer.cpp) extracts
 into actual `aiMesh` arrays. Its [PLY loader](../../repo-ref/assimp/code/AssetLib/Ply/PlyLoader.cpp)
 also writes actual mesh arrays while interpreting PLY properties. These are useful ownership
-references. They do not require Baozi to give every parser a glTF-shaped stream or collapse Face
-and Corner fields into Vertex data.
+references. Baozi adopts the source-to-destination direction while preserving its Face/Corner
+model, explicit scalar widths, fallible storage and cooperative cancellation. JSON conversion,
+normalization, sparse rules and Accessor identity remain glTF responsibilities.
 
-The remaining glTF numerical transport is a concrete candidate. No new common writer is selected
-here. It first needs complete glTF and independent-format call examples covering source lifetime,
-failure details, bounded work and final storage, while PLY remains a simple client of the same
-checks. Do not introduce a source-counting protocol to preserve statistics for eliminated copies.
+The complete calls resolve the original interface questions: outer immutable buffer owners live
+through synchronous submission; source reads and final writes use the original operation without
+recursive ParseContext entry; bounded original format failures leave the checked writer by value.
+Final tables and Scene retain no source borrow or error type. The new source has no full decoded
+cache, credit/permit protocol or mutable final-vector escape. A narrow storage-only loan captures
+format failure after body execution has stopped, under the existing storage and control limits.
+
+Actual measurement required two corrections before retention. Typed source errors initially
+specialized large common builders; concrete Import head/tail roots now share those algorithms.
+Large per-field reader metadata initially outweighed the deleted pools in Shared1024; glTF now
+reuses only the same actual Accessor plus interpretation/role. Final field payloads remain
+independent. The corrected timings show no repeated gain or regression beyond both endpoint
+IQRs. Shared1024 requested heap peak falls by 169,120 bytes, while Unique256 rises by 273,632
+bytes. These tradeoffs belong in the final source qualification, rather than a speedup claim.
 
 The private glTF byte-binding step is complete in `b665e77`: `document::read::bind` returns a
 bounded `GltfFailure`; its parser adapter captures that failure through the existing host boundary.
@@ -71,3 +87,10 @@ table IDs/ranges and borrow lifetimes. Address a demonstrated caller edit before
 with another general builder. The [onboarding guide](../contributing/format-onboarding.md) now
 starts from the actual independent adapter and explains which responsibilities belong to each
 layer. Current-source execution and package evidence remain separate from this source assessment.
+
+
+The [complete numerical source qualification](2026-11-13-direct-numeric-sources.md) now supplies
+executed final-source behavior and archive evidence for this interface cut, plus24 paired timing
+rows,220 complete comparison rows and five separate RSS observations. It records the final
+Unique256 timing correction and the concrete remaining per-binding metadata lifecycle. That
+format-local lifetime question remains separate from the now implemented common input boundary.

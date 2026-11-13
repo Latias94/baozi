@@ -2,12 +2,13 @@
 
 use std::fmt::Debug;
 
-use crate::canonical_scene::store::production::GeometryAuthoringSemanticError;
 use crate::canonical_scene::store::typed_storage::GeometryStorage;
 use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError,
 };
-use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+use crate::canonical_scene::store::typed_storage::geometry::build::{
+    GeometryConstruction, GeometryConstructionRejection,
+};
 use baozi_operation::__retained_store_integration::authority::{
     SharedRetainedStorage as RetainedStorage, StoreOutputExecution, StoreOutputStorageBuildControl,
     StoreOutputStorageBuildError,
@@ -42,13 +43,13 @@ where
     }
 }
 
-pub(super) fn retain_geometry<O, PP, U, D>(
+pub(super) fn retain_geometry<O, PP, U, D, E: Copy>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    construction: GeometryConstruction<'_>,
+    construction: GeometryConstruction<'_, E>,
     canonical_index_by_local: &[u32],
 ) -> Result<
     RetainedStorage<GeometryStorage>,
-    StoreOutputStorageBuildError<GeometryAuthoringSemanticError, D>,
+    StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>,
 >
 where
     O: OperationOwner,

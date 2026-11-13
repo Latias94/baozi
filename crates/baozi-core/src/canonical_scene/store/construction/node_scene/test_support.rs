@@ -19,7 +19,7 @@ use super::super::{
 };
 use super::{
     NodeSceneBuildFaults, NodeSceneConstruction, NodeSceneConstructionRejection, SceneCandidate,
-    SceneDirectCompletion, SceneStorage,
+    SceneCommonFunctions, SceneDirectCompletion, SceneStorage,
 };
 
 fn execution_plan(
@@ -127,29 +127,20 @@ impl<'input> NodeSceneTestTransaction<'input> {
         } = self;
         before_preflight(operation.account());
         let result = operation.with_output_execution(|execution| {
-            let candidate = match faults {
-                Some(faults) => construction.materialize_inner(
+            construction
+                .with_faults(faults.unwrap_or_else(NodeSceneBuildFaults::none))
+                .materialize(
                     execution,
+                    SceneCommonFunctions::core(),
                     SceneConstructionPhase::Validation,
                     SceneConstructionUnit::WorkUnits,
-                    faults,
-                ),
-                None => construction.materialize(
-                    execution,
-                    SceneConstructionPhase::Validation,
-                    SceneConstructionUnit::WorkUnits,
-                ),
-            }?;
-            Ok::<_, super::SceneConstructionRejection<TestDimension>>((
-                candidate,
-                execution.origin(),
-            ))
+                )
         });
         before_preflight(operation.account());
         match result {
-            Ok((candidate, origin)) => Ok(NodeSceneDraftBuild::Draft {
+            Ok(candidate) => Ok(NodeSceneDraftBuild::Draft {
                 owner: PendingNodeSceneDraft {
-                    candidate: SceneCandidate { candidate, origin },
+                    candidate,
                     operation,
                 },
             }),

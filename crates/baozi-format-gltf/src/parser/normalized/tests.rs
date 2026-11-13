@@ -15,8 +15,13 @@ use baozi_operation::{CancellationOrigin, CancellationToken, ControlCause};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+const FIXTURE_GEOMETRY: &[u8] = &[
+    0, 0, 40, 66, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 64, 64, 0, 0, 0, 0, 0, 0, 44, 66, 255, 255, 2, 0, 0, 0, 1, 0, 255, 255,
+];
+
 const FIXTURE_PRIMARY: &[u8] =
-    br#"{"asset":{"version":"2.0"},"fixture":true,"nodes":[{}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]}]}"#;
+    br#"{"asset":{"version":"2.0"},"fixture":true,"nodes":[{}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,3,0],"bufferView":0},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"buffers":[{"byteLength":54}],"bufferViews":[{"buffer":0,"byteOffset":4,"byteLength":36},{"buffer":0,"byteOffset":46,"byteLength":6}]}"#;
 
 #[derive(Clone, Default)]
 enum FixtureFault {
@@ -25,6 +30,7 @@ enum FixtureFault {
     MissingNodeSource,
     MissingNodeOrigin,
     InspectSourceMap,
+    InspectGeometrySources,
     Light,
     CancelSourceParents(CancellationToken, Arc<AtomicUsize>),
 }
@@ -85,7 +91,7 @@ fn one<'scope, T>(scope: &mut ParseContext<'scope, '_>, value: T) -> Result<Mete
 fn build_fixture<'scope>(
     scope: &mut ParseContext<'scope, '_>,
     fault: &FixtureFault,
-) -> Result<NormalizedGltf<'scope>> {
+) -> Result<NormalizedGltf<'scope, 'static>> {
     use source_profile::{DOCUMENT, SelectedSourceProfile, entity};
     let surfaces = crate::admission::admit(scope)?;
     let document = crate::document::Document::decode(scope, surfaces)?;
@@ -142,23 +148,56 @@ fn build_fixture<'scope>(
     if matches!(fault, FixtureFault::Light) {
         sources.declare_origin(scope, 1, ProfileOwner::Light(0), light_source)?;
     }
-    // Unused neighbors make the fixture exercise exact, nonzero pool ranges.
-    let f32_values = values(
-        scope,
-        &[42.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0, 43.0],
+    // Borrow exact nonzero byte windows; the surrounding guard values must never be read.
+    let position_accessor = document.accessors().next().unwrap();
+    let bound = crate::document::read::bind(position_accessor, |_| Some(FIXTURE_GEOMETRY))?;
+    let positions = super::super::accessor::FloatAttributeSource::from_bound(
+        position_accessor,
+        bound,
+        crate::document::Semantic::Positions,
+        3,
     )?;
-    let u32_values = values(scope, &[u32::MAX, 2, 0, 1, u32::MAX])?;
-    let positions = AttributeStorage {
+    let index_accessor = document.accessors().last().unwrap();
+    let bound = crate::document::read::bind(index_accessor, |_| Some(FIXTURE_GEOMETRY))?;
+    let indices = super::super::accessor::IndexSource::from_bound(index_accessor, bound, 3, 3)?;
+    if matches!(fault, FixtureFault::InspectGeometrySources) {
+        sources.declare_origin(scope, 1, ProfileOwner::Attribute(1), position_source)?;
+        let mut decoded = [0.0_f32; 9];
+        assert_eq!(positions.read(0, &mut decoded[..2])?, 2);
+        assert_eq!(positions.read(2, &mut decoded[2..6])?, 4);
+        assert_eq!(positions.read(6, &mut decoded[6..])?, 3);
+        assert_eq!(decoded, [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0]);
+        let mut decoded_indices = [0; 3];
+        assert_eq!(indices.read(0, &mut decoded_indices[..2])?, 2);
+        assert_eq!(indices.read(2, &mut decoded_indices[2..])?, 1);
+        assert_eq!(decoded_indices, [2, 0, 1]);
+        // Actual submission reads both same sources from offset zero again.
+    }
+    let position_attribute = AttributeStorage {
         semantic: AttributeSemantic::Position,
         lanes: 3,
-        values: AttributeValues::F32(1..10),
+        logical_count: 3,
+        source: 0,
     };
+    let mut attributes = one(scope, position_attribute)?;
+    if matches!(fault, FixtureFault::InspectGeometrySources) {
+        scope.push(
+            &mut attributes,
+            AttributeStorage {
+                semantic: AttributeSemantic::Custom(
+                    CustomAttributeSemantic::new("gltf:_SHARED").unwrap(),
+                ),
+                lanes: 3,
+                logical_count: 3,
+                source: 0,
+            },
+        )?;
+    }
     let primitive = PrimitiveStorage {
         topology: GeometryTopologyAuthoring::TriangleList,
-        has_indices: true,
-        indices: 1..4,
+        indices: Some((3, 0)),
         material_assignment: MaterialAssignment::Unspecified,
-        attributes: one(scope, positions)?,
+        attributes,
         influence_offsets: values(scope, &[])?,
         influences: values(scope, &[])?,
     };
@@ -187,8 +226,10 @@ fn build_fixture<'scope>(
     let geometry = GeometryStorage {
         logical_meshes: one(scope, mesh)?,
         logical_mesh_ids: values(scope, &[Some(LogicalMeshLocalId::new(0))])?,
-        f32_values,
-        u32_values,
+        bindings: super::super::accessor::BindingSet {
+            attributes: one(scope, AttributeSource::F32(positions))?,
+            indices: one(scope, indices)?,
+        },
     };
     let nodes = NodeStorage {
         roots: values(scope, &[node_id])?,
@@ -367,7 +408,7 @@ fn source_id_traversal_cancels_before_skipping_empty_animation_parents()
 fn hand_built_light_reaches_spatial_authoring_and_direct_source_origin()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     // The light payload deliberately has no decoder meaning; this seam submits the owned model.
-    let primary = br#"{"asset":{"version":"2.0"},"fixture":true,"nodes":[{}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]}],"extensions":{"KHR_lights_punctual":{"lights":[{"fixture":true}]}}}"#;
+    let primary = br#"{"asset":{"version":"2.0"},"fixture":true,"nodes":[{}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,3,0],"bufferView":0},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"extensions":{"KHR_lights_punctual":{"lights":[{"fixture":true}]}},"buffers":[{"byteLength":54}],"bufferViews":[{"buffer":0,"byteOffset":4,"byteLength":36},{"buffer":0,"byteOffset":46,"byteLength":6}]}"#;
     let report = import_fixture(primary, FixtureFault::Light)??;
     let scene = report.scene();
     let light = scene.lights().next().unwrap();
@@ -379,7 +420,7 @@ fn hand_built_light_reaches_spatial_authoring_and_direct_source_origin()
     assert_eq!(light.definition().intensity(), 2.0);
     assert_eq!(light.definition().kind().range(), Some(8.0));
     let offset = std::str::from_utf8(primary)?
-        .find(r#"{"fixture":true}]}}"#)
+        .find(r#"{"fixture":true}"#)
         .unwrap();
     let source = scene.source_origin(light.metadata_owner())?.unwrap();
     assert!(
@@ -455,11 +496,69 @@ fn canonical_authoring_accepts_a_hand_built_model_with_real_declaration_sources(
 }
 
 #[test]
-fn decoded_geometry_pools_preserve_mixed_streams_across_primitives()
+fn borrowed_geometry_sources_cross_tuple_blocks_and_restart_for_actual_submission()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let report = import_fixture(FIXTURE_PRIMARY, FixtureFault::InspectGeometrySources)??;
+    let primitive = report
+        .scene()
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap();
+    assert_eq!(primitive.vertex_count(), 3);
+    assert_eq!(primitive.indices(), Some([2, 0, 1].as_slice()));
+    let Some(baozi_core::AttributeElement::F32(value)) = primitive.positions().unwrap().element(2)
+    else {
+        panic!("the re-read source must retain F32 positions");
+    };
+    assert_eq!(value, &[0.0, 3.0, 0.0]);
+    let Some(baozi_core::AttributeElement::F32(shared)) = primitive
+        .attribute(
+            baozi_core::AttributeSemanticRef::Custom("gltf:_SHARED"),
+            AttributeDomain::Vertex,
+        )
+        .unwrap()
+        .element(2)
+    else {
+        panic!("the same source must be re-read for the second attribute");
+    };
+    assert_eq!(shared, value);
+    assert_ne!(shared.as_ptr(), value.as_ptr());
+    Ok(())
+}
+
+fn import_geometry_sources(
+    document: &[u8],
+    binary: &[u8],
+) -> std::result::Result<
+    baozi_import::ImportResult<baozi_import::ImportReport>,
+    Box<dyn std::error::Error>,
+> {
+    let io = MemoryAssetIo::new();
+    for (path, bytes) in [("sources.gltf", document), ("sources.bin", binary)] {
+        io.try_insert(AssetPath::new(path)?, Arc::<[u8]>::from(bytes))?;
+    }
+    let mut registry = RegistryBuilder::new();
+    registry.register(crate::GltfImporter)?;
+    let request = registry
+        .freeze(RegistryBuildLimits::default())?
+        .plan(&ImportRequest::new(), OptionCompileLimits::default())?;
+    Ok(request.read_asset(
+        &io,
+        AssetPath::new("sources.gltf")?,
+        ImportOperationControl::default(),
+    ))
+}
+
+#[test]
+fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     use baozi_core::{AttributeDomain, AttributeElement, AttributeSemanticRef};
     use serde_json::json;
 
+    const COUNT: usize = 37;
     const FLOAT_BITS: [u32; 3] = [0x8000_0000, 0x3eaa_aaab, 0xbf80_0001];
     const INTEGER_VALUES: [[u32; 2]; 3] = [[65535, 7], [1, 60000], [32769, 42]];
     const NORMALIZED_VALUES: [[f32; 2]; 3] = [[0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
@@ -468,80 +567,88 @@ fn decoded_geometry_pools_preserve_mixed_streams_across_primitives()
         [0.0, 1.0, 0.0, 1.0],
         [0.0, 0.0, 1.0, 1.0],
     ];
-    let mut binary = [-0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
-        .into_iter()
+    let mut binary = (0..COUNT)
+        .flat_map(|row| match row % 3 {
+            0 => [-0.0_f32, 0.0, 0.0],
+            1 => [1.0, 0.0, 0.0],
+            _ => [0.0, 1.0, 0.0],
+        })
         .flat_map(f32::to_le_bytes)
         .collect::<Vec<_>>();
-    binary.extend(FLOAT_BITS.into_iter().flat_map(u32::to_le_bytes));
-    binary.extend(
-        [65535_u16, 7, 1, 60000, 32769, 42]
+    let float_offset = binary.len();
+    binary.extend((0..COUNT).flat_map(|row| FLOAT_BITS[row % 3].to_le_bytes()));
+    let integer_offset = binary.len();
+    binary.extend((0..COUNT).flat_map(|row| {
+        INTEGER_VALUES[row % 3]
             .into_iter()
-            .flat_map(u16::to_le_bytes),
-    );
-    binary.extend_from_slice(&[255, 0, 0, 177, 0, 255, 0, 178, 0, 0, 255, 179]);
-    binary.extend_from_slice(&[0, 255, 177, 178, 255, 0, 179, 180, 255, 255, 181, 182]);
+            .flat_map(|value| (value as u16).to_le_bytes())
+    }));
+    let color_offset = binary.len();
+    for row in 0..COUNT {
+        binary.extend_from_slice(&match row % 3 {
+            0 => [255, 0, 0, 177],
+            1 => [0, 255, 0, 178],
+            _ => [0, 0, 255, 179],
+        });
+    }
+    let normalized_offset = binary.len();
+    for row in 0..COUNT {
+        binary.extend_from_slice(&match row % 3 {
+            0 => [0, 255, 177, 178],
+            1 => [255, 0, 179, 180],
+            _ => [255, 255, 181, 182],
+        });
+    }
+    let index_offset = binary.len();
     binary.extend([2_u16, 0, 1].into_iter().flat_map(u16::to_le_bytes));
     let attributes = json!({
         "POSITION": 0, "_FLOAT": 1, "_ID": 2, "COLOR_0": 3,
         "_NORMALIZED": 4, "TEXCOORD_0": 6,
+        "_FLOAT_COPY": 1, "_ID_COPY": 2, "COLOR_1": 3, "_COLOR_DATA": 3,
     });
     let document = serde_json::to_vec(&json!({
         "asset": {"version": "2.0"}, "scene": 0,
         "scenes": [{"nodes": [0, 1]}], "nodes": [{"mesh": 0}, {"mesh": 1}],
         "meshes": [
             {"primitives": [
-                {"attributes": attributes.clone(), "indices": 5},
-                {"attributes": attributes.clone()},
+                {"attributes": attributes.clone(), "indices": 5, "mode": 0},
+                {"attributes": attributes.clone(), "mode": 0},
             ]},
-            {"primitives": [{"attributes": attributes, "indices": 5}]},
+            {"primitives": [{"attributes": attributes, "indices": 5, "mode": 0}]},
         ],
-        "buffers": [{"uri": "pooled.bin", "byteLength": binary.len()}],
+        "buffers": [{"uri": "sources.bin", "byteLength": binary.len()}],
         "bufferViews": [
-            {"buffer": 0, "byteLength": 36},
-            {"buffer": 0, "byteOffset": 36, "byteLength": 12},
-            {"buffer": 0, "byteOffset": 48, "byteLength": 12, "byteStride": 4},
-            {"buffer": 0, "byteOffset": 60, "byteLength": 12, "byteStride": 4},
-            {"buffer": 0, "byteOffset": 72, "byteLength": 12, "byteStride": 4},
-            {"buffer": 0, "byteOffset": 84, "byteLength": 6},
+            {"buffer": 0, "byteLength": COUNT * 12},
+            {"buffer": 0, "byteOffset": float_offset, "byteLength": COUNT * 4},
+            {"buffer": 0, "byteOffset": integer_offset, "byteLength": COUNT * 4, "byteStride": 4},
+            {"buffer": 0, "byteOffset": color_offset, "byteLength": COUNT * 4, "byteStride": 4},
+            {"buffer": 0, "byteOffset": normalized_offset, "byteLength": COUNT * 4, "byteStride": 4},
+            {"buffer": 0, "byteOffset": index_offset, "byteLength": 6},
         ],
         "accessors": [
-            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+            {"bufferView": 0, "componentType": 5126, "count": COUNT, "type": "VEC3",
                 "min": [0, 0, 0], "max": [1, 1, 0]},
-            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "SCALAR"},
-            {"bufferView": 2, "componentType": 5123, "count": 3, "type": "VEC2"},
-            {"bufferView": 3, "componentType": 5121, "count": 3, "type": "VEC3",
+            {"bufferView": 1, "componentType": 5126, "count": COUNT, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5123, "count": COUNT, "type": "VEC2"},
+            {"bufferView": 3, "componentType": 5121, "count": COUNT, "type": "VEC3",
                 "normalized": true},
-            {"bufferView": 4, "componentType": 5121, "count": 3, "type": "VEC2",
+            {"bufferView": 4, "componentType": 5121, "count": COUNT, "type": "VEC2",
                 "normalized": true},
             {"bufferView": 5, "componentType": 5123, "count": 3, "type": "SCALAR"},
-            {"componentType": 5126, "count": 3, "type": "VEC2"},
+            {"componentType": 5126, "count": COUNT, "type": "VEC2"},
         ],
     }))?;
-    let io = MemoryAssetIo::new();
-    for (path, bytes) in [
-        ("pooled.gltf", document.as_slice()),
-        ("pooled.bin", binary.as_slice()),
-    ] {
-        io.try_insert(AssetPath::new(path)?, Arc::<[u8]>::from(bytes))?;
-    }
-    let mut registry = RegistryBuilder::new();
-    registry.register(crate::GltfImporter)?;
-    let request = registry
-        .freeze(RegistryBuildLimits::default())?
-        .plan(&ImportRequest::new(), OptionCompileLimits::default())?;
-    let report = request.read_asset(
-        &io,
-        AssetPath::new("pooled.gltf")?,
-        ImportOperationControl::default(),
-    )?;
+    let report = import_geometry_sources(&document, &binary)??;
     let (scene, evidence) = report.into_parts();
-    drop((evidence, io, document, binary));
+    drop((evidence, document, binary));
     assert_eq!(scene.meshes().count(), 2);
     let mut ordinal = 0;
+    let mut previous_positions = None;
+    let mut previous_indices = None;
     for mesh in scene.meshes() {
         for primitive in mesh.primitives() {
-            assert_eq!(primitive.vertex_count(), 3);
-            assert_eq!(primitive.attributes().len(), 6);
+            assert_eq!(primitive.vertex_count(), COUNT as u32);
+            assert_eq!(primitive.attributes().len(), 10);
             assert_eq!(
                 primitive.indices(),
                 if ordinal == 1 {
@@ -550,9 +657,15 @@ fn decoded_geometry_pools_preserve_mixed_streams_across_primitives()
                     Some([2, 0, 1].as_slice())
                 },
             );
+            if let Some(indices) = primitive.indices() {
+                if let Some(previous) = previous_indices {
+                    assert_ne!(indices.as_ptr(), previous);
+                }
+                previous_indices = Some(indices.as_ptr());
+            }
             for attribute in primitive.attributes() {
                 assert_eq!(attribute.domain(), AttributeDomain::Vertex);
-                assert_eq!(attribute.element(3), None);
+                assert_eq!(attribute.element(COUNT), None);
             }
             let floats = primitive
                 .attribute(
@@ -566,6 +679,18 @@ fn decoded_geometry_pools_preserve_mixed_streams_across_primitives()
                     AttributeDomain::Vertex,
                 )
                 .unwrap();
+            let float_copy = primitive
+                .attribute(
+                    AttributeSemanticRef::Custom("gltf:_FLOAT_COPY"),
+                    AttributeDomain::Vertex,
+                )
+                .unwrap();
+            let integer_copy = primitive
+                .attribute(
+                    AttributeSemanticRef::Custom("gltf:_ID_COPY"),
+                    AttributeDomain::Vertex,
+                )
+                .unwrap();
             let normalized = primitive
                 .attribute(
                     AttributeSemanticRef::Custom("gltf:_NORMALIZED"),
@@ -575,29 +700,61 @@ fn decoded_geometry_pools_preserve_mixed_streams_across_primitives()
             let colors = primitive
                 .attribute(AttributeSemanticRef::Color(0), AttributeDomain::Vertex)
                 .unwrap();
+            let color_copy = primitive
+                .attribute(AttributeSemanticRef::Color(1), AttributeDomain::Vertex)
+                .unwrap();
+            let color_data = primitive
+                .attribute(
+                    AttributeSemanticRef::Custom("gltf:_COLOR_DATA"),
+                    AttributeDomain::Vertex,
+                )
+                .unwrap();
             let texcoords = primitive.texcoords(0, AttributeDomain::Vertex).unwrap();
             let Some(AttributeElement::F32(position)) = primitive.positions().unwrap().element(0)
             else {
                 panic!("expected F32 positions");
             };
             assert_eq!(position[0].to_bits(), (-0.0_f32).to_bits());
-            for (vertex, bits) in FLOAT_BITS.into_iter().enumerate() {
+            if let Some(previous) = previous_positions {
+                assert_ne!(position.as_ptr(), previous);
+            }
+            previous_positions = Some(position.as_ptr());
+            for vertex in 0..COUNT {
+                let bits = FLOAT_BITS[vertex % 3];
                 let Some(AttributeElement::F32(value)) = floats.element(vertex) else {
                     panic!("expected F32 custom values");
                 };
                 assert_eq!(value.len(), 1);
                 assert_eq!(value[0].to_bits(), bits);
+                let Some(AttributeElement::F32(copy)) = float_copy.element(vertex) else {
+                    panic!("expected independent F32 custom values");
+                };
+                assert_eq!(copy[0].to_bits(), bits);
+                assert_ne!(copy.as_ptr(), value.as_ptr());
                 assert_eq!(
                     integers.element(vertex),
-                    Some(AttributeElement::U32(&INTEGER_VALUES[vertex])),
+                    Some(AttributeElement::U32(&INTEGER_VALUES[vertex % 3])),
                 );
+                let Some(AttributeElement::U32(value)) = integers.element(vertex) else {
+                    panic!("expected U32 custom values");
+                };
+                let Some(AttributeElement::U32(copy)) = integer_copy.element(vertex) else {
+                    panic!("expected independent U32 custom values");
+                };
+                assert_eq!(copy, value);
+                assert_ne!(copy.as_ptr(), value.as_ptr());
                 assert_eq!(
                     normalized.element(vertex),
-                    Some(AttributeElement::F32(&NORMALIZED_VALUES[vertex])),
+                    Some(AttributeElement::F32(&NORMALIZED_VALUES[vertex % 3])),
                 );
                 assert_eq!(
                     colors.element(vertex),
-                    Some(AttributeElement::F32(&COLOR_VALUES[vertex])),
+                    Some(AttributeElement::F32(&COLOR_VALUES[vertex % 3])),
+                );
+                assert_eq!(color_copy.element(vertex), colors.element(vertex));
+                assert_eq!(
+                    color_data.element(vertex),
+                    Some(AttributeElement::F32(&COLOR_VALUES[vertex % 3][..3])),
                 );
                 assert_eq!(
                     texcoords.element(vertex),
@@ -612,9 +769,107 @@ fn decoded_geometry_pools_preserve_mixed_streams_across_primitives()
 }
 
 #[test]
+fn shared_accessors_preserve_direction_roles_and_index_position_domains()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use baozi_import::{FormatFailureDetailValue, ImportCause};
+    use serde_json::json;
+
+    for (semantic, tuple, reason) in [
+        (
+            "NORMAL",
+            vec![2.0_f32, 0.0, 0.0],
+            "NORMAL must be unit length",
+        ),
+        (
+            "TANGENT",
+            vec![1.0, 0.0, 0.0, 0.5],
+            "TANGENT W must be -1 or +1",
+        ),
+        (
+            "TANGENT",
+            vec![2.0, 0.0, 0.0, 1.0],
+            "TANGENT XYZ must be unit length",
+        ),
+        ("INDICES", vec![], "index 2 contains invalid vertex index 4"),
+    ] {
+        let indices = semantic == "INDICES";
+        let binary = if indices {
+            [0_u16, 1, 4]
+                .into_iter()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        } else {
+            tuple
+                .repeat(3)
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect()
+        };
+        let mut document = json!({
+            "asset": {"version": "2.0"}, "scene": 0,
+            "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [
+                {"mode": 0, "attributes": {"POSITION": 0, "_DATA": 1}},
+                {"mode": 0, "attributes": {"POSITION": 0, (semantic): 1}},
+            ]}],
+            "buffers": [{"uri": "sources.bin", "byteLength": binary.len()}],
+            "bufferViews": [{"buffer": 0, "byteLength": binary.len()}],
+            "accessors": [
+                {"componentType": 5126, "count": 3, "type": "VEC3",
+                    "min": [0, 0, 0], "max": [0, 0, 0]},
+                {"bufferView": 0, "componentType": 5126, "count": 3,
+                    "type": if tuple.len() == 3 {"VEC3"} else {"VEC4"}},
+            ],
+        });
+        if indices {
+            document["accessors"][0]["count"] = json!(6);
+            document["accessors"][1] = json!({
+                "bufferView": 0, "componentType": 5123, "count": 3, "type": "SCALAR",
+            });
+            let smaller_positions = json!({
+                "componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [0, 0, 0],
+            });
+            document["accessors"]
+                .as_array_mut()
+                .unwrap()
+                .push(smaller_positions);
+            document["meshes"][0]["primitives"] = json!([
+                {"mode": 0, "attributes": {"POSITION": 0}, "indices": 1},
+                {"mode": 0, "attributes": {"POSITION": 2}, "indices": 1},
+            ]);
+        }
+        let failure = import_geometry_sources(&serde_json::to_vec(&document)?, &binary)?
+            .expect_err("a prior binding must not weaken a later role or position domain")
+            .into_operation_failure()?;
+        let ImportCause::Format(envelope) = failure.cause() else {
+            panic!("expected glTF source failure, got {:?}", failure.cause());
+        };
+        let expected_code = if indices {
+            crate::GltfFailureCode::InvalidDocument
+        } else {
+            crate::GltfFailureCode::InvalidAccessor
+        };
+        assert_eq!(envelope.code(), expected_code.as_str());
+        assert!(envelope.details().iter().any(|detail| {
+            detail.key() == "reason"
+                && matches!(detail.value(), FormatFailureDetailValue::String(value)
+                    if value.as_str().contains(reason))
+        }));
+        if !indices {
+            assert!(envelope.details().iter().any(|detail| {
+                detail.key() == "index"
+                    && matches!(detail.value(), FormatFailureDetailValue::Unsigned(1))
+            }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn normalized_authoring_rejects_missing_declared_source_ranges()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let missing_source = br#"{"asset":{"version":"2.0"},"fixture":true,"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]}]}"#;
+    let missing_source = br#"{"asset":{"version":"2.0"},"fixture":true,"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,3,0],"bufferView":0},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"buffers":[{"byteLength":54}],"bufferViews":[{"buffer":0,"byteOffset":4,"byteLength":36},{"buffer":0,"byteOffset":46,"byteLength":6}]}"#;
     for (primary, fault) in [
         (missing_source.as_slice(), FixtureFault::None),
         (FIXTURE_PRIMARY, FixtureFault::MissingNodeSource),
@@ -724,7 +979,7 @@ fn inspect_source_inventory<'scope>(
 #[test]
 fn selected_inventory_preserves_nested_parent_identity_and_glb_raw_offsets_from_typed_declarations()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let json = br#"{"asset":{"version":"2.0"},"fixture":true,"nodes":[{"name":"same"},{"name":"same"},{"name":"omitted"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0}}]},{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"SCALAR"}],"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":0,"target":{"node":1,"path":"translation"}}],"samplers":[{"input":2,"output":0}]},{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[{"input":2,"output":0}]}]}"#;
+    let json = br#"{"asset":{"version":"2.0"},"fixture":true,"nodes":[{"name":"same"},{"name":"same"},{"name":"omitted"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0}}]},{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[2,3,0],"bufferView":0},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"SCALAR"},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":0,"target":{"node":1,"path":"translation"}}],"samplers":[{"input":2,"output":0}]},{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[{"input":2,"output":0}]}],"buffers":[{"byteLength":54}],"bufferViews":[{"buffer":0,"byteOffset":4,"byteLength":36},{"buffer":0,"byteOffset":46,"byteLength":6}]}"#;
     let reordered = serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(json)?)?;
     for json in [json.as_slice(), reordered.as_slice()] {
         let padded_length = json.len().div_ceil(4) * 4;

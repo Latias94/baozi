@@ -944,6 +944,12 @@ pub trait FormatFailureEvidenceProducer {
     fn visit_details(&self, _sink: &mut dyn FormatFailureDetailSink) {}
 }
 
+impl FormatFailureEvidenceProducer for std::convert::Infallible {
+    fn code(&self) -> &str {
+        match *self {}
+    }
+}
+
 pub struct FormatFailureEnvelope {
     format: Arc<FormatDescriptor>,
     owned: Vec<OwnedFormatFailureEvidence>,

@@ -97,10 +97,7 @@ pub(crate) fn read_gltf(
     options: &GltfImportOptions,
     context: &mut ParseContext<'_, '_>,
 ) -> ParseResult<()> {
-    let result = (|| -> Result<()> {
-        let normalized = read_normalized_gltf(context, options)?;
-        normalized::submit(context, &normalized)
-    })();
+    let result = read_and_submit_gltf(context, options);
     match result {
         Ok(()) => Ok(()),
         Err(ContentError::Scope(error)) => Err(error),
@@ -163,12 +160,11 @@ struct PreparedDocument<'scope, 'document> {
     morph_contracts: morph::MorphContracts<'scope>,
 }
 
-/// Completes decoding before canonical construction can enter its own call chain.
-/// Prepared contracts and typed rows are released before submission; reader scratch ends at admission.
-fn read_normalized_gltf<'scope>(
+/// Buffer owners outlive synchronous submission; copied source bindings outlive the document.
+fn read_and_submit_gltf<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     options: &GltfImportOptions,
-) -> Result<NormalizedGltf<'scope>> {
+) -> Result<()> {
     let surfaces = admission::admit(ctx)?;
     let gltf = crate::document::Document::decode(ctx, surfaces)?;
     let node_graph = preflight_node_graph(ctx, &gltf, options)?;
@@ -237,10 +233,10 @@ fn read_normalized_gltf<'scope>(
     )?;
     let buffers = load_buffers(ctx, &gltf, gltf.bin_bytes(), &prepared.resource_closure)?;
     accessor::validate_sparse_indices(ctx, &gltf, buffers.as_slice(), &prepared.resource_closure)?;
-    let normalized = normalize_document(ctx, &gltf, buffers, &prepared, lights)?;
+    let normalized = normalize_document(ctx, &gltf, &buffers, &prepared, lights)?;
     drop(prepared);
     drop(gltf);
-    Ok(normalized)
+    normalized::submit(ctx, &normalized)
 }
 
 fn owned_name<'scope>(
@@ -960,13 +956,13 @@ fn gltf_parse_error(message: impl fmt::Display) -> ContentError {
     GltfFailure::invalid_document(message).into()
 }
 
-fn normalize_document<'scope>(
+fn normalize_document<'scope, 'bytes>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'scope>,
-    buffers: BufferSet<'scope>,
+    buffers: &'bytes BufferSet<'scope>,
     prepared: &PreparedDocument<'_, '_>,
     lights: lights::LightStorage<'scope>,
-) -> Result<NormalizedGltf<'scope>> {
+) -> Result<NormalizedGltf<'scope, 'bytes>> {
     let external_image_resource_offset = {
         let argument_0 = buffers
             .external_resource_count()
@@ -1028,15 +1024,9 @@ fn normalize_document<'scope>(
     )?;
     let mut resources = ctx.vec("gltf-normalized-buffer-resources");
     ctx.reserve(&mut resources, buffers.external_resource_count())?;
-    let mut buffers = buffers;
-
-    while let Some(buffer) = buffers.values.pop() {
-        let source_index = buffers.values.len();
-        let external = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            matches!(&buffer, Some(BufferData::External { .. }))
-        };
-        if external && let Some(BufferData::External { identity, .. }) = buffer {
+    for (source_index, buffer) in buffers.as_slice().iter().enumerate().rev() {
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+        if let Some(identity) = buffer.as_ref().and_then(BufferData::external_identity) {
             resources.try_push_reserved(BufferResource {
                 source_index,
                 identity,
@@ -1500,8 +1490,6 @@ struct MeshContracts<'scope> {
 struct GeometryContracts<'scope> {
     meshes: MeteredVec<'scope, Option<MeshContracts<'scope>>>,
     needs_default_material: bool,
-    f32_value_count: usize,
-    u32_value_count: usize,
 }
 
 fn preflight_geometry_contracts<'scope>(
@@ -1529,8 +1517,6 @@ fn preflight_geometry_contracts<'scope>(
     let mut total_influence_cells = 0usize;
     let mut total_influence_offsets = 0usize;
     let mut needs_default_material = false;
-    let mut total_f32_values = 0usize;
-    let mut total_u32_values = 0usize;
     for (mesh_ordinal, mesh) in gltf.meshes().enumerate() {
         poll_parser_loop(ctx, mesh_ordinal)?;
         if !closure
@@ -1558,7 +1544,7 @@ fn preflight_geometry_contracts<'scope>(
         ctx.reserve(&mut primitives, primitive_count)?;
         for (primitive_ordinal, primitive) in mesh.primitives().enumerate() {
             poll_parser_loop(ctx, primitive_ordinal)?;
-            let (contract, f32_value_count, u32_value_count) = validate_primitive_contract(
+            let contract = validate_primitive_contract(
                 ctx,
                 gltf,
                 mesh.index(),
@@ -1647,12 +1633,6 @@ fn preflight_geometry_contracts<'scope>(
                 .checked_add(contract.influences.offset_count)
                 .ok_or_else(|| ctx.allocation_failure("gltf-total-influence-offsets"))?;
             authoring_u32(ctx, total_influence_offsets, "gltf-total-influence-offsets")?;
-            total_f32_values = total_f32_values
-                .checked_add(f32_value_count)
-                .ok_or_else(|| ctx.allocation_failure("gltf-geometry-f32-values"))?;
-            total_u32_values = total_u32_values
-                .checked_add(u32_value_count)
-                .ok_or_else(|| ctx.allocation_failure("gltf-geometry-u32-values"))?;
             primitives.try_push_reserved(contract)?;
         }
         meshes.try_push_reserved(Some(MeshContracts { primitives }))?;
@@ -1660,8 +1640,6 @@ fn preflight_geometry_contracts<'scope>(
     Ok(GeometryContracts {
         meshes,
         needs_default_material,
-        f32_value_count: total_f32_values,
-        u32_value_count: total_u32_values,
     })
 }
 
@@ -1708,7 +1686,7 @@ fn validate_primitive_contract(
     mesh_index: usize,
     primitive_index: usize,
     material_count: usize,
-) -> Result<(PrimitiveContract, usize, usize)> {
+) -> Result<PrimitiveContract> {
     let primitive = json_primitive(ctx, gltf, mesh_index, primitive_index)?;
     let attribute_stream_count = primitive.attributes.len();
     {
@@ -1746,11 +1724,6 @@ fn validate_primitive_contract(
         MeshAttributeUse::Base(Semantic::Positions),
     )?
     .count;
-    let mut f32_value_count = position_count
-        .checked_mul(3)
-        .ok_or_else(|| ctx.allocation_failure("gltf-geometry-f32-values"))?;
-    let mut u32_value_count = 0usize;
-
     for (semantic, accessor) in &primitive.attributes {
         let label = match semantic {
             json::mesh::Semantic::Positions => continue,
@@ -1779,40 +1752,6 @@ fn validate_primitive_contract(
                 ),
             ));
         }
-        // Influence rows keep their own storage. Count only values appended to geometry pools.
-        if matches!(semantic, Semantic::Joints(_) | Semantic::Weights(_)) {
-            continue;
-        }
-        let accessor = &gltf.tables().accessors[accessor.value()];
-        let lanes = match accessor.type_ {
-            json::accessor::Type::Scalar => 1,
-            json::accessor::Type::Vec2 => 2,
-            json::accessor::Type::Vec3 => 3,
-            json::accessor::Type::Vec4 => 4,
-            _ => {
-                return Err(gltf_parse_error(
-                    "glTF geometry attribute shape changed after validation",
-                ));
-            }
-        };
-        let lanes = if matches!(semantic, Semantic::Colors(_)) {
-            4
-        } else {
-            lanes
-        };
-        let (total, allocation) = if matches!(semantic, Semantic::Custom(_))
-            && accessor.component_type != json::accessor::ComponentType::F32
-            && !accessor.normalized
-        {
-            (&mut u32_value_count, "gltf-geometry-u32-values")
-        } else {
-            (&mut f32_value_count, "gltf-geometry-f32-values")
-        };
-        *total = info
-            .count
-            .checked_mul(lanes)
-            .and_then(|count| total.checked_add(count))
-            .ok_or_else(|| ctx.allocation_failure(allocation))?;
     }
     let influences = influences::preflight(ctx, primitive, position_count, owner)?;
 
@@ -1841,10 +1780,6 @@ fn validate_primitive_contract(
     let corner_count = index_count.unwrap_or(position_count);
     let face_count = primitive_face_count(ctx, owner, mode, corner_count)?;
     let index_count = index_count.unwrap_or_default();
-    u32_value_count = u32_value_count
-        .checked_add(index_count)
-        .ok_or_else(|| ctx.allocation_failure("gltf-geometry-u32-values"))?;
-
     let material_index = primitive.material.map(|material| material.value());
     if let Some(material_index) = material_index
         && material_index >= material_count
@@ -1858,19 +1793,15 @@ fn validate_primitive_contract(
         ));
     }
 
-    Ok((
-        PrimitiveContract {
-            topology: map_topology(mode),
-            position_count,
-            index_count,
-            face_count,
-            attribute_stream_count,
-            influences,
-            material_index,
-        },
-        f32_value_count,
-        u32_value_count,
-    ))
+    Ok(PrimitiveContract {
+        topology: map_topology(mode),
+        position_count,
+        index_count,
+        face_count,
+        attribute_stream_count,
+        influences,
+        material_index,
+    })
 }
 
 /// glTF requires a complete nonempty primitive; core topology also admits empty authoring input.
@@ -2001,13 +1932,13 @@ fn try_vec_filled<'scope, T: Copy>(
     Ok(values)
 }
 
-fn build_geometry_storage<'scope>(
+fn build_geometry_storage<'scope, 'bytes>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
-    buffers: &[Option<BufferData<'_>>],
+    buffers: &'bytes [Option<BufferData<'_>>],
     contracts: &GeometryContracts<'_>,
     appearance: &AppearanceStorage<'_>,
-) -> Result<GeometryStorage<'scope>> {
+) -> Result<GeometryStorage<'scope, 'bytes>> {
     let mesh_count = { gltf.meshes().count() };
     if contracts.meshes.len() != mesh_count {
         return Err(gltf_parse_error(
@@ -2021,16 +1952,8 @@ fn build_geometry_storage<'scope>(
         selected_mesh_count += usize::from(mesh.is_some());
     }
     ctx.reserve(&mut logical_meshes, selected_mesh_count)?;
-    let logical_mesh_ids = try_vec_filled(ctx, mesh_count, None, "gltf-logical-mesh-id-map")?;
-    let mut geometry = GeometryStorage {
-        logical_meshes,
-        logical_mesh_ids,
-        f32_values: ctx.vec("gltf-geometry-f32-values"),
-        u32_values: ctx.vec("gltf-geometry-u32-values"),
-    };
-    // Preflight counts every selected decode, including repeated accessors and padded colors.
-    ctx.reserve(&mut geometry.f32_values, contracts.f32_value_count)?;
-    ctx.reserve(&mut geometry.u32_values, contracts.u32_value_count)?;
+    let mut logical_mesh_ids = try_vec_filled(ctx, mesh_count, None, "gltf-logical-mesh-id-map")?;
+    let mut bindings = accessor::BindingBuilder::new(ctx);
     for (mesh_ordinal, mesh) in gltf.meshes().enumerate() {
         poll_parser_loop(ctx, mesh_ordinal)?;
         let mesh_contracts = contracts
@@ -2043,14 +1966,10 @@ fn build_geometry_storage<'scope>(
         };
         let logical_mesh_id = LogicalMeshLocalId::new(authoring_u32(
             ctx,
-            geometry.logical_meshes.len(),
+            logical_meshes.len(),
             "gltf-authoring-logical-mesh-id",
         )?);
-        let Some(slot) = geometry
-            .logical_mesh_ids
-            .as_mut_slice()
-            .get_mut(mesh_ordinal)
-        else {
+        let Some(slot) = logical_mesh_ids.as_mut_slice().get_mut(mesh_ordinal) else {
             return Err(gltf_parse_error("glTF logical mesh id map is incomplete"));
         };
         *slot = Some(logical_mesh_id);
@@ -2086,293 +2005,191 @@ fn build_geometry_storage<'scope>(
                 primitive,
                 contract,
                 appearance,
-                &mut geometry,
+                &mut bindings,
             )?)?;
         }
-        geometry
-            .logical_meshes
-            .try_push_reserved(LogicalMeshStorage {
-                name: owned_name(ctx, name, "gltf-normalized-mesh-name")?,
-                primitives,
-            })?;
+        logical_meshes.try_push_reserved(LogicalMeshStorage {
+            name: owned_name(ctx, name, "gltf-normalized-mesh-name")?,
+            primitives,
+        })?;
     }
-    Ok(geometry)
+    Ok(GeometryStorage {
+        logical_meshes,
+        logical_mesh_ids,
+        bindings: bindings.finish(),
+    })
 }
 
-fn build_primitive_authoring<'scope>(
+fn build_primitive_authoring<'scope, 'bytes>(
     ctx: &mut ParseContext<'scope, '_>,
-    buffers: &[Option<BufferData<'_>>],
+    buffers: &'bytes [Option<BufferData<'_>>],
     mesh: &crate::document::Mesh<'_>,
     primitive: crate::document::Primitive<'_>,
     contract: PrimitiveContract,
     appearance: &AppearanceStorage<'_>,
-    geometry: &mut GeometryStorage<'scope>,
+    bindings: &mut accessor::BindingBuilder<'scope, 'bytes>,
 ) -> Result<PrimitiveStorage<'scope>> {
-    let (output, non_unit_rows) = {
-        ctx.charge_batch([
-            (ImportWorkClass::Primitives, 1),
-            (ImportWorkClass::Faces, to_u64(contract.face_count)),
-        ])?;
-        {
-            let position_source = primitive.get(&Semantic::Positions).ok_or_else(|| {
-                gltf_parse_error("glTF POSITION accessor disappeared after preflight")
-            })?;
-            let positions = accessor::append_mesh_attribute::<3>(
-                ctx,
-                position_source,
-                buffers,
-                Semantic::Positions,
-                contract.position_count,
-                &mut geometry.f32_values,
-            )?;
-            let normals = primitive
-                .get(&Semantic::Normals)
-                .map(|source| {
-                    accessor::append_mesh_attribute::<3>(
-                        ctx,
-                        source,
-                        buffers,
-                        Semantic::Normals,
-                        contract.position_count,
-                        &mut geometry.f32_values,
-                    )
-                })
-                .transpose()?
-                .unwrap_or(0..0);
-            let tangents = primitive
-                .get(&Semantic::Tangents)
-                .map(|source| {
-                    accessor::append_mesh_attribute::<4>(
-                        ctx,
-                        source,
-                        buffers,
-                        Semantic::Tangents,
-                        contract.position_count,
-                        &mut geometry.f32_values,
-                    )
-                })
-                .transpose()?
-                .unwrap_or(0..0);
-            let indices = {
-                ctx.poll()?;
-                let value = primitive
-                    .indices()
-                    .map(|source| -> Result<_> {
-                        let indices =
-                            accessor::bind(ctx, source, buffers)?
-                                .indices()
-                                .ok_or_else(|| {
-                                    GltfFailure::invalid_accessor(
-                                        Some(source.index()),
-                                        "invalid index accessor encoding",
-                                    )
-                                })?;
-                        append_indices(ctx, contract, indices, &mut geometry.u32_values)
-                    })
-                    .transpose();
-                {
-                    ctx.poll()?;
-                    value
-                }
-            }?;
-            let indices = match indices {
-                Some(indices) => indices,
-                None if contract.index_count == 0 => 0..0,
-                None => return Err(gltf_parse_error("glTF indices accessor could not be read")),
-            };
-
-            let mut attributes = ctx.vec("gltf-authoring-primitive-attributes");
-            {
-                let value = AttributeStorage {
-                    semantic: AttributeSemantic::Position,
-                    lanes: 3,
-                    values: AttributeValues::F32(positions),
-                };
-                ctx.push(&mut attributes, value)
-            }?;
-            if !normals.is_empty() {
-                {
-                    let value = AttributeStorage {
-                        semantic: AttributeSemantic::Normal,
-                        lanes: 3,
-                        values: AttributeValues::F32(normals),
-                    };
-                    ctx.push(&mut attributes, value)
-                }?;
-            }
-            if !tangents.is_empty() {
-                {
-                    let value = AttributeStorage {
-                        semantic: AttributeSemantic::Tangent,
-                        lanes: 4,
-                        values: AttributeValues::F32(tangents),
-                    };
-                    ctx.push(&mut attributes, value)
-                }?;
-            }
-            let supplementary = primitive
-                .attributes()
-                .filter(|(semantic, _)| matches!(semantic, Semantic::TexCoords(_)))
-                .chain(
-                    primitive
-                        .attributes()
-                        .filter(|(semantic, _)| matches!(semantic, Semantic::Colors(_))),
-                )
-                .chain(
-                    primitive
-                        .attributes()
-                        .filter(|(semantic, _)| matches!(semantic, Semantic::Custom(_))),
-                );
-            for (ordinal, (semantic, source)) in supplementary.enumerate() {
-                poll_parser_loop(ctx, ordinal)?;
-                let (semantic, lanes, values) = match semantic {
-                    Semantic::TexCoords(set) => (
-                        AttributeSemantic::Texcoord(set),
-                        2,
-                        AttributeValues::F32(accessor::append_mesh_attribute::<2>(
-                            ctx,
-                            source,
-                            buffers,
-                            Semantic::TexCoords(set),
-                            contract.position_count,
-                            &mut geometry.f32_values,
-                        )?),
-                    ),
-                    Semantic::Colors(set) => {
-                        let values = match source.row().type_ {
-                            json::accessor::Type::Vec3 => accessor::append_mesh_attribute::<3>(
-                                ctx,
-                                source,
-                                buffers,
-                                Semantic::Colors(set),
-                                contract.position_count,
-                                &mut geometry.f32_values,
-                            ),
-                            json::accessor::Type::Vec4 => accessor::append_mesh_attribute::<4>(
-                                ctx,
-                                source,
-                                buffers,
-                                Semantic::Colors(set),
-                                contract.position_count,
-                                &mut geometry.f32_values,
-                            ),
-                            _ => Err(GltfFailure::invalid_accessor(
-                                Some(source.index()),
-                                "invalid color accessor shape",
-                            )
-                            .into()),
-                        }?;
-                        (
-                            AttributeSemantic::Color(set),
-                            4,
-                            AttributeValues::F32(values),
-                        )
-                    }
-                    Semantic::Custom(name) => {
-                        let (lanes, values) = accessor::append_custom_attribute(
-                            ctx,
-                            source,
-                            buffers,
-                            Semantic::Custom(name.clone()),
-                            contract.position_count,
-                            &mut geometry.f32_values,
-                            &mut geometry.u32_values,
-                        )?;
-                        (AttributeSemantic::Custom(name), lanes, values)
-                    }
-                    _ => unreachable!("filtered supplementary attribute"),
-                };
-                let value = AttributeStorage {
-                    semantic,
+    ctx.charge_batch([
+        (ImportWorkClass::Primitives, 1),
+        (ImportWorkClass::Faces, to_u64(contract.face_count)),
+    ])?;
+    let logical_count = authoring_u32(ctx, contract.position_count, "gltf-attribute-count")?;
+    let position = primitive
+        .get(&Semantic::Positions)
+        .ok_or_else(|| gltf_parse_error("glTF POSITION accessor disappeared after preflight"))?;
+    let positions = bindings.float(
+        ctx,
+        position,
+        buffers,
+        Semantic::Positions,
+        contract.position_count,
+    )?;
+    let mut attributes = ctx.vec("gltf-authoring-primitive-attributes");
+    ctx.push(
+        &mut attributes,
+        AttributeStorage {
+            semantic: AttributeSemantic::Position,
+            lanes: 3,
+            logical_count,
+            source: positions,
+        },
+    )?;
+    for (semantic, authored_semantic, lanes) in [
+        (Semantic::Normals, AttributeSemantic::Normal, 3),
+        (Semantic::Tangents, AttributeSemantic::Tangent, 4),
+    ] {
+        if let Some(source) = primitive.get(&semantic) {
+            let source = bindings.float(ctx, source, buffers, semantic, contract.position_count)?;
+            ctx.push(
+                &mut attributes,
+                AttributeStorage {
+                    semantic: authored_semantic,
                     lanes,
-                    values,
-                };
-                ctx.push(&mut attributes, value)?;
-            }
-            let influences = {
-                ctx.poll()?;
-                let value = influences::build_rows(ctx, buffers, &primitive, contract.influences);
-                {
-                    ctx.poll()?;
-                    value
-                }
-            }?;
-            (PrimitiveStorage {
-                topology: contract.topology,
-                has_indices: primitive.indices().is_some(),
-                indices,
-                material_assignment: match contract.material_index {
-                    Some(index) => MaterialAssignment::Authored(
-                        appearance.material_ids
-                            .as_slice()
-                            .get(index)
-                            .copied()
-                            .flatten()
-                            .ok_or_else(|| {
-                                gltf_parse_error(
-                                    format_args!(
-                                        "glTF primitive references material {index} outside the closure"
-                                    ),
-                                )
-                            })?,
-                    ),
-                    None => MaterialAssignment::ImplicitDefault(
-                        appearance.default_material.ok_or_else(|| {
-                            gltf_parse_error("glTF selected primitive has no default material")
-                        })?,
-                    ),
+                    logical_count,
+                    source,
                 },
-                attributes,
-                influence_offsets: influences.offsets,
-                influences: influences.values,
-            }, influences.non_unit_rows)
+            )?;
         }
+    }
+    ctx.poll()?;
+    let indices = match primitive.indices() {
+        Some(source) => Some((
+            authoring_u32(ctx, contract.index_count, "gltf-index-count")?,
+            bindings.indices(
+                ctx,
+                source,
+                buffers,
+                contract.index_count,
+                contract.position_count,
+            )?,
+        )),
+        None if contract.index_count == 0 => None,
+        None => return Err(gltf_parse_error("glTF indices accessor could not be read")),
     };
-    if non_unit_rows != 0 {
+    ctx.poll()?;
+    let supplementary = primitive
+        .attributes()
+        .filter(|(semantic, _)| matches!(semantic, Semantic::TexCoords(_)))
+        .chain(
+            primitive
+                .attributes()
+                .filter(|(semantic, _)| matches!(semantic, Semantic::Colors(_))),
+        )
+        .chain(
+            primitive
+                .attributes()
+                .filter(|(semantic, _)| matches!(semantic, Semantic::Custom(_))),
+        );
+    for (ordinal, (semantic, source)) in supplementary.enumerate() {
+        poll_parser_loop(ctx, ordinal)?;
+        let mut lanes = match source.row().type_ {
+            json::accessor::Type::Scalar => 1,
+            json::accessor::Type::Vec2 => 2,
+            json::accessor::Type::Vec3 => 3,
+            json::accessor::Type::Vec4 => 4,
+            _ => {
+                return Err(GltfFailure::invalid_accessor(
+                    Some(source.index()),
+                    "invalid custom attribute shape",
+                )
+                .into());
+            }
+        };
+        let binding = if matches!(&semantic, Semantic::Custom(_))
+            && source.row().component_type != json::accessor::ComponentType::F32
+            && !source.row().normalized
+        {
+            bindings.integer(ctx, source, buffers, contract.position_count)?
+        } else {
+            bindings.float(
+                ctx,
+                source,
+                buffers,
+                semantic.clone(),
+                contract.position_count,
+            )?
+        };
+        let semantic = match semantic {
+            Semantic::TexCoords(set) => AttributeSemantic::Texcoord(set),
+            Semantic::Colors(set) => {
+                lanes = 4;
+                AttributeSemantic::Color(set)
+            }
+            Semantic::Custom(name) => AttributeSemantic::Custom(name),
+            _ => unreachable!("filtered supplementary attribute"),
+        };
+        ctx.push(
+            &mut attributes,
+            AttributeStorage {
+                semantic,
+                lanes,
+                logical_count,
+                source: binding,
+            },
+        )?;
+    }
+    ctx.poll()?;
+    let influences = influences::build_rows(ctx, buffers, &primitive, contract.influences)?;
+    ctx.poll()?;
+    let material_assignment =
+        match contract.material_index {
+            Some(index) => MaterialAssignment::Authored(
+                appearance
+                    .material_ids
+                    .as_slice()
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| {
+                        gltf_parse_error(format_args!(
+                            "glTF primitive references material {index} outside the closure"
+                        ))
+                    })?,
+            ),
+            None => MaterialAssignment::ImplicitDefault(appearance.default_material.ok_or_else(
+                || gltf_parse_error("glTF selected primitive has no default material"),
+            )?),
+        };
+    if influences.non_unit_rows != 0 {
         push_warning(
             ctx,
             "gltf.influence_weight_sum",
             format_args!(
-                "glTF mesh {} primitive {} has {non_unit_rows} vertices with non-unit influence weights; values are preserved",
+                "glTF mesh {} primitive {} has {} vertices with non-unit influence weights; values are preserved",
                 mesh.index(),
                 primitive.index(),
+                influences.non_unit_rows,
             ),
         )?;
     }
-    Ok(output)
-}
-
-fn append_indices<'session>(
-    ctx: &mut ParseContext<'session, '_>,
-    contract: PrimitiveContract,
-    mut indices: crate::document::read::Indices<'_>,
-    output: &mut MeteredVec<'session, u32>,
-) -> Result<std::ops::Range<usize>> {
-    let restart = indices.restart;
-    ctx.poll()?;
-    let value_start = output.len();
-    for start in (0..contract.index_count).step_by(GEOMETRY_POLL_INTERVAL) {
-        let count = (contract.index_count - start).min(GEOMETRY_POLL_INTERVAL);
-        ctx.charge(ImportWorkClass::TopologyCells, to_u64(count))?;
-        for _ in 0..count {
-            let index = indices.next().ok_or_else(|| {
-                gltf_parse_error("glTF index stream differs from its admitted count")
-            })?;
-            if index == restart || index as usize >= contract.position_count {
-                return Err(gltf_parse_error(format_args!(
-                    "glTF index {} contains invalid vertex index {index}",
-                    output.len() - value_start,
-                )));
-            }
-            output.try_push_reserved(index)?;
-        }
-    }
-    if indices.next().is_some() {
-        return Err(gltf_parse_error(
-            "glTF index stream exceeds its admitted count",
-        ));
-    }
-    Ok(value_start..output.len())
+    Ok(PrimitiveStorage {
+        topology: contract.topology,
+        indices,
+        material_assignment,
+        attributes,
+        influence_offsets: influences.offsets,
+        influences: influences.values,
+    })
 }
 
 fn build_scene_nodes<'scope, 'document>(

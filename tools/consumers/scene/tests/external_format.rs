@@ -1,11 +1,11 @@
 use baozi::{
     AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenWorkError, AssetPath, AttributeData,
-    AttributeDomain, AuthorityDomain, CancellationToken, DetectionFailure, Error, ImportCause,
-    ImportConfigOverlay, ImportFailure, ImportLossKind, ImportOperationControl, ImportPhase,
-    ImportPlan, ImportProgressPhase, ImportProgressUnit, ImportReport, ImportRequest,
-    ImportRequestLayer, Importer, LossPolicy, MemoryAssetIo, OpenedAsset, OptionCompileLimits,
-    ProgressDecision, ProgressEvent, RequestError, SceneValidationError, ScopeAbortCause,
-    TextureRole,
+    AttributeDomain, AuthorityDomain, CancellationToken, DetectionFailure, Error,
+    FormatFailureDetailValue, ImportCause, ImportConfigOverlay, ImportFailure, ImportLossKind,
+    ImportOperationControl, ImportPhase, ImportPlan, ImportProgressPhase, ImportProgressUnit,
+    ImportReport, ImportRequest, ImportRequestLayer, Importer, LossPolicy, MemoryAssetIo,
+    OpenedAsset, OptionCompileLimits, ProgressDecision, ProgressEvent, RequestError,
+    SceneValidationError, ScopeAbortCause, TextureRole,
 };
 use baozi_external_format_fixture::{
     ExternalFormat, FORMAT_ID, format_id, option_schema, vertex_cap,
@@ -431,12 +431,31 @@ fn bad_indices_retain_typed_semantic_detail_and_truncation_never_publishes() {
         })
     );
     assert_unpublished(&failure);
-    let failure = failed(
-        &plan,
-        &CountingIo::new(&MODEL[..MODEL.len() - 1], MATERIAL, true),
-        ImportOperationControl::default(),
-    );
-    assert_format(&failure, "external.truncated");
+    let uv_offset = index_offset + INDICES.len() * 4;
+    for (scalar_offset, width) in [
+        (position_offset() + 8, 8),
+        (index_offset + 4, 4),
+        (uv_offset + (UVS.len() * 2 - 1) * 8, 8),
+    ] {
+        for retained_bytes in [0, 1, width - 1] {
+            let io = CountingIo::new(&MODEL[..scalar_offset + retained_bytes], MATERIAL, true);
+            let failure = failed(&plan, &io, ImportOperationControl::default());
+            assert_format(&failure, "external.truncated");
+            let ImportCause::Format(envelope) = failure.cause() else {
+                unreachable!("assert_format checked the cause");
+            };
+            let detail = envelope
+                .details()
+                .iter()
+                .find(|detail| detail.key() == "byte_offset")
+                .expect("truncation must retain the first missing scalar's byte offset");
+            assert!(matches!(
+                detail.value(),
+                FormatFailureDetailValue::Unsigned(offset) if offset == scalar_offset as u64
+            ));
+            assert_eq!(io.opened(), [SOURCE]);
+        }
+    }
 }
 
 #[test]

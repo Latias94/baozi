@@ -112,11 +112,11 @@ impl ProfileFixture {
     }
 }
 
-pub(super) fn profile_fixture(
+pub(super) fn profile_fixture<E>(
     _spatial: SpatialAuthoringBatch<'_>,
     _nodes: NodeAuthoringBatch<'_>,
     _appearance: AppearanceAuthoringBatch<'_>,
-    _geometry: GeometryAuthoringBatch<'_>,
+    _geometry: GeometryAuthoringBatch<'_, E>,
     _deformation: DeformationAuthoringBatch<'_>,
     _animation: AnimationAuthoringBatch<'_>,
 ) -> ProfileFixture {

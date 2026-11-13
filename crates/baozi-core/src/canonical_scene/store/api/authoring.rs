@@ -18,7 +18,7 @@ pub use super::super::production::input::deformation::{
 pub use super::super::production::input::geometry::{
     AuthoringRange, GeometryAttributeAuthoring, GeometryAuthoringBatch,
     GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
-    GeometryTopologyAuthoring, LogicalMeshLocalId,
+    GeometryTopologyAuthoring, GeometryValueSource, LogicalMeshLocalId,
 };
 pub use super::super::production::input::metadata::{
     MetadataAuthoringBatch, MetadataAuthoringEntry,

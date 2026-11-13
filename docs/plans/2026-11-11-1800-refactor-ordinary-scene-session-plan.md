@@ -39,10 +39,13 @@ callers, including a practical independent-format example, before implementation
 medians, before/after changes and the separate Darwin RSS evidence. Earlier threshold-only status
 statements below record historical checkpoints and do not override this decision.
 
-Latest complete comparisons use runtime `6699294`, followed by evidence-only `1227f4d`, with two-round timing and
-five-case RSS evidence in the [responsibility audit](../reviews/2026-11-13-repeated-responsibilities-audit.md).
-Its ratio differences remain explicit. Product/extension acceptance and the current source's final
-package qualification still need closure; neither is replaced by further ratio counting.
+Latest implemented-source evidence is the [direct numerical source qualification](../reviews/2026-11-13-direct-numeric-sources.md),
+including 2,871 workspace tests before its final one-file glTF follow-up, final glTF538/control9,
+consumer/doc/fuzz/both-compiler lint checks, and ten actual archives with 445 exact Rust members.
+Its final two complete 110-path rounds preserve all outputs and precision; 55/52 exceed1.2 and
+17/18 exceed3, with five RSS cases below3. Shared and format-specific changes and the remaining
+unique-source metadata costs are recorded separately. A concrete follow-up is the lifetime of
+per-binding mutable readers; no new common interface is selected by that remaining question.
 
 S1 is committed as `9058646`: ordinary import consumes one direct session, and its affected
 55-memory-lane comparison records 32 repeated gains and one repeated regression. S4 replaces
@@ -1856,3 +1859,66 @@ own bounded GltfFailure, and the parser's thin adapter captures that error throu
 host boundary. That is a glTF separation of responsibilities, not a new common writer. Existing
 finite input checks and real work admission remain. Do not replace redundant dimension emissions
 with a source credit/permit or completion protocol merely to reproduce previous snapshot numbers.
+
+### Write directly from actual numerical sources (2026-11-13)
+
+Complete glTF and independent binary calls now select `GeometryValueSource<T, E>` on the existing
+checked writer. The format supplies synchronous bounded scalar reads; Core owns final allocation,
+finite/index checks and actual destination relations. Source errors remain original stack values
+until the host's bounded format-failure capture. Final tables and Scenes retain no source or error
+type. Slice-only and empty constructors keep their inference-friendly Infallible form; PLY remains
+a real slice consumer. No source registry, proof/credit protocol, second executor or inter-field
+sharing accompanies this cut.
+
+Both complete glTF base F32/U32 transport pools, including custom unsigned fields and indices,
+and all three independent binary numerical vectors are removed with their consumers. glTF buffer
+owners live through synchronous submission; readers retain only their binding and one actual
+cursor state. Morph, influence and animation storage still has real consumers. Keep the original
+pre-IO source caps and source-coordinate semantics. Ordinary body execution remains stopped after
+a source error; a narrow loan captures only failure storage under the original budgets/control.
+
+Initial executed checks pass Import15, Core/Operation23, the three common crates1446, glTF537 and
+the independent format8. The final source is frozen after removing duplicate initial cursors.
+Workspace qualification, package rehearsal, ordinary paired measurements and final110/RSS are
+still pending. Their results decide the numerical claims; deleting transport alone establishes
+neither a speedup nor reduced peak memory.
+
+The complete first implementation then passes2870 workspace tests,29 docs,145 assets,9 Scene,
+16 fuzz-library tests and strict lint. Two ordinary12-lane rounds show zero repeated gains or
+regressions. Its full110/RSS receipts remain an intermediate source checkpoint. Heap measurements
+find a concrete counter-cost: Shared1024 requested peak4312229->5362053B, from per-field reader
+metadata replacing small range rows. Linked machine code3957300->5250076B retains four copies of
+several formerly shared common construction algorithms. These costs require two bounded repairs:
+reuse only actual glTF Accessor/role bindings while retaining independent final payloads, and keep
+source-independent Core construction at concrete Import head/tail function roots. The typed source
+error stays in the geometry step. Do not introduce decoded-value sharing, a registry, erased error
+slots or a general virtual executor. Corrected-source qualification is pending.
+
+
+### Qualify the complete numerical source cut and price its remaining metadata (2026-11-13)
+
+The [final report and numerical exports](../reviews/2026-11-13-direct-numeric-sources.md) close
+this source's behavior, independent-format, actual archive, two-round full110 and five-case RSS
+qualification. Core's18 and glTF's10 corrective targeted tests pass; the complete workspace passes
+2,871 tests with six existing skips. The later one-file binding follow-up passes glTF538,
+public control9, strict library lint on1.95/1.100 and formatting. All ten final archives contain
+the exact445 current Rust source members; all12 feature consumers, external8 and glTF conformance8
+pass, with the same one export-only skip. Final ordinary SHA-256 is
+`c3203f0636b092786bbe90f349bc40aaffd8a5662eed5eccc70379f19775ba98`.
+
+The first corrected final binary reveals a genuine Unique256 ordinary regression. The source
+then removes capacity-fit reserve calls which still entered the host. Its two-round12-path
+comparison is unseparated overall:0 repeated gains/0 repeated regressions; Unique256 import is
+2,457.520/2,457.396us versus contemporary base2,431.333/2,248.583us. The prior stable regression
+and all attempts remain recorded rather than overwritten or assigned wholly to polling.
+
+Final complete ratios are55/52 paths above1.2,50 repeated, and17/18 above3,17 repeated. Absolute
+values and dispersion are exported; five RSS cases pass3. This establishes practical source input
+and complete transport deletion, not general performance parity. The remaining metadata cause
+is concrete: Unique256's three binding tables grow25 times, versus two old pre-reserved pools,
+matching+23 allocation requests;768 attribute rows leave256 large unused capacity slots.
+Every binding retains cursor, observed extrema and partial tuple state through submission.
+Assimp's extraction-local state informs the next bounded glTF lifetime correction. Keep immutable
+checked descriptions and final independent owners; use the existing Core source contract, without
+an error registry, decoded cache, extra validation protocol or public scheduling API. That next
+change still needs actual implementation and measurements.

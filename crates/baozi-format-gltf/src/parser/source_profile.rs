@@ -224,7 +224,7 @@ pub(super) fn associate<'session>(
     ctx: &mut ParseContext<'session, '_>,
     document: &crate::document::Document<'_>,
     prepared: &PreparedDocument<'_, '_>,
-    model: &mut NormalizedGltf<'session>,
+    model: &mut NormalizedGltf<'session, '_>,
 ) -> Result<()> {
     let resource_count = model
         .buffers

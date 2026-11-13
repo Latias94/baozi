@@ -31,7 +31,9 @@ pub use super::super::construction::node_scene::edit::transaction::{
     build_direct_scene_edit, resolve_scene_space_conversion,
 };
 pub use super::super::construction::node_scene::{
-    SceneCandidate, SceneConstructionRejection, SceneDirectCompletion,
+    SceneCandidate, SceneCommonFunctions, SceneCommonInput, SceneConstructionRejection,
+    SceneDirectCompletion, SceneGeometryOutput, SceneHead, SceneHeadFunction, SceneTailFunction,
+    SceneTailRejection, finish_scene_tail,
 };
 pub use super::super::typed_storage::edit::VectorValues as SceneVectorValues;
 pub use super::construction::{SceneConstruction, SceneConstructionStartError};
@@ -41,7 +43,7 @@ pub fn scene_output_lineage(scene: &super::scene::ValidatedScene) -> &StoreOutpu
     scene.as_node_scene().lineage()
 }
 
-impl SceneConstruction<'_> {
+impl<E: Copy> SceneConstruction<'_, E> {
     /// Builds and centrally validates the actual tables through the original operation controls.
     #[allow(
         clippy::result_large_err,
@@ -50,23 +52,21 @@ impl SceneConstruction<'_> {
     pub fn materialize<O, PP, U, D>(
         self,
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+        common_functions: SceneCommonFunctions<O, PP, U, D>,
         validation_phase: PP,
         validation_unit: U,
-    ) -> Result<SceneCandidate, SceneConstructionRejection<D>>
+    ) -> Result<SceneCandidate, SceneConstructionRejection<D, E>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let candidate = self.into_node_scene_construction().materialize(
+        self.into_node_scene_construction().materialize(
             execution,
+            common_functions,
             validation_phase,
             validation_unit,
-        )?;
-        Ok(SceneCandidate {
-            candidate,
-            origin: execution.origin(),
-        })
+        )
     }
 }

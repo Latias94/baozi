@@ -409,6 +409,14 @@ changed import or edit commits one actual Scene output. A read-only operation co
 outputs. Domain evidence member observations count actual retained buffers, never bytes. Logical
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
 
+Direct geometry sources use the same retained field factory as borrowed slices. Each 32-scalar
+source chunk adds one bounded returned read action to the original checked write actions; an
+index source adds one read action to each checked index-chunk append. The complete field envelope
+is admitted before its first read. A bounded action's control cost governs poll debt independently
+of its one completed work unit. Deleted format staging loops introduce no compensating work,
+semantic counters or credits. Source-specific pre-IO caps remain actual format obligations, while
+the final Scene reports its real cardinalities.
+
 Import and edits consume the same direct mechanism and original numerical invocation/account.
 The candidate's actual operation identity, work/storage quiescence and final control remain mandatory. Removing generic evidence records removes only their construction
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum

@@ -206,6 +206,12 @@ pub(crate) struct Raw<'bytes, const N: usize> {
     position: usize,
     sparse_position: usize,
 }
+impl<const N: usize> Raw<'_, N> {
+    pub(crate) fn rewind(&mut self) {
+        self.position = 0;
+        self.sparse_position = 0;
+    }
+}
 impl<const N: usize> Iterator for Raw<'_, N> {
     type Item = [u32; N];
     fn next(&mut self) -> Option<Self::Item> {
@@ -268,6 +274,12 @@ pub(crate) struct Sample<const N: usize> {
 }
 
 pub(crate) struct Samples<'bytes, const N: usize>(Raw<'bytes, N>);
+
+impl<const N: usize> Samples<'_, N> {
+    pub(crate) fn rewind(&mut self) {
+        self.0.rewind();
+    }
+}
 
 impl<const N: usize> Iterator for Samples<'_, N> {
     type Item = Sample<N>;
@@ -370,6 +382,11 @@ impl ExactSizeIterator for Joints<'_> {}
 pub(crate) struct Indices<'bytes> {
     values: Raw<'bytes, 1>,
     pub(crate) restart: u32,
+}
+impl Indices<'_> {
+    pub(crate) fn rewind(&mut self) {
+        self.values.rewind();
+    }
 }
 impl Iterator for Indices<'_> {
     type Item = u32;
