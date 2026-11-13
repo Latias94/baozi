@@ -33,3 +33,13 @@ The old compulsory digest assertions in five format test files are removed or ch
 Base is documentation commit`04f2844e82e06bd567e226158a64fc067f17b378`, accepted runtime`99442ee541df5208d7ee434ed65edcd4022552a6`. Ordinary reference SHA-256 is`a7d9900237adaa19cb48b63971fd14f703bf23532c5712f0581fb24695269356`; corrected candidate is`9afdae1c4e28e5ab13e75d3613bf391cffd363594e9d49a2666b43d73b5510b8`. Assimp6.0.6 remains`a79ff6bbce54d3e01186a918dc6374ed55317426`. Local`snapshot-hash-path-labels-*` holds current freezes/builds/pairs;`snapshot-hash-generated-labels-*` and the earlier rejection/correction receipts preserve history. An initial builder mistake excluding a Cargo.toml is fixed before any binary is produced, with isolated originals restored and verified.
 
 Continue the separate streamed typed-declaration replacement. Its first price is positive but its broader qualification remains pending. The latest historical full110/RSS run remains99442ee until the final combined source is qualified. No completed1.2 goal is claimed.
+
+The later combined [streamed-declaration qualification](2026-11-13-streamed-gltf-declarations.md)
+completes both full110 rounds and five RSS cases. A subsequent workspace run during progress
+cleanup exposes one remaining facade assertion in `unique_vertex_growth_contract`: its lower
+WorkUnits bound still explicitly includes one unit per input byte for the deleted raw hash.
+Remove that term and its stale comment. Preserve all exact geometry, actual PrimaryBytes,
+vertex/face/topology counters, the three real dense-normalizer walks and the affine fourfold
+work-growth bound. Complete workspace run `7cbb6be7` passes this test at all three sizes; its
+other three failures concern independent unobserved-progress fixtures. No fictional hash work
+or production accounting change is introduced by this test correction.

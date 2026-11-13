@@ -115,10 +115,13 @@ fn obj_unique_vertices_preserve_typed_geometry_and_bound_metered_work_growth() {
         );
         let work = evidence.attempted();
         assert_eq!(evidence.current_live_bytes(), 0);
-        // Source hashing charges every byte. The dense normalizer also charges its source-map
-        // initialization, corner discovery, and position writes once per vertex in this input.
+        // The dense normalizer charges its source-map initialization, corner discovery, and
+        // position writes once per vertex in this input. Raw input bytes have no mandatory hash.
         // Canonical construction and relation work are additional to these three walks.
-        assert!(work >= document.len() as u64 + 3 * vertex_count as u64);
+        assert!(
+            work >= 3 * vertex_count as u64,
+            "{triangle_count} triangles: attempted {work} work units must cover three vertex walks"
+        );
         eprintln!(
             "Unique vertices: triangles={triangle_count}, vertices={vertex_count}, \
              input_bytes={}, attempted_work={work}, peak_declared_bytes={}",
