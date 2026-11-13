@@ -2272,3 +2272,28 @@ OBJ difference is not assigned to scalar-copy work. All original analytic/precis
 five same-method whole-child RSS medians pass. Seventeen original over3paths still repeat; the
 1.2aspiration and final U1–U9 acceptance remain open. First-use fixed construction, richer glTF
 declarations and remaining format/postprocess costs require their own actual attribution.
+
+### Read final list fields in the existing comparison consumer (2026-11-14)
+
+The [current extraction investigation and consumer cleanup](../reviews/2026-11-14-direct-list-consumer.md)
+locates six coarse original boundaries and repeats complete same-Scene extraction in
+322 successful diagnostic children. Small warm extraction is125–167ns; first-use
+ordinary and diagnostic times remain separate. Public AttributeRef does not replay
+central validation. This supplies no basis for another world-query or getter framework.
+
+Only the comparison consumer changes: its already restricted Points/TriangleList task
+uses final public AttributeRef fields and original indices directly, removing generic
+ListVertices/ListAttribute expansion. Preserve all Vertex/Corner/Face, sparse/default,
+native-width, selected-field error, detached-output and world-transform behavior.
+Assets145/1skip, strict all-target/all-feature MSRV Clippy and consumer fmt pass.
+Two complete110-path pairs show two repeatable gains and zero regressions: GLB8
+extraction file5.2705/4.9995→3.625/3.833us and memory4.979/4.8335→3.354/3.604us.
+This is consumer-only; do not label it a parser or library improvement. All semantic
+and precision checks pass; five same-method whole-child RSS medians remain below3.
+
+Current absolute STL1 memory import88.583/89.3545us versus Assimp14.5005/14.063us,
+OBJ1 preparation47.0205/49.333us versus5.375/4.896us, and GLB32 import364.6665/324.6245us
+versus161.75/156.896us identify unresolved work. Forty-nine paths exceed1.2 in both
+rounds; sixteen exceed3. The overall goal remains open. Inspect actual fixed construction
+allocations and obligations next; historical receiver/cell layout proposals require
+new current execution evidence before reopening.

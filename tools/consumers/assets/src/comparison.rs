@@ -3,13 +3,13 @@
 use std::{collections::HashMap, fmt, path::Path, time::Instant};
 
 use baozi::{
-    AssetPath, AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef,
-    ImportConfigOverlay, ImportOperationControl, ImportRequest, ImportRequestLayer, Importer,
-    OptionCompileLimits, PrimitiveRef, ResourceLimitsOverlay, SpatialQueryLimits, TopologyKind,
-    ValidatedScene,
+    AssetPath, AttributeData, AttributeDomain, AttributeElement, AttributeRef,
+    AttributeSemanticRef, ImportConfigOverlay, ImportOperationControl, ImportRequest,
+    ImportRequestLayer, Importer, OptionCompileLimits, PrimitiveRef, ResourceLimitsOverlay,
+    SpatialQueryLimits, TopologyKind, ValidatedScene,
     postprocess::{
-        ListAttribute, ListVertices, NormalOptions, PostProcessControl, TriangleLowering,
-        TrianglePreparationOptions, list_vertices, prepare_scene_triangles,
+        NormalOptions, PostProcessControl, TriangleLowering, TrianglePreparationOptions,
+        prepare_scene_triangles,
     },
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
@@ -364,46 +364,45 @@ fn numeric<const N: usize>(element: AttributeElement<'_>) -> Result<[f64; N]> {
 }
 
 struct DrawReader<'scene> {
-    tuples: ListVertices<'scene>,
+    topology: TopologyKind,
+    count: usize,
+    indices: Option<&'scene [u32]>,
     fields: Fields,
-    position: Option<ListAttribute<'scene>>,
-    normal: Option<ListAttribute<'scene>>,
-    uv: Option<ListAttribute<'scene>>,
+    position: Option<AttributeRef<'scene>>,
+    normal: Option<AttributeRef<'scene>>,
+    uv: Option<AttributeRef<'scene>>,
     ambiguous: bool,
 }
 
 impl<'scene> DrawReader<'scene> {
     fn new(primitive: PrimitiveRef<'scene>, fields: Fields) -> Result<Self> {
-        if !matches!(
-            primitive.topology(),
-            TopologyKind::TriangleList | TopologyKind::Points
-        ) {
+        let topology = primitive.topology();
+        if !matches!(topology, TopologyKind::TriangleList | TopologyKind::Points) {
             return Err(Unsupported("comparison admits only triangle lists and points").into());
         }
-        let tuples = list_vertices(primitive)?;
         let mut reader = Self {
-            tuples,
+            topology,
+            count: primitive.corner_count() as usize,
+            indices: primitive.indices(),
             fields,
             position: None,
             normal: None,
             uv: None,
             ambiguous: false,
         };
-        for stream in tuples.attributes() {
-            match stream.attribute().semantic() {
-                AttributeSemanticRef::Position
-                    if stream.attribute().domain() == AttributeDomain::Vertex =>
-                {
-                    reader.position = Some(stream);
+        for attribute in primitive.attributes() {
+            match attribute.semantic() {
+                AttributeSemanticRef::Position if attribute.domain() == AttributeDomain::Vertex => {
+                    reader.position = Some(attribute);
                     if fields == Fields::Position {
                         break;
                     }
                 }
                 AttributeSemanticRef::Normal if fields != Fields::Position => {
-                    reader.ambiguous |= reader.normal.replace(stream).is_some();
+                    reader.ambiguous |= reader.normal.replace(attribute).is_some();
                 }
                 AttributeSemanticRef::Texcoord(0) if fields == Fields::PositionNormalUv0 => {
-                    reader.ambiguous |= reader.uv.replace(stream).is_some();
+                    reader.ambiguous |= reader.uv.replace(attribute).is_some();
                 }
                 _ => {}
             }
@@ -416,8 +415,34 @@ impl<'scene> DrawReader<'scene> {
             .position
             .as_ref()
             .ok_or(Unsupported("missing vertex positions"))?
-            .attribute()
             .data())
+    }
+
+    fn element(
+        &self,
+        attribute: &AttributeRef<'scene>,
+        corner: usize,
+    ) -> Option<AttributeElement<'scene>> {
+        if corner >= self.count {
+            return None;
+        }
+        let index = match attribute.domain() {
+            AttributeDomain::Vertex => self.indices.map_or(Some(corner), |indices| {
+                indices.get(corner).map(|&index| index as usize)
+            })?,
+            AttributeDomain::Corner => corner,
+            AttributeDomain::Face => corner / self.corners_per_face(),
+            AttributeDomain::Instance => return None,
+        };
+        attribute.element(index)
+    }
+
+    fn corners_per_face(&self) -> usize {
+        match self.topology {
+            TopologyKind::TriangleList => 3,
+            TopologyKind::Points => 1,
+            _ => unreachable!("comparison admits only triangle lists and points"),
+        }
     }
 
     fn source_scalar_bytes(data: AttributeData<'_>) -> Result<usize> {
@@ -447,20 +472,19 @@ impl<'scene> DrawReader<'scene> {
         mut visit: impl FnMut([f64; 3], Option<[f64; 3]>, Option<[f64; 2]>) -> Result<()>,
     ) -> Result<()> {
         self.check_fields(allow_missing)?;
-        for index in 0..self.tuples.len() {
+        for index in 0..self.count {
             let position = numeric(
                 self.position
                     .as_ref()
-                    .and_then(|stream| stream.element(index))
+                    .and_then(|attribute| self.element(attribute, index))
                     .ok_or(Unsupported("position tuple is missing"))?,
             )?;
             let normal = self
                 .normal
                 .as_ref()
-                .map(|stream| {
+                .map(|attribute| {
                     numeric(
-                        stream
-                            .element(index)
+                        self.element(attribute, index)
                             .ok_or(Unsupported("normal tuple is missing"))?,
                     )
                 })
@@ -468,10 +492,9 @@ impl<'scene> DrawReader<'scene> {
             let uv = self
                 .uv
                 .as_ref()
-                .map(|stream| {
+                .map(|attribute| {
                     numeric(
-                        stream
-                            .element(index)
+                        self.element(attribute, index)
                             .ok_or(Unsupported("UV tuple is missing"))?,
                     )
                 })
@@ -492,24 +515,29 @@ fn visit_draw(
 }
 
 fn copy_selected_stream<const N: usize>(
-    stream: &ListAttribute<'_>,
+    reader: &DrawReader<'_>,
+    attribute: &AttributeRef<'_>,
     data: AttributeData<'_>,
     output: &mut Vec<[f64; N]>,
     missing: &'static str,
 ) -> Result<()> {
-    if stream.is_empty() {
+    if reader.count == 0 {
         return Ok(());
     }
     match data {
         AttributeData::DenseF32 { lanes, values } if usize::from(lanes) == N => {
-            copy_dense_stream(stream, values, output, f64::from);
+            copy_dense_stream(reader, attribute.domain(), values, output, f64::from);
         }
         AttributeData::DenseF64 { lanes, values } if usize::from(lanes) == N => {
-            copy_dense_stream(stream, values, output, |value| value);
+            copy_dense_stream(reader, attribute.domain(), values, output, |value| value);
         }
         _ => {
-            for index in 0..stream.len() {
-                output.push(numeric(stream.element(index).ok_or(Unsupported(missing))?)?);
+            for index in 0..reader.count {
+                output.push(numeric(
+                    reader
+                        .element(attribute, index)
+                        .ok_or(Unsupported(missing))?,
+                )?);
             }
         }
     }
@@ -517,7 +545,8 @@ fn copy_selected_stream<const N: usize>(
 }
 
 fn copy_dense_stream<T: Copy, const N: usize>(
-    stream: &ListAttribute<'_>,
+    reader: &DrawReader<'_>,
+    domain: AttributeDomain,
     values: &[T],
     output: &mut Vec<[f64; N]>,
     convert: impl Fn(T) -> f64,
@@ -525,8 +554,8 @@ fn copy_dense_stream<T: Copy, const N: usize>(
     // Published descriptors guarantee whole tuples and source-domain cardinality.
     let (values, _) = values.as_chunks::<N>();
     let convert_tuple = |value: &[T; N]| value.map(&convert);
-    match stream.attribute().domain() {
-        AttributeDomain::Vertex => match stream.layout().primitive().indices() {
+    match domain {
+        AttributeDomain::Vertex => match reader.indices {
             Some(indices) => {
                 output.extend(
                     indices
@@ -538,11 +567,7 @@ fn copy_dense_stream<T: Copy, const N: usize>(
         },
         AttributeDomain::Corner => output.extend(values.iter().map(convert_tuple)),
         AttributeDomain::Face => {
-            let corners = match stream.layout().topology() {
-                TopologyKind::TriangleList => 3,
-                TopologyKind::Points => 1,
-                _ => unreachable!("comparison admits only triangle lists and points"),
-            };
+            let corners = reader.corners_per_face();
             output.extend(
                 values
                     .iter()
@@ -569,14 +594,14 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
         }
         for primitive in mesh.primitives() {
             let reader = DrawReader::new(primitive, fields)?;
-            let count = reader.tuples.len();
+            let count = reader.count;
             let position = reader
                 .position
                 .as_ref()
                 .ok_or(Unsupported("position tuple is missing"))?;
             let position_data = reader.source_data()?;
             let mut draw = Draw {
-                topology: reader.tuples.topology(),
+                topology: reader.topology,
                 source_scalar_bytes: DrawReader::source_scalar_bytes(position_data)?,
                 positions: reserved(count)?,
                 normals: (fields != Fields::Position)
@@ -588,6 +613,7 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
             };
             reader.check_fields(false)?;
             copy_selected_stream(
+                &reader,
                 position,
                 position_data,
                 &mut draw.positions,
@@ -596,15 +622,16 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
             if let Some(values) = &mut draw.normals {
                 let normal = reader.normal.as_ref().ok_or("missing selected normal")?;
                 copy_selected_stream(
+                    &reader,
                     normal,
-                    normal.attribute().data(),
+                    normal.data(),
                     values,
                     "normal tuple is missing",
                 )?;
             }
             if let Some(values) = &mut draw.uv0 {
                 let uv = reader.uv.as_ref().ok_or("missing selected UV")?;
-                copy_selected_stream(uv, uv.attribute().data(), values, "UV tuple is missing")?;
+                copy_selected_stream(&reader, uv, uv.data(), values, "UV tuple is missing")?;
             }
             draws.push(draw);
         }
