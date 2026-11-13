@@ -152,3 +152,11 @@ paths are resampled for the final executable. Machine-local
 `target/review/format-depth-execution/` retain exact source inputs, build identities, complete
 reports, derived-corpus hashes, checks and RSS. The necessity report, bounded static review and
 original four-file draft remain under `.git/baozi-review/format-depth-execution/`.
+
+The subsequent shared-owner qualification exposes one missed final-label consumer: the fuzz
+lifecycle driver still requires v19, so seven of sixteen real fuzz tests fail on v20. The original
+metadata search covered crate and standalone consumers but omitted `fuzz`; the follow-up updates
+that exact assertion and the two current guide/onboarding labels. The failing run remains in
+`direct-shared-allocation-fuzz-lib-1.log`. All sixteen fuzz-library tests, strict all-target/all-feature
+fuzz Clippy and formatting pass in the separate `normal-v20-fuzz-followup-verification.json` receipt.
+No numerical/control assertion or production runtime is changed by this follow-up.
