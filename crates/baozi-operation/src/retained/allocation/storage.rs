@@ -39,7 +39,8 @@ pub struct RetainedStorage<T> {
 /// Like [`RetainedStorage`], this hidden integration type supports known host-owned payloads and
 /// ordinary destruction, with no quarantine contract for arbitrary user-defined destructors.
 pub struct SharedRetainedStorage<T> {
-    allocation: Option<RetainedAllocation<T>>,
+    // Drop the allocation before releasing this owner's logical attribution.
+    allocation: RetainedAllocation<T>,
     attribution: Option<RetainedStorageAttribution>,
 }
 
@@ -62,20 +63,16 @@ impl<T> SharedRetainedStorage<T> {
     }
 
     pub(crate) fn belongs_to(&self, account: &PhysicalStorageAccount) -> bool {
-        self.allocation
-            .as_ref()
-            .is_some_and(|allocation| allocation.belongs_to(account))
+        self.allocation.belongs_to(account)
     }
 
     pub(in crate::retained) fn allocation(&self) -> &RetainedAllocation<T> {
-        self.allocation
-            .as_ref()
-            .expect("a live typed owner retains its allocation")
+        &self.allocation
     }
 
     pub(in crate::retained) fn from_allocation(allocation: RetainedAllocation<T>) -> Self {
         Self {
-            allocation: Some(allocation),
+            allocation,
             attribution: None,
         }
     }
@@ -90,18 +87,7 @@ impl<T> SharedRetainedStorage<T> {
 
 impl<T> AsRef<T> for SharedRetainedStorage<T> {
     fn as_ref(&self) -> &T {
-        self.allocation
-            .as_ref()
-            .expect("a live typed owner retains its allocation")
-            .as_ref()
-    }
-}
-
-impl<T> Drop for SharedRetainedStorage<T> {
-    fn drop(&mut self) {
-        if let Some(allocation) = self.allocation.take() {
-            allocation.release_storage();
-        }
+        self.allocation.as_ref()
     }
 }
 
@@ -139,7 +125,7 @@ impl RetainedStorageLease {
             lease,
         );
         Ok(SharedRetainedStorage {
-            allocation: Some(RetainedAllocation { inner }),
+            allocation: RetainedAllocation { inner },
             attribution: None,
         })
     }

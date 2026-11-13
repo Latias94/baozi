@@ -2042,3 +2042,20 @@ The final metadata follow-up identifies the actual smaller vocabulary as
 consumer assertions together. It leaves the five qualified algorithm/test files unchanged;
 Postprocess8/affectedassets3/Scene9, strictstablePostprocesslint and fmt pass. The final executable
 and four-path pair are recorded separately from the already measured pre-label full110/RSS.
+
+### Keep one shared-allocation destruction path (2026-11-13)
+
+The [direct shared-allocation cut](../reviews/2026-11-13-direct-shared-allocation.md) removes the
+outer absent-allocation state, manual Drop and three sole cleanup adapters. It uses the existing
+generic last-owner extraction and payload/physical/attribution release order. Real inner unarmed
+and taken states, actual header/account admission and immutable sharing remain. No new test,
+owner, proof, compatibility path or producer interface is introduced.
+
+Operation258, workspace2,870/6existing skips, strictworkspace1.95Clippy, assets145/one existing
+skip, Scene9, stable1.100libraries/Scene and fmt pass. A real7/16fuzz failure exposes the previous
+v20 migration's missed fuzz literal; the separate7a484e4 correction preserves that red receipt and
+passes all16, strictalltarget/allfeaturefuzzClippy and fmt. The three owner files require no fix.
+Two complete110-path pairs have zero repeated gains/regressions;17 paths exceed3 in both rounds,
+and the1.2 aspiration remains open. All five fresh whole-child RSS medians pass3. The ordinary
+executable is98,160 bytes smaller, without a loading or heap-saving claim. Next price normal
+generation versus actual checked-field retention; a separate base-pose query draft has not landed.

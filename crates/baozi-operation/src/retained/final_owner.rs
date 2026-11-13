@@ -64,12 +64,6 @@ impl<I: FinalOwnerInnerDrop> FinalOwnerAllocation<I> {
             .map_or(0, |shared| shared.share_call_count())
     }
 
-    pub(super) fn into_unique_inner(mut self) -> Option<I> {
-        let shared = self.shared.take()?;
-        let unique = Arc::into_unique(shared)?;
-        Some(UniqueArc::into_inner(unique))
-    }
-
     fn release_for_drop(&mut self) {
         let Some(shared) = self.shared.take() else {
             return;

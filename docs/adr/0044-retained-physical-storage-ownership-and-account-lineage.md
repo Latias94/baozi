@@ -128,6 +128,12 @@ before refunding that header's charge. Ordinary cleanup during unrelated host un
 same order. There are no payload-drop catches, counter-release catches, uncertain-release result
 products, attribution-forget branches or application quarantine transitions.
 
+A live shared storage owner holds its allocation directly, declared before its optional operation
+attribution. Its inner final-owner wrapper performs the one last-owner cleanup; there is no outer
+absent-allocation state or second manual cleanup entry. The inner unarmed/taken states still serve
+fallible header construction and once-only release. A plain Arc destructor would refund the header
+before its allocation is freed, so it does not replace the existing extraction protocol.
+
 An independently live or deliberately leaked allocation keeps its actual lease and charge. A known
 unused admission or normally destroyed allocation refunds its checked charge. Unknown arbitrary
 builder escape is outside the supported integration contract and is not simulated by a cleanup

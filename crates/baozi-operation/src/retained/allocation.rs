@@ -144,14 +144,6 @@ impl<T> FinalOwnerAllocation<RetainedFinalOwnerInner<T>> {
     fn lease(&self) -> &RetainedLease {
         self.inner().lease()
     }
-
-    fn release(self) {
-        let Some(mut inner) = self.into_unique_inner() else {
-            return;
-        };
-        inner.release_retained();
-        drop(inner);
-    }
 }
 
 pub(super) struct UnarmedRetainedFinalOwner<T> {
@@ -238,10 +230,6 @@ pub(super) struct RetainedAllocation<T> {
 }
 
 impl<T> RetainedAllocation<T> {
-    pub(super) fn release_storage(self) {
-        self.inner.release()
-    }
-
     pub(super) fn charged_bytes(&self) -> u64 {
         self.inner.value().charge.bytes
     }
