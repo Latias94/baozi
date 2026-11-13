@@ -1541,3 +1541,16 @@ fallible comparison. Preserve earliest later raw ranges across both sets,
 all grammar/source/counter/physical duties and bounded real work/control.
 No implementation or gain is established yet. Current ordinary runtime remains
 71c7ef4, with 58/57 full paths above 1.2; the overall goal stays open.
+
+The recognized-name duplicate candidate is now priced and rejected. It reuses exact
+source tags in honestly metered key rows, classifies slices of at most 64 rows,
+and retains the original adaptive scalar comparison only for unknown names.
+All 533 glTF tests, strict affected Clippy and formatting pass. The first paired
+Unique256 memory-import rounds change 3164.563 / 2989.979 to 3128.667 / 3090.667 us;
+neither difference exceeds both IQRs and the direction reverses. Both owned source
+paths and their additional test are restored after frozen-hash checks. The
+[rejection and two rows](../reviews/2026-11-13-recognized-key-duplicates.md) record
+the candidate, actual Assimp values and limits. Do not expand this rejected loop
+into a full qualification campaign. Continue the bounded read of structural-index
+field obligations and mature representations; no index rewrite or new gain is
+accepted yet. Runtime 71c7ef4 and the 1.2-times goal remain open.
