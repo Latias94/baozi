@@ -666,7 +666,7 @@ fn rotation_samples_are_unit_while_finite_extreme_derivatives_remain_unscaled() 
     );
     let plan = AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
     let actual = plan.materialize(&mut Control::default()).unwrap().0;
-    for tuple in actual.values.chunks_exact(4) {
+    for tuple in actual.values.as_chunks::<4>().0 {
         assert!(Quat::from_xyzw(tuple[0], tuple[1], tuple[2], tuple[3]).is_unit());
     }
     assert_eq!(actual.values[3], 1.0);

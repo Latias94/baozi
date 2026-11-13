@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/baozi"
 authors.workspace = true
 description = "Rust-native model import facade with typed scene readers and explicit postprocessing"

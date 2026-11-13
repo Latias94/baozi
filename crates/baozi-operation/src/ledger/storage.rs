@@ -14,7 +14,7 @@ impl LedgerIdentity {
 
     pub(super) fn try_next(sequence: &AtomicU64) -> Option<Self> {
         sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
                 current.checked_add(1)
             })
             .ok()

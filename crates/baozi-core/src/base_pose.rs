@@ -273,7 +273,7 @@ impl BasePoseWorldTransforms {
             };
             match positions.data() {
                 AttributeData::DenseF32 { values, .. } => {
-                    for (vertex, position) in values.chunks_exact(3).enumerate() {
+                    for (vertex, position) in values.as_chunks::<3>().0.iter().enumerate() {
                         include(
                             vertex,
                             [position[0], position[1], position[2]].map(f64::from),
@@ -281,7 +281,7 @@ impl BasePoseWorldTransforms {
                     }
                 }
                 AttributeData::DenseF64 { values, .. } => {
-                    for (vertex, position) in values.chunks_exact(3).enumerate() {
+                    for (vertex, position) in values.as_chunks::<3>().0.iter().enumerate() {
                         include(vertex, [position[0], position[1], position[2]])?;
                     }
                 }

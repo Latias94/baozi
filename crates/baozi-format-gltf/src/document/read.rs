@@ -64,7 +64,7 @@ pub(crate) fn bind<'bytes>(
             .buffer_views
             .get(id.value())
             .ok_or_else(|| fail("accessor view is missing"))?;
-        let start = usize::try_from(view.byte_offset.map_or(0, |offset| offset))
+        let start = usize::try_from(view.byte_offset.unwrap_or(0))
             .map_err(|_| fail("view offset exceeds host domain"))?;
         let length = usize::try_from(view.byte_length)
             .map_err(|_| fail("view length exceeds host domain"))?;
@@ -80,11 +80,11 @@ pub(crate) fn bind<'bytes>(
         .map(|id| -> Result<_, GltfFailure> {
             let view = &accessor.doc.tables.buffer_views[id.value()];
             let bytes = view_bytes(id, &mut buffer)?;
-            let stride = view.byte_stride.map_or(element, |stride| stride);
+            let stride = view.byte_stride.unwrap_or(element);
             if stride < element {
                 return Err(fail("accessor stride is smaller than its element"));
             }
-            let start = usize::try_from(row.byte_offset.map_or(0, |offset| offset))
+            let start = usize::try_from(row.byte_offset.unwrap_or(0))
                 .map_err(|_| fail("accessor offset exceeds host domain"))?;
             let length = (count - 1)
                 .checked_mul(stride)

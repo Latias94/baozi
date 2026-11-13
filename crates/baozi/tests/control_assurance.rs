@@ -597,7 +597,7 @@ fn assert_geometry(scene: &ValidatedScene, expected: ExpectedGeometry) {
     };
     assert_eq!(values.len(), expected.positions * 3, "{label}");
     assert!(values.iter().all(|value| value.is_finite()), "{label}");
-    for (row, position) in values.chunks_exact(3).enumerate() {
+    for (row, position) in values.as_chunks::<3>().0.iter().enumerate() {
         assert_eq!(
             position,
             TRIANGLE[row % 3].as_slice(),
@@ -617,7 +617,7 @@ fn assert_geometry(scene: &ValidatedScene, expected: ExpectedGeometry) {
             panic!("{label}: expected dense STL normals");
         };
         assert_eq!(values.len(), TRIANGLES * 3, "{label}");
-        for normal in values.chunks_exact(3) {
+        for normal in values.as_chunks::<3>().0 {
             assert_eq!(normal, &[0.0, 0.0, 1.0], "{label}");
         }
     }

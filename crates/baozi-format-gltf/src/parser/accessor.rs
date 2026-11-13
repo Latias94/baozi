@@ -663,7 +663,7 @@ fn validate_accessor_layout(
         if buffer_view.byte_stride.is_some() || buffer_view.target.is_some() {
             return Err(invalid("sparse bufferView must not define byteStride or target").into());
         }
-        let view_offset = buffer_view.byte_offset.map_or(0, |offset| offset);
+        let view_offset = buffer_view.byte_offset.unwrap_or(0);
         if !offset.is_multiple_of(alignment) || !view_offset.is_multiple_of(alignment) {
             return Err(invalid("sparse offsets must each align to component size").into());
         }
@@ -697,7 +697,7 @@ fn checked_buffer_view<'a>(
         .ok_or_else(|| invalid("accessor buffer reference is out of range"))?;
     let end = view
         .byte_offset
-        .map_or(0, |offset| offset)
+        .unwrap_or(0)
         .checked_add(view.byte_length)
         .ok_or_else(|| invalid("accessor bufferView range overflow"))?;
     if end > buffer.byte_length {
@@ -747,9 +747,9 @@ fn validate_base_layout(
         return Err(invalid("byteStride is not aligned to component size").into());
     }
 
-    let view_offset = buffer_view.byte_offset.map_or(0, |offset| offset);
+    let view_offset = buffer_view.byte_offset.unwrap_or(0);
     let view_length = buffer_view.byte_length;
-    let accessor_offset = check.accessor.byte_offset.map_or(0, |offset| offset);
+    let accessor_offset = check.accessor.byte_offset.unwrap_or(0);
     if check.contract.allow_stride && !accessor_offset.is_multiple_of(4) {
         return Err(GltfFailure::invalid_accessor(
             Some(check.index),

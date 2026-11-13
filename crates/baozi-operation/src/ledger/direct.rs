@@ -116,7 +116,7 @@ mod tests {
     }
 
     fn assert_rejected_unchanged(ledger: &mut Ledger<Owner, usize>, cause: LedgerCause<usize>) {
-        let full_state = format!("{:?}", &*ledger.state.read());
+        let full_state = format!("{:?}", *ledger.state.read());
         let dimensions = [BYTES, WORK].map(|key| ledger.dimension_evidence(key).unwrap());
         let work = [ledger.work.rows[0].state, ledger.work.rows[1].state];
         let header = {
@@ -133,9 +133,9 @@ mod tests {
             )
         };
         assert_eq!(ledger.check_direct_output(), Err(cause.clone()));
-        assert_eq!(format!("{:?}", &*ledger.state.read()), full_state);
+        assert_eq!(format!("{:?}", *ledger.state.read()), full_state);
         assert_eq!(ledger.finish_direct_output(), Err(cause));
-        assert_eq!(format!("{:?}", &*ledger.state.read()), full_state);
+        assert_eq!(format!("{:?}", *ledger.state.read()), full_state);
         assert_eq!(
             [BYTES, WORK].map(|key| ledger.dimension_evidence(key).unwrap()),
             dimensions
@@ -166,9 +166,9 @@ mod tests {
         ledger.work.view().charge_attempted([WORK], [2]).unwrap();
         ledger.work.view().complete_observed([WORK], [2]).unwrap();
         ledger.seal_ordinary_work().unwrap();
-        let before_check = format!("{:?}", &*ledger.state.read());
+        let before_check = format!("{:?}", *ledger.state.read());
         assert_eq!(ledger.check_direct_output(), Ok(()));
-        assert_eq!(format!("{:?}", &*ledger.state.read()), before_check);
+        assert_eq!(format!("{:?}", *ledger.state.read()), before_check);
         assert_eq!(ledger.work.header.mode, WorkMode::OrdinarySealed);
         ledger.close_work().unwrap();
         let physical = account.snapshot();

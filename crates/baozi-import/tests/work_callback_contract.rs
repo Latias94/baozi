@@ -148,7 +148,7 @@ impl Format for WorkImporter {
             Case::Batches => {
                 let source = context.primary_bytes();
                 let mut decoded = context.vec("direct-decoded");
-                for chunk in source[..6].chunks_exact(2) {
+                for chunk in source[..6].as_chunks::<2>().0 {
                     context.charge_batch([
                         (ImportWorkClass::Records, 1),
                         (ImportWorkClass::Tokens, chunk.len() as u64),

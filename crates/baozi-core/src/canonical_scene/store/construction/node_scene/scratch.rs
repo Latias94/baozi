@@ -132,20 +132,17 @@ impl<R> ScopedSceneRelationScratch<R> {
                 return Ok(false);
             }
         }
-        if !initialize(
+        Ok(initialize(
             control,
             &mut self.deformation_palette_maxima,
             self.capacities[2],
             None,
-        )? || !initialize(
+        )? && initialize(
             control,
             &mut self.deformation_uniqueness_marks,
             self.capacities[3],
             0,
-        )? {
-            return Ok(false);
-        }
-        Ok(true)
+        )?)
     }
 
     pub(in crate::canonical_scene::store) fn view(&mut self) -> SceneRelationScratch<'_> {

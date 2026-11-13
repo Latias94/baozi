@@ -90,9 +90,7 @@ pub(crate) fn parse<'session>(
         ])?;
         context.reserve(&mut positions, vertices)?;
         context.reserve(&mut normals, faces)?;
-        for record in batch.chunks_exact(FACET_BYTES) {
-            let record: &[u8; FACET_BYTES] =
-                record.try_into().expect("exact binary STL record size");
+        for record in batch.as_chunks::<FACET_BYTES>().0 {
             let facet = decode_facet(record);
             positions.try_extend_from_slice_reserved(&facet.positions)?;
             normals.try_push_reserved(facet.normal)?;
@@ -123,7 +121,7 @@ pub(crate) fn parse<'session>(
                 (ImportWorkClass::WorkUnits, face_work),
             ])?;
             context.reserve(&mut colors, faces)?;
-            for record in batch.chunks_exact(FACET_BYTES) {
+            for record in batch.as_chunks::<FACET_BYTES>().0 {
                 let color = facet_color(u16::from_le_bytes([record[48], record[49]]), materialise);
                 colors.try_push_reserved(color_components(color.unwrap_or(fallback)))?;
                 #[cfg(test)]

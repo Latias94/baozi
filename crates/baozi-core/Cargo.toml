@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/baozi-core"
 authors.workspace = true
 description = "Canonical scene model, borrowed typed readers, and validation for Baozi"

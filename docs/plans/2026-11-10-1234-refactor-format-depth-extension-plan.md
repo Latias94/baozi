@@ -257,7 +257,10 @@ The failure/success contracts already exist; the refactor reduces the machinery 
 
 The current machine is available for normal parallel builds and tests, as directed by the user.
 That does not justify concurrent retained measurements; isolated timing prevents interference from changing the result being optimized.
-Rust 1.95.0 remains the qualification toolchain while the default local toolchain is newer.
+Rust 1.95.0 remains the declared MSRV and the existing performance comparison's toolchain.
+The installed Rust 1.100 stable also receives compatibility qualification; its compiler/LLVM
+identity and [release assessment](../reviews/2026-11-13-rust-1.100-assessment.md) remain separate
+from source-performance treatments.
 
 The earlier 1.2x latency aspiration and separate RSS criterion retain their measurement definitions.
 The user's 2026-11-13 clarification makes finite product behavior, practical public extension and

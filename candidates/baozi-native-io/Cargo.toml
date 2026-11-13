@@ -6,7 +6,6 @@ rust-version = "1.95"
 publish = false
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Latias94/baozi"
-homepage = "https://github.com/Latias94/baozi"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 description = "Unregistered native filesystem and repository capture candidates for Baozi"
 readme = "README.md"

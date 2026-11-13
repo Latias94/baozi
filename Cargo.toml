@@ -15,7 +15,6 @@ edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Latias94/baozi"
-homepage = "https://github.com/Latias94/baozi"
 documentation = "https://docs.rs/baozi"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 description = "Rust-native asset import crates for loading 3D model formats into an owned scene IR"

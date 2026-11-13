@@ -233,9 +233,9 @@ fn assert_scene(scene: &ValidatedScene, facets: usize, colored: bool) {
         panic!("STL positions must be dense XYZ");
     };
     assert_eq!(values.len(), 9 * facets);
-    for (face, actual) in values.chunks_exact(9).enumerate() {
+    for (face, actual) in values.as_chunks::<9>().0.iter().enumerate() {
         let x = face as f32;
-        assert_eq!(actual, [x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x, 1.0, 0.0]);
+        assert_eq!(*actual, [x, 0.0, 0.0, x + 1.0, 0.0, 0.0, x, 1.0, 0.0]);
     }
     let normals = primitive
         .normals(AttributeDomain::Face)
@@ -245,8 +245,8 @@ fn assert_scene(scene: &ValidatedScene, facets: usize, colored: bool) {
         panic!("STL normals must be dense XYZ");
     };
     assert_eq!(values.len(), 3 * facets);
-    for actual in values.chunks_exact(3) {
-        assert_eq!(actual, [0.0, 0.0, 1.0]);
+    for actual in values.as_chunks::<3>().0 {
+        assert_eq!(*actual, [0.0, 0.0, 1.0]);
     }
     let colors = primitive.attribute(AttributeSemanticRef::Color(0), AttributeDomain::Face);
     assert_eq!(colors.is_some(), colored);
@@ -256,8 +256,8 @@ fn assert_scene(scene: &ValidatedScene, facets: usize, colored: bool) {
             panic!("STL colors must be dense RGBA");
         };
         assert_eq!(values.len(), 4 * facets);
-        for (face, actual) in values.chunks_exact(4).enumerate() {
-            assert_eq!(actual, facet_color(face));
+        for (face, actual) in values.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*actual, facet_color(face));
         }
     }
 }

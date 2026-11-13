@@ -683,7 +683,9 @@ fn imports_packed_u16_texcoords_with_two_byte_aligned_view() -> TestResult<()> {
     let mut binary = triangle_bin();
     for (bytes, value) in
         binary[74..86]
-            .chunks_exact_mut(2)
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
             .zip([0_u16, 0, u16::MAX, 0, 0, u16::MAX])
     {
         bytes.copy_from_slice(&value.to_le_bytes());

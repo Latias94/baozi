@@ -81,8 +81,8 @@ fn assert_scene(scene: &ValidatedScene) {
     assert_eq!(primitive.vertex_count(), 3);
     let indices = primitive.indices().unwrap();
     assert_eq!(indices.len(), 3 * FACES);
-    for face in indices.chunks_exact(3) {
-        assert_eq!(face, [0, 1, 2]);
+    for face in indices.as_chunks::<3>().0 {
+        assert_eq!(*face, [0, 1, 2]);
     }
     let positions = primitive.positions().unwrap();
     let AttributeData::DenseF32 { lanes: 3, values } = positions.data() else {
