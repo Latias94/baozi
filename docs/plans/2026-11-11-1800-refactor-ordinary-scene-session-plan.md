@@ -2297,3 +2297,17 @@ versus161.75/156.896us identify unresolved work. Forty-nine paths exceed1.2 in b
 rounds; sixteen exceed3. The overall goal remains open. Inspect actual fixed construction
 allocations and obligations next; historical receiver/cell layout proposals require
 new current execution evidence before reopening.
+
+### Reject the coalesced format-selection loan (2026-11-14)
+
+The [single-loan experiment](../reviews/2026-11-14-selection-single-loan.md) kept one
+existing numeric execution loan around synchronous detector selection, storage admission,
+polling, progress and ranking. It preserved all detector, confidence, fallback, cancellation,
+budget and error behavior. Current warm stack samples locate selection at15.52%/17.28% of
+STL1 import stacks, but the two complete14-case memory rounds show0 repeatable gains and0
+repeatable regressions. The candidate has6 paths over1.2 and1 over3 in both rounds, the same
+counts as its reference. The source is restored exactly to23fa047; no production change remains.
+
+This rules out a borrow-boundary cleanup as the current cause. Keep the existing detector
+execution and investigate actual countable transition work or format-specific costs; do not
+label this result as evidence for asynchronous detection or skipped detectors.
