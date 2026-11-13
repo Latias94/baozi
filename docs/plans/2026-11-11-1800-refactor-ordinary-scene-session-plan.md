@@ -2341,3 +2341,18 @@ regressions; 6 paths remain over 1.2 and 1 over 3 in both rounds. Restore the so
 The poll count is locating evidence, not a removable-time budget. Keep the common ledger and
 control boundary; pursue actual format or construction work instead of deleting individual safety
 checks. The earlier OBJ charge-batching question remains format-specific and separately scoped.
+
+### Correct transition counts and close the Position-only experiment (2026-11-14)
+
+The [corrected audit](../reviews/2026-11-14-transition-counts.md) supersedes V1's double-counted
+action wrapper, incomplete poll site and merged empty/grouped admissions. V2 locates156 total
+control calls,53 explicit begin_action entries and4 empty parser admissions on STL1; Grid128
+has455,071 total polls with133,364 empty parser admissions. All45 fresh observations pass the
+maintained analytic and precision validator. Original V1 artifacts remain explicitly superseded.
+These counts establish no removable-time estimate or latency gain.
+
+The separate Position-only consumer shortcut passes145assets/one existing skip and strict lint,
+but two14-case extract pairs have0 repeatable gains/regressions. Both sides have6 paths over3;
+the earlier1→6 conversational claim compared different endpoints and is withdrawn. Restore the
+owned consumer hunk, recover the small overwritten direct-list aggregate files from their original
+raw reports and verify all610 accepted source inputs. No production change remains.

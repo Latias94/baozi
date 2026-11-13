@@ -48,8 +48,9 @@ in [the paired CSV](2026-11-14-poll-without-empty-charge-lanes.csv).
 
 The empty admission is a plausible redundant operation in source terms, but
 removing it does not move the endpoint. Keep the current poll boundary and its
-existing ledger semantics. This result also means that the 147 poll count on a
-small STL import is a locating fact, not a removable-time budget. Do not continue
+existing ledger semantics. The corrected [transition audit](2026-11-14-transition-counts.md)
+finds156 total control polls and only four empty parser admissions on STL1; the
+earlier147 count omitted direct coordinator polls. Neither number is a removable-time budget. Do not continue
 deleting individual safety checks from the common operation based on call counts.
 
 The remaining root cause is split: small imports carry distributed fixed
@@ -60,6 +61,8 @@ responsibility.
 
 Machine-local artifacts under `target/review/format-depth-execution/` include
 `poll-without-empty-charge-candidate-build-manifest.json`, the ordinary summary,
-four raw reports, the source patch and the 726-test verification log. The
+four raw reports and the source patch. The executed nextest run is
+`23aff27b-ef11-4959-91d6-0aeacb999b81`,726/726 passing; its output was returned in
+the session rather than written to a separate verification log. The
 candidate binary SHA-256 is
 `8f058eac68347714e23bd6997c42a721d174b46c0878337490f7b539de5a4638`.

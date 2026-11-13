@@ -1,97 +1,108 @@
 # Count the current import transition work
 
-This count-only audit checks whether the current import gap is caused by a
-repeated transition protocol that can be deleted. It instruments an isolated
-copy of the accepted source at `b0cad8c` and records actual calls during fresh
-memory imports. It does not measure latency, replace the ordinary comparison,
-or change production code.
+The corrected count-only audit identifies very frequent parser control checks on
+large OBJ inputs. Grid128 performs 451,057 parser admissions, including 133,364
+empty admissions used for explicit polling, and 455,071 total control-kernel
+calls. These are counts, not exclusive time or removable-time estimates. The
+remaining small STL first-use gap and large format-processing gaps are different
+problems.
 
-The counters cover operation region entries, control polls, progress reports,
-parser budget admissions, ordinary actions, retained-storage builder actions,
-retained factories, ordinary reservations, semantic-byte charges, and the
-arity of parser budget batches. The counter module and call sites exist only in
-the diagnostic source copy. Every observation still passes the consumer's
-existing semantic and precision checks, and each case has the same counts in
-five fresh processes.
+## Correction and method
 
-## Observed counts
+The first audit double-counted ordinary actions at the wrapper and begin_action
+entry, omitted control polls made directly by the coordinator, and put empty
+parser admissions into the grouped-batch column. Those original receipts remain
+machine-local under `current-transition-counts-*`; their action, poll and grouped
+counts are superseded by this V2 audit. The earlier text also overstated semantic
+verification: checking a successful status and scalar width alone was not the
+maintained analytic output validator.
 
-The following counts are per one successful memory import. The full table is in
-[the CSV](2026-11-14-transition-counts.csv).
+V2 counts control at the one shared `poll_operation_control` kernel and counts
+ordinary action entries only at `StoreActionExecution::begin_action`. That latter
+metric excludes copy actions using the separate `run_copy_unit` path; it is not
+the total of all actions or work units. Retained factory builder actions are
+counted separately. Parser admissions are partitioned into zero, one, or more
+than one dimension. All three categories sum to the total parser admissions.
 
-| Case | Root regions | Service regions | Control polls | Progress reports | Parser charge batches | Singleton charges | Grouped charges | Operation actions | Builder actions | Retained factories | Ordinary reserves | Semantic-byte charges |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| STL1 | 26 | 15 | 147 | 6 | 9 | 2 | 7 | 106 | 73 | 12 | 20 | 13 |
-| STL1024 | 26 | 19 | 207 | 6 | 14 | 2 | 12 | 106 | 266 | 12 | 24 | 13 |
-| OBJ1 | 26 | 30 | 203 | 6 | 83 | 37 | 46 | 116 | 94 | 13 | 35 | 14 |
-| OBJ16384 | 26 | 82 | 619 | 6 | 149,835 | 34,753 | 115,082 | 116 | 18,016 | 13 | 87 | 14 |
-| Grid128 OBJ | 26 | 122 | 4,014 | 6 | 451,057 | 185,582 | 265,475 | 116 | 234,352 | 15 | 127 | 16 |
-| GLB1 | 26 | 110 | 356 | 6 | 541 | 312 | 229 | 232 | 259 | 14 | 78 | 15 |
-| GLB32 | 26 | 181 | 711 | 6 | 3,207 | 2,296 | 911 | 2,340 | 973 | 138 | 149 | 139 |
-| PLY1 | 26 | 31 | 195 | 6 | 110 | 37 | 73 | 90 | 69 | 12 | 36 | 13 |
-| PLY F64 | 26 | 31 | 195 | 6 | 110 | 37 | 73 | 90 | 72 | 12 | 36 | 13 |
+The isolated source is `f683494`; its executable library source equals the
+accepted `23fa047` runtime. Nine cases run in five fresh memory-import processes
+each, using each case's declared fields and normal policy. All 45 observations
+pass `run_asset_profile.validate_observation`, including its existing analytic
+geometry and precision assertions. Per-case counts are identical across all five
+processes. Output counters are captured immediately after the import endpoint;
+post-import observation and owner destruction are excluded. Instrumentation
+changes execution; no diagnostic time is used as ordinary latency evidence.
 
-`Root regions` are the existing root/service/exclusive invocation policy entries;
-the three policy kinds are also exported in the raw diagnostic, and ordinary
-imports have no exclusive entries. `Parser charge batches` counts calls to the
-existing `ParseContext::charge_batch`; a singleton charge is a batch of one
-dimension. A grouped charge may still carry only one semantic work class with
-an amount greater than one, so arity is evidence about call shape, not a proof
-that all grouped calls combine independent obligations.
+## Corrected counts per import
 
-## What the numbers establish
+[The CSV](2026-11-14-transition-counts.csv) contains all fourteen counters.
 
-The small STL path has a real fixed transition envelope: 26 root entries, 147
-control polls, 106 operation actions, 73 builder actions, 12 retained factories,
-20 ordinary reservations and 13 semantic-byte charges. These counts remain
-almost unchanged when the STL payload grows to 1,024 facets; only builder work
-grows from 73 to 266. This matches the earlier accepted bounded geometry write:
-the large STL cost is payload work, while the one-face gap includes distributed
-construction, account, control and executable working-set cost. There is no
-count evidence for a missing worker thread or an asynchronous queue.
+| Case | Control polls | Parser admissions | Empty | Singleton | Grouped | Action begins | Builder actions | Factories |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| STL1 | 156 | 9 | 4 | 2 | 3 | 53 | 73 | 12 |
+| STL1024 | 221 | 14 | 6 | 2 | 6 | 53 | 266 | 12 |
+| OBJ1 | 286 | 83 | 36 | 37 | 10 | 58 | 94 | 13 |
+| OBJ16384 | 150,454 | 149,835 | 65,923 | 34,753 | 49,159 | 58 | 18,016 | 13 |
+| Grid128 | 455,071 | 451,057 | 133,364 | 185,582 | 132,111 | 58 | 234,352 | 15 |
+| GLB1 | 897 | 541 | 221 | 312 | 8 | 116 | 259 | 14 |
+| GLB32 | 3,918 | 3,207 | 841 | 2,296 | 70 | 1,170 | 973 | 138 |
+| PLY1 | 305 | 110 | 61 | 37 | 12 | 45 | 69 | 12 |
+| PLY F64 | 305 | 110 | 61 | 37 | 12 | 45 | 72 | 12 |
 
-The large OBJ and Grid128 cases have a different cause. Parser admissions reach
-149,835 and 451,057 calls, with 34,753 and 185,582 singleton batches. Builder
-actions reach 18,016 and 234,352. This is format work and destination work that
-scale with the input. It is consistent with the existing native CPU evidence:
-OBJ text conformance, line/token processing, index resolution and parser service
-calls dominate the warmed format path. It does not justify deleting budgets or
-cancellation at every item; those calls carry real work and resource limits.
+All cases enter 26 root regions and six progress reports. Service regions are
+15/19 for STL1/1024, 30/82/122 for OBJ1/16384/Grid128, 110/181 for GLB1/32 and 31
+for both PLY cases. Ordinary reserves are 20/24, 35/87/127, 78/149 and 36/36,
+respectively. Empty Vec capacities do not imply heap allocation requests; these
+are API entries at the named sites.
 
-The GLB cases show a third shape. GLB1 enters 110 service regions, performs 541
-parser charge batches, 232 operation actions and 14 retained factories. GLB32
-reaches 181 service regions, 3,207 parser charges, 2,340 operation actions and
-138 retained factories. The cost grows with real primitives and retained output;
-it is not explained by the fixed STL session envelope.
+## Consequences
 
-The counts also reject another broad cleanup. A lower count would be useful only
-if the corresponding obligation could move to a real enclosing boundary without
-losing first-failure ordering, cancellation, physical lifetime or budget precision.
-The existing short selection-loan experiment already showed that merely extending
-one borrow does not move the endpoint. The current evidence supports a format-local
-batching question for high-frequency OBJ charge sites, while keeping the common
-ledger and control authority intact.
+The fixed STL session has distributed real construction, control and owner work;
+its fixed action begins and factories barely change with payload size. Bounded
+floating writes already reduced the larger STL's persistent writer cost. Counts
+alone do not price which remaining fixed responsibilities could be removed.
 
-## Decision and next experiment
+Large OBJ input instead performs hundreds of thousands of parser admissions and
+polls. Most are outside the retained builder. The separate CPU evidence already
+locates OBJ text/line/token processing, index interpretation and service calls;
+those areas deserve format-specific analysis. GLB has its own typed JSON and
+per-primitive construction costs. Neither large-format profile is explained by
+thread count or by the small STL session envelope.
 
-Keep account binding, physical storage ownership, central validation and terminal
-evidence while their actual obligations remain. Keep the current fixed session
-protocol; its count is useful evidence but not a measured removable-time budget.
+The empty-poll candidate tested deletion of the empty ledger charge while keeping
+control checks. It had no repeatable ordinary gain. V2 makes its scope clearer:
+STL1 has only four empty parser admissions, not 147. It does not establish that
+all parser accounting, all control calls or their frequency cost nothing.
+Rearranging a borrow or deleting one empty charge is not a solution to the broad
+first-use executable footprint.
 
-The next bounded source question is OBJ-specific: can a small set of existing
-numeric record admissions use `charge_batch` at the record boundary while
-preserving the exact resource accounting and rejection order? This must be
-measured against the current OBJ import paths and must not be presented as a
-common Rust optimization or a parser rewrite. The prior rejected direct-cursor
-and inline experiments remain rejected; this audit does not reopen them.
+Keep actual budgets, physical lifetime, trusted first causes and real final
+control. A future parser batching change must identify the enclosing bounded work
+that makes each removed intermediate checkpoint unnecessary. Do not weaken those
+obligations based on a count, nor create another counter/proof framework.
 
-Diagnostic identity:
+V2 diagnostic SHA-256:
+`bb64b785ca33dcdc3509df22949b00f097627740b1e4a7257ce762fd69293c74`.
+Rust 1.95 release, O3, ThinLTO, one codegen unit, System allocator and unwind are
+unchanged. Exact overlay, source inputs, build and all 45 original stdout/stderr
+pairs use `target/review/format-depth-execution/current-transition-counts-v2-*`.
 
-- Source revision: `b0cad8c`.
-- Diagnostic binary SHA-256: `f86207e48d60c2d0491be205e6186f46beb88d688485ebe868d38ddd7450d5c2`.
-- Rust 1.95 release, ThinLTO, one codegen unit, System allocator and unwinding.
-- Nine cases, five fresh processes per case, no timing qualification and no
-  concurrent Cargo or sampler.
+## Position-only consumer experiment
 
-Raw manifests, overlay and observations are under
-`target/review/format-depth-execution/current-transition-counts-*`.
+A separate one-file consumer candidate replaced the Position-only selection loop
+with `PrimitiveRef::positions()`. Assets145/one existing skip, strict assets Clippy
+and fmt pass. Two complete fourteen-case memory-extraction comparisons establish
+zero repeatable gains and zero repeatable regressions. Both reference and candidate
+have six paths above3x in each round. The preceding conversational comparison with
+one over3x path was incorrect: that was the earlier import experiment, a different
+endpoint. Restore only the owned consumer hunk and verify all610 accepted release
+source inputs match. No library, parser or consumer change remains.
+
+Candidate SHA-256 is
+`8b06bcb1afe19b4e06177e6fbb83f1646de3fffc0cbd89ca25df2b33c6a49325`.
+`position-only-consumer-ordinary-summary.json`, its four raw reports and the paired
+CSV retain the experiment. Its collector mistakenly wrote three small aggregate
+files under the preceding direct-list prefix; those direct-list aggregates are
+recovered from their unchanged original raw reports. The complete direct-list
+110-path report was never overwritten. This is a reporting correction, not another
+timing run or a performance result.
