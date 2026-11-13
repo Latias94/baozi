@@ -411,14 +411,17 @@ impl<'scene> DrawReader<'scene> {
         Ok(reader)
     }
 
-    fn source_scalar_bytes(&self) -> Result<usize> {
-        match self
+    fn source_data(&self) -> Result<AttributeData<'scene>> {
+        Ok(self
             .position
             .as_ref()
             .ok_or(Unsupported("missing vertex positions"))?
             .attribute()
-            .data()
-        {
+            .data())
+    }
+
+    fn source_scalar_bytes(data: AttributeData<'_>) -> Result<usize> {
+        match data {
             AttributeData::DenseF32 { .. } | AttributeData::SparseF32 { .. } => Ok(4),
             AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. } => Ok(8),
             _ => Err(Unsupported("nonfloating positions").into()),
@@ -490,13 +493,14 @@ fn visit_draw(
 
 fn copy_selected_stream<const N: usize>(
     stream: &ListAttribute<'_>,
+    data: AttributeData<'_>,
     output: &mut Vec<[f64; N]>,
     missing: &'static str,
 ) -> Result<()> {
     if stream.is_empty() {
         return Ok(());
     }
-    match stream.attribute().data() {
+    match data {
         AttributeData::DenseF32 { lanes, values } if usize::from(lanes) == N => {
             copy_dense_stream(stream, values, output, f64::from);
         }
@@ -566,9 +570,14 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
         for primitive in mesh.primitives() {
             let reader = DrawReader::new(primitive, fields)?;
             let count = reader.tuples.len();
+            let position = reader
+                .position
+                .as_ref()
+                .ok_or(Unsupported("position tuple is missing"))?;
+            let position_data = reader.source_data()?;
             let mut draw = Draw {
                 topology: reader.tuples.topology(),
-                source_scalar_bytes: reader.source_scalar_bytes()?,
+                source_scalar_bytes: DrawReader::source_scalar_bytes(position_data)?,
                 positions: reserved(count)?,
                 normals: (fields != Fields::Position)
                     .then(|| reserved(count))
@@ -579,26 +588,23 @@ fn extract(scene: &ValidatedScene, fields: Fields) -> Result<Output> {
             };
             reader.check_fields(false)?;
             copy_selected_stream(
-                reader
-                    .position
-                    .as_ref()
-                    .ok_or(Unsupported("position tuple is missing"))?,
+                position,
+                position_data,
                 &mut draw.positions,
                 "position tuple is missing",
             )?;
             if let Some(values) = &mut draw.normals {
+                let normal = reader.normal.as_ref().ok_or("missing selected normal")?;
                 copy_selected_stream(
-                    reader.normal.as_ref().ok_or("missing selected normal")?,
+                    normal,
+                    normal.attribute().data(),
                     values,
                     "normal tuple is missing",
                 )?;
             }
             if let Some(values) = &mut draw.uv0 {
-                copy_selected_stream(
-                    reader.uv.as_ref().ok_or("missing selected UV")?,
-                    values,
-                    "UV tuple is missing",
-                )?;
+                let uv = reader.uv.as_ref().ok_or("missing selected UV")?;
+                copy_selected_stream(uv, uv.attribute().data(), values, "UV tuple is missing")?;
             }
             draws.push(draw);
         }

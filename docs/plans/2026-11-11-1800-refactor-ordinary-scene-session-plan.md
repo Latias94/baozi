@@ -2188,3 +2188,19 @@ neutral. The regression is outside normal preparation; changed public/private er
 unisolated possible explanation. Retaining a dead compatibility variant would overfit the binary. Restore the accepted
 source and defer this deletion to a broader error-vocabulary/layout change. Keep the finite-input
 proof and its exact paired rows as evidence; preserve all real F64, Smooth and output checks.
+
+### Reuse the consumer's actual Position binding (2026-11-14)
+
+The [single-consumer cleanup](../reviews/2026-11-14-extract-position-projection.md) removes a
+verified second Position payload projection between width metadata and output copying. The actual
+copy helper takes the already borrowed data; Normal/UV retain their independent selected bindings.
+Every source-width, dense/sparse/default/domain, field policy, output lifetime and clock stays.
+All145 assets tests/one existing skip, strict assets1.95Clippy, stable1.100 library lint and consumer
+fmt pass. Two complete110 pairs show zero repeated gains and regressions; all analytic/precision
+checks pass. Keep the direct API-use simplification without claiming a parser or library speedup.
+Five whole-child RSS medians pass3;17 original timing breaches repeat and the1.2 aspiration is open.
+
+The next isolated draft uses the existing immutable Scene topology summary to avoid traversing
+every primitive when the complete requested operation cannot change TriangleList/point/line Scenes.
+It must preserve initial/final control, exact unsupported-complex-topology behavior and explicit-target
+lookup/duplicate obligations. No draft source, new work count or benefit is in this measured consumer.
