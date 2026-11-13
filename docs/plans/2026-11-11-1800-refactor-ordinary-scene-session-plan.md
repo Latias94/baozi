@@ -2164,3 +2164,15 @@ completion claim. An independent source audit supports replacing unarmed retaine
 with complete mandatory payload/lease fields, preserving last-owner header extraction and actual
 admission/rollback. That common ownership change is separate and requires its own verification
 and measurement. The actual public extraction/Assimp contract read is also independent.
+
+### Reject the complete-inner retained-owner rewrite (2026-11-13)
+
+The [complete-inner ownership experiment](../reviews/2026-11-13-mandatory-inner-owner.md) passes
+the full semantic, two-toolchain, consumer and package qualification, but its two reversed complete
+110-path comparisons show zero repeated gains and twelve repeated prepare regressions across small
+OBJ, glTF, STL and PLY cases. RSS remains below3x, while candidate binary size falls by181,776 bytes;
+that does not compensate for the measured latency loss. A bounded linked read identifies the changed
+retained-owner construction/drop layout as the root class, without assigning time to one instruction.
+Reject the whole five-file RAII cut and keep the accepted two-phase implementation. Preserve the
+machine-local reports and exact paired rows; do not add a compatibility carrier or a second owner
+type to recover an unqualified experiment.
