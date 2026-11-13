@@ -2311,3 +2311,20 @@ counts as its reference. The source is restored exactly to23fa047; no production
 This rules out a borrow-boundary cleanup as the current cause. Keep the existing detector
 execution and investigate actual countable transition work or format-specific costs; do not
 label this result as evidence for asynchronous detection or skipped detectors.
+
+### Count current transition work before another common refactor (2026-11-14)
+
+The [count-only transition audit](../reviews/2026-11-14-transition-counts.md) instruments no
+production source and repeats nine fresh memory imports five times each. A one-face STL performs
+26 root entries,147 polls,106 operation actions,73 builder actions,12 retained factories,20
+ordinary reservations and13 semantic-byte charges. STL1024 keeps the fixed counts and grows
+builder actions73→266. Large OBJ/Grid128 execute149,835/451,057 parser charge batches, including
+34,753/185,582 singleton batches; builder actions reach18,016/234,352. GLB32 reaches138
+retained factories and2,340 operation actions. Counts are stable and semantic checks pass.
+
+This separates fixed small-session work from real format/destination scaling and finds no missing
+thread or async stage. It does not price a removable call or authorize deletion of budget,
+cancellation, physical ownership or terminal evidence. Keep the common account and ledger
+obligations. The next bounded experiment is OBJ-specific charge batching at existing numeric
+record boundaries, preserving exact admission/error order; do not reopen rejected direct-cursor
+or inline/layout experiments.
