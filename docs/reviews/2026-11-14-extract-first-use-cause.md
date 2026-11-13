@@ -129,6 +129,19 @@ library numerical work and format-owned parsing. The contributing pages are now
 located, but an effective production repair is still open. No product performance
 improvement is established by this report.
 
+The subsequent concrete-error experiment changes four pure private field queries
+from dynamic boxed errors to their existing `Unsupported` type, with conversion
+at the existing callers. Messages, failure order, allocations and output stay the
+same. All 145 assets tests, one existing skip, strict all-target/all-feature
+Clippy and formatting pass. The reader shrinks from 908 to 872 bytes and extraction
+from 7,196 to 7,120 bytes. Two original fourteen-path comparisons still have zero
+repeated gains or regressions. This candidate is restored too; all 610 accepted
+release-input hashes match before the separate Core follow-up. The
+`typed-reader-errors-*` build, source patch, verification and four ordinary
+reports retain this separate rejected treatment.
+Do not retry private type-only or source-body rearrangements without a new
+responsibility that removes actual work.
+
 Machine-local `current-extract-v2-*`, `current-extract-contexts-*`,
 `current-extract-first-touch-*`, `current-extract-original-faults-*` and
 `current-extract-selected-pages-*` receipts retain input/binary/probe hashes,
