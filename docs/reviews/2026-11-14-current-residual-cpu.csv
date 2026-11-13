@@ -1,0 +1,7 @@
+case,round,main_thread_samples,public_read_bytes_samples,core_construction_samples,format_outside_core_samples,selection_samples,append_finite_self_samples,direct_parser_service_self_samples,obj_parse_self_samples,obj_resolve_index_self_samples,text_lines_self_samples,gltf_syntax_samples,gltf_typed_outside_syntax_samples,profile_text_self_samples
+stl-repeated-1024,1,3678,3484,1613,1075,321,791,16,0,0,0,0,0,19
+gltf-shared-32,1,3716,3597,1342,2108,60,11,375,0,0,0,725,329,52
+obj-grid-128,1,3766,3763,444,3294,7,9,563,737,271,301,0,0,0
+obj-grid-128,2,3778,3775,444,3298,6,5,556,754,256,312,0,0,0
+gltf-shared-32,2,3705,3549,1338,2070,58,15,380,0,0,0,741,327,63
+stl-repeated-1024,2,3689,3500,1629,1088,306,797,23,0,0,0,0,0,23

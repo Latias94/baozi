@@ -2385,3 +2385,20 @@ The zero-work functional result is real; a speedup is not established. Sixteen
 historical over-3 paths repeat. The active investigation concerns their concrete
 remaining construction/format causes, not a ratio-only search or reimplementation
 of the already accepted bounded float writer.
+
+### Reconcile current residuals with repaired causes (2026-11-14)
+
+The [current six-process capture](../reviews/2026-11-14-current-residual-cpu.md)
+reuses the uninstrumented diagnostic whose nine actually linked product crates
+still match current import source. Six full first/last Scene digests pass; native
+samples and counts are retained separately from ordinary clocks. STL1024 finite
+writer self share is now 22.70/22.77%, not the old scalar loop's 64%. Grid128 is
+87.54/87.36% in a format path outside Core construction; GLB32 is 58.60/58.33%,
+with 37.31/37.70% in construction including real source callbacks. Direct parser
+service self names account for 14.96/14.73% in Grid128 and 10.43/10.71% in GLB32;
+those duties are not all removable accounting. Current glTF declarations already
+consume events; the old repeated-field lookup is retired. Record/token admission
+granularity is the next OBJ responsibility question. No new runtime treatment,
+claimed speedup, broad ownership rewrite or repeat of a neutral micro experiment
+follows from these samples alone. Small-import first-use time remains only partly
+explained by the existing causal executable-page intervention.
