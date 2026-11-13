@@ -46,7 +46,7 @@ impl<'input> AppearanceConstruction<'input> {
         let mut payloads = [0; 2];
         // Transform and strength occupy six inline numeric cells per binding.
         let mut semantic_cells = mul(rows[3], 6)?;
-        check_shape(rows, payloads, semantic_cells, limits)?;
+        let mut shape = check_shape(rows, payloads, semantic_cells, limits)?;
         let mut meter = DescriptorMeter {
             control,
             maximum: limits.max_work(),
@@ -66,7 +66,7 @@ impl<'input> AppearanceConstruction<'input> {
             payloads[0] = add(payloads[0], image_bytes)?;
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, add(image_bytes, text_bytes)?)?;
-            check_shape(rows, payloads, semantic_cells, limits)?;
+            shape = check_shape(rows, payloads, semantic_cells, limits)?;
         }
         for binding in input.bindings() {
             let text_bytes = meter.unit(|| {
@@ -77,7 +77,7 @@ impl<'input> AppearanceConstruction<'input> {
             })?;
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, text_bytes)?;
-            check_shape(rows, payloads, semantic_cells, limits)?;
+            shape = check_shape(rows, payloads, semantic_cells, limits)?;
         }
         for material in input.materials() {
             let (text_bytes, numeric_cells) = meter.unit(|| {
@@ -95,9 +95,8 @@ impl<'input> AppearanceConstruction<'input> {
             })?;
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, add(text_bytes, numeric_cells)?)?;
-            check_shape(rows, payloads, semantic_cells, limits)?;
+            shape = check_shape(rows, payloads, semantic_cells, limits)?;
         }
-        let shape = check_shape(rows, payloads, semantic_cells, limits)?;
         meter
             .control
             .poll()

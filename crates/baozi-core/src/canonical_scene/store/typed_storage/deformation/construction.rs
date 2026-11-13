@@ -94,7 +94,7 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             maximum: limits.max_work(),
             work: 0,
         };
-        facts.check(limits, 0)?;
+        let mut shape = facts.check(limits, 0)?;
         for &skin in input.skins() {
             let (joints, binds, names, correction, root) = meter.unit(|| {
                 Ok((
@@ -110,18 +110,18 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             facts.add_payload(2, names)?;
             facts.correction_count = add(facts.correction_count, correction)?;
             facts.roots_and_selections = add(facts.roots_and_selections, root)?;
-            facts.check(limits, meter.work)?;
+            shape = facts.check(limits, meter.work)?;
         }
         for &definition in input.morph_target_definitions() {
             let bytes = meter.unit(|| name_length(definition.name()))?;
             facts.add_payload(2, bytes)?;
-            facts.check(limits, meter.work)?;
+            shape = facts.check(limits, meter.work)?;
         }
         for &logical in input.logical_meshes() {
             let weights =
                 meter.unit(|| count(logical.default_weights().len(), "default morph weights"))?;
             facts.add_payload(7, weights)?;
-            facts.check(limits, meter.work)?;
+            shape = facts.check(limits, meter.work)?;
         }
         for &primitive in input.primitives() {
             let (offsets, influences, targets) = meter.unit(|| {
@@ -143,11 +143,11 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
                 facts.add_payload(column, influences)?;
             }
             facts.add_rows(4, targets)?;
-            facts.check(limits, meter.work)?;
+            shape = facts.check(limits, meter.work)?;
             for &target in primitive.morph_targets() {
                 let deltas = meter.unit(|| count(target.deltas().len(), "morph deltas"))?;
                 facts.add_rows(5, deltas)?;
-                facts.check(limits, meter.work)?;
+                shape = facts.check(limits, meter.work)?;
                 for &delta in target.deltas() {
                     let (values, indices) = meter.unit(|| match delta.payload() {
                         MorphDeltaPayloadAuthoring::Dense { values } => {
@@ -162,7 +162,7 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
                     })?;
                     facts.add_payload(8, values)?;
                     facts.add_payload(9, indices)?;
-                    facts.check(limits, meter.work)?;
+                    shape = facts.check(limits, meter.work)?;
                 }
             }
         }
@@ -180,9 +180,8 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             })?;
             facts.add_payload(7, weights)?;
             facts.roots_and_selections = add(facts.roots_and_selections, selection)?;
-            facts.check(limits, meter.work)?;
+            shape = facts.check(limits, meter.work)?;
         }
-        let shape = facts.check(limits, meter.work)?;
         meter
             .control
             .poll()
