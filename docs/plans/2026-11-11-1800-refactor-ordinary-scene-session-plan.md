@@ -2225,3 +2225,20 @@ settles the existing ranking. Retain content confirmation, fallback comparison i
 case, actual executed work/progress/failure evidence, cancellation and original terminal rules.
 This addresses a measured11.937us region without a format-specific route or new cache/proof layer.
 Then revisit fixed construction representations with their actual obligations and measured costs.
+
+### Reject isolated decisive detection and locate persistent writer cost (2026-11-14)
+
+The [selection candidate](../reviews/2026-11-14-decisive-detection-experiment.md) passes472Import,
+2,875workspace/six skips,17Importdocs,145assets/one skip, strict workspace/assetsClippy,
+all fuzz-bin checks and fmt. It deletes a candidate Vec and irrelevant detector invocations while
+preserving the existing selected result and actual cancellation/evidence. Two complete110 pairs
+nevertheless have zero repeated gains and one repeated OBJ16384prepare/memory regression,
+931.958/931.000→989.125/986.750us. That interval executes no detection; its layout mechanism is
+unisolated. Reverse only the three owned source/test/ADR files and verify exact e3a2b84 bytes.
+No ordinary accepted source or qualification changes, and no RSS rerun for the rejected candidate.
+
+Next sample the accepted real writer. Current append_finite performs one control action per scalar
+on an already reserved producer row; do not call it a ledger lock/admission per scalar. Separate its
+persistent cost from finite predicates, copying and actual source decode before selecting a broader
+construction change. The former32scalar rewrite is an explicitly rejected experiment, not missing
+code; revisiting it requires new causal evidence. The topology-summary draft remains isolated.
