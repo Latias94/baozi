@@ -232,24 +232,40 @@ impl PositionSource for &[[f64; 3]] {
     }
 }
 
-impl PositionSource for AttributeRef<'_> {
+/// One borrowed payload binding for the complete numerical loop.
+#[derive(Clone, Copy)]
+pub(crate) struct BoundPositions<'scene> {
+    count: usize,
+    data: AttributeData<'scene>,
+}
+
+impl<'scene> BoundPositions<'scene> {
+    pub(crate) fn new(attribute: AttributeRef<'scene>) -> Self {
+        Self {
+            count: attribute.len(),
+            data: attribute.data(),
+        }
+    }
+}
+
+impl PositionSource for BoundPositions<'_> {
     fn len(&self) -> usize {
-        AttributeRef::len(self)
+        self.count
     }
     fn is_f64(&self) -> bool {
         matches!(
-            self.data(),
+            self.data,
             AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. }
         )
     }
     fn is_sparse(&self) -> bool {
         matches!(
-            self.data(),
+            self.data,
             AttributeData::SparseF32 { .. } | AttributeData::SparseF64 { .. }
         )
     }
     fn read<E>(&self, vertex: usize) -> Result<[f64; 3], Error<E>> {
-        read_position_data(self.data(), vertex)
+        read_position_data(self.data, vertex)
     }
 }
 

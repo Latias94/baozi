@@ -2,8 +2,9 @@ use std::fmt;
 use std::num::NonZeroU32;
 
 use super::super::super::typed_storage::{
-    GeometryStorage, StoredAttributePayload, StoredAttributeSemantic, StoredLogicalMesh,
-    StoredMeshInstance, StoredPrimitive, StoredTangentBasis, StoredTangentEncoding,
+    GeometryStorage, StoredAttribute, StoredAttributePayload, StoredAttributeSemantic,
+    StoredLogicalMesh, StoredMeshInstance, StoredPrimitive, StoredTangentBasis,
+    StoredTangentEncoding,
 };
 use super::{ValidatedScene, checked_index};
 use crate::attribute::AttributeDomain;
@@ -143,24 +144,31 @@ pub enum AttributeElement<'s> {
 ///
 /// Descriptor inspection and element reads borrow this view. Returned payloads retain the
 /// Scene's lifetime independently of the temporary view used to read them.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct AttributeRef<'s> {
     metadata_owner: super::EntityMetadataOwner,
-    semantic: AttributeSemanticRef<'s>,
-    tangent_conventions: Option<TangentConventionsRef<'s>>,
-    domain: AttributeDomain,
-    lanes: u8,
-    count: u32,
-    data: AttributeData<'s>,
+    attribute: &'s StoredAttribute,
+    names: &'s [u8],
 }
 
 impl<'s> AttributeRef<'s> {
     fn from_stored(scene: &'s ValidatedScene, row: usize) -> Self {
-        use StoredAttributePayload as P;
-        use StoredAttributeSemantic as S;
         let storage = tables(scene);
-        let attribute = &storage.attributes[row];
-        let semantic = match attribute.semantic {
+        Self {
+            metadata_owner: super::EntityMetadataOwner::new(
+                scene,
+                crate::canonical_scene::store::production::CanonicalProfileOwner::Attribute(
+                    row as u32,
+                ),
+            ),
+            attribute: &storage.attributes[row],
+            names: &storage.names,
+        }
+    }
+
+    pub fn semantic(&self) -> AttributeSemanticRef<'s> {
+        use StoredAttributeSemantic as S;
+        match self.attribute.semantic {
             S::Position => AttributeSemanticRef::Position,
             S::Normal => AttributeSemanticRef::Normal,
             S::Tangent => AttributeSemanticRef::Tangent,
@@ -168,50 +176,67 @@ impl<'s> AttributeRef<'s> {
             S::Color(set) => AttributeSemanticRef::Color(set),
             S::SmoothingGroup => AttributeSemanticRef::SmoothingGroup,
             S::Custom(name) => AttributeSemanticRef::Custom(
-                name.get(&storage.names)
+                name.get(self.names)
                     .expect("validated attribute semantic name exists"),
             ),
-        };
-        let tangent_conventions =
-            attribute
-                .tangent_conventions
-                .map(|conventions| TangentConventionsRef {
-                    basis: match conventions.basis {
-                        StoredTangentBasis::Unknown => TangentBasisRef::Unknown,
-                        StoredTangentBasis::MikkTspace => TangentBasisRef::MikkTspace,
-                        StoredTangentBasis::TriangleUvDerivative => {
-                            TangentBasisRef::TriangleUvDerivative
+        }
+    }
+    pub const fn metadata_owner(&self) -> super::EntityMetadataOwner {
+        self.metadata_owner
+    }
+    pub const fn domain(&self) -> AttributeDomain {
+        self.attribute.domain
+    }
+    pub const fn lanes(&self) -> u8 {
+        self.attribute.lanes
+    }
+    /// Number of logical elements, including implicit sparse defaults.
+    pub const fn len(&self) -> usize {
+        self.attribute.element_count as usize
+    }
+    pub const fn is_empty(&self) -> bool {
+        self.attribute.element_count == 0
+    }
+    /// Returns explicit declarations for Tangent; other attribute semantics return `None`.
+    pub fn tangent_conventions(&self) -> Option<TangentConventionsRef<'s>> {
+        self.attribute
+            .tangent_conventions
+            .map(|conventions| TangentConventionsRef {
+                basis: match conventions.basis {
+                    StoredTangentBasis::Unknown => TangentBasisRef::Unknown,
+                    StoredTangentBasis::MikkTspace => TangentBasisRef::MikkTspace,
+                    StoredTangentBasis::TriangleUvDerivative => {
+                        TangentBasisRef::TriangleUvDerivative
+                    }
+                    StoredTangentBasis::Namespaced { name, version } => {
+                        TangentBasisRef::Namespaced {
+                            name: name
+                                .get(self.names)
+                                .expect("validated tangent basis name exists"),
+                            version,
                         }
-                        StoredTangentBasis::Namespaced { name, version } => {
-                            TangentBasisRef::Namespaced {
-                                name: name
-                                    .get(&storage.names)
-                                    .expect("validated tangent basis name exists"),
-                                version,
-                            }
+                    }
+                },
+                encoding: match conventions.encoding {
+                    StoredTangentEncoding::Unknown => TangentEncodingRef::Unknown,
+                    StoredTangentEncoding::SignInW => TangentEncodingRef::SignInW,
+                    StoredTangentEncoding::Namespaced { name, version } => {
+                        TangentEncodingRef::Namespaced {
+                            name: name
+                                .get(self.names)
+                                .expect("validated tangent encoding name exists"),
+                            version,
                         }
-                    },
-                    encoding: match conventions.encoding {
-                        StoredTangentEncoding::Unknown => TangentEncodingRef::Unknown,
-                        StoredTangentEncoding::SignInW => TangentEncodingRef::SignInW,
-                        StoredTangentEncoding::Namespaced { name, version } => {
-                            TangentEncodingRef::Namespaced {
-                                name: name
-                                    .get(&storage.names)
-                                    .expect("validated tangent encoding name exists"),
-                                version,
-                            }
-                        }
-                    },
-                });
-        let domain = attribute.domain;
-        let lanes = attribute.lanes;
-        let count = attribute.element_count;
-        let metadata_owner = super::EntityMetadataOwner::new(
-            scene,
-            crate::canonical_scene::store::production::CanonicalProfileOwner::Attribute(row as u32),
-        );
-        let data = match attribute.payload.as_ref() {
+                    }
+                },
+            })
+    }
+
+    pub fn data(&self) -> AttributeData<'s> {
+        use StoredAttributePayload as P;
+        let lanes = self.attribute.lanes;
+        let count = self.attribute.element_count;
+        match self.attribute.payload.as_ref() {
             P::DenseF32(values) => AttributeData::DenseF32 { lanes, values },
             P::DenseF64(values) => AttributeData::DenseF64 { lanes, values },
             P::DenseU32(values) => AttributeData::DenseU32 { lanes, values },
@@ -260,44 +285,7 @@ impl<'s> AttributeRef<'s> {
                 values,
                 default,
             },
-        };
-        Self {
-            metadata_owner,
-            semantic,
-            tangent_conventions,
-            domain,
-            lanes,
-            count,
-            data,
         }
-    }
-
-    pub const fn semantic(&self) -> AttributeSemanticRef<'s> {
-        self.semantic
-    }
-    pub const fn metadata_owner(&self) -> super::EntityMetadataOwner {
-        self.metadata_owner
-    }
-    pub const fn domain(&self) -> AttributeDomain {
-        self.domain
-    }
-    pub const fn lanes(&self) -> u8 {
-        self.lanes
-    }
-    /// Number of logical elements, including implicit sparse defaults.
-    pub const fn len(&self) -> usize {
-        self.count as usize
-    }
-    pub const fn is_empty(&self) -> bool {
-        self.count == 0
-    }
-    /// Returns explicit declarations for Tangent; other attribute semantics return `None`.
-    pub const fn tangent_conventions(&self) -> Option<TangentConventionsRef<'s>> {
-        self.tangent_conventions
-    }
-
-    pub const fn data(&self) -> AttributeData<'s> {
-        self.data
     }
 
     /// Borrows one logical element in O(1) for dense data or O(log explicit count) for sparse data.
@@ -311,48 +299,48 @@ impl<'s> AttributeRef<'s> {
         if index >= self.len() {
             return None;
         }
-        match &self.data {
-            AttributeData::DenseF32 { lanes, values } => {
-                dense_element(values, *lanes, index).map(AttributeElement::F32)
-            }
-            AttributeData::DenseF64 { lanes, values } => {
-                dense_element(values, *lanes, index).map(AttributeElement::F64)
-            }
-            AttributeData::DenseU32 { lanes, values } => {
-                dense_element(values, *lanes, index).map(AttributeElement::U32)
-            }
-            AttributeData::DenseI32 { lanes, values } => {
-                dense_element(values, *lanes, index).map(AttributeElement::I32)
-            }
-            AttributeData::SparseF32 {
-                lanes,
+        use StoredAttributePayload as P;
+        let lanes = self.attribute.lanes;
+        match self.attribute.payload.as_ref() {
+            P::DenseF32(values) => dense_element(values, lanes, index).map(AttributeElement::F32),
+            P::DenseF64(values) => dense_element(values, lanes, index).map(AttributeElement::F64),
+            P::DenseU32(values) => dense_element(values, lanes, index).map(AttributeElement::U32),
+            P::DenseI32(values) => dense_element(values, lanes, index).map(AttributeElement::I32),
+            P::SparseF32 {
                 indices,
                 values,
                 default,
-                ..
-            } => sparse_element(indices, values, default, *lanes, index).map(AttributeElement::F32),
-            AttributeData::SparseF64 {
-                lanes,
+            } => sparse_element(indices, values, default, lanes, index).map(AttributeElement::F32),
+            P::SparseF64 {
                 indices,
                 values,
                 default,
-                ..
-            } => sparse_element(indices, values, default, *lanes, index).map(AttributeElement::F64),
-            AttributeData::SparseU32 {
-                lanes,
+            } => sparse_element(indices, values, default, lanes, index).map(AttributeElement::F64),
+            P::SparseU32 {
                 indices,
                 values,
                 default,
-                ..
-            } => sparse_element(indices, values, default, *lanes, index).map(AttributeElement::U32),
-            AttributeData::SparseI32 {
-                lanes,
+            } => sparse_element(indices, values, default, lanes, index).map(AttributeElement::U32),
+            P::SparseI32 {
                 indices,
                 values,
                 default,
-                ..
-            } => sparse_element(indices, values, default, *lanes, index).map(AttributeElement::I32),
+            } => sparse_element(indices, values, default, lanes, index).map(AttributeElement::I32),
         }
+    }
+}
+
+impl fmt::Debug for AttributeRef<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AttributeRef")
+            .field("metadata_owner", &self.metadata_owner())
+            .field("semantic", &self.semantic())
+            .field("tangent_conventions", &self.tangent_conventions())
+            .field("domain", &self.domain())
+            .field("lanes", &self.lanes())
+            .field("count", &self.len())
+            .field("data", &self.data())
+            .finish()
     }
 }
 

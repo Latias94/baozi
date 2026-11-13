@@ -1,28 +1,195 @@
 use super::*;
+use baozi_operation::{
+    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
+    PhysicalStorageAccountLimits,
+};
 
-fn attribute(data: AttributeData<'_>, count: u32) -> AttributeRef<'_> {
-    let lanes = match data {
-        AttributeData::DenseF32 { lanes, .. }
-        | AttributeData::DenseF64 { lanes, .. }
-        | AttributeData::DenseU32 { lanes, .. }
-        | AttributeData::DenseI32 { lanes, .. }
-        | AttributeData::SparseF32 { lanes, .. }
-        | AttributeData::SparseF64 { lanes, .. }
-        | AttributeData::SparseU32 { lanes, .. }
-        | AttributeData::SparseI32 { lanes, .. } => lanes,
-    };
-    AttributeRef {
-        metadata_owner: super::super::EntityMetadataOwner::from_parts(
-            crate::SceneGenerationId::allocate().unwrap(),
-            crate::canonical_scene::store::production::CanonicalProfileOwner::Attribute(0),
+use crate::attribute::{AttributeSemantic, CustomAttributeSemantic};
+use crate::canonical_scene::store::construction::SceneConstructionLimits;
+use crate::canonical_scene::store::construction::node_scene::{
+    NodeSceneConstructionTerminal, NodeSceneTestTransaction,
+};
+use crate::canonical_scene::store::production::{
+    AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
+    GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMorphAuthoring,
+    NodeAuthoringBatch, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
+    SceneAuthoringBatch, SpatialAuthoringBatch,
+};
+use crate::{SceneSpace, SceneValidationLimits};
+
+fn attribute_scene(data: AttributeData<'_>, count: u32) -> ValidatedScene {
+    let semantic = AttributeSemantic::Custom(CustomAttributeSemantic::new("test:element").unwrap());
+    let domain = AttributeDomain::Vertex;
+    let authored = match data {
+        AttributeData::DenseF32 { lanes, values } => {
+            GeometryAttributeAuthoring::f32(semantic, domain, lanes, values, Presence::Absent)
+        }
+        AttributeData::DenseF64 { lanes, values } => {
+            GeometryAttributeAuthoring::f64(semantic, domain, lanes, values)
+        }
+        AttributeData::DenseU32 { lanes, values } => {
+            GeometryAttributeAuthoring::u32(semantic, domain, lanes, values)
+        }
+        AttributeData::DenseI32 { lanes, values } => {
+            GeometryAttributeAuthoring::i32(semantic, domain, lanes, values)
+        }
+        AttributeData::SparseF32 {
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        } => GeometryAttributeAuthoring::sparse_f32(
+            semantic,
+            domain,
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
         ),
-        semantic: AttributeSemanticRef::Custom("test:element"),
-        tangent_conventions: None,
-        domain: AttributeDomain::Vertex,
-        lanes,
-        count,
-        data,
-    }
+        AttributeData::SparseF64 {
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        } => GeometryAttributeAuthoring::sparse_f64(
+            semantic,
+            domain,
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        ),
+        AttributeData::SparseU32 {
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        } => GeometryAttributeAuthoring::sparse_u32(
+            semantic,
+            domain,
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        ),
+        AttributeData::SparseI32 {
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        } => GeometryAttributeAuthoring::sparse_i32(
+            semantic,
+            domain,
+            lanes,
+            logical_count,
+            indices,
+            values,
+            default,
+        ),
+    };
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
+    let primitives = [
+        GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 1),
+        ),
+        GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(1, 2),
+        ),
+    ];
+    let attributes = [
+        GeometryAttributeAuthoring::f32(
+            AttributeSemantic::Position,
+            domain,
+            3,
+            &[],
+            Presence::Absent,
+        ),
+        GeometryAttributeAuthoring::sparse_f32(
+            AttributeSemantic::Position,
+            domain,
+            3,
+            count,
+            &[],
+            &[],
+            &[0.0; 3],
+        ),
+        authored,
+    ];
+    let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
+    let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); 2];
+    let input = SceneAuthoringBatch::new(
+        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+        NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
+        AppearanceAuthoringBatch::empty(),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &primitive_deformations, &[]),
+        AnimationAuthoringBatch::empty(),
+        ProfileAuthoringBatch::empty(),
+    );
+    let factory = PhysicalStorageAccountFactory::try_new(
+        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
+    )
+    .unwrap();
+    let account = factory
+        .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
+        .unwrap();
+    let terminal = NodeSceneTestTransaction::with_account(
+        account,
+        SceneConstructionLimits {
+            operation_live_bytes: u64::MAX,
+            dimension_live_bytes: u64::MAX,
+            attempted_work: u64::MAX,
+            consumed_work: u64::MAX,
+        },
+        input,
+        // Large logical sparse ranges retain only their explicit values and defaults.
+        SceneValidationLimits::default().with_max_payload_cells(u64::MAX),
+    )
+    .expect("attribute Scene input")
+    .finish_draft()
+    .expect("attribute Scene construction")
+    .complete_for_test()
+    .expect("attribute Scene publication");
+    let NodeSceneConstructionTerminal::Success(parts) = terminal else {
+        panic!("valid attribute Scene was rejected")
+    };
+    ValidatedScene::from_node_scene(parts.scene)
+}
+
+fn attribute(scene: &ValidatedScene) -> AttributeRef<'_> {
+    let value = scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .nth(1)
+        .unwrap()
+        .attribute(
+            AttributeSemanticRef::Custom("test:element"),
+            AttributeDomain::Vertex,
+        )
+        .expect("authored custom attribute");
+    assert_eq!(value.metadata_owner().generation(), scene.generation());
+    // The preceding primitive makes the global row differ from the primitive-local row.
+    assert_eq!(
+        value.metadata_owner().descriptor(),
+        crate::SceneProfileOwner::Attribute(2)
+    );
+    value
 }
 
 #[test]
@@ -36,34 +203,76 @@ fn dense_elements_borrow_all_four_scalar_types_without_changing_bits() {
     ];
     let unsigned = [0, u32::MAX];
     let signed = [i32::MIN, -1, 0, i32::MAX];
-    let f32s = attribute(
+    let authored_floats = floats.map(f32::to_bits);
+    let authored_doubles = doubles.map(f64::to_bits);
+    let authored_unsigned = unsigned;
+    let authored_signed = signed;
+    let f32_scene = attribute_scene(
         AttributeData::DenseF32 {
             lanes: 3,
             values: &floats,
         },
         2,
     );
-    let f64s = attribute(
+    let f64_scene = attribute_scene(
         AttributeData::DenseF64 {
             lanes: 2,
             values: &doubles,
         },
         2,
     );
-    let u32s = attribute(
+    let u32_scene = attribute_scene(
         AttributeData::DenseU32 {
             lanes: 1,
             values: &unsigned,
         },
         2,
     );
-    let i32s = attribute(
+    let i32_scene = attribute_scene(
         AttributeData::DenseI32 {
             lanes: 2,
             values: &signed,
         },
         2,
     );
+
+    let f32s = attribute(&f32_scene);
+    let f64s = attribute(&f64_scene);
+    let u32s = attribute(&u32_scene);
+    let i32s = attribute(&i32_scene);
+
+    let AttributeData::DenseF32 { values: floats, .. } = f32s.data() else {
+        panic!("stored F32 values")
+    };
+    let AttributeData::DenseF64 {
+        values: doubles, ..
+    } = f64s.data()
+    else {
+        panic!("stored F64 values")
+    };
+    let AttributeData::DenseU32 {
+        values: unsigned, ..
+    } = u32s.data()
+    else {
+        panic!("stored U32 values")
+    };
+    let AttributeData::DenseI32 { values: signed, .. } = i32s.data() else {
+        panic!("stored I32 values")
+    };
+    assert!(
+        floats
+            .iter()
+            .map(|value| value.to_bits())
+            .eq(authored_floats)
+    );
+    assert!(
+        doubles
+            .iter()
+            .map(|value| value.to_bits())
+            .eq(authored_doubles)
+    );
+    assert_eq!(unsigned, authored_unsigned);
+    assert_eq!(signed, authored_signed);
 
     let Some(AttributeElement::F32(first)) = f32s.element(0) else {
         panic!("F32 element")
@@ -124,7 +333,15 @@ fn sparse_elements_borrow_explicit_or_default_sources_for_all_four_scalar_types(
     let unsigned_default = [0];
     let signed = [0, i32::MIN, i32::MAX];
     let signed_default = [0];
-    let f32s = attribute(
+    let authored_floats = floats.map(f32::to_bits);
+    let authored_float_default = float_default.map(f32::to_bits);
+    let authored_doubles = doubles.map(f64::to_bits);
+    let authored_double_default = double_default.map(f64::to_bits);
+    let authored_unsigned = unsigned;
+    let authored_unsigned_default = unsigned_default;
+    let authored_signed = signed;
+    let authored_signed_default = signed_default;
+    let f32_scene = attribute_scene(
         AttributeData::SparseF32 {
             lanes: 2,
             logical_count: 7,
@@ -134,7 +351,7 @@ fn sparse_elements_borrow_explicit_or_default_sources_for_all_four_scalar_types(
         },
         7,
     );
-    let u32s = attribute(
+    let u32_scene = attribute_scene(
         AttributeData::SparseU32 {
             lanes: 1,
             logical_count: 7,
@@ -144,7 +361,7 @@ fn sparse_elements_borrow_explicit_or_default_sources_for_all_four_scalar_types(
         },
         7,
     );
-    let f64s = attribute(
+    let f64_scene = attribute_scene(
         AttributeData::SparseF64 {
             lanes: 2,
             logical_count: 7,
@@ -154,7 +371,7 @@ fn sparse_elements_borrow_explicit_or_default_sources_for_all_four_scalar_types(
         },
         7,
     );
-    let i32s = attribute(
+    let i32_scene = attribute_scene(
         AttributeData::SparseI32 {
             lanes: 1,
             logical_count: 7,
@@ -164,6 +381,76 @@ fn sparse_elements_borrow_explicit_or_default_sources_for_all_four_scalar_types(
         },
         7,
     );
+
+    let f32s = attribute(&f32_scene);
+    let f64s = attribute(&f64_scene);
+    let u32s = attribute(&u32_scene);
+    let i32s = attribute(&i32_scene);
+
+    let AttributeData::SparseF32 {
+        indices: float_indices,
+        values: floats,
+        default: float_default,
+        ..
+    } = f32s.data()
+    else {
+        panic!("stored sparse F32 values")
+    };
+    let AttributeData::SparseF64 {
+        indices: double_indices,
+        values: doubles,
+        default: double_default,
+        ..
+    } = f64s.data()
+    else {
+        panic!("stored sparse F64 values")
+    };
+    let AttributeData::SparseU32 {
+        values: unsigned,
+        default: unsigned_default,
+        ..
+    } = u32s.data()
+    else {
+        panic!("stored sparse U32 values")
+    };
+    let AttributeData::SparseI32 {
+        values: signed,
+        default: signed_default,
+        ..
+    } = i32s.data()
+    else {
+        panic!("stored sparse I32 values")
+    };
+    assert!(
+        floats
+            .iter()
+            .map(|value| value.to_bits())
+            .eq(authored_floats)
+    );
+    assert!(
+        float_default
+            .iter()
+            .map(|value| value.to_bits())
+            .eq(authored_float_default)
+    );
+    assert!(
+        doubles
+            .iter()
+            .map(|value| value.to_bits())
+            .eq(authored_doubles)
+    );
+    assert!(
+        double_default
+            .iter()
+            .map(|value| value.to_bits())
+            .eq(authored_double_default)
+    );
+    assert_eq!(unsigned, authored_unsigned);
+    assert_eq!(unsigned_default, authored_unsigned_default);
+    assert_eq!(signed, authored_signed);
+    assert_eq!(signed_default, authored_signed_default);
+    assert_eq!(float_indices, indices);
+    assert_eq!(double_indices, indices);
 
     for (index, explicit) in [(0, 0), (2, 1), (5, 2)] {
         assert!(
@@ -181,16 +468,16 @@ fn sparse_elements_borrow_explicit_or_default_sources_for_all_four_scalar_types(
     }
     for index in [1, 3, 4, 6] {
         assert!(
-            matches!(f32s.element(index), Some(AttributeElement::F32(value)) if std::ptr::eq(value, &float_default[..]))
+            matches!(f32s.element(index), Some(AttributeElement::F32(value)) if std::ptr::eq(value, float_default))
         );
         assert!(
-            matches!(f64s.element(index), Some(AttributeElement::F64(value)) if std::ptr::eq(value, &double_default[..]))
+            matches!(f64s.element(index), Some(AttributeElement::F64(value)) if std::ptr::eq(value, double_default))
         );
         assert!(
-            matches!(u32s.element(index), Some(AttributeElement::U32(value)) if std::ptr::eq(value, &unsigned_default[..]))
+            matches!(u32s.element(index), Some(AttributeElement::U32(value)) if std::ptr::eq(value, unsigned_default))
         );
         assert!(
-            matches!(i32s.element(index), Some(AttributeElement::I32(value)) if std::ptr::eq(value, &signed_default[..]))
+            matches!(i32s.element(index), Some(AttributeElement::I32(value)) if std::ptr::eq(value, signed_default))
         );
     }
     // Equal explicit/default zeros remain distinguishable through the original data slices.
@@ -212,9 +499,9 @@ fn sparse_elements_borrow_explicit_or_default_sources_for_all_four_scalar_types(
     else {
         panic!("sparse representation")
     };
-    assert!(std::ptr::eq(retained_indices, &indices[..]));
-    assert!(std::ptr::eq(values, &floats[..]));
-    assert!(std::ptr::eq(default, &float_default[..]));
+    assert!(std::ptr::eq(retained_indices, float_indices));
+    assert!(std::ptr::eq(values, floats));
+    assert!(std::ptr::eq(default, float_default));
     let Some(AttributeElement::F64(explicit)) = f64s.element(0) else {
         panic!("explicit F64 zero")
     };
@@ -233,9 +520,9 @@ fn sparse_elements_borrow_explicit_or_default_sources_for_all_four_scalar_types(
     else {
         panic!("sparse F64 representation")
     };
-    assert!(std::ptr::eq(retained_indices, &indices[..]));
-    assert!(std::ptr::eq(values, &doubles[..]));
-    assert!(std::ptr::eq(default, &double_default[..]));
+    assert!(std::ptr::eq(retained_indices, double_indices));
+    assert!(std::ptr::eq(values, doubles));
+    assert!(std::ptr::eq(default, double_default));
     assert_eq!(values[2].to_bits(), 16_777_217.0_f64.to_bits());
     assert_eq!(values[3].to_bits(), 1);
     for value in [f32s, f64s, u32s, i32s] {
@@ -248,15 +535,16 @@ fn sparse_elements_borrow_explicit_or_default_sources_for_all_four_scalar_types(
 fn maximum_lane_elements_use_the_complete_tuple_in_dense_and_sparse_data() {
     let values: [i32; 48] = std::array::from_fn(|index| index as i32 - 24);
     let default = [i32::MIN; 16];
+    let authored_default = default;
     let indices = [0, 1, 3];
-    let dense = attribute(
+    let dense_scene = attribute_scene(
         AttributeData::DenseI32 {
             lanes: 16,
             values: &values,
         },
         3,
     );
-    let sparse = attribute(
+    let sparse_scene = attribute_scene(
         AttributeData::SparseI32 {
             lanes: 16,
             logical_count: 4,
@@ -266,14 +554,34 @@ fn maximum_lane_elements_use_the_complete_tuple_in_dense_and_sparse_data() {
         },
         4,
     );
+    let dense = attribute(&dense_scene);
+    let sparse = attribute(&sparse_scene);
+    let AttributeData::DenseI32 {
+        values: dense_values,
+        ..
+    } = dense.data()
+    else {
+        panic!("stored dense maximum-lane values")
+    };
+    let AttributeData::SparseI32 {
+        values: sparse_values,
+        default,
+        ..
+    } = sparse.data()
+    else {
+        panic!("stored sparse maximum-lane values")
+    };
+    assert_eq!(dense_values, values);
+    assert_eq!(sparse_values, values);
+    assert_eq!(default, authored_default);
     assert!(
-        matches!(dense.element(2), Some(AttributeElement::I32(value)) if std::ptr::eq(value, &values[32..48]))
+        matches!(dense.element(2), Some(AttributeElement::I32(value)) if std::ptr::eq(value, &dense_values[32..48]))
     );
     assert!(
-        matches!(sparse.element(3), Some(AttributeElement::I32(value)) if std::ptr::eq(value, &values[32..48]))
+        matches!(sparse.element(3), Some(AttributeElement::I32(value)) if std::ptr::eq(value, &sparse_values[32..48]))
     );
     assert!(
-        matches!(sparse.element(2), Some(AttributeElement::I32(value)) if std::ptr::eq(value, &default[..]))
+        matches!(sparse.element(2), Some(AttributeElement::I32(value)) if std::ptr::eq(value, default))
     );
     assert_eq!(dense.element(3), None);
     assert_eq!(sparse.element(4), None);
@@ -285,6 +593,8 @@ fn maximum_lane_elements_use_the_complete_tuple_in_dense_and_sparse_data() {
 fn empty_attributes_and_default_only_sparse_data_observe_the_logical_range() {
     let float_default = [-0.0; 3];
     let double_default = [-0.0_f64, f64::from_bits(1), 16_777_217.0];
+    let authored_float_default = float_default.map(f32::to_bits);
+    let authored_double_default = double_default.map(f64::to_bits);
     let unsigned_default = [u32::MAX];
     let signed_default = [i32::MIN];
     let empty = [
@@ -334,11 +644,12 @@ fn empty_attributes_and_default_only_sparse_data_observe_the_logical_range() {
         },
     ];
     for data in empty {
-        let value = attribute(data, 0);
+        let scene = attribute_scene(data, 0);
+        let value = attribute(&scene);
         assert_eq!(value.element(0), None);
         assert_eq!(value.element(usize::MAX), None);
     }
-    let defaults = attribute(
+    let default_scene = attribute_scene(
         AttributeData::SparseF32 {
             lanes: 3,
             logical_count: u32::MAX,
@@ -348,13 +659,27 @@ fn empty_attributes_and_default_only_sparse_data_observe_the_logical_range() {
         },
         u32::MAX,
     );
+    let defaults = attribute(&default_scene);
+    let AttributeData::SparseF32 {
+        default: float_default,
+        ..
+    } = defaults.data()
+    else {
+        panic!("stored F32 default")
+    };
+    assert!(
+        float_default
+            .iter()
+            .map(|value| value.to_bits())
+            .eq(authored_float_default)
+    );
     let last = u32::MAX as usize - 1;
     assert!(
-        matches!(defaults.element(last), Some(AttributeElement::F32(value)) if std::ptr::eq(value, &float_default[..]))
+        matches!(defaults.element(last), Some(AttributeElement::F32(value)) if std::ptr::eq(value, float_default))
     );
     assert_eq!(defaults.element(u32::MAX as usize), None);
     assert_eq!(defaults.element(usize::MAX), None);
-    let defaults = attribute(
+    let default_scene = attribute_scene(
         AttributeData::SparseF64 {
             lanes: 3,
             logical_count: u32::MAX,
@@ -364,8 +689,22 @@ fn empty_attributes_and_default_only_sparse_data_observe_the_logical_range() {
         },
         u32::MAX,
     );
+    let defaults = attribute(&default_scene);
+    let AttributeData::SparseF64 {
+        default: double_default,
+        ..
+    } = defaults.data()
+    else {
+        panic!("stored F64 default")
+    };
     assert!(
-        matches!(defaults.element(last), Some(AttributeElement::F64(value)) if std::ptr::eq(value, &double_default[..]))
+        double_default
+            .iter()
+            .map(|value| value.to_bits())
+            .eq(authored_double_default)
+    );
+    assert!(
+        matches!(defaults.element(last), Some(AttributeElement::F64(value)) if std::ptr::eq(value, double_default))
     );
     assert_eq!(defaults.element(u32::MAX as usize), None);
     assert_eq!(defaults.element(usize::MAX), None);
@@ -373,16 +712,31 @@ fn empty_attributes_and_default_only_sparse_data_observe_the_logical_range() {
 
 #[test]
 fn element_borrows_outlive_temporary_attribute_views() {
-    fn borrow(values: &[f64]) -> &[f64] {
-        let Some(AttributeElement::F64(value)) =
-            attribute(AttributeData::DenseF64 { lanes: 2, values }, 2).element(1)
-        else {
+    fn borrow(scene: &ValidatedScene) -> &[f64] {
+        let Some(AttributeElement::F64(value)) = attribute(scene).element(1) else {
             panic!("borrowed F64 element")
         };
         value
     }
     let values = [1.0, -0.0, f64::from_bits(1), f64::MAX];
-    let element = borrow(&values);
+    let authored_values = values.map(f64::to_bits);
+    let scene = attribute_scene(
+        AttributeData::DenseF64 {
+            lanes: 2,
+            values: &values,
+        },
+        2,
+    );
+    let element = borrow(&scene);
+    let AttributeData::DenseF64 { values, .. } = attribute(&scene).data() else {
+        panic!("stored F64 values")
+    };
+    assert!(
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .eq(authored_values)
+    );
     assert!(std::ptr::eq(element, &values[2..]));
 }
 
@@ -393,36 +747,36 @@ fn dense_and_sparse_element_reads_allocate_nothing() {
     let unsigned = [u32::MAX, 0];
     let signed = [i32::MIN, i32::MAX];
     let indices = [1];
-    let attributes = [
-        attribute(
+    let scenes = [
+        attribute_scene(
             AttributeData::DenseF32 {
                 lanes: 2,
                 values: &floats,
             },
             2,
         ),
-        attribute(
+        attribute_scene(
             AttributeData::DenseF64 {
                 lanes: 1,
                 values: &doubles,
             },
             2,
         ),
-        attribute(
+        attribute_scene(
             AttributeData::DenseU32 {
                 lanes: 1,
                 values: &unsigned,
             },
             2,
         ),
-        attribute(
+        attribute_scene(
             AttributeData::DenseI32 {
                 lanes: 1,
                 values: &signed,
             },
             2,
         ),
-        attribute(
+        attribute_scene(
             AttributeData::SparseF32 {
                 lanes: 2,
                 logical_count: 3,
@@ -432,7 +786,7 @@ fn dense_and_sparse_element_reads_allocate_nothing() {
             },
             3,
         ),
-        attribute(
+        attribute_scene(
             AttributeData::SparseU32 {
                 lanes: 1,
                 logical_count: 3,
@@ -442,7 +796,7 @@ fn dense_and_sparse_element_reads_allocate_nothing() {
             },
             3,
         ),
-        attribute(
+        attribute_scene(
             AttributeData::SparseF64 {
                 lanes: 1,
                 logical_count: 3,
@@ -452,7 +806,7 @@ fn dense_and_sparse_element_reads_allocate_nothing() {
             },
             3,
         ),
-        attribute(
+        attribute_scene(
             AttributeData::SparseI32 {
                 lanes: 1,
                 logical_count: 3,
@@ -463,6 +817,7 @@ fn dense_and_sparse_element_reads_allocate_nothing() {
             3,
         ),
     ];
+    let attributes = scenes.each_ref().map(attribute);
     let allocations = allocation_counter::measure(|| {
         for value in attributes {
             for index in 0..value.len() {

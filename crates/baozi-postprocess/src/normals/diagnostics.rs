@@ -2,7 +2,10 @@
 
 use std::{convert::Infallible, hint::black_box, time::Instant};
 
-use super::{Input, Mode, Output, PositionSource, VertexIds, WorkEvent, Workspace, generate_into};
+use super::{
+    BoundPositions, Input, Mode, Output, PositionSource, VertexIds, WorkEvent, Workspace,
+    generate_into,
+};
 use crate::precision::Estimate3;
 
 #[test]
@@ -30,7 +33,12 @@ fn repeated_triangles_separate_kernel_and_position_reads_from_operation_cost() {
     assert_eq!(attribute.len(), positions.len());
 
     sample("slice", &positions[..], &indices, &groups);
-    sample("attribute", attribute, &indices, &groups);
+    sample(
+        "attribute",
+        BoundPositions::new(attribute),
+        &indices,
+        &groups,
+    );
     drop(evidence);
     drop(scene);
 }

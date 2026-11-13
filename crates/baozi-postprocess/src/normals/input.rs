@@ -27,7 +27,7 @@ impl From<StoreRuntimeError<PostProcessDimension>> for InputError {
 /// Source payloads remain borrowed until generation finishes; no position projection is retained.
 pub(crate) struct NormalInput<'a> {
     corner_count: u32,
-    positions: AttributeRef<'a>,
+    positions: kernel::BoundPositions<'a>,
     indices: Option<&'a [u32]>,
     smoothing_groups: Option<&'a [u32]>,
     mode: NormalMode,
@@ -207,7 +207,7 @@ impl<'a> NormalInput<'a> {
     ) -> Self {
         Self {
             corner_count,
-            positions,
+            positions: kernel::BoundPositions::new(positions),
             indices,
             smoothing_groups,
             mode,

@@ -395,6 +395,22 @@ set includes empty primitives and contains no counts, source identity or validat
 Fresh, Selected and Space writers use the same table insertion boundary, so lowering reflects
 the actual destination topology. No mutable primitive rows escape the production table.
 
+Public geometry readers borrow the sealed typed rows directly. They do not construct semantic
+snapshot rows or payload cursors to answer ordinary mesh, primitive, attribute or instance reads.
+AttributeRef pairs its final descriptor and names pool from the same Scene; its metadata token
+uses that receiver's generation and global attribute row even when payload owners are shared.
+Semantic, tangent and AttributeData descriptions are borrowed on demand. Scalar elements retain
+the original dense or sparse storage, precision and explicit/default identity.
+
+Numerical consumers bind their selected payload for the lifetime of the actual loop. The normal
+kernel's BoundPositions retains only the original logical count and borrowed AttributeData;
+it copies no values and carries no validation authority. This prevents rebuilding a payload
+description per position while allowing descriptor-only callers to skip unused projections.
+There is one public attribute-view representation and no eager compatibility path. The view's
+semantic(), tangent_conventions() and data() getters are runtime projections; metadata_owner(),
+domain(), lanes(), len() and is_empty() remain const. Construction and semantic snapshot traversal
+keep their own real qualification obligations.
+
 Appearance construction binds the original immutable appearance input and resource snapshot table.
 It measures descriptor lengths and factor presence without a resolved-image directory or semantic
 prepass, then writes the two real row/payload owners. Image lengths, material factors, binding

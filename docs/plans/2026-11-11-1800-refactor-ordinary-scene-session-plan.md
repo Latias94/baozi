@@ -1979,3 +1979,30 @@ The next borrowed-attribute experiment is isolated in a draft and is not part of
 It must price both binding and actual element reads before any retention decision. Do not add a
 compatibility view, a descriptor cache or a new proof protocol merely to preserve the current
 eager private layout. The overall timing goal remains open.
+
+### Borrow attribute descriptions and bind actual numerical loops (2026-11-13)
+
+The [borrowed attribute report](../reviews/2026-11-13-borrowed-attribute-views.md) records both
+the first rejected performance shape and its separately priced correction. AttributeRef keeps
+the current-generation metadata token and borrows its stored descriptor/names together; semantic,
+tangent and data projections are on demand. Three projection getters lose const, while scalar
+metadata getters retain it. No format branch, compatibility view, proof token or value cache is
+added. Existing six element tests use real Scenes and retain independent authored-bit, integer,
+index/default and physical-pointer oracles.
+
+The first light view improves GLB32 extraction but causes two repeated large-OBJ preparation
+regressions. Actual linked code shows PositionSource::read calling data() for each position read.
+NormalInput now binds count and borrowed payload once, replacing that old adapter. The follow-up
+passes Core/Postprocess1048 and strict lint; its two full110-path comparisons have zero repeated
+gains or regressions. The existing full-asset element consumer adds184 successful fresh children
+with no separated repeated change. Five whole-child RSS cases pass3. Retain the concrete lifetime
+correction without a speedup claim. Frozen final-source workspace2871/6existing skips, docs29,
+assets145/one existing skip, Scene9, fuzz16/allbins, strictworkspace1.95lint, stable1.100
+libraries/Scene and fmt pass. Ten actual archives match all617 packaged Rust members; all12 feature
+executions, external8 and glTFconformance8 pass, with the same one exporter skip.
+
+The 17 repeated timing breaches remain open. A separate one-file draft removes a lower selected
+tangent-dependency scan already satisfied by the typed transaction on the same immutable source.
+It is not part of the measured borrowed-view source and must receive its own actual-work/control
+verification and ordinary measurement. Do not assign the roughly49us small-OBJ preparation gap
+to that scan from source inspection alone.

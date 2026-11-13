@@ -525,7 +525,7 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
                     }
                     kernel::generate_into(
                         kernel::Input {
-                            positions: primitive.positions().unwrap(),
+                            positions: kernel::BoundPositions::new(primitive.positions().unwrap()),
                             vertex_ids: kernel::VertexIds::Indexed(&ids),
                             smoothing_groups: None,
                         },
@@ -673,8 +673,9 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
         .into_parts();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let positions = primitive.positions().unwrap();
-    assert!(kernel::PositionSource::is_sparse(&positions));
-    assert!(!kernel::PositionSource::is_f64(&positions));
+    let bound = kernel::BoundPositions::new(positions);
+    assert!(kernel::PositionSource::is_sparse(&bound));
+    assert!(!kernel::PositionSource::is_f64(&bound));
     let generation = scene.generation();
     // Sparse comparisons are pure internal reads. The semantic sequence equals the dense
     // triangle: one initialization chunk, one position chunk and one face/output chunk.
