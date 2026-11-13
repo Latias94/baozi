@@ -1554,3 +1554,16 @@ the candidate, actual Assimp values and limits. Do not expand this rejected loop
 into a full qualification campaign. Continue the bounded read of structural-index
 field obligations and mature representations; no index rewrite or new gain is
 accepted yet. Runtime 71c7ef4 and the 1.2-times goal remain open.
+
+Current attribution after that rejection establishes a larger numeric source-map
+sort cost. Eight fresh native sampling loops complete, and 230 cold diagnostic
+imports retain all original geometry/precision checks. Unique256 source-map finish
+takes 291.855 / 297.750 us over 2,310 actual entity rows; Shared1024 takes
+112.105 / 115.396 us over 1,038 rows. All these inputs have zero payload rows.
+GLB32's same region is only 3.980 / 4.042 us. The [scope, CPU and all child
+observations](../reviews/2026-11-13-source-map-sort-cost.md) distinguish instrumented
+location from ordinary qualification. Examine the actual entity/range consumers
+and construction order before choosing table removal, grouping or a narrower
+numeric repair. The separate optional-link layout opportunity remains unpriced
+and deferred. Production remains 71c7ef4; no new speedup or goal completion is
+claimed.
