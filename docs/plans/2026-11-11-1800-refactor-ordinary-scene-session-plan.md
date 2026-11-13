@@ -1707,3 +1707,32 @@ but still takes2.01/2.04 timesAssimp. Remove unused issue-only range metadata,
 rebuild/reprice that final source and perform wider controls/consumers plus
 combined full110/RSS. Historical last complete qualification remains99442ee.
 The1.2-times latency goal remains open.
+
+### Qualify the final streamed declarations and remaining costs (2026-11-13)
+
+The final source removes unused issue-only range metadata while preserving actual
+declaration, deferred and payload ranges. All 535 glTF tests, strict affected
+all-target Clippy and fmt pass. Independent assets145/one existing skip, fuzz16,
+scene9/all four formats, conformance8/one existing skip, all fuzz binaries and a
+bounded ASAN256/ten-seed smoke pass. The source and ordinary binary hashes are
+frozen together; the earlier pre-cleanup result remains separate.
+
+The final first ordered Unique256 comparison changes2496.771/2519.521 to
+2323.646/2344.354us, within both IQRs. Preserve that inconclusive result. One
+bounded distinct scaling/permutation comparison finds six repeated gains,
+including Shared1024 import3506.792/3556.437 to3380.083/3398.604us. Fixed55 and
+object3 show no repeated gain or regression; no control has a repeated regression.
+The [150 paired and220 final rows](../reviews/2026-11-13-streamed-gltf-declarations.md)
+record all actual values and limits. Final full110 rounds leave53/56 paths
+above1.2, with53 repeated. Five independent whole-child Darwin RSS medians pass
+the existing3x memory criterion. Retain the demonstrated structural simplification;
+the latency goal remains open.
+
+The refreshed230-import diagnostic partition includes typed construction in
+admission, with only global checks in the subsequent document region. Unique256
+admission is1297/1336us; Shared1024 normalization652/661us and submission1298/1296us.
+These include necessary work. Do not subtract complete spans as an available gain.
+Continue two bounded actual-consumer audits: default startup/progress/terminal
+reporting, and glTF normalized construction versus final table responsibilities.
+Compare the actual Assimp path and remove duplicate responsibilities where found,
+without rebuilding certificates, generic intermediate trees or compatibility routes.

@@ -1,27 +1,20 @@
+use super::decode::{DecodeError, DecodeResult};
 use crate::GltfFailure;
-use baozi_import::ParseContext;
-use baozi_import::{ImportWorkClass, ParseResult};
+use baozi_import::{ImportWorkClass, ParseContext};
 
 /// Interprets a number whose kind and complete JSON grammar were already admitted.
-pub(super) fn unsigned(ctx: &mut ParseContext<'_, '_>, bytes: &[u8]) -> ParseResult<u64> {
-    let unsupported_length = |ctx: &mut ParseContext<'_, '_>| {
-        ctx.format_failure(GltfFailure::invalid_document(
-            "glTF integer token exceeds the supported length domain",
-        ))
+pub(super) fn unsigned(ctx: &mut ParseContext<'_, '_>, bytes: &[u8]) -> DecodeResult<u64> {
+    let unsupported_length = |_: &mut ParseContext<'_, '_>| {
+        DecodeError::invalid("glTF integer token exceeds the supported length domain")
     };
     let length = i128::try_from(bytes.len()).map_err(|_| unsupported_length(ctx))?;
     let exponent_bound = length
         .checked_add(21)
         .ok_or_else(|| unsupported_length(ctx))?;
-    let out_of_range = |ctx: &mut ParseContext<'_, '_>| {
-        ctx.format_failure(GltfFailure::invalid_document(
-            "glTF integer exceeds the U64 domain",
-        ))
-    };
-    let fractional = |ctx: &mut ParseContext<'_, '_>| {
-        ctx.format_failure(GltfFailure::invalid_document(
-            "glTF unsigned integer has a nonzero fractional part",
-        ))
+    let out_of_range =
+        |_: &mut ParseContext<'_, '_>| DecodeError::invalid("glTF integer exceeds the U64 domain");
+    let fractional = |_: &mut ParseContext<'_, '_>| {
+        DecodeError::invalid("glTF unsigned integer has a nonzero fractional part")
     };
 
     let mut negative = false;
@@ -74,9 +67,11 @@ pub(super) fn unsigned(ctx: &mut ParseContext<'_, '_>, bytes: &[u8]) -> ParseRes
                     }
                 }
                 _ => {
-                    return Err(ctx.format_failure(GltfFailure::internal(
-                        "unsigned interpreter requires an admitted number",
-                    )));
+                    return Err(ctx
+                        .format_failure(GltfFailure::internal(
+                            "unsigned interpreter requires an admitted number",
+                        ))
+                        .into());
                 }
             }
         }
@@ -87,9 +82,7 @@ pub(super) fn unsigned(ctx: &mut ParseContext<'_, '_>, bytes: &[u8]) -> ParseRes
         return Ok(0);
     };
     if negative {
-        return Err(ctx.format_failure(GltfFailure::invalid_document(
-            "glTF unsigned integer is negative",
-        )));
+        return Err(DecodeError::invalid("glTF unsigned integer is negative"));
     }
     if exponent_over_bound {
         return Err(if exponent_negative {
@@ -237,17 +230,17 @@ mod tests {
             context: &mut baozi_import::ParseContext<'_, '_>,
         ) -> ParseResult<()> {
             let bytes = context.primary_bytes();
-            let (_map, index) = json_syntax::admit(context, bytes, 0, false)?;
-            let root = index.values.as_slice().first().expect("admitted root");
-            assert!(root.kind == json_syntax::ValueKind::Number);
+            let mut reader = json_syntax::Reader::new(context, bytes, 0, false)?;
+            let Some(json_syntax::Event::Value(root)) = reader.next(context)? else {
+                panic!("admitted root");
+            };
+            assert_eq!(root.kind, json_syntax::ValueKind::Number);
+            assert!(reader.next(context)?.is_none());
             self.inspection.admitted.store(true, Ordering::SeqCst);
             if self.interpret {
                 self.inspection.interpreting.store(true, Ordering::SeqCst);
-                let result = super::super::decode::Decoder {
-                    bytes,
-                    index: &index,
-                }
-                .uint(0, context);
+                let result = super::unsigned(context, &bytes[root.start..root.end])
+                    .map_err(|error| error.failure(context));
                 self.inspection.interpreting.store(false, Ordering::SeqCst);
                 self.inspection.value.store(result?, Ordering::SeqCst);
                 self.inspection.completed.store(true, Ordering::SeqCst);

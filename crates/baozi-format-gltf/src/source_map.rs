@@ -70,7 +70,7 @@ pub(crate) struct SourceEntity {
     pub(crate) range: SourceRange,
 }
 
-/// Recognized property objects nested inside an indexed entity retain its source identity.
+/// Recognized property objects nested inside a typed declaration retain its source identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SourcePayloadSite {
     Entity,

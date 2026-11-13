@@ -1,4 +1,4 @@
-//! Selection-aware checks over typed declarations and scanner-owned raw payloads.
+//! Selection-aware checks over typed declarations and declaration-owned raw payloads.
 
 use baozi_import::ParseContext;
 
@@ -46,7 +46,7 @@ pub(super) fn preflight<'scope>(
         return Ok(());
     }
 
-    // Payload ownership comes from scanner contexts, so unknown data cannot disappear in serde.
+    // Payload ownership comes from the same schema scopes that construct typed declarations.
     let mut unlit_declared = false;
     let mut strength_declared = false;
     let mut clearcoat_declared = false;
@@ -83,7 +83,7 @@ pub(super) fn preflight<'scope>(
             return Ok(());
         }
         // Every payload occupies primary bytes, so the byte length bounds both searches even
-        // though the scanner intentionally keeps its payload storage private.
+        // though the declaration handler keeps its payload storage private.
         let comparisons = u64::from(usize::BITS - ctx.primary_bytes().len().leading_zeros()) + 1;
         let payloads = {
             ctx.charge_batch([(ImportWorkClass::WorkUnits, 2 * comparisons)])?;

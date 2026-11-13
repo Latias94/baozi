@@ -1,8 +1,4 @@
 use crate::GltfFailure;
-use crate::source_map::{
-    SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayload, SourcePayloadKind,
-    SourcePayloadSite, SourcePayloads, SourceRange,
-};
 use baozi_import::ParseContext;
 use baozi_import::{ImportWorkClass, MeteredVec, ParseFailure, ParseResult};
 use std::cmp::Ordering;
@@ -18,49 +14,7 @@ const MAX_JSON_NESTING_DEPTH: usize = 256;
 
 type ScanResult<T> = ParseResult<T>;
 
-pub(crate) fn admit<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
-    bytes: &[u8],
-    raw_base: u64,
-    is_glb: bool,
-) -> ParseResult<(SourcePayloads<'scope>, JsonIndex<'scope>)> {
-    let limits = ctx.limits();
-    ctx.enforce_resource_limit(
-        "gltf-decoded-utf8-bytes",
-        to_u64(bytes.len()),
-        limits.max_decoded_utf8_bytes,
-    )?;
-
-    let mut scanner = JsonScanner::new(ctx, bytes, raw_base, is_glb);
-    scanner.scan(ctx)?;
-
-    let JsonScanner {
-        frames,
-        keys,
-        stats,
-        mut source_payloads,
-        index,
-        ..
-    } = scanner;
-    debug_assert!(frames.is_empty());
-    debug_assert!(keys.is_empty());
-    debug_assert!(stats.strings <= stats.tokens);
-    debug_assert!(stats.numbers <= stats.tokens);
-    drop(frames);
-
-    ctx.charge_batch([
-        (ImportWorkClass::Tokens, stats.tokens),
-        (ImportWorkClass::Records, stats.containers),
-    ])?;
-    debug_assert_eq!(stats.containers, stats.objects + stats.arrays);
-    drop(keys);
-    source_payloads.finish(ctx)?;
-    Ok((source_payloads, index))
-}
-
-pub(crate) type ValueId = usize;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueKind {
     Object,
     Array,
@@ -70,23 +24,26 @@ pub(crate) enum ValueKind {
     Null,
 }
 
+/// A single lexical event. Containers carry only their opening offset until close.
 #[derive(Clone, Copy)]
-pub(crate) struct IndexedValue {
+pub(crate) struct Token {
     pub(crate) kind: ValueKind,
     pub(crate) start: usize,
     pub(crate) end: usize,
-    pub(crate) key_start: usize,
-    pub(crate) key_end: usize,
-    pub(crate) member: Option<SourceMember>,
-    pub(crate) first_child: Option<ValueId>,
-    last_child: Option<ValueId>,
-    pub(crate) next_sibling: Option<ValueId>,
-    pub(crate) child_count: usize,
+    pub(crate) escaped: bool,
 }
 
-/// Typed containers retain complete sibling chains; opaque values retain their raw root range.
-pub(crate) struct JsonIndex<'scope> {
-    pub(crate) values: MeteredVec<'scope, IndexedValue>,
+#[derive(Clone, Copy)]
+pub(crate) struct Key {
+    pub(crate) member: Option<SourceMember>,
+    pub(crate) token: Token,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Event {
+    Value(Token),
+    Key(Key),
+    End(Token),
 }
 
 fn publish_ledger_limit<T>(
@@ -104,10 +61,6 @@ fn publish_ledger_limit<T>(
 struct JsonStats {
     tokens: u64,
     containers: u64,
-    objects: u64,
-    arrays: u64,
-    strings: u64,
-    numbers: u64,
 }
 
 impl JsonStats {
@@ -115,10 +68,6 @@ impl JsonStats {
         Self {
             tokens: 0,
             containers: 0,
-            objects: 0,
-            arrays: 0,
-            strings: 0,
-            numbers: 0,
         }
     }
 }
@@ -132,64 +81,10 @@ struct JsonKey {
 }
 
 #[derive(Clone, Copy)]
-enum FrameIndex {
-    /// Retain this value and index its children.
-    Tree(ValueId),
-    /// Retain this value while scanning its children without index rows.
-    Range(ValueId),
-    /// Keep the real grammar frame below a range-only value.
-    None,
-}
-
-impl FrameIndex {
-    fn value_id(self) -> Option<ValueId> {
-        match self {
-            Self::Tree(id) | Self::Range(id) => Some(id),
-            Self::None => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
 struct JsonFrame {
-    index: FrameIndex,
     state: FrameState,
     key_start: usize,
     raw_start: usize,
-    next_ordinal: usize,
-    member: Option<SourceMember>,
-    member_key_start: usize,
-    member_key_end: usize,
-    source: SourceContext,
-}
-
-#[derive(Clone, Copy)]
-enum SourceContext {
-    Other,
-    Entity {
-        id: SourceEntityId,
-    },
-    EntityArray {
-        kind: SourceEntityKind,
-        parent_index: Option<usize>,
-    },
-    Property {
-        owner: SourceEntityId,
-        site: SourcePayloadSite,
-    },
-    Payload {
-        payload_index: usize,
-    },
-    Extensions {
-        payload_index: usize,
-        owner: SourceEntityId,
-        site: SourcePayloadSite,
-    },
-    ExtensionProperty {
-        payload_index: usize,
-        owner: SourceEntityId,
-        site: SourcePayloadSite,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -453,7 +348,7 @@ enum FrameState {
     ObjectCommaOrEnd,
 }
 
-struct JsonScanner<'scope, 'bytes> {
+pub(crate) struct Reader<'scope, 'bytes> {
     bytes: &'bytes [u8],
     raw_base: u64,
     is_glb: bool,
@@ -464,19 +359,24 @@ struct JsonScanner<'scope, 'bytes> {
     root_end: Option<usize>,
     frames: MeteredVec<'scope, JsonFrame>,
     keys: MeteredVec<'scope, JsonKey>,
-    source_payloads: SourcePayloads<'scope>,
-    index: JsonIndex<'scope>,
+    pending: Option<Event>,
+    published: bool,
     stats: JsonStats,
 }
 
-impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
-    fn new(
+impl<'scope, 'bytes> Reader<'scope, 'bytes> {
+    pub(crate) fn new(
         ctx: &mut ParseContext<'scope, '_>,
         bytes: &'bytes [u8],
         raw_base: u64,
         is_glb: bool,
-    ) -> Self {
-        Self {
+    ) -> ParseResult<Self> {
+        ctx.enforce_resource_limit(
+            "gltf-decoded-utf8-bytes",
+            to_u64(bytes.len()),
+            ctx.limits().max_decoded_utf8_bytes,
+        )?;
+        Ok(Self {
             bytes,
             raw_base,
             is_glb,
@@ -487,22 +387,43 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             root_end: None,
             frames: ctx.vec("gltf-json-frame-stack"),
             keys: ctx.vec("gltf-json-object-keys"),
-            source_payloads: SourcePayloads::new(ctx),
-            index: JsonIndex {
-                values: ctx.vec("gltf-json-structural-index"),
-            },
+            pending: None,
+            published: false,
             stats: JsonStats::new(),
-        }
+        })
     }
 
-    fn scan(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
-        if self.bytes.starts_with(UTF8_BOM) {
+    pub(crate) fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub(crate) fn depth(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Grammar remains iterative; a consumer can stop on the first schema error it knows.
+    pub(crate) fn next(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<Option<Event>> {
+        if !self.root_started && self.bytes.starts_with(UTF8_BOM) {
             self.consume(UTF8_BOM.len(), ctx)?;
             self.flush(ctx)?;
             return Err(ctx.format_failure(GltfFailure::forbidden_bom(self.raw_base)));
         }
-
-        while self.root_end.is_none() {
+        loop {
+            if let Some(event) = self.pending.take() {
+                return Ok(Some(event));
+            }
+            if self.root_end.is_some() {
+                if !self.published {
+                    self.scan_trailing(ctx)?;
+                    self.flush(ctx)?;
+                    ctx.charge_batch([
+                        (ImportWorkClass::Tokens, self.stats.tokens),
+                        (ImportWorkClass::Records, self.stats.containers),
+                    ])?;
+                    self.published = true;
+                }
+                return Ok(None);
+            }
             self.skip_whitespace(ctx)?;
             if let Some(frame) = self.frames.as_slice().last().copied() {
                 self.scan_frame(frame, ctx)?;
@@ -517,23 +438,16 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                     );
                 }
                 self.root_started = true;
-                self.scan_value(None, ctx)?;
+                self.scan_value(ctx)?;
                 if self.frames.is_empty() {
                     self.root_end = Some(self.cursor);
                 }
             } else {
-                let byte_offset = self.absolute_offset(self.cursor, ctx)?;
-                return Err(ctx.format_failure(GltfFailure::invalid_json(
-                    "json-syntax-map",
-                    byte_offset,
-                    0,
+                return Err(ctx.format_failure(GltfFailure::internal(
                     "glTF JSON root completion state is inconsistent",
                 )));
             }
         }
-
-        self.scan_trailing(ctx)?;
-        self.flush(ctx)
     }
 
     fn scan_frame(
@@ -556,12 +470,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                     );
                 }
                 self.set_frame_state(FrameState::ArrayCommaOrEnd, ctx)?;
-                let next_ordinal = frame
-                    .next_ordinal
-                    .checked_add(1)
-                    .ok_or_else(|| ctx.allocation_failure("gltf-json-array-ordinal"))?;
-                self.active_frame_mut(ctx)?.next_ordinal = next_ordinal;
-                self.scan_value(Some(frame), ctx)
+                self.scan_value(ctx)
             }
             FrameState::ArrayCommaOrEnd => match self.peek() {
                 Some(b',') => {
@@ -610,11 +519,16 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                         content_end: key.content_end,
                     },
                 )?;
-                let frame = self.active_frame_mut(ctx)?;
-                frame.member = member;
-                frame.member_key_start = key.raw_start;
-                frame.member_key_end = key.raw_end;
-                frame.state = FrameState::ObjectColon;
+                self.active_frame_mut(ctx)?.state = FrameState::ObjectColon;
+                self.pending = Some(Event::Key(Key {
+                    member,
+                    token: Token {
+                        kind: ValueKind::String,
+                        start: key.raw_start,
+                        end: key.raw_end,
+                        escaped: key.escaped,
+                    },
+                }));
                 Ok(())
             }
             FrameState::ObjectColon => match self.peek() {
@@ -648,7 +562,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                     );
                 }
                 self.set_frame_state(FrameState::ObjectCommaOrEnd, ctx)?;
-                self.scan_value(Some(frame), ctx)
+                self.scan_value(ctx)
             }
             FrameState::ObjectCommaOrEnd => match self.peek() {
                 Some(b',') => {
@@ -674,489 +588,73 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         }
     }
 
-    fn scan_value(
-        &mut self,
-        parent: Option<JsonFrame>,
-        ctx: &mut ParseContext<'scope, '_>,
-    ) -> ScanResult<()> {
-        let raw_start = self.cursor;
-        let source = self.value_source(parent, ctx)?;
+    fn scan_value(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
+        let start = self.cursor;
+        let mut escaped = false;
         let kind = match self.peek() {
-            Some(b'{') => ValueKind::Object,
-            Some(b'[') => ValueKind::Array,
-            Some(b'"') => ValueKind::String,
-            Some(b't' | b'f') => ValueKind::Bool,
-            Some(b'n') => ValueKind::Null,
-            _ => ValueKind::Number,
-        };
-        let index = if parent.is_none_or(|frame| matches!(frame.index, FrameIndex::Tree(_))) {
-            let value_id = self.index.values.len();
-            ctx.push(
-                &mut self.index.values,
-                IndexedValue {
-                    kind,
-                    start: raw_start,
-                    end: raw_start,
-                    key_start: parent.map_or(0, |frame| frame.member_key_start),
-                    key_end: parent.map_or(0, |frame| frame.member_key_end),
-                    member: parent.and_then(|frame| frame.member),
-                    first_child: None,
-                    last_child: None,
-                    next_sibling: None,
-                    child_count: 0,
-                },
-            )?;
-            if let Some(JsonFrame {
-                index: FrameIndex::Tree(parent_id),
-                ..
-            }) = parent
-            {
-                let previous = self.index.values.as_slice()[parent_id].last_child;
-                if let Some(previous) = previous {
-                    self.index.values.as_mut_slice()[previous].next_sibling = Some(value_id);
-                }
-                let entry = &mut self.index.values.as_mut_slice()[parent_id];
-                entry.first_child.get_or_insert(value_id);
-                entry.last_child = Some(value_id);
-                entry.child_count += 1;
+            Some(b'{') => return self.open_container(FrameState::ObjectKeyOrEnd, ctx),
+            Some(b'[') => return self.open_container(FrameState::ArrayValueOrEnd, ctx),
+            Some(b'"') => {
+                escaped = self.scan_string(ctx)?.escaped;
+                ValueKind::String
             }
-            let raw_only = matches!(source, SourceContext::Payload { .. })
-                || parent.is_some_and(|frame| {
-                    frame.member.is_none()
-                        && matches!(
-                            frame.source,
-                            SourceContext::Entity {
-                                id: SourceEntityId {
-                                    kind: SourceEntityKind::Document,
-                                    ..
-                                },
-                                ..
-                            }
-                        )
-                });
-            if raw_only {
-                FrameIndex::Range(value_id)
-            } else {
-                FrameIndex::Tree(value_id)
+            Some(b't') => {
+                self.scan_literal(b"true", ctx)?;
+                ValueKind::Bool
             }
-        } else {
-            FrameIndex::None
-        };
-        match self.peek() {
-            Some(b'{') => {
-                return self.open_container(FrameState::ObjectKeyOrEnd, source, index, ctx);
+            Some(b'f') => {
+                self.scan_literal(b"false", ctx)?;
+                ValueKind::Bool
             }
-            Some(b'[') => {
-                return self.open_container(FrameState::ArrayValueOrEnd, source, index, ctx);
+            Some(b'n') => {
+                self.scan_literal(b"null", ctx)?;
+                ValueKind::Null
             }
-            Some(b'"') => self.scan_string(ctx).map(|_| ()),
-            Some(b't') => self.scan_literal(b"true", ctx),
-            Some(b'f') => self.scan_literal(b"false", ctx),
-            Some(b'n') => self.scan_literal(b"null", ctx),
-            Some(b'-' | b'0'..=b'9') => self.scan_number(ctx),
+            Some(b'-' | b'0'..=b'9') => {
+                self.scan_number(ctx)?;
+                ValueKind::Number
+            }
             Some(byte) if byte >= 0x80 => {
                 let length = self.valid_utf8_scalar_width(ctx)?;
-                self.syntax_error(
+                return self.syntax_error(
                     "json-document",
-                    self.cursor,
+                    start,
                     length,
                     "glTF JSON value begins with an unexpected Unicode scalar",
                     ctx,
-                )
+                );
             }
-            Some(_) => self.syntax_error(
-                "json-document",
-                self.cursor,
-                1,
-                "glTF JSON value begins with an unexpected byte",
-                ctx,
-            ),
-            None => self.syntax_error(
-                "json-document",
-                self.cursor,
-                0,
-                "glTF JSON is missing a value",
-                ctx,
-            ),
-        }?;
-        if let Some(value_id) = index.value_id() {
-            self.index.values.as_mut_slice()[value_id].end = self.cursor;
-        }
-        self.finish_source_range(source, raw_start, ctx)
-    }
-
-    fn value_source(
-        &mut self,
-        parent: Option<JsonFrame>,
-        ctx: &mut ParseContext<'scope, '_>,
-    ) -> ScanResult<SourceContext> {
-        let first = self.peek();
-        match parent {
-            None if first == Some(b'{') => Ok(SourceContext::Entity {
-                id: SourceEntityId {
-                    kind: SourceEntityKind::Document,
-                    parent_index: None,
-                    source_index: 0,
-                },
-            }),
-            Some(
-                frame @ JsonFrame {
-                    source: SourceContext::Entity { id, .. },
-                    ..
-                },
-            ) => {
-                if matches!(
-                    frame.member,
-                    Some(SourceMember::Extensions | SourceMember::Extras)
-                ) {
-                    return self.begin_source_payload(id, SourcePayloadSite::Entity, frame, ctx);
-                }
-                if id.kind == SourceEntityKind::Light
-                    && !matches!(
-                        frame.member,
-                        Some(
-                            SourceMember::Name
-                                | SourceMember::Type
-                                | SourceMember::Color
-                                | SourceMember::Intensity
-                                | SourceMember::Range
-                                | SourceMember::Spot
-                        )
-                    )
-                {
-                    return self.begin_source_payload(id, SourcePayloadSite::Entity, frame, ctx);
-                }
-                if first == Some(b'[') {
-                    return Ok(source_entity_array(id, frame.member)
-                        .map_or(SourceContext::Other, |(kind, parent_index)| {
-                            SourceContext::EntityArray { kind, parent_index }
-                        }));
-                }
-                Ok(source_property(
-                    id,
-                    SourcePayloadSite::Entity,
-                    frame.member,
-                    first,
-                ))
+            Some(_) => {
+                return self.syntax_error(
+                    "json-document",
+                    start,
+                    1,
+                    "glTF JSON value begins with an unexpected byte",
+                    ctx,
+                );
             }
-            Some(
-                frame @ JsonFrame {
-                    source: SourceContext::Property { owner, site },
-                    ..
-                },
-            ) => {
-                let unsupported = match site {
-                    SourcePayloadSite::LightSpot => !matches!(
-                        frame.member,
-                        Some(SourceMember::InnerConeAngle | SourceMember::OuterConeAngle)
-                    ),
-                    SourcePayloadSite::ClearcoatTexture
-                    | SourcePayloadSite::ClearcoatRoughnessTexture
-                    | SourcePayloadSite::SheenColorTexture
-                    | SourcePayloadSite::SheenRoughnessTexture => !matches!(
-                        frame.member,
-                        Some(SourceMember::Index | SourceMember::TexCoord)
-                    ),
-                    SourcePayloadSite::ClearcoatNormalTexture => !matches!(
-                        frame.member,
-                        Some(SourceMember::Index | SourceMember::TexCoord | SourceMember::Scale)
-                    ),
-                    _ => false,
-                };
-                if matches!(
-                    frame.member,
-                    Some(SourceMember::Extensions | SourceMember::Extras)
-                ) || unsupported
-                {
-                    return self.begin_source_payload(owner, site, frame, ctx);
-                }
-                Ok(source_property(owner, site, frame.member, first))
+            None => {
+                return self.syntax_error(
+                    "json-document",
+                    start,
+                    0,
+                    "glTF JSON is missing a value",
+                    ctx,
+                );
             }
-            Some(
-                frame @ JsonFrame {
-                    source: SourceContext::Extensions { owner, site, .. },
-                    ..
-                },
-            ) => self.begin_source_payload(owner, site, frame, ctx),
-            Some(
-                frame @ JsonFrame {
-                    source: SourceContext::ExtensionProperty { owner, site, .. },
-                    ..
-                },
-            ) => {
-                if site == SourcePayloadSite::DocumentPunctualLights
-                    && frame.member == Some(SourceMember::Lights)
-                    && first == Some(b'[')
-                {
-                    return Ok(SourceContext::EntityArray {
-                        kind: SourceEntityKind::Light,
-                        parent_index: None,
-                    });
-                }
-                let supported = match site {
-                    SourcePayloadSite::MaterialUnlit => false,
-                    SourcePayloadSite::MaterialEmissiveStrength => {
-                        frame.member == Some(SourceMember::EmissiveStrength)
-                    }
-                    SourcePayloadSite::MaterialClearcoat => matches!(
-                        frame.member,
-                        Some(
-                            SourceMember::ClearcoatFactor
-                                | SourceMember::ClearcoatRoughnessFactor
-                                | SourceMember::ClearcoatTexture
-                                | SourceMember::ClearcoatRoughnessTexture
-                                | SourceMember::ClearcoatNormalTexture
-                        )
-                    ),
-                    SourcePayloadSite::MaterialSheen => matches!(
-                        frame.member,
-                        Some(
-                            SourceMember::SheenColorFactor
-                                | SourceMember::SheenRoughnessFactor
-                                | SourceMember::SheenColorTexture
-                                | SourceMember::SheenRoughnessTexture
-                        )
-                    ),
-                    SourcePayloadSite::ClearcoatTextureTransform
-                    | SourcePayloadSite::ClearcoatRoughnessTextureTransform
-                    | SourcePayloadSite::ClearcoatNormalTextureTransform
-                    | SourcePayloadSite::SheenColorTextureTransform
-                    | SourcePayloadSite::SheenRoughnessTextureTransform => matches!(
-                        frame.member,
-                        Some(
-                            SourceMember::TexCoord
-                                | SourceMember::Offset
-                                | SourceMember::Rotation
-                                | SourceMember::Scale
-                        )
-                    ),
-                    SourcePayloadSite::DocumentPunctualLights => {
-                        frame.member == Some(SourceMember::Lights)
-                    }
-                    SourcePayloadSite::NodePunctualLight => {
-                        frame.member == Some(SourceMember::Light)
-                    }
-                    _ => true,
-                };
-                if matches!(
-                    frame.member,
-                    Some(SourceMember::Extras | SourceMember::Extensions)
-                ) || !supported
-                {
-                    self.begin_source_payload(owner, site, frame, ctx)
-                } else {
-                    Ok(source_property(owner, site, frame.member, first))
-                }
-            }
-            Some(JsonFrame {
-                source: SourceContext::EntityArray { kind, parent_index },
-                next_ordinal,
-                ..
-            }) if first == Some(b'{') => Ok(SourceContext::Entity {
-                id: SourceEntityId {
-                    kind,
-                    parent_index,
-                    source_index: next_ordinal,
-                },
-            }),
-            _ => Ok(SourceContext::Other),
-        }
-    }
-
-    fn source_range(
-        &self,
-        raw_start: usize,
-        ctx: &mut ParseContext<'scope, '_>,
-    ) -> ParseResult<SourceRange> {
-        SourceRange::from_json_offsets(self.raw_base, raw_start, self.cursor)
-            .ok_or_else(|| ctx.allocation_failure("gltf-source-byte-range"))
-    }
-
-    fn begin_source_payload(
-        &mut self,
-        owner: SourceEntityId,
-        site: SourcePayloadSite,
-        frame: JsonFrame,
-        ctx: &mut ParseContext<'scope, '_>,
-    ) -> ScanResult<SourceContext> {
-        let kind = if matches!(frame.source, SourceContext::Extensions { .. }) {
-            let extension = match frame.member {
-                Some(SourceMember::KhrTextureTransform) => SourceExtensionKind::KhrTextureTransform,
-                Some(SourceMember::KhrMaterialsUnlit) => SourceExtensionKind::KhrMaterialsUnlit,
-                Some(SourceMember::KhrMaterialsEmissiveStrength) => {
-                    SourceExtensionKind::KhrMaterialsEmissiveStrength
-                }
-                Some(SourceMember::KhrMaterialsClearcoat) => {
-                    SourceExtensionKind::KhrMaterialsClearcoat
-                }
-                Some(SourceMember::KhrMaterialsSheen) => SourceExtensionKind::KhrMaterialsSheen,
-                Some(SourceMember::KhrLightsPunctual) => SourceExtensionKind::KhrLightsPunctual,
-                _ => SourceExtensionKind::Other,
-            };
-            SourcePayloadKind::Extension(extension)
-        } else if frame.member == Some(SourceMember::Extensions) {
-            SourcePayloadKind::Extensions
-        } else if frame.member == Some(SourceMember::Extras) {
-            SourcePayloadKind::Extras
-        } else {
-            SourcePayloadKind::ExtensionProperty
         };
-        let key_range = SourceRange::from_json_offsets(
-            self.raw_base,
-            frame.member_key_start,
-            frame.member_key_end,
-        )
-        .ok_or_else(|| ctx.allocation_failure("gltf-source-key-range"))?;
-        let payload_index = {
-            let argument_0 = SourcePayload {
-                owner,
-                site,
-                kind,
-                key_range,
-                member_range: self.source_range(frame.member_key_start, ctx)?,
-                value_range: self.source_range(self.cursor, ctx)?,
-            };
-            self.source_payloads.begin_payload(ctx, argument_0)
-        }?;
-        if self.peek() != Some(b'{') {
-            return Ok(SourceContext::Payload { payload_index });
-        }
-        if kind == SourcePayloadKind::Extensions {
-            return Ok(SourceContext::Extensions {
-                payload_index,
-                owner,
-                site,
-            });
-        }
-        let site = match (kind, owner.kind, site) {
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrLightsPunctual),
-                SourceEntityKind::Document,
-                SourcePayloadSite::Entity,
-            ) => SourcePayloadSite::DocumentPunctualLights,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrLightsPunctual),
-                SourceEntityKind::Node,
-                SourcePayloadSite::Entity,
-            ) => SourcePayloadSite::NodePunctualLight,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrMaterialsUnlit),
-                SourceEntityKind::Material,
-                SourcePayloadSite::Entity,
-            ) => SourcePayloadSite::MaterialUnlit,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrMaterialsEmissiveStrength),
-                SourceEntityKind::Material,
-                SourcePayloadSite::Entity,
-            ) => SourcePayloadSite::MaterialEmissiveStrength,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrMaterialsClearcoat),
-                SourceEntityKind::Material,
-                SourcePayloadSite::Entity,
-            ) => SourcePayloadSite::MaterialClearcoat,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrMaterialsSheen),
-                SourceEntityKind::Material,
-                SourcePayloadSite::Entity,
-            ) => SourcePayloadSite::MaterialSheen,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                _,
-                SourcePayloadSite::BaseColorTexture,
-            ) => SourcePayloadSite::BaseColorTextureTransform,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                _,
-                SourcePayloadSite::MetallicRoughnessTexture,
-            ) => SourcePayloadSite::MetallicRoughnessTextureTransform,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                _,
-                SourcePayloadSite::NormalTexture,
-            ) => SourcePayloadSite::NormalTextureTransform,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                _,
-                SourcePayloadSite::OcclusionTexture,
-            ) => SourcePayloadSite::OcclusionTextureTransform,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                _,
-                SourcePayloadSite::EmissiveTexture,
-            ) => SourcePayloadSite::EmissiveTextureTransform,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                SourceEntityKind::Material,
-                SourcePayloadSite::ClearcoatTexture,
-            ) => SourcePayloadSite::ClearcoatTextureTransform,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                SourceEntityKind::Material,
-                SourcePayloadSite::ClearcoatRoughnessTexture,
-            ) => SourcePayloadSite::ClearcoatRoughnessTextureTransform,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                SourceEntityKind::Material,
-                SourcePayloadSite::ClearcoatNormalTexture,
-            ) => SourcePayloadSite::ClearcoatNormalTextureTransform,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                SourceEntityKind::Material,
-                SourcePayloadSite::SheenColorTexture,
-            ) => SourcePayloadSite::SheenColorTextureTransform,
-            (
-                SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform),
-                SourceEntityKind::Material,
-                SourcePayloadSite::SheenRoughnessTexture,
-            ) => SourcePayloadSite::SheenRoughnessTextureTransform,
-            _ => return Ok(SourceContext::Payload { payload_index }),
-        };
-        Ok(SourceContext::ExtensionProperty {
-            payload_index,
-            owner,
-            site,
-        })
-    }
-
-    fn finish_source_range(
-        &mut self,
-        source: SourceContext,
-        raw_start: usize,
-        ctx: &mut ParseContext<'scope, '_>,
-    ) -> ScanResult<()> {
-        match source {
-            SourceContext::Payload { payload_index }
-            | SourceContext::Extensions { payload_index, .. }
-            | SourceContext::ExtensionProperty { payload_index, .. } => {
-                let range = self.source_range(raw_start, ctx)?;
-                let raw_end = self.absolute_offset(self.cursor, ctx)?;
-                let services = ctx;
-                let payload = self
-                    .source_payloads
-                    .payload_mut(payload_index)
-                    .ok_or_else(|| {
-                        services.format_failure(GltfFailure::internal(
-                            "JSON source range refers to a missing glTF payload",
-                        ))
-                    })?;
-                payload.value_range = range;
-                payload.member_range.byte_length = raw_end
-                    .checked_sub(payload.member_range.byte_offset)
-                    .ok_or_else(|| services.allocation_failure("gltf-source-member-range"))?;
-            }
-            SourceContext::Other
-            | SourceContext::Entity { .. }
-            | SourceContext::EntityArray { .. }
-            | SourceContext::Property { .. } => {}
-        }
+        self.pending = Some(Event::Value(Token {
+            kind,
+            start,
+            end: self.cursor,
+            escaped,
+        }));
         Ok(())
     }
 
     fn open_container(
         &mut self,
         state: FrameState,
-        source: SourceContext,
-        index: FrameIndex,
         ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         let depth = self
@@ -1172,13 +670,6 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         )?;
         self.count_token(ctx)?;
 
-        if state == FrameState::ObjectKeyOrEnd {
-            self.stats.objects =
-                self.increment_counter(self.stats.objects, "gltf-json-objects", ctx)?;
-        } else {
-            self.stats.arrays =
-                self.increment_counter(self.stats.arrays, "gltf-json-arrays", ctx)?;
-        }
         let containers =
             self.increment_counter(self.stats.containers, "gltf-json-containers", ctx)?;
         let record_limit = to_u64(ctx.limits().max_records);
@@ -1192,18 +683,24 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         ctx.push(
             &mut self.frames,
             JsonFrame {
-                index,
                 state,
                 key_start: self.keys.len(),
                 raw_start: self.cursor,
-                next_ordinal: 0,
-                member: None,
-                member_key_start: 0,
-                member_key_end: 0,
-                source,
             },
         )?;
-        self.consume(1, ctx)
+        let start = self.cursor;
+        self.consume(1, ctx)?;
+        self.pending = Some(Event::Value(Token {
+            kind: if state == FrameState::ObjectKeyOrEnd {
+                ValueKind::Object
+            } else {
+                ValueKind::Array
+            },
+            start,
+            end: self.cursor,
+            escaped: false,
+        }));
+        Ok(())
     }
 
     fn close_container(
@@ -1242,10 +739,16 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             )?;
             self.keys.truncate(closed.key_start);
         }
-        self.finish_source_range(closed.source, closed.raw_start, ctx)?;
-        if let Some(value_id) = closed.index.value_id() {
-            self.index.values.as_mut_slice()[value_id].end = self.cursor;
-        }
+        self.pending = Some(Event::End(Token {
+            kind: if expected == b'}' {
+                ValueKind::Object
+            } else {
+                ValueKind::Array
+            },
+            start: closed.raw_start,
+            end: self.cursor,
+            escaped: false,
+        }));
         if self.frames.is_empty() {
             self.root_end = Some(self.cursor);
         }
@@ -1254,11 +757,10 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
 
     fn scan_string(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<ScannedString> {
         self.count_token(ctx)?;
-        self.stats.strings =
-            self.increment_counter(self.stats.strings, "gltf-json-strings", ctx)?;
         let raw_start = self.cursor;
         self.consume(1, ctx)?;
         let content_start = self.cursor;
+        let mut escaped = false;
 
         loop {
             let Some(byte) = self.peek() else {
@@ -1279,6 +781,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                         raw_end: self.cursor,
                         content_start,
                         content_end,
+                        escaped,
                     });
                 }
                 0x00..=0x1f => {
@@ -1291,6 +794,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                     );
                 }
                 b'\\' => {
+                    escaped = true;
                     let escape_start = self.cursor;
                     self.consume_string_bytes(content_start, 1, ctx)?;
                     let Some(escape) = self.peek() else {
@@ -1398,8 +902,6 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
 
     fn scan_number(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
         self.count_token(ctx)?;
-        self.stats.numbers =
-            self.increment_counter(self.stats.numbers, "gltf-json-numbers", ctx)?;
         let start = self.cursor;
 
         if self.peek() == Some(b'-') {
@@ -1735,8 +1237,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         reason: &'static str,
         ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<T> {
-        // UTF-8 conformance owns precedence over grammar errors anywhere in the admitted surface.
-        self.scan_remaining_utf8(ctx)?;
+        // Do not read a suffix solely to replace an earlier known grammar error.
         self.flush(ctx)?;
         let byte_offset = self.absolute_offset(offset, ctx)?;
         Err(ctx.format_failure(GltfFailure::invalid_json(
@@ -1756,46 +1257,6 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     ) -> ScanResult<T> {
         let length = self.current_scalar_length(ctx)?;
         self.syntax_error(subject, offset, length, reason, ctx)
-    }
-
-    fn scan_remaining_utf8(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
-        while self.cursor < self.bytes.len() {
-            let start = self.cursor;
-            let lead = self.bytes[start];
-            let width = match lead {
-                0x00..=0x7f => 1,
-                0xc2..=0xdf => 2,
-                0xe0..=0xef => 3,
-                0xf0..=0xf4 => 4,
-                _ => 1,
-            };
-            let end = start.saturating_add(width).min(self.bytes.len());
-            let encoded = &self.bytes[start..end];
-            match std::str::from_utf8(encoded) {
-                Ok(value) if value.chars().count() == 1 => self.consume(width, ctx)?,
-                Ok(_) => {
-                    let byte_offset = self.absolute_offset(start, ctx)?;
-                    return Err(ctx.format_failure(GltfFailure::invalid_json(
-                        "json-syntax-map",
-                        byte_offset,
-                        to_u64(encoded.len()),
-                        "glTF JSON UTF-8 scalar probe was ambiguous",
-                    )));
-                }
-                Err(source) => {
-                    let byte_length = source.error_len().unwrap_or(encoded.len()).max(1);
-                    self.cursor = start;
-                    self.flush(ctx)?;
-                    let byte_offset = self.absolute_offset(start, ctx)?;
-                    return Err(ctx.format_failure(GltfFailure::invalid_utf8(
-                        source,
-                        byte_offset,
-                        to_u64(byte_length),
-                    )));
-                }
-            }
-        }
-        Ok(())
     }
 
     fn consume(&mut self, amount: usize, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<()> {
@@ -1845,6 +1306,7 @@ struct ScannedString {
     raw_end: usize,
     content_start: usize,
     content_end: usize,
+    escaped: bool,
 }
 
 /// Fixed schema and source-map names share tags; arbitrary keys never allocate path strings.
@@ -1985,114 +1447,6 @@ fn source_member(bytes: &[u8], content_start: usize, content_end: usize) -> Opti
         b"znear" => SourceMember::Znear,
         _ => return None,
     })
-}
-
-/// These are concrete schema property objects, not paths through arbitrary extension JSON.
-fn source_property(
-    owner: SourceEntityId,
-    parent_site: SourcePayloadSite,
-    member: Option<SourceMember>,
-    first: Option<u8>,
-) -> SourceContext {
-    if first != Some(b'{') {
-        return SourceContext::Other;
-    }
-    let Some(member) = member else {
-        return SourceContext::Other;
-    };
-    let site = match (owner.kind, parent_site, member) {
-        (SourceEntityKind::Document, SourcePayloadSite::Entity, SourceMember::Asset) => {
-            SourcePayloadSite::Asset
-        }
-        (SourceEntityKind::Material, SourcePayloadSite::Entity, member) => match member {
-            SourceMember::PbrMetallicRoughness => SourcePayloadSite::MaterialPbrMetallicRoughness,
-            SourceMember::NormalTexture => SourcePayloadSite::NormalTexture,
-            SourceMember::OcclusionTexture => SourcePayloadSite::OcclusionTexture,
-            SourceMember::EmissiveTexture => SourcePayloadSite::EmissiveTexture,
-            _ => return SourceContext::Other,
-        },
-        (SourceEntityKind::Material, SourcePayloadSite::MaterialPbrMetallicRoughness, member) => {
-            match member {
-                SourceMember::BaseColorTexture => SourcePayloadSite::BaseColorTexture,
-                SourceMember::MetallicRoughnessTexture => {
-                    SourcePayloadSite::MetallicRoughnessTexture
-                }
-                _ => return SourceContext::Other,
-            }
-        }
-        (SourceEntityKind::Material, SourcePayloadSite::MaterialClearcoat, member) => {
-            match member {
-                SourceMember::ClearcoatTexture => SourcePayloadSite::ClearcoatTexture,
-                SourceMember::ClearcoatRoughnessTexture => {
-                    SourcePayloadSite::ClearcoatRoughnessTexture
-                }
-                SourceMember::ClearcoatNormalTexture => SourcePayloadSite::ClearcoatNormalTexture,
-                _ => return SourceContext::Other,
-            }
-        }
-        (SourceEntityKind::Material, SourcePayloadSite::MaterialSheen, member) => match member {
-            SourceMember::SheenColorTexture => SourcePayloadSite::SheenColorTexture,
-            SourceMember::SheenRoughnessTexture => SourcePayloadSite::SheenRoughnessTexture,
-            _ => return SourceContext::Other,
-        },
-        (SourceEntityKind::Accessor, SourcePayloadSite::Entity, SourceMember::Sparse) => {
-            SourcePayloadSite::AccessorSparse
-        }
-        (SourceEntityKind::Accessor, SourcePayloadSite::AccessorSparse, SourceMember::Indices) => {
-            SourcePayloadSite::AccessorSparseIndices
-        }
-        (SourceEntityKind::Accessor, SourcePayloadSite::AccessorSparse, SourceMember::Values) => {
-            SourcePayloadSite::AccessorSparseValues
-        }
-        (SourceEntityKind::AnimationChannel, SourcePayloadSite::Entity, SourceMember::Target) => {
-            SourcePayloadSite::AnimationChannelTarget
-        }
-        (SourceEntityKind::Camera, SourcePayloadSite::Entity, SourceMember::Orthographic) => {
-            SourcePayloadSite::CameraOrthographic
-        }
-        (SourceEntityKind::Camera, SourcePayloadSite::Entity, SourceMember::Perspective) => {
-            SourcePayloadSite::CameraPerspective
-        }
-        (SourceEntityKind::Light, SourcePayloadSite::Entity, SourceMember::Spot) => {
-            SourcePayloadSite::LightSpot
-        }
-        _ => return SourceContext::Other,
-    };
-    SourceContext::Property { owner, site }
-}
-
-/// A table is recognized only at its schema owner, never by a matching key at an arbitrary depth.
-fn source_entity_array(
-    owner: SourceEntityId,
-    member: Option<SourceMember>,
-) -> Option<(SourceEntityKind, Option<usize>)> {
-    let member = member?;
-    let kind = match (owner.kind, member) {
-        (SourceEntityKind::Document, SourceMember::Scenes) => SourceEntityKind::Scene,
-        (SourceEntityKind::Document, SourceMember::Nodes) => SourceEntityKind::Node,
-        (SourceEntityKind::Document, SourceMember::Meshes) => SourceEntityKind::Mesh,
-        (SourceEntityKind::Document, SourceMember::Materials) => SourceEntityKind::Material,
-        (SourceEntityKind::Document, SourceMember::Textures) => SourceEntityKind::Texture,
-        (SourceEntityKind::Document, SourceMember::Images) => SourceEntityKind::Image,
-        (SourceEntityKind::Document, SourceMember::Samplers) => SourceEntityKind::Sampler,
-        (SourceEntityKind::Document, SourceMember::Skins) => SourceEntityKind::Skin,
-        (SourceEntityKind::Document, SourceMember::Buffers) => SourceEntityKind::Buffer,
-        (SourceEntityKind::Document, SourceMember::BufferViews) => SourceEntityKind::BufferView,
-        (SourceEntityKind::Document, SourceMember::Accessors) => SourceEntityKind::Accessor,
-        (SourceEntityKind::Document, SourceMember::Animations) => SourceEntityKind::Animation,
-        (SourceEntityKind::Document, SourceMember::Cameras) => SourceEntityKind::Camera,
-        (SourceEntityKind::Mesh, SourceMember::Primitives) => {
-            return Some((SourceEntityKind::Primitive, Some(owner.source_index)));
-        }
-        (SourceEntityKind::Animation, SourceMember::Channels) => {
-            return Some((SourceEntityKind::AnimationChannel, Some(owner.source_index)));
-        }
-        (SourceEntityKind::Animation, SourceMember::Samplers) => {
-            return Some((SourceEntityKind::AnimationSampler, Some(owner.source_index)));
-        }
-        _ => return None,
-    };
-    Some((kind, None))
 }
 
 fn validate_duplicate_keys(
@@ -2334,8 +1688,13 @@ fn to_u64(value: usize) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::document::decode::Declarations;
+    use crate::source_map::{
+        SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayloadKind,
+        SourcePayloadSite, SourcePayloads, SourceRange,
+    };
     use baozi_import::{
         DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor,
         FormatSelection, ImportConfigOverlay, ImportOperationControl, ImportRequest,
@@ -2350,7 +1709,7 @@ mod tests {
     };
 
     type TestResult = Result<(), Box<dyn Error>>;
-    type Inspect = fn(&mut ParseContext<'_, '_>, &SourcePayloads<'_>, &JsonIndex<'_>);
+    type Inspect = fn(&mut ParseContext<'_, '_>, &SourcePayloads<'_>, &Declarations<'_>);
 
     struct InspectAdmission {
         inspect: Inspect,
@@ -2389,10 +1748,10 @@ mod tests {
             context: &mut baozi_import::ParseContext<'_, '_>,
         ) -> ParseResult<()> {
             let surfaces = crate::admission::admit(context)?;
-            let (_, _, _, payloads, index) = surfaces.into_parts();
-            (self.inspect)(context, &payloads, &index);
+            let (_, declarations) = surfaces.into_parts();
+            (self.inspect)(context, &declarations.payloads, &declarations);
             self.inspected.store(true, AtomicOrdering::SeqCst);
-            // The test stops at admission, before either backend decode or scene construction.
+            // Inspect actual streamed declarations before relational validation and scene construction.
             Err(context.format_failure(GltfFailure::internal("source map inspection completed")))
         }
     }
@@ -2417,7 +1776,7 @@ mod tests {
         Ok(request)
     }
 
-    fn inspect_admission(bytes: &[u8], inspect: Inspect) -> TestResult {
+    pub(crate) fn inspect_admission(bytes: &[u8], inspect: Inspect) -> TestResult {
         let inspected = Arc::new(AtomicBool::new(false));
         let request = admission_plan(inspect, Arc::clone(&inspected))?;
         let result = request.read_bytes(
@@ -2477,32 +1836,23 @@ mod tests {
         fn inspect(
             scope: &mut ParseContext<'_, '_>,
             map: &SourcePayloads<'_>,
-            index: &JsonIndex<'_>,
+            declarations: &Declarations<'_>,
         ) {
             let base = if scope.primary_bytes().starts_with(b"glTF") {
                 20
             } else {
                 0
             };
-            let document = &index.values.as_slice()[0];
-            let document_range =
-                SourceRange::from_json_offsets(base, document.start, document.end).unwrap();
+            let document_range = declarations.source_range;
             assert_eq!(document_range.byte_offset, base + 3);
             assert_raw(
                 scope,
                 document_range,
                 "{\"asset\":{\"version\":\"2.0\"},\"n\\u006fdes\":[{\"name\":\"包子🦀\",\"e\\u0078tras\": [\"原始\",{\"nodes\":[{}]}]}]}",
             );
-            let nodes = index
-                .values
-                .as_slice()
-                .iter()
-                .find(|value| value.member == Some(SourceMember::Nodes))
-                .unwrap();
-            let node = &index.values.as_slice()[nodes.first_child.unwrap()];
             assert_raw(
                 scope,
-                SourceRange::from_json_offsets(base, node.start, node.end).unwrap(),
+                declarations.tables.nodes[0].source_range,
                 "{\"name\":\"包子🦀\",\"e\\u0078tras\": [\"原始\",{\"nodes\":[{}]}]}",
             );
             let payloads = map.payloads_for(id(SourceEntityKind::Node, None, 0));
@@ -2525,20 +1875,21 @@ mod tests {
     }
 
     #[test]
-    fn indexed_array_children_keep_null_object_and_array_ordinals() -> TestResult {
-        let json = br#"{"nodes":[null,{"name":"node"},[{}]],"extras":{"nodes":[{}]}}"#;
-        inspect_admission(json, |_, payloads, index| {
-            let rows = index.values.as_slice();
-            let nodes = &rows[rows[0].first_child.unwrap()];
-            assert_eq!(nodes.member, Some(SourceMember::Nodes));
-            assert_eq!(nodes.child_count, 3);
-            let null = &rows[nodes.first_child.unwrap()];
-            let object = &rows[null.next_sibling.unwrap()];
-            let array = &rows[object.next_sibling.unwrap()];
-            assert!(null.kind == ValueKind::Null);
-            assert!(object.kind == ValueKind::Object);
-            assert!(array.kind == ValueKind::Array);
-            assert!(array.next_sibling.is_none());
+    fn streamed_rows_keep_original_source_ordinals() -> TestResult {
+        let json = br#"{"asset":{"version":"2.0"},"nodes":[{}, {"name":"node"}, {}],"extras":{"nodes":[{}]}}"#;
+        inspect_admission(json, |scope, payloads, declarations| {
+            assert_eq!(declarations.tables.nodes.len(), 3);
+            assert_raw(scope, declarations.tables.nodes[0].source_range, "{}");
+            assert_raw(
+                scope,
+                declarations.tables.nodes[1].source_range,
+                r#"{"name":"node"}"#,
+            );
+            assert_raw(scope, declarations.tables.nodes[2].source_range, "{}");
+            assert!(
+                declarations.tables.nodes[0].source_range.byte_offset
+                    < declarations.tables.nodes[2].source_range.byte_offset
+            );
             assert_eq!(payloads.payloads().len(), 1);
         })
     }
@@ -2547,24 +1898,24 @@ mod tests {
     fn payloads_retain_owners_sites_unknown_names_and_all_texture_binding_locations() -> TestResult
     {
         let json = br#"{
-          "asset":{"extras":null},
+          "asset":{"version":"2.0","extras":null},
           "materials":[{
             "extensions":{"KHR_texture_transform":{"extras":{"nodes":[{}]}}},
             "pbrMetallicRoughness":{
               "extras":true,
-              "baseColorTexture":{"extensions":{"KHR_texture_transform":{"texCoord":0,"extras":null},"VENDOR_\u0078":[]}},
-              "metallicRoughnessTexture":{"extensions":{"KHR_texture_transform":{"texCoord":1}}}
+              "baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":{"texCoord":0,"extras":null},"VENDOR_\u0078":[]}},
+              "metallicRoughnessTexture":{"index":0,"extensions":{"KHR_texture_transform":{"texCoord":1}}}
             },
-            "normalTexture":{"extensions":{"KHR_texture_transform":{"texCoord":2}}},
-            "occlusionTexture":{"extensions":{"KHR_texture_transform":{"texCoord":3}}},
-            "emissiveTexture":{"e\u0078tras":"raw", "extensions":{"KHR_texture_\u0074ransform":{"texCoord":4}}}
+            "normalTexture":{"index":0,"extensions":{"KHR_texture_transform":{"texCoord":2}}},
+            "occlusionTexture":{"index":0,"extensions":{"KHR_texture_transform":{"texCoord":3}}},
+            "emissiveTexture":{"index":0,"e\u0078tras":"raw", "extensions":{"KHR_texture_\u0074ransform":{"texCoord":4}}}
           }],
           "nodes":[{"extras":false,"extensions":{}},{"extensions":{"extras":0}}],
-          "accessors":[{"sparse":{"extras":[],"indices":{"extras":2},"values":{"extensions":{"VENDOR_sparse":{}}}}}],
-          "animations":[{"channels":[{"target":{"extras":3}}],"samplers":[{"extras":4}]}],
-          "cameras":[{"perspective":{"extras":5}}]
+          "accessors":[{"count":1,"componentType":5126,"type":"SCALAR","sparse":{"count":1,"extras":[],"indices":{"bufferView":0,"componentType":5121,"extras":2},"values":{"bufferView":0,"extensions":{"VENDOR_sparse":{}}}}}],
+          "animations":[{"channels":[{"sampler":0,"target":{"path":"translation","extras":3}}],"samplers":[{"input":0,"output":0,"extras":4}]}],
+          "cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":0.1,"extras":5}}]
         }"#;
-        inspect_admission(json, |scope, map, _index| {
+        inspect_admission(json, |scope, map, _declarations| {
             let material = id(SourceEntityKind::Material, None, 0);
             let payloads = map.payloads_for(material);
             for (site, tex_coord) in [
@@ -2668,7 +2019,7 @@ mod tests {
 
     #[test]
     fn material_unlit_shapes_keep_raw_ranges_and_glb_offsets() -> TestResult {
-        let json = r#"{
+        let json = r#"{"asset":{"version":"2.0"},
             "materials":[
                 {"extensions":{"KHR_materials_unlit" : {}}},
                 {"extensions":{"KHR_materials_unlit" : {"extras":null}}},
@@ -2685,7 +2036,7 @@ mod tests {
         fn inspect(
             scope: &mut ParseContext<'_, '_>,
             map: &SourcePayloads<'_>,
-            _index: &JsonIndex<'_>,
+            _declarations: &Declarations<'_>,
         ) {
             let expected = [
                 ("{}", None, None),
@@ -2752,7 +2103,7 @@ mod tests {
 
     #[test]
     fn material_unlit_nested_extensions_keep_sites_and_texture_transform_ranges() -> TestResult {
-        let json = br#"{
+        let json = br#"{"asset":{"version":"2.0"},
             "materials":[{
                 "extensions":{"KHR_materials_unlit":{
                     "extras":{"nodes":[{}]},
@@ -2762,12 +2113,12 @@ mod tests {
                         "KHR_materials_unlit":{"extras":2}
                     }
                 }},
-                "pbrMetallicRoughness":{"baseColorTexture":{"extensions":{
+                "pbrMetallicRoughness":{"baseColorTexture":{"index":0,"extensions":{
                     "KHR_texture_transform":{"texCoord":1,"offset":[1,2],"rotation":0.5,"scale":[2,2],"extras":null,"extensions":{"VENDOR_transform":0}}
                 }}}
             }]
         }"#;
-        inspect_admission(json, |scope, map, _index| {
+        inspect_admission(json, |scope, map, _declarations| {
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             assert_eq!(payloads.len(), 12);
             assert_eq!(
@@ -2860,7 +2211,7 @@ mod tests {
 
     #[test]
     fn escaped_material_unlit_keys_preserve_raw_member_ranges() -> TestResult {
-        let json = r#"{
+        let json = r#"{"asset":{"version":"2.0"},
             "ma\u0074erials":[{
                 "e\u0078tensions":{
                     "KHR_materials_un\u006cit" : {
@@ -2874,7 +2225,7 @@ mod tests {
         fn inspect(
             scope: &mut ParseContext<'_, '_>,
             map: &SourcePayloads<'_>,
-            _index: &JsonIndex<'_>,
+            _declarations: &Declarations<'_>,
         ) {
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             assert_eq!(payloads.len(), 5);
@@ -2936,7 +2287,7 @@ mod tests {
 
     #[test]
     fn material_unlit_unknown_direct_properties_remain_observable_and_opaque() -> TestResult {
-        let json = br#"{
+        let json = br#"{"asset":{"version":"2.0"},
             "materials":[{"extensions":{"KHR_materials_unlit":{
                 "nodes":[{}],
                 "normalTexture":{"extras":1,"extensions":{"KHR_materials_unlit":{}}},
@@ -2947,7 +2298,7 @@ mod tests {
                 "label":"raw"
             }}}]
         }"#;
-        inspect_admission(json, |scope, map, _index| {
+        inspect_admission(json, |scope, map, _declarations| {
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             let expected = [
                 ("nodes", "[{}]"),
@@ -2979,22 +2330,22 @@ mod tests {
     fn material_unlit_wrong_owners_and_sites_keep_raw_payloads() -> TestResult {
         let json = br#"{
             "extensions":{"KHR_materials_unlit":{"extras":0}},
-            "asset":{"extensions":{"KHR_materials_unlit":{"extras":1}}},
+            "asset":{"version":"2.0","extensions":{"KHR_materials_unlit":{"extras":1}}},
             "nodes":[{"extensions":{"KHR_materials_unlit":{"extras":2}}}],
-            "textures":[{"extensions":{"KHR_materials_unlit":{"extras":3}}}],
+            "textures":[{"source":0,"extensions":{"KHR_materials_unlit":{"extras":3}}}],
             "materials":[{
                 "pbrMetallicRoughness":{
                     "extensions":{"KHR_materials_unlit":{"extras":4}},
-                    "baseColorTexture":{"extensions":{
+                    "baseColorTexture":{"index":0,"extensions":{
                         "KHR_materials_unlit":{"extras":5},
                         "KHR_texture_transform":{"extensions":{"KHR_materials_unlit":{"extras":6}}}
                     }}
                 },
-                "normalTexture":{"extensions":{"KHR_materials_unlit":{"extras":7}}},
+                "normalTexture":{"index":0,"extensions":{"KHR_materials_unlit":{"extras":7}}},
                 "extensions":{"KHR_materials_unlit":{"extensions":{"KHR_materials_unlit":{"extras":8}}}}
             }]
         }"#;
-        inspect_admission(json, |scope, map, _index| {
+        inspect_admission(json, |scope, map, _declarations| {
             let document = id(SourceEntityKind::Document, None, 0);
             let material = id(SourceEntityKind::Material, None, 0);
             for (owner, site, marker) in [
@@ -3057,7 +2408,7 @@ mod tests {
 
     #[test]
     fn unlit_keys_inside_extras_do_not_create_semantic_objects() -> TestResult {
-        let json = br#"{
+        let json = br#"{"asset":{"version":"2.0"},
             "extras":{"materials":[{"extensions":{"KHR_materials_unlit":{}}}]},
             "materials":[{
                 "extras":{"extensions":{"KHR_materials_unlit":{"extras":null}}},
@@ -3066,7 +2417,7 @@ mod tests {
                 }}
             }]
         }"#;
-        inspect_admission(json, |scope, map, _index| {
+        inspect_admission(json, |scope, map, _declarations| {
             assert_eq!(map.payloads().len(), 5);
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             assert_eq!(payloads.len(), 4);
@@ -3085,8 +2436,8 @@ mod tests {
 
     #[test]
     fn clearcoat_sheen_nested_sites_keep_exact_ranges_and_material_ordinals() -> TestResult {
-        let json = br#"{
-            "materials":[null,{
+        let json = br#"{"asset":{"version":"2.0"},
+            "materials":[{},{
                 "extras":{"parent":true},
                 "exte\u006esions":{
                     "KHR_materials_clearc\u006fat" : {
@@ -3118,7 +2469,7 @@ mod tests {
         fn inspect(
             scope: &mut ParseContext<'_, '_>,
             map: &SourcePayloads<'_>,
-            _index: &JsonIndex<'_>,
+            _declarations: &Declarations<'_>,
         ) {
             use SourcePayloadSite as Site;
             let owner = id(SourceEntityKind::Material, None, 1);
@@ -3218,7 +2569,7 @@ mod tests {
 
     #[test]
     fn clearcoat_sheen_payload_shapes_keep_null_and_scalar_ranges() -> TestResult {
-        let json = br#"{"materials":[
+        let json = br#"{"asset":{"version":"2.0"},"materials":[
             {"extensions":{"KHR_materials_clearcoat" : {}}},
             {"extensions":{"KHR_materials_clearcoat" : null}},
             {"extensions":{"KHR_materials_clearcoat" : 7}},
@@ -3246,7 +2597,7 @@ mod tests {
         fn inspect(
             scope: &mut ParseContext<'_, '_>,
             map: &SourcePayloads<'_>,
-            _index: &JsonIndex<'_>,
+            _declarations: &Declarations<'_>,
         ) {
             assert_eq!(map.payloads().len(), 37);
             for (start, kind, name, array) in [
@@ -3324,7 +2675,7 @@ mod tests {
 
     #[test]
     fn clearcoat_sheen_unknown_direct_properties_keep_opaque_value_ranges() -> TestResult {
-        let json = br#"{"materials":[{"extensions":{
+        let json = br#"{"asset":{"version":"2.0"},"materials":[{"extensions":{
             "KHR_materials_clearcoat":{
                 "clearcoatFactor":0.5,"clearcoatRoughnessFactor":0.25,
                 "sheenColorFactor" : [0,1,0],
@@ -3343,7 +2694,7 @@ mod tests {
         fn inspect(
             scope: &mut ParseContext<'_, '_>,
             map: &SourcePayloads<'_>,
-            _index: &JsonIndex<'_>,
+            _declarations: &Declarations<'_>,
         ) {
             use SourcePayloadSite as Site;
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
@@ -3410,12 +2761,12 @@ mod tests {
     fn clearcoat_sheen_wrong_sites_keep_raw_payloads_without_child_sites() -> TestResult {
         let json = br#"{
             "extensions":{"KHR_materials_clearc\u006fat":{"extras":0}},
-            "asset":{"extensions":{"KHR_materials_sheen":{"extras":1}}},
+            "asset":{"version":"2.0","extensions":{"KHR_materials_sheen":{"extras":1}}},
             "nodes":[{"extensions":{"KHR_materials_clearcoat":{"extras":2}}}],
-            "textures":[{"extensions":{"KHR_materials_sheen":{"extras":3}}}],
+            "textures":[{"source":0,"extensions":{"KHR_materials_sheen":{"extras":3}}}],
             "materials":[{
                 "pbrMetallicRoughness":{"extensions":{"KHR_materials_clearcoat":{"extras":4}}},
-                "normalTexture":{"extensions":{"KHR_materials_sheen":{"extras":5}}},
+                "normalTexture":{"index":0,"extensions":{"KHR_materials_sheen":{"extras":5}}},
                 "extensions":{
                     "KHR_materials_clearcoat":{
                         "clearcoatTexture":{"extensions":{
@@ -3434,7 +2785,7 @@ mod tests {
         fn inspect(
             scope: &mut ParseContext<'_, '_>,
             map: &SourcePayloads<'_>,
-            _index: &JsonIndex<'_>,
+            _declarations: &Declarations<'_>,
         ) {
             use SourceExtensionKind as Extension;
             use SourcePayloadSite as Site;
@@ -3655,37 +3006,22 @@ mod tests {
     }
 
     #[test]
-    fn empty_values_keep_only_their_actual_structural_rows() -> TestResult {
-        inspect_admission(b"{}", |scope, payloads, index| {
-            let root = &index.values.as_slice()[0];
-            assert!(root.kind == ValueKind::Object);
-            assert_eq!(index.values.len(), 1);
-            assert_eq!(&scope.primary_bytes()[root.start..root.end], b"{}");
-            assert!(payloads.payloads().is_empty());
-        })?;
+    fn empty_tables_construct_only_typed_declarations() -> TestResult {
         inspect_admission(
-            br#"{"scenes":[],"nodes":[],"meshes":[],"animations":[]}"#,
-            |_, payloads, index| {
-                assert_eq!(index.values.len(), 5);
-                assert_eq!(index.values.as_slice()[0].child_count, 4);
-                assert!(
-                    index.values.as_slice()[1..]
-                        .iter()
-                        .all(|row| row.kind == ValueKind::Array && row.child_count == 0)
-                );
+            br#"{"asset":{"version":"2.0"},"scenes":[],"nodes":[],"meshes":[],"animations":[]}"#,
+            |_, payloads, declarations| {
+                assert!(declarations.tables.scenes.is_empty());
+                assert!(declarations.tables.nodes.is_empty());
+                assert!(declarations.tables.meshes.is_empty());
+                assert!(declarations.tables.animations.is_empty());
                 assert!(payloads.payloads().is_empty());
             },
-        )?;
-        inspect_admission(b"[]", |_, _, index| {
-            assert_eq!(index.values.len(), 1);
-            assert!(index.values.as_slice()[0].kind == ValueKind::Array);
-            assert_eq!(index.values.as_slice()[0].child_count, 0);
-        })
+        )
     }
 
     #[test]
     fn punctual_lights_inventory_and_unknown_sites_use_only_their_schema_owners() -> TestResult {
-        let json = br#"{
+        let json = br#"{"asset":{"version":"2.0"},
             "extensions":{
                 "KHR_lights_punct\u0075al":{"li\u0067hts":[{
                     "type":"spot","unknown":[{"lights":[{}]}],
@@ -3700,7 +3036,7 @@ mod tests {
         fn inspect(
             scope: &mut ParseContext<'_, '_>,
             map: &SourcePayloads<'_>,
-            _index: &JsonIndex<'_>,
+            _declarations: &Declarations<'_>,
         ) {
             assert!(
                 map.payloads()

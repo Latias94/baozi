@@ -1,6 +1,5 @@
 use crate::GltfFailure;
-use crate::json_syntax;
-use crate::source_map::SourcePayloads;
+use crate::document::decode::{self, Declarations};
 use baozi_import::ParseContext;
 use baozi_import::{ImportWorkClass, ParseResult};
 
@@ -12,30 +11,13 @@ const GLB_JSON_CHUNK: &[u8; 4] = b"JSON";
 const GLB_BIN_CHUNK: &[u8; 4] = b"BIN\0";
 
 pub(crate) struct AdmittedSurfaces<'scope> {
-    json_bytes: &'scope [u8],
     bin_bytes: Option<&'scope [u8]>,
-    json_raw_base: u64,
-    payloads: SourcePayloads<'scope>,
-    index: json_syntax::JsonIndex<'scope>,
+    declarations: Declarations<'scope>,
 }
 
 impl<'scope> AdmittedSurfaces<'scope> {
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        &'scope [u8],
-        Option<&'scope [u8]>,
-        u64,
-        SourcePayloads<'scope>,
-        json_syntax::JsonIndex<'scope>,
-    ) {
-        (
-            self.json_bytes,
-            self.bin_bytes,
-            self.json_raw_base,
-            self.payloads,
-            self.index,
-        )
+    pub(crate) fn into_parts(self) -> (Option<&'scope [u8]>, Declarations<'scope>) {
+        (self.bin_bytes, self.declarations)
     }
 }
 
@@ -55,14 +37,10 @@ pub(crate) fn admit<'scope>(
             false,
         )
     };
-    let (payloads, index) =
-        json_syntax::admit(ctx, surface.json_bytes, surface.json_raw_base, is_glb)?;
+    let declarations = decode::read(ctx, surface.json_bytes, surface.json_raw_base, is_glb)?;
     Ok(AdmittedSurfaces {
-        json_bytes: surface.json_bytes,
         bin_bytes: surface.bin_bytes,
-        json_raw_base: surface.json_raw_base,
-        payloads,
-        index,
+        declarations,
     })
 }
 

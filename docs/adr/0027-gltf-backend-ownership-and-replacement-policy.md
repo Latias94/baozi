@@ -37,15 +37,16 @@ Scene or expanding the supported glTF profile.
 ## Decision
 
 `baozi-format-gltf` owns a private selected-profile document over the immutable primary snapshot.
-The iterative JSON scanner builds one admitted structural index and raw payload ranges. Typed
-tables and nested collections use existing metered storage; raw JSON/BIN and unescaped strings
-borrow the snapshot. Escaped strings decode once after their capacity is admitted. There is no
-owning generic JSON Value tree, global allocator context, opaque byte multiplier or legacy decoder
-feature. The maintained `baozi-gltf` and `baozi-gltf-json` production paths are removed at cutover.
+One iterative JSON reader emits its current lexical event directly to domain-specific typed
+declaration builders. It retains only the real grammar stack and duplicate-key scratch, with no
+global structural index, replayable event tape, generic DOM or schema compiler. Typed tables and
+nested collections use existing metered storage; raw JSON/BIN and unescaped strings borrow the
+snapshot. Escaped strings decode once after their capacity is admitted. There is no global
+allocator context, opaque byte multiplier or legacy decoder feature. The maintained `baozi-gltf` and `baozi-gltf-json` production paths are removed at cutover.
 
-Each typed declaration retains its existing indexed value ID. Its source identity follows actual
-table and parent/local ordinals; its raw range comes directly from the retained index and original
-JSON byte base. Source preflight visits these typed identities, and selected source production
+Each typed declaration retains its original raw SourceRange directly, including the actual JSON
+byte base. Its source identity follows actual table and parent/local ordinals. The same schema
+context determines typed dispatch and source owner/site, without a second source recognizer. Source preflight visits these typed identities, and selected source production
 materializes only its final selected locators. No separate admission entity table, complete entity
 sort or presence-only binary-search preflight remains. Raw extension/extras payloads retain their
 scanner-owned owner/site/ranges and independent ordering. Empty payload storage skips only the
@@ -59,35 +60,51 @@ indices, errors and lifetimes remain private; public consumers use canonical Bao
 ### Required Pipeline
 
 1. `ImportSession` supplies the single immutable primary `.gltf`/GLB snapshot.
-2. Bounded container/JSON admission validates framing, strict text, nesting, tokens and ranges
-   while building the structural index and raw payload records through admitted storage.
-3. Typed document decoding admits every input-controlled allocation before it grows. Collection
-   and escaped-string owners carry their charges until destruction; getters borrow and allocate
-   nothing. Declarations retain their original indexed value IDs. Syntax/index lookup does not
-   repeatedly reparse full JSON objects.
+2. GLB envelope admission validates framing and identifies immutable JSON/BIN slices and raw base.
+3. One structural JSON traversal validates grammar, strict UTF-8, nesting, tokens and exact duplicate
+   keys while building real typed declarations and raw payload ranges. Unknown data is fully checked
+   without retaining generic rows. Every input-controlled collection/string allocation is admitted
+   before growth. Known selection-dependent extension/light payloads retain typed values or compact
+   local semantic issues; selection decides whether such issues are terminal. Omitted invalid
+   payload semantics remain omitted, while global core container/reference rules remain enforced.
 4. Global document checks precede selected closure and payload contracts. Only selected buffers
    and images enter dependency IO, through `ParseScope`; the document has no host path or raw IO.
 5. Accessor readers bind checked dense/sparse layouts to immutable buffer slices. Normalization
    copies selected semantics into the existing bounded `NormalizedGltf` model and source profile.
-6. Prepared handles, typed document, structural index and their charges are released before
+6. Prepared handles, typed document and their charges are released before
    canonical submission. Retained snapshots and normalized data keep their independent owners.
 7. Scene construction reads normalized semantics and admitted immutable resource ranges only.
 8. Central validation creates the `ValidatedScene` proof and controls publication.
 
 ```mermaid
 flowchart TB
-    Primary[Immutable glTF or GLB snapshot] --> Syntax[Metered syntax index and raw payloads]
-    Syntax --> Document[Private selected-profile typed document]
+    Primary[Immutable glTF or GLB snapshot] --> Reader[One strict JSON event reader]
+    Reader --> Document[Metered typed declarations and raw ranges]
     Document --> Closure[Validated selected closure and accessor contracts]
     Scope[ParseScope dependency snapshots] --> Normalize
     Closure --> Normalize[Owned normalized selected semantics]
-    Normalize --> Release[Release document and index]
+    Normalize --> Release[Release typed document]
     Release --> Author[Bounded canonical authoring]
     Author --> Validate[Central validation and publication]
 ```
 
 Acceptance freezes this ownership boundary. It does not assign Beta/Stable maturity, claim full
 glTF conformance or qualify unexecuted targets.
+
+### Error scheduling within the one traversal
+
+Content failures follow the first error actually known by source-driven construction. Required
+fields become known when their enclosing object closes; forward references and required-extension
+relations wait for completed typed tables; selection-dependent local payload issues wait for their
+selection. Concurrently known close-time failures use deterministic local checks. This does not
+promise the globally smallest source offset or preserve the old scanner-before-decoder priority.
+
+Do not scan a suffix solely to replace an earlier grammar failure with later invalid UTF-8.
+Encountered single-fault UTF-8 keeps its exact raw offset/length. Earlier schema/grammar errors may
+win over later malformed tokens, limits or UTF-8 on already-invalid input. Work and storage evidence
+records the actually executed prefix after deleted index/lookup work disappears. Complete valid
+input qualification, exact values/source ranges, pre-action admission, bounded cancellation,
+required checks before dependency IO and global operation terminal-cause precedence remain intact.
 
 ### Normalized Model Contract
 
@@ -126,7 +143,7 @@ required entity ranges fail before canonical construction.
 Scene construction is a separately testable normalized-model consumer. Its module may import glTF
 format-owned model/types and borrow core's bounded authoring capability, but must not import, name, or
 accept a decoder-backend module/type. A hand-built normalized fixture must exercise it without
-invoking document decoding. Document/index destruction occurs before canonical authoring; any
+invoking document decoding. Typed document destruction occurs before canonical authoring; any
 retained primary or dependency snapshot remains separately admitted, so peak-live evidence records
 actual overlap without retaining a decoder allowance.
 
@@ -288,7 +305,7 @@ Negative:
 | Backend privacy | Public API, rustdoc, snapshots, reports, diagnostics, and core IR contain no backend type/name dependency. |
 | IO authority | Instrumented tests prove every external buffer/image request goes through `ParseScope` and policy. |
 | Normalized firewall | Scene construction tests run from a backend-independent normalized fixture; dependency/lint checks prove canonical authoring code imports no backend module or type. |
-| Backend lifetime | Drop/ledger regressions prove document and index owners are gone before canonical authoring, while snapshot/model/construction overlap remains visible in peak-live evidence. |
+| Backend lifetime | Drop/ledger regressions prove reader scratch and typed document owners are gone before canonical authoring, while snapshot/model/construction overlap remains visible in peak-live evidence. |
 | Source mapping | Backend-provided and Baozi-reconstructed spans both resolve to stable raw ranges; a fixture with unavailable required ranges fails before canonical construction. |
 | Admission | Oversized/deep/dense JSON, invalid GLB lengths, accessor overflow, and sparse ranges fail before unsafe allocation/materialization. |
 | Admission versus maturity | A baseline-unsafe backend slice is absent from first-party registration/all-formats, while fixtures with only missing non-safety evidence remain eligible for Experimental. |

@@ -1,6 +1,6 @@
 //! The private selected profile. Containers own their admission; source ordinals never compact.
 
-use crate::json_syntax::ValueId;
+use crate::source_map::SourceRange;
 use baozi_import::{MeteredString, MeteredVec};
 use std::{fmt, ops::Deref};
 
@@ -78,6 +78,57 @@ impl Index {
     }
 }
 
+/// Only selection can turn a local semantic issue into a terminal format failure.
+#[derive(Clone, Copy)]
+pub(crate) struct SemanticIssue {
+    pub(crate) reason: &'static str,
+    pub(crate) unsupported: Option<&'static str>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Deferred<T> {
+    pub(crate) source_range: SourceRange,
+    pub(crate) value: Result<T, SemanticIssue>,
+}
+
+impl<T> Deferred<T> {
+    pub(crate) fn get(
+        &self,
+        ctx: &mut baozi_import::ParseContext<'_, '_>,
+    ) -> baozi_import::ParseResult<&T> {
+        self.value.as_ref().map_err(|issue| issue.failure(ctx))
+    }
+}
+
+impl SemanticIssue {
+    pub(crate) fn failure(
+        self,
+        ctx: &mut baozi_import::ParseContext<'_, '_>,
+    ) -> baozi_import::ParseFailure {
+        let failure = match self.unsupported {
+            Some(subject) => crate::GltfFailure::unsupported(subject, self.reason),
+            None => crate::GltfFailure::invalid_document(self.reason),
+        };
+        ctx.format_failure(failure)
+    }
+}
+
+/// Retain the admitted leaf rather than allocating an omitted light's escaped name.
+#[derive(Clone, Copy)]
+pub(crate) struct TextToken<'scope> {
+    pub(crate) content: &'scope [u8],
+    pub(crate) escaped: bool,
+}
+
+pub(crate) struct LightDeclaration<'scope> {
+    pub(crate) name: Option<TextToken<'scope>>,
+    pub(crate) kind: TextToken<'scope>,
+    pub(crate) color: [f64; 3],
+    pub(crate) intensity: f64,
+    pub(crate) range: Option<f64>,
+    pub(crate) spot: Option<LightSpot>,
+}
+
 pub(crate) struct Tables<'scope> {
     pub(crate) scene: Option<Index>,
     pub(crate) scenes: List<'scope, Scene<'scope>>,
@@ -93,23 +144,23 @@ pub(crate) struct Tables<'scope> {
     pub(crate) accessors: List<'scope, accessor::Accessor>,
     pub(crate) animations: List<'scope, animation::Animation<'scope>>,
     pub(crate) cameras: List<'scope, Camera<'scope>>,
-    pub(crate) lights: List<'scope, crate::json_syntax::ValueId>,
+    pub(crate) lights: List<'scope, Deferred<LightDeclaration<'scope>>>,
     pub(crate) extensions_used: List<'scope, Text<'scope>>,
     pub(crate) extensions_required: List<'scope, Text<'scope>>,
 }
 
 pub(crate) struct Scene<'scope> {
-    pub(crate) source_value: ValueId,
+    pub(crate) source_range: SourceRange,
     pub(crate) nodes: List<'scope, Index>,
 }
 pub(crate) struct Node<'scope> {
-    pub(crate) source_value: ValueId,
+    pub(crate) source_range: SourceRange,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) children: List<'scope, Index>,
     pub(crate) mesh: Option<Index>,
     pub(crate) skin: Option<Index>,
     pub(crate) camera: Option<Index>,
-    pub(crate) punctual_light: Option<crate::json_syntax::ValueId>,
+    pub(crate) punctual_light: Option<Deferred<Index>>,
     pub(crate) matrix: Option<[f32; 16]>,
     pub(crate) translation: [f32; 3],
     pub(crate) rotation: [f32; 4],
@@ -117,7 +168,7 @@ pub(crate) struct Node<'scope> {
     pub(crate) weights: Option<List<'scope, f32>>,
 }
 pub(crate) struct Buffer<'scope> {
-    pub(crate) source_value: ValueId,
+    pub(crate) source_range: SourceRange,
     pub(crate) uri: Option<Text<'scope>>,
     pub(crate) byte_length: u64,
 }
@@ -132,6 +183,7 @@ pub(crate) struct Light<'scope> {
     pub(crate) spot: Option<LightSpot>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct LightSpot {
     pub(crate) inner_cone_angle: f64,
     pub(crate) outer_cone_angle: f64,
@@ -139,7 +191,7 @@ pub(crate) struct LightSpot {
 pub(crate) mod buffer {
     use super::*;
     pub(crate) struct View {
-        pub(crate) source_value: ValueId,
+        pub(crate) source_range: SourceRange,
         pub(crate) buffer: Index,
         pub(crate) byte_offset: Option<u64>,
         pub(crate) byte_length: u64,
@@ -174,7 +226,7 @@ pub(crate) mod accessor {
         pub(crate) len: usize,
     }
     pub(crate) struct Accessor {
-        pub(crate) source_value: ValueId,
+        pub(crate) source_range: SourceRange,
         pub(crate) buffer_view: Option<Index>,
         pub(crate) byte_offset: Option<u64>,
         pub(crate) component_type: ComponentType,
@@ -260,13 +312,13 @@ pub(crate) mod mesh {
         }
     }
     pub(crate) struct Mesh<'scope> {
-        pub(crate) source_value: ValueId,
+        pub(crate) source_range: SourceRange,
         pub(crate) name: Option<Text<'scope>>,
         pub(crate) primitives: List<'scope, Primitive<'scope>>,
         pub(crate) weights: Option<List<'scope, f32>>,
     }
     pub(crate) struct Primitive<'scope> {
-        pub(crate) source_value: ValueId,
+        pub(crate) source_range: SourceRange,
         pub(crate) attributes: Attributes<'scope>,
         pub(crate) indices: Option<Index>,
         pub(crate) material: Option<Index>,
@@ -302,13 +354,13 @@ pub(crate) mod animation {
         CubicSpline,
     }
     pub(crate) struct Animation<'scope> {
-        pub(crate) source_value: ValueId,
+        pub(crate) source_range: SourceRange,
         pub(crate) name: Option<Text<'scope>>,
         pub(crate) channels: List<'scope, Channel>,
         pub(crate) samplers: List<'scope, Sampler>,
     }
     pub(crate) struct Channel {
-        pub(crate) source_value: ValueId,
+        pub(crate) source_range: SourceRange,
         pub(crate) sampler: Index,
         pub(crate) target: Target,
     }
@@ -317,28 +369,28 @@ pub(crate) mod animation {
         pub(crate) path: Property,
     }
     pub(crate) struct Sampler {
-        pub(crate) source_value: ValueId,
+        pub(crate) source_range: SourceRange,
         pub(crate) input: Index,
         pub(crate) output: Index,
         pub(crate) interpolation: Interpolation,
     }
 }
 pub(crate) struct Skin<'scope> {
-    pub(crate) source_value: ValueId,
+    pub(crate) source_range: SourceRange,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) joints: List<'scope, Index>,
     pub(crate) skeleton: Option<Index>,
     pub(crate) inverse_bind_matrices: Option<Index>,
 }
 pub(crate) struct Image<'scope> {
-    pub(crate) source_value: ValueId,
+    pub(crate) source_range: SourceRange,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) uri: Option<Text<'scope>>,
     pub(crate) mime_type: Option<Text<'scope>>,
     pub(crate) buffer_view: Option<Index>,
 }
 pub(crate) struct Texture<'scope> {
-    pub(crate) source_value: ValueId,
+    pub(crate) source_range: SourceRange,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) source: Index,
     pub(crate) sampler: Option<Index>,
@@ -364,7 +416,7 @@ pub(crate) enum WrappingMode {
     Repeat,
 }
 pub(crate) struct Sampler<'scope> {
-    pub(crate) source_value: ValueId,
+    pub(crate) source_range: SourceRange,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) mag_filter: Option<MagFilter>,
     pub(crate) min_filter: Option<MinFilter>,
@@ -378,7 +430,7 @@ pub(crate) enum AlphaMode {
     Blend,
 }
 pub(crate) struct Material<'scope> {
-    pub(crate) source_value: ValueId,
+    pub(crate) source_range: SourceRange,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) pbr_metallic_roughness: Pbr,
     pub(crate) emissive_factor: [f32; 3],
@@ -388,10 +440,10 @@ pub(crate) struct Material<'scope> {
     pub(crate) normal_texture: Option<texture::Info>,
     pub(crate) occlusion_texture: Option<texture::Info>,
     pub(crate) emissive_texture: Option<texture::Info>,
-    pub(crate) unlit: Option<crate::json_syntax::ValueId>,
-    pub(crate) emissive_strength: Option<crate::json_syntax::ValueId>,
-    pub(crate) clearcoat: Option<crate::json_syntax::ValueId>,
-    pub(crate) sheen: Option<crate::json_syntax::ValueId>,
+    pub(crate) unlit: Option<Deferred<()>>,
+    pub(crate) emissive_strength: Option<Deferred<f32>>,
+    pub(crate) clearcoat: Option<Deferred<Clearcoat>>,
+    pub(crate) sheen: Option<Deferred<Sheen>>,
 }
 pub(crate) struct Clearcoat {
     pub(crate) factor: f32,
@@ -419,7 +471,7 @@ pub(crate) mod texture {
         pub(crate) index: Index,
         pub(crate) tex_coord: u32,
         pub(crate) strength: f32,
-        pub(crate) transform: Option<crate::json_syntax::ValueId>,
+        pub(crate) transform: Option<Deferred<extensions::texture::TextureTransform>>,
     }
 }
 pub(crate) mod extensions {
@@ -433,7 +485,7 @@ pub(crate) mod extensions {
     }
 }
 pub(crate) struct Camera<'scope> {
-    pub(crate) source_value: ValueId,
+    pub(crate) source_range: SourceRange,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) projection: Projection,
 }

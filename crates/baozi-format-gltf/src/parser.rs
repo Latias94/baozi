@@ -164,7 +164,7 @@ struct PreparedDocument<'scope, 'document> {
 }
 
 /// Completes decoding before canonical construction can enter its own call chain.
-/// Prepared contracts, typed rows, and structural storage are released before submission.
+/// Prepared contracts and typed rows are released before submission; reader scratch ends at admission.
 fn read_normalized_gltf<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     options: &GltfImportOptions,
@@ -2723,8 +2723,8 @@ fn build_resource_closure<'scope, 'document>(
         if let Some(camera) = node.camera {
             mark_bool(ctx, &mut closure.cameras, camera.value(), "camera")?;
         }
-        if let Some(payload) = node.punctual_light {
-            let light = gltf.punctual_light_reference(ctx, payload)?;
+        if let Some(payload) = node.punctual_light.as_ref() {
+            let light = *payload.get(ctx)?;
             mark_bool(ctx, &mut closure.lights, light.value(), "light")?;
             closure.node_lights.as_mut_slice()[node_index] = Some(light);
         }

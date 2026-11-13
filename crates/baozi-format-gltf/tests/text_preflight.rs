@@ -135,7 +135,7 @@ fn glb_invalid_utf8_reports_the_container_relative_raw_offset() -> TestResult<()
 
 #[test]
 fn glb_invalid_utf8_is_reported_when_the_sequence_crosses_a_scan_chunk() -> TestResult<()> {
-    let mut json = br#"{"asset":{"version":"2.0"},"nodes":[{"name":"""#.to_vec();
+    let mut json = br#"{"asset":{"version":"2.0"},"nodes":[{"name":""#.to_vec();
     json.resize(UTF8_SCAN_CHUNK_BYTES - 1, b'a');
     let invalid_offset = 20 + json.len() as u64;
     json.extend_from_slice(&[0xc3, 0x28]);

@@ -45,7 +45,7 @@ pub(super) fn prepare<'scope>(
         if !selected {
             continue;
         }
-        let source = document.light(ctx, document.tables().lights[index])?;
+        let source = document.light(ctx, &document.tables().lights[index])?;
         let unsupported = |reason| -> super::ContentError {
             let id = SourceEntityId {
                 kind: SourceEntityKind::Light,

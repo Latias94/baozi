@@ -34,7 +34,7 @@ impl CancellationSignal for AdmissionCancellation {
 fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
     let prefix = "a".repeat(SCAN_CHUNK_BYTES * 8);
     let json = format!(
-        r#"{{"vendor":[{{"{prefix}🦀a":0,"{prefix}\uD83E\uDD80b":{{"{prefix}🦀a":1}}}}]}}"#
+        r#"{{"asset":{{"version":"2.0"}},"vendor":[{{"{prefix}🦀a":0,"{prefix}\uD83E\uDD80b":{{"{prefix}🦀a":1}}}}]}}"#
     );
     for is_glb in [false, true] {
         let bytes = if is_glb {
@@ -105,13 +105,13 @@ fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
 #[test]
 fn opaque_descendants_keep_original_admission_errors() -> TestResult {
     let depth = format!(
-        r#"{{"vendor":[{}0{}]}}"#,
+        r#"{{"asset":{{"version":"2.0"}},"vendor":[{}0{}]}}"#,
         "[".repeat(MAX_JSON_NESTING_DEPTH),
         "]".repeat(MAX_JSON_NESTING_DEPTH),
     );
     for (json, expected) in [
         (
-            br#"{"vendor":[{"a":1,"\u0061":2}]}"#.to_vec(),
+            br#"{"asset":{"version":"2.0"},"vendor":[{"a":1,"\u0061":2}]}"#.to_vec(),
             Some((
                 GltfFailureCode::InvalidDocument,
                 "json-object-key",
@@ -119,7 +119,7 @@ fn opaque_descendants_keep_original_admission_errors() -> TestResult {
             )),
         ),
         (
-            b"{\"extras\":[{\"text\":\"\xff\"}]}".to_vec(),
+            b"{\"asset\":{\"version\":\"2.0\"},\"extras\":[{\"text\":\"\xff\"}]}".to_vec(),
             Some((
                 GltfFailureCode::InvalidUtf8,
                 "json-document",
@@ -127,7 +127,7 @@ fn opaque_descendants_keep_original_admission_errors() -> TestResult {
             )),
         ),
         (
-            br#"{"extensions":{"VENDOR_data":[{"value":01}]}}"#.to_vec(),
+            br#"{"asset":{"version":"2.0"},"extensions":{"VENDOR_data":[{"value":01}]}}"#.to_vec(),
             Some((
                 GltfFailureCode::InvalidDocument,
                 "json-number",

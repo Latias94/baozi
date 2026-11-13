@@ -121,13 +121,19 @@ pub(super) fn preflight<'scope>(
         }
         let strength = material
             .emissive_strength
-            .map(|id| gltf.emissive_strength(ctx, id))
+            .as_ref()
+            .map(|payload| payload.get(ctx).copied())
             .transpose()?;
         let clearcoat = material
             .clearcoat
-            .map(|id| gltf.clearcoat(ctx, id))
+            .as_ref()
+            .map(|payload| payload.get(ctx))
             .transpose()?;
-        let sheen = material.sheen.map(|id| gltf.sheen(ctx, id)).transpose()?;
+        let sheen = material
+            .sheen
+            .as_ref()
+            .map(|payload| payload.get(ctx))
+            .transpose()?;
         let pbr = &material.pbr_metallic_roughness;
         let factors = compile_factors(
             ctx,
@@ -316,7 +322,8 @@ fn compile_texture_info_contract(
     )?;
     let transform = info
         .transform
-        .map(|id| document.texture_transform(ctx, id))
+        .as_ref()
+        .map(|payload| payload.get(ctx))
         .transpose()?;
     let (tex_coord, transform) = match transform.as_ref() {
         Some(transform) => {

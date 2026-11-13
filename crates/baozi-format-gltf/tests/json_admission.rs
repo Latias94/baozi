@@ -329,7 +329,7 @@ fn extension_declaration_sort_obeys_the_work_budget() -> TestResult<()> {
 }
 
 #[test]
-fn duplicate_keys_fail_before_document_decode() -> TestResult<()> {
+fn duplicate_keys_fail_when_their_actual_object_closes() -> TestResult<()> {
     let document = br#"{"asset":{"version":"2.0"},"vendor":{"a":1,"a":2}}"#.to_vec();
     let duplicate = br#""a""#;
     let duplicate_offset = document
@@ -633,7 +633,7 @@ fn glb_bin_bytes_do_not_expand_document_storage() -> TestResult<()> {
 }
 
 #[test]
-fn json_token_and_container_limits_fail_before_document_decode() -> TestResult<()> {
+fn json_token_and_container_limits_bound_the_actual_reader() -> TestResult<()> {
     let minimal = minimal_gltf();
 
     let mut token_options = GltfTestOptions::memory();
@@ -675,7 +675,7 @@ fn json_token_and_container_limits_fail_before_document_decode() -> TestResult<(
     array_options.limits.max_records = 1;
     let (result, diagnostics) = import_assets_result(
         "array-limit.gltf",
-        [("array-limit.gltf", b"[[]]".to_vec())],
+        [("array-limit.gltf", br#"{"vendor":[]}"#.to_vec())],
         array_options,
     )?;
     let array_failure = expected_error(result)?;
@@ -698,7 +698,7 @@ fn json_token_and_container_limits_fail_before_document_decode() -> TestResult<(
 }
 
 #[test]
-fn json_string_number_and_nesting_limits_are_bounded_before_document_decode() -> TestResult<()> {
+fn json_string_number_and_nesting_limits_bound_opaque_values() -> TestResult<()> {
     for (source, document, resource) in [
         (
             "string-token-limit.gltf",
@@ -731,10 +731,11 @@ fn json_string_number_and_nesting_limits_are_bounded_before_document_decode() ->
     }
 
     let depth = usize::try_from(JSON_NESTING_HARD_LIMIT)? + 1;
-    let mut nested = Vec::with_capacity(depth * 2 + 1);
+    let mut nested = br#"{"asset":{"version":"2.0"},"vendor":"#.to_vec();
     nested.extend(std::iter::repeat_n(b'[', depth));
     nested.push(b'0');
     nested.extend(std::iter::repeat_n(b']', depth));
+    nested.push(b'}');
     let (result, diagnostics) = import_assets_result(
         "nesting-limit.gltf",
         [("nesting-limit.gltf", nested)],
@@ -768,5 +769,94 @@ fn syntax_valid_schema_rejection_remains_fail_closed() -> TestResult<()> {
         );
         assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
+    Ok(())
+}
+
+#[test]
+fn first_known_content_error_does_not_scan_a_competing_suffix() -> TestResult<()> {
+    // Content eligibility follows the source-driven construction: scalar type errors
+    // are known immediately; missing fields wait for close and references wait for tables.
+    for document in [
+        br#"{"scene":"invalid","asset":{"version":"2.0"},"vendor":01}"#.to_vec(),
+        b"{\"scene\":\"invalid\",\"vendor\":\"\xff\"}".to_vec(),
+        br#"{"scene":"invalid","vendor":{"a":1,"a":2}}"#.to_vec(),
+    ] {
+        for (source, bytes) in [
+            ("first-known.gltf", document.clone()),
+            ("first-known.glb", glb_with_json(&document)),
+        ] {
+            let (result, diagnostics) =
+                import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+            let failure = expected_error(result)?;
+            assert!(diagnostics.is_empty());
+            let envelope = gltf_failure(&failure)?;
+            assert_eq!(envelope.code(), GltfFailureCode::InvalidDocument.as_str());
+            assert_eq!(
+                string_detail(envelope, "reason"),
+                Some("glTF schema field requires an unsigned integer")
+            );
+            assert_eq!(failure.ledger().current_live_bytes(), 0);
+            assert_eq!(failure.ledger().active_reservations(), 0);
+            assert_eq!(failure.ledger().committed_scene_publications(), 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn grammar_error_wins_over_utf8_encountered_only_in_a_later_suffix() -> TestResult<()> {
+    let document = b"{\"asset\":{\"version\":\"2.0\"},\"vendor\":[01,\"\xff\"]}".to_vec();
+    let offset = document
+        .windows(2)
+        .position(|bytes| bytes == b"01")
+        .unwrap()
+        + 1;
+    for (source, bytes, base) in [
+        ("grammar-first.gltf", document.clone(), 0),
+        ("grammar-first.glb", glb_with_json(&document), 20),
+    ] {
+        let (result, diagnostics) =
+            import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+        let failure = expected_error(result)?;
+        assert!(diagnostics.is_empty());
+        assert_format_range(&failure, "json-number", base + offset, 1)?;
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().active_reservations(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_fields_references_and_selected_issues_wait_until_they_are_known() -> TestResult<()> {
+    for document in [
+        br#"{"asset":{"version":"2.0"},"textures":[{"vendor":01}]}"#.to_vec(),
+        br#"{"asset":{"version":"2.0"},"scene":999,"vendor":01}"#.to_vec(),
+        br#"{"asset":{"version":"2.0"},"materials":[{"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":-1}}}],"vendor":01}"#.to_vec(),
+    ] {
+        // Missing texture.source is not known before that object closes; scene references
+        // need all tables, and a material payload's issue needs selection eligibility.
+        let offset = document.windows(2).position(|bytes| bytes == b"01").unwrap() + 1;
+        for (source, bytes, base) in [("known-later.gltf", document.clone(), 0), ("known-later.glb", glb_with_json(&document), 20)] {
+            let (result, diagnostics) = import_assets_result(source, [(source, bytes)], GltfTestOptions::memory())?;
+            let failure = expected_error(result)?;
+            assert!(diagnostics.is_empty());
+            assert_format_range(&failure, "json-number", base + offset, 1)?;
+            assert_eq!(dimension_attempted(failure.ledger(), ImportDimension::DependencyReference), 0);
+            assert_eq!(failure.ledger().current_live_bytes(), 0);
+        }
+    }
+    let document = br#"{"asset":{"version":"2.0"},"textures":[{}],"vendor":01}"#.to_vec();
+    let (result, diagnostics) = import_assets_result(
+        "close-first.gltf",
+        [("close-first.gltf", document)],
+        GltfTestOptions::memory(),
+    )?;
+    assert!(diagnostics.is_empty());
+    let failure = expected_error(result)?;
+    assert_eq!(
+        string_detail(gltf_failure(&failure)?, "reason"),
+        Some("source")
+    );
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }

@@ -2,7 +2,7 @@
 
 use baozi_import::ParseContext;
 
-mod decode;
+pub(crate) mod decode;
 mod integer;
 pub(crate) mod mesh_encoding;
 pub(crate) mod read;
@@ -12,7 +12,6 @@ mod validate;
 
 use crate::{
     admission::AdmittedSurfaces,
-    json_syntax::{JsonIndex, ValueId},
     source_map::{SourceEntity, SourceEntityId, SourceEntityKind, SourcePayloads, SourceRange},
 };
 use baozi_import::{ImportWorkClass, ParseFailure, ParseResult};
@@ -47,9 +46,7 @@ pub(crate) struct Document<'scope> {
     tables: schema::Tables<'scope>,
     has_mesh_quantization: bool,
     source_payloads: SourcePayloads<'scope>,
-    index: JsonIndex<'scope>,
-    json: &'scope [u8],
-    json_raw_base: u64,
+    source_range: SourceRange,
     bin: Option<&'scope [u8]>,
 }
 
@@ -58,20 +55,18 @@ impl<'scope> Document<'scope> {
         ctx: &mut ParseContext<'session, '_>,
         surfaces: AdmittedSurfaces<'scope>,
     ) -> ParseResult<Self> {
-        let (json, bin, json_raw_base, source_payloads, index) = surfaces.into_parts();
-        let tables = decode::Decoder {
-            bytes: json,
-            index: &index,
-        }
-        .root(ctx)?;
+        let (bin, declarations) = surfaces.into_parts();
+        let decode::Declarations {
+            tables,
+            source_range,
+            payloads: source_payloads,
+        } = declarations;
         let has_mesh_quantization = validate::validate(ctx, &tables)?;
         Ok(Self {
             tables,
             has_mesh_quantization,
             source_payloads,
-            index,
-            json,
-            json_raw_base,
+            source_range,
             bin,
         })
     }
@@ -89,35 +84,35 @@ impl<'scope> Document<'scope> {
     pub(crate) fn source_entity(&self, id: SourceEntityId) -> Option<SourceEntity> {
         use SourceEntityKind::*;
 
-        let value = match (id.kind, id.parent_index, id.source_index) {
-            (Document, None, 0) => 0,
-            (Scene, None, index) => self.tables.scenes.get(index)?.source_value,
-            (Node, None, index) => self.tables.nodes.get(index)?.source_value,
-            (Mesh, None, index) => self.tables.meshes.get(index)?.source_value,
+        let range = match (id.kind, id.parent_index, id.source_index) {
+            (Document, None, 0) => self.source_range,
+            (Scene, None, index) => self.tables.scenes.get(index)?.source_range,
+            (Node, None, index) => self.tables.nodes.get(index)?.source_range,
+            (Mesh, None, index) => self.tables.meshes.get(index)?.source_range,
             (Primitive, Some(parent), index) => {
                 self.tables
                     .meshes
                     .get(parent)?
                     .primitives
                     .get(index)?
-                    .source_value
+                    .source_range
             }
-            (Material, None, index) => self.tables.materials.get(index)?.source_value,
-            (Texture, None, index) => self.tables.textures.get(index)?.source_value,
-            (Image, None, index) => self.tables.images.get(index)?.source_value,
-            (Sampler, None, index) => self.tables.samplers.get(index)?.source_value,
-            (Skin, None, index) => self.tables.skins.get(index)?.source_value,
-            (Buffer, None, index) => self.tables.buffers.get(index)?.source_value,
-            (BufferView, None, index) => self.tables.buffer_views.get(index)?.source_value,
-            (Accessor, None, index) => self.tables.accessors.get(index)?.source_value,
-            (Animation, None, index) => self.tables.animations.get(index)?.source_value,
+            (Material, None, index) => self.tables.materials.get(index)?.source_range,
+            (Texture, None, index) => self.tables.textures.get(index)?.source_range,
+            (Image, None, index) => self.tables.images.get(index)?.source_range,
+            (Sampler, None, index) => self.tables.samplers.get(index)?.source_range,
+            (Skin, None, index) => self.tables.skins.get(index)?.source_range,
+            (Buffer, None, index) => self.tables.buffers.get(index)?.source_range,
+            (BufferView, None, index) => self.tables.buffer_views.get(index)?.source_range,
+            (Accessor, None, index) => self.tables.accessors.get(index)?.source_range,
+            (Animation, None, index) => self.tables.animations.get(index)?.source_range,
             (AnimationChannel, Some(parent), index) => {
                 self.tables
                     .animations
                     .get(parent)?
                     .channels
                     .get(index)?
-                    .source_value
+                    .source_range
             }
             (AnimationSampler, Some(parent), index) => {
                 self.tables
@@ -125,21 +120,13 @@ impl<'scope> Document<'scope> {
                     .get(parent)?
                     .samplers
                     .get(index)?
-                    .source_value
+                    .source_range
             }
-            (Camera, None, index) => self.tables.cameras.get(index)?.source_value,
-            (Light, None, index) => *self.tables.lights.get(index)?,
+            (Camera, None, index) => self.tables.cameras.get(index)?.source_range,
+            (Light, None, index) => self.tables.lights.get(index)?.source_range,
             _ => return None,
         };
-        Some(SourceEntity {
-            id,
-            range: self.source_range(value)?,
-        })
-    }
-
-    fn source_range(&self, value: ValueId) -> Option<SourceRange> {
-        let value = self.index.values.as_slice().get(value)?;
-        SourceRange::from_json_offsets(self.json_raw_base, value.start, value.end)
+        Some(SourceEntity { id, range })
     }
 
     pub(crate) fn visit_source_ids<'session: 'scope, E>(
@@ -252,78 +239,29 @@ impl<'scope> Document<'scope> {
     pub(crate) fn bin_bytes(&self) -> Option<&'scope [u8]> {
         self.bin
     }
-    pub(crate) fn texture_transform<'session: 'scope>(
-        &self,
-        ctx: &mut ParseContext<'session, '_>,
-        id: ValueId,
-    ) -> ParseResult<schema::extensions::texture::TextureTransform> {
-        decode::Decoder {
-            bytes: self.json,
-            index: &self.index,
-        }
-        .transform(id, ctx)
-    }
-    pub(crate) fn emissive_strength<'session: 'scope>(
-        &self,
-        ctx: &mut ParseContext<'session, '_>,
-        id: ValueId,
-    ) -> ParseResult<f32> {
-        decode::Decoder {
-            bytes: self.json,
-            index: &self.index,
-        }
-        .emissive_strength(id, ctx)
-    }
-    pub(crate) fn clearcoat<'session: 'scope>(
-        &self,
-        ctx: &mut ParseContext<'session, '_>,
-        id: ValueId,
-    ) -> ParseResult<schema::Clearcoat> {
-        decode::Decoder {
-            bytes: self.json,
-            index: &self.index,
-        }
-        .clearcoat(id, ctx)
-    }
-    pub(crate) fn sheen<'session: 'scope>(
-        &self,
-        ctx: &mut ParseContext<'session, '_>,
-        id: ValueId,
-    ) -> ParseResult<schema::Sheen> {
-        decode::Decoder {
-            bytes: self.json,
-            index: &self.index,
-        }
-        .sheen(id, ctx)
-    }
     pub(crate) fn node(&self, index: usize) -> Option<Node<'_>> {
         self.tables
             .nodes
             .get(index)
             .map(|_| Node { doc: self, index })
     }
-    pub(crate) fn punctual_light_reference<'session: 'scope>(
-        &self,
-        ctx: &mut ParseContext<'session, '_>,
-        id: ValueId,
-    ) -> ParseResult<schema::Index> {
-        decode::Decoder {
-            bytes: self.json,
-            index: &self.index,
-        }
-        .punctual_light_reference(id, ctx)
-    }
-
     pub(crate) fn light<'session: 'scope>(
         &self,
         ctx: &mut ParseContext<'session, '_>,
-        id: ValueId,
+        declaration: &schema::Deferred<schema::LightDeclaration<'scope>>,
     ) -> ParseResult<schema::Light<'scope>> {
-        decode::Decoder {
-            bytes: self.json,
-            index: &self.index,
-        }
-        .light(id, ctx)
+        let light = declaration.get(ctx)?;
+        Ok(schema::Light {
+            name: light
+                .name
+                .map(|name| decode::decode_text(ctx, name))
+                .transpose()?,
+            kind: decode::decode_text(ctx, light.kind)?,
+            color: light.color,
+            intensity: light.intensity,
+            range: light.range,
+            spot: light.spot,
+        })
     }
     pub(crate) fn default_scene(&self) -> Option<Scene<'_>> {
         self.tables.scene.map(|id| Scene {
