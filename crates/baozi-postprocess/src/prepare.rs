@@ -60,8 +60,9 @@ pub fn prepare_triangles(
 /// No target IDs are collected or resolved. Surfaces use the same policies and single transaction
 /// as [`prepare_triangles`]. A changed report includes every primitive's final-generation ID,
 /// including retained points and lines. Empty and non-surface Scenes finish unchanged.
-/// Their topology summary is checked in constant time between initial and final control,
-/// without data-sized work or allocation.
+/// The topology summary also finishes list-only Scenes unchanged when normals are not requested
+/// and tangents are preserved. These unchanged requests perform no discovery actions or allocation,
+/// while retaining initial and final control checks.
 /// Any returned error preserves the caller's original Scene and generation.
 #[allow(clippy::result_large_err)]
 #[inline(always)]

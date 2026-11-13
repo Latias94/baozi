@@ -9,8 +9,12 @@ original root and generation in the caller's variable. Reports and errors own th
 independently of the Scene. The complete owning report exists before the public entry swaps the
 Scene root once.
 
-`prepare_scene_triangles` walks every primitive in canonical Scene order, lowers
-polygons/strips/fans, optionally generates flat or smooth Corner normals, and applies one
+`prepare_scene_triangles` uses the existing immutable topology summary to finish unchanged
+when every surface is already a triangle list, no normals are requested, and tangents are
+preserved. Such requests consume zero discovery actions and storage, including with a zero
+work budget; initial and final cancellation/deadline checks still run. Empty and non-surface
+Scenes keep the same constant-time behavior for every option. Other requests walk primitives
+in canonical Scene order, lower polygons/strips/fans, optionally generate flat or smooth Corner normals, and apply one
 explicit Tangent policy to surfaces. Points and lines retain all authored fields, including
 normals and tangents. It collects no target IDs and uses no selection staging or target lookups.
 `prepare_triangles` accepts an explicit primitive ID selection and rejects selected points and
@@ -52,7 +56,7 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
 evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
 backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
-count zero. The current work contract is `typed-scene-preparation-actions/v20`.
+count zero. The current work contract is `typed-scene-preparation-actions/v21`.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares

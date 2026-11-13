@@ -1112,6 +1112,96 @@ fn scene_selection_empty_and_non_surfaces_preserve_authored_fields_without_stora
 }
 
 #[test]
+fn scene_selection_preserved_lists_and_non_surfaces_need_no_work_or_storage() {
+    for zero_faces in [false, true] {
+        let (mut scene, evidence) = import(Fixture {
+            mixed: true,
+            zero_faces,
+            primitives_per_mesh: Some(2),
+            ..Fixture::lists(7)
+        })
+        .into_parts();
+        let generation = scene.generation();
+        let original_ids = targets(&scene);
+        let original = field_bits(&scene);
+        assert_eq!(
+            scene
+                .meshes()
+                .flat_map(|mesh| mesh.primitives().map(|primitive| primitive.topology()))
+                .collect::<Vec<_>>(),
+            [
+                TopologyKind::Points,
+                TopologyKind::LineList,
+                TopologyKind::TriangleList,
+                TopologyKind::TriangleList,
+                TopologyKind::LineStrip,
+                TopologyKind::LineLoop,
+                TopologyKind::Points,
+            ]
+        );
+        let options = TrianglePreparationOptions {
+            lowering: baozi_postprocess::TriangleLowering::Preserve,
+            budgets: PostProcessBudgets {
+                max_work_actions: 0,
+                storage_bytes: 0,
+            },
+            ..Default::default()
+        };
+        let report = prepare_scene_triangles(&mut scene, options, PostProcessControl::default())
+            .expect("the immutable topology summary removes all unchanged discovery work");
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
+        assert_eq!(targets(&scene), original_ids);
+        assert_eq!(field_bits(&scene), original);
+        assert_eq!(
+            report.disposition(),
+            baozi_postprocess::PostProcessRunDisposition::Unchanged
+        );
+        assert!(report.geometry_preparation().is_none());
+        let resources = report.resources();
+        assert_eq!(resources.attempted_work_actions(), 0);
+        assert_eq!(resources.consumed_work_actions(), 0);
+        assert_eq!(resources.current_live_bytes(), 0);
+        assert_eq!(resources.active_reservations(), 0);
+        assert_eq!(resources.peak_staging_bytes(), 0);
+        assert_eq!(resources.committed_scene_outputs(), 0);
+        assert_eq!(resources.published_outcome_evidence_members(), 0);
+
+        let token = baozi_postprocess::PostProcessCancellationToken::new();
+        token.cancel();
+        let error = prepare_scene_triangles(
+            &mut scene,
+            options,
+            PostProcessControl::default().with_cancellation(token),
+        )
+        .expect_err("zero discovery work still polls the initial control checkpoint");
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
+        assert_eq!(targets(&scene), original_ids);
+        assert_eq!(field_bits(&scene), original);
+        let baozi_postprocess::PostProcessRunError::Preparation { failure } = error else {
+            panic!("the summary fast path retains the typed control rejection")
+        };
+        assert!(matches!(
+            failure.cause(),
+            baozi_postprocess::PreparationCause::Control(
+                baozi_postprocess::PostProcessControlCause::Cancelled {
+                    origin: baozi_postprocess::PostProcessCancellationOrigin::Signal,
+                }
+            )
+        ));
+        let resources = failure.resources().unwrap();
+        assert_eq!(resources.attempted_work_actions(), 0);
+        assert_eq!(resources.consumed_work_actions(), 0);
+        assert_eq!(resources.peak_staging_bytes(), 0);
+        assert_eq!(resources.current_live_bytes(), 0);
+        assert_eq!(resources.active_reservations(), 0);
+        assert_eq!(resources.committed_scene_outputs(), 0);
+        assert_eq!(resources.published_outcome_evidence_members(), 0);
+    }
+}
+
+#[test]
 fn scene_selection_exact_real_work_and_one_short_budgets_keep_atomicity() {
     for changed in [false, true] {
         let fixture = Fixture {
@@ -1133,6 +1223,15 @@ fn scene_selection_exact_real_work_and_one_short_budgets_keep_atomicity() {
         .unwrap();
         let required = report.resources().consumed_work_actions();
         assert_eq!(report.resources().attempted_work_actions(), required);
+        if !changed {
+            assert_eq!(required, 0, "the summary removes the unchanged scan");
+            assert_eq!(
+                report.disposition(),
+                baozi_postprocess::PostProcessRunDisposition::Unchanged
+            );
+            assert!(report.geometry_preparation().is_none());
+            continue;
+        }
         assert!(required > 0);
         for maximum in [required, required - 1] {
             let (mut scene, evidence) = import(fixture).into_parts();
@@ -1166,30 +1265,17 @@ fn scene_selection_exact_real_work_and_one_short_budgets_keep_atomicity() {
                 let baozi_postprocess::PostProcessRunError::Preparation { failure } = error else {
                     panic!("a denied work action retains its typed preparation failure")
                 };
-                match (changed, failure.cause()) {
-                    (
-                        true,
-                        baozi_postprocess::PreparationCause::Runtime(
-                            baozi_postprocess::StoreRuntimeError::Ledger(
-                                baozi_postprocess::LedgerCause::LimitExceeded {
-                                    dimension: baozi_postprocess::PostProcessDimension::Work,
-                                    class: baozi_postprocess::CounterClass::Attempted,
-                                    value,
-                                    limit,
-                                },
-                            ),
+                match failure.cause() {
+                    baozi_postprocess::PreparationCause::Runtime(
+                        baozi_postprocess::StoreRuntimeError::Ledger(
+                            baozi_postprocess::LedgerCause::LimitExceeded {
+                                dimension: baozi_postprocess::PostProcessDimension::Work,
+                                class: baozi_postprocess::CounterClass::Attempted,
+                                value,
+                                limit,
+                            },
                         ),
                     ) => assert_eq!(*value, *limit + 1),
-                    (
-                        false,
-                        baozi_postprocess::PreparationCause::Limit {
-                            actual,
-                            maximum: cap,
-                            ..
-                        },
-                    ) => {
-                        assert_eq!((*actual, *cap), (maximum + 1, maximum));
-                    }
                     _ => panic!("the real denied action retains its numerical cause: {failure:?}"),
                 }
                 let resources = failure.resources().unwrap();

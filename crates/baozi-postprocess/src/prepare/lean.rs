@@ -94,7 +94,16 @@ impl Host {
             .map_err(StoreRuntimeError::<PostProcessDimension>::Control)?;
         let targets = match selection {
             Selection::Scene => {
-                if !scene.topologies().has_surfaces() {
+                let topologies = scene.topologies();
+                if !topologies.has_surfaces() {
+                    return Ok(false);
+                }
+                if options.normals.is_none()
+                    && options.tangents == TangentPolicy::Preserve
+                    && !topologies.contains(TopologyKind::TriangleStrip)
+                    && !topologies.contains(TopologyKind::TriangleFan)
+                    && !topologies.contains(TopologyKind::Polygons)
+                {
                     return Ok(false);
                 }
                 let mut primitives = super::input::scene_primitives(scene);

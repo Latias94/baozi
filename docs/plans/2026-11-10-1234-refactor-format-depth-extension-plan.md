@@ -66,6 +66,19 @@ product behavior or executable command in the stated Mac scope. Publication-bran
 other-platform limits remain explicit. The active goal is still open: the same 18 timing paths
 exceed the original three-times ceiling in both final rounds.
 
+**Current qualification, 2026-11-14:** The
+[whole-Scene summary change](../reviews/2026-11-14-scene-preserve-summary.md)
+removes an unnecessary discovery scan and allows preserve-only list Scenes to
+finish with zero work/storage budgets. It passes 2,875 workspace tests/six skips,
+29 doctests, affected consumers, strict lint/format, and the maintained offline
+rehearsal: twelve feature configurations, eight independent-format tests,
+8/1 ignore glTF conformance tests, and ten archives with 445 exact Rust source
+members. Two complete 110-path pairs have zero repeatable source-treatment gains
+or regressions; five same-method RSS medians pass. The report retains every
+absolute median. The 1.2 aspiration is unmet in 42 paths in both rounds, with 16
+historical over-3 paths. The active follow-up is to explain the current remaining
+costs; the already repaired per-scalar float writer is not an unresolved hotspot.
+
 ---
 
 ## Product Contract

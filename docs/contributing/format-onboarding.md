@@ -167,7 +167,7 @@ the public parser interface.
   unchanged and returned errors preserve the original root and generation. Selected remaps use
   admitted typed target/Corner/Face buffers, while Space facts are inline. Resource evidence projects
   the original snapshot scalars and releases its backing; nonempty buffers alone count as evidence
-  members. Use the current `typed-scene-preparation-actions/v20` contract.
+  members. Use the current `typed-scene-preparation-actions/v21` contract.
   Invocation errors retain their typed vocabulary/limits/runtime/finalization source chain, original
   domain when created, available detailed control and any real preparation prefix.
   Record executed qualification and measurements separately;

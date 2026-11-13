@@ -465,8 +465,12 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v20` contract describes the concrete
+`typed-scene-preparation-actions/v21` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
+Whole-Scene discovery reads the existing current topology summary once for a preserve-only
+request on TriangleList/point/line rows. It returns unchanged with zero discovery work and
+storage, retaining initial/final control. Complex surface kinds, normal/tangent changes and
+explicit selections keep their actual discovery and policy checks.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.

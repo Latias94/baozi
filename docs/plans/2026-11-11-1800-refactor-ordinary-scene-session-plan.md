@@ -2356,3 +2356,32 @@ but two14-case extract pairs have0 repeatable gains/regressions. Both sides have
 the earlier1→6 conversational claim compared different endpoints and is withdrawn. Restore the
 owned consumer hunk, recover the small overwritten direct-list aggregate files from their original
 raw reports and verify all610 accepted source inputs. No production change remains.
+
+### Finish preserved whole-Scene preparation from its existing summary (2026-11-14)
+
+Keep the [whole-Scene summary change](../reviews/2026-11-14-scene-preserve-summary.md)
+for its concrete zero-work behavior. When no normal/tangent change is requested and
+the actual immutable topology set contains no Strip/Fan/Polygons, the whole-Scene
+request finishes unchanged without the former 2N+1 discovery actions. A seven-row
+mixed Scene now accepts zero work and storage budgets. Explicit lookup/duplicates,
+complex empty rows, original Scene identity and all three real control checkpoints
+retain their obligations. The current work contract is v21; there is no new summary,
+proof, cache, compatibility alias or synthetic replacement charge.
+
+Postprocess 330/2 skips, assets 145/1 skip, all-format Scene 9 and fuzz 16 pass. Strict
+Postprocess Clippy passes on 1.95/1.100. The final 1.95 workspace passes 2,875 tests/6 skips,
+29 warnings-denied docs, strict all-target/all-feature lint, fuzz-bin checks, strict
+assets lint and formatting. Twelve packaged feature consumers, eight independent
+format tests and 8/1 ignore direct glTF conformance cases pass. All 445 Rust source
+members in ten actual archives match current crate contents exactly. Preserve the
+initial test's mistaken two-poll expectation and the omitted Scene environment as
+corrected invocation/test failures; no production check was removed to pass them.
+
+Two complete 110-path ordinary pairs show zero repeatable time gains or regressions.
+STL1 memory import is 87.625/89.9995 us against Assimp 15.6665/14.5625 us; Grid128 is
+11,217.896/11,187.7705 us against 7,620.333/7,670.646 us; GLB32 is 319.812/331.6875 us
+against 143.7085/150.3335 us. Five same-method whole-child RSS medians remain below 3.
+The zero-work functional result is real; a speedup is not established. Sixteen
+historical over-3 paths repeat. The active investigation concerns their concrete
+remaining construction/format causes, not a ratio-only search or reimplementation
+of the already accepted bounded float writer.

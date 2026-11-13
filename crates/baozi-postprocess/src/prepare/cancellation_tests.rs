@@ -289,3 +289,49 @@ fn unchanged_scene_final_progress_cancellation_keeps_original_generation() {
     assert_eq!(resources.committed_scene_outputs(), 0);
     assert_eq!(resources.published_outcome_evidence_members(), 0);
 }
+
+#[test]
+fn preserved_surface_summary_keeps_initial_and_final_control() {
+    for stop_at in [0, 1, 2, 3] {
+        let (mut scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
+        let generation = scene.generation();
+        let polls = Arc::new(AtomicUsize::new(0));
+        let result = prepare_scene_triangles(
+            &mut scene,
+            TrianglePreparationOptions {
+                budgets: PostProcessBudgets {
+                    max_work_actions: 0,
+                    storage_bytes: 0,
+                },
+                ..Default::default()
+            },
+            PostProcessControl::default().with_cancellation_signal(StopAt {
+                polls: polls.clone(),
+                at: stop_at,
+            }),
+        );
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        if stop_at == 3 {
+            let report = result.expect("initial, final-event entry and final-event exit accept");
+            assert_eq!(polls.load(Ordering::Relaxed), 3);
+            assert_eq!(report.resources().attempted_work_actions(), 0);
+            assert_eq!(report.resources().consumed_work_actions(), 0);
+            assert_eq!(report.resources().peak_staging_bytes(), 0);
+        } else {
+            let PostProcessRunError::Preparation { failure } = result.unwrap_err() else {
+                panic!("read-only control preserves the original preparation cause")
+            };
+            assert!(matches!(
+                failure.cause(),
+                PreparationCause::Control(_) | PreparationCause::FinalControl
+            ));
+            let resources = failure.resources().unwrap();
+            assert_eq!(resources.attempted_work_actions(), 0);
+            assert_eq!(resources.consumed_work_actions(), 0);
+            assert_eq!(resources.current_live_bytes(), 0);
+            assert_eq!(resources.active_reservations(), 0);
+            assert_eq!(resources.committed_scene_outputs(), 0);
+        }
+    }
+}

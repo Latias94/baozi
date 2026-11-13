@@ -67,7 +67,10 @@ imported base Tangent attribute.
 `baozi::postprocess::prepare_scene_triangles` prepares an entire Scene in canonical order without
 collecting primitive IDs. It lowers surface topologies and applies the requested Normal/Tangent
 policies to surfaces. Points and lines retain their topology and authored fields. A Scene with no
-surfaces returns unchanged after control closure. Mixed Scenes use one atomic transaction, and
+surfaces returns unchanged after control closure. If all surfaces are already triangle lists,
+normals are not requested, and tangents are preserved, the existing topology summary also returns
+unchanged with zero discovery work and storage. Initial and final control still run, including
+with a zero work budget. Mixed Scenes use one atomic transaction when an edit is needed, and
 unchanged selected primitives receive the final generation when another primitive changes.
 
 `baozi::postprocess::prepare_triangles` accepts a slice of current-generation primitive IDs and
@@ -76,7 +79,7 @@ one finite request. `TriangleLowering::Lists` lowers polygons, strips and fans; 
 geometry reconstruction and its checked constructor publish at most one new generation. Work and
 storage caps come from `PostProcessBudgets::max_work_actions` and `storage_bytes`. Resource
 evidence exposes attempted/consumed work actions with its explicit `work_action_contract`;
-normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v20`, with delegated
+normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v21`, with delegated
 core/terminal units on the same ledger. Retained handle cloning adds no separate numerical actions.
 Generated normal/tangent qualification and writes
 process at most eight vectors per action.
