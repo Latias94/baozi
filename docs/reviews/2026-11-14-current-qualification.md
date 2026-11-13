@@ -90,6 +90,12 @@ tests and measurement serial. A sequential output consumer and a caller needing
 random world-matrix queries have different storage needs; source shape alone does
 not justify a new query interface or removal of the existing table.
 
+The subsequent [ordinary-executable investigation](2026-11-14-extract-first-use-cause.md)
+locates two consumer-image pages that contribute first-extraction faults.
+Rebuilt diagnostic programs hide this particular behavior. A private per-draw
+copy-boundary experiment has no repeated ordinary timing gain and is restored;
+the qualified product source, full comparison and sixteen failures remain.
+
 Machine-local `zero-product-determinant-final-{source-inputs,verification,archive-source-verification}.json`,
 individual logs and the actual retained archives bind this qualification. Timing,
 source/binary identity and RSS stay in their existing separate receipts.
