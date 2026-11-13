@@ -1633,3 +1633,38 @@ declaration construction can merge while retaining real deferred extension
 and source duties. The independent Grid audit finds no repeated numeric parse;
 one unpriced dense-discovery fusion remains conditional on better location.
 The1.2-times goal remains open.
+
+
+### Replace index replay with streamed typed declarations (2026-11-13)
+
+The current [native CPU partition](../reviews/2026-11-13-post-direct-source-gltf-cpu.md)
+confirms Unique256 syntax at43.92/43.38% and typed decode at11.86/12.13%.
+A bounded actual-consumer audit finds no mandatory arbitrary-tree reader:
+source/extras need raw ranges, while material/transform/light payloads can
+retain typed values or owner-local deferred semantic issues. Implement the
+complete private glTF replacement in one structural syntax traversal, removing
+JsonIndex/IndexedValue/ValueId/FrameIndex, field replay and index-only tests.
+Use one schema context for typed dispatch and source owner/site classification.
+Do not add a DOM/event tape fallback, schema compiler, proof/skip cache or new
+dependency. Assimp itself uses DOM/LazyDict; RapidJSON Reader/Handler is the
+relevant mature mechanism for the new ownership split.
+
+Preserve complete successful-input grammar/UTF8/duplicate handling, exact numeric
+conversion, null/default and selected/omitted semantics, source/raw ranges, real
+storage/work admission, bounded cancellation and required checks before IO.
+Intentionally select the first content error actually known by the new schedule;
+remove suffix-UTF8 scans performed only to override an earlier syntax error.
+Required fields wait for close, references for completed tables, selected issues
+for selection. Do not manufacture global earliest-offset ordering. Competing-error
+winners and failed-prefix costs may change; global operation cause precedence
+and real Validate/DraftBuilt remain unchanged. This is authorized pre-release
+behavior revision, not a reason to preserve dead validation solely for old tests.
+
+Main owns all serial toolchain/qualification; one implementation owner has only
+private glTF Rust sources and relevant tests. Verify all533 existing cases plus
+focused competing-fault coverage, affected strict lint/fmt and consumers, then
+price original Unique256 ordinary import before a broader campaign. No gain is
+claimed until measured. The [separate138-import hash span](../reviews/2026-11-13-primary-hash-span.md)
+locates Grid128 SHA at640/638us (~5.5%) but Unique256 at48/48us (~1.9%) and STL1
+below1us. Hash necessity is being examined separately; do not credit its whole
+span as an available saving. Accepted runtime remains99442ee, goal open.
