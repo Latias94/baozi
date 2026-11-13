@@ -598,7 +598,8 @@ fn actual_progress_growth_failure_restores_owned_capacity_and_latches_control() 
     }
     for over_envelope in [false, true] {
         let mut coordinator = OperationCoordinator::<Owner, Progress, Unit, Dimension>::try_new(
-            OperationControl::default(),
+            OperationControl::default()
+                .with_progress_observer(|_| crate::ProgressDecision::Continue),
             limits(),
         )
         .unwrap();

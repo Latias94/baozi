@@ -226,6 +226,9 @@ where
         delivery: ProgressDelivery,
     ) -> Result<(), ControlCause> {
         poll.poll()?;
+        if poll.control.observer.is_none() {
+            return Ok(());
+        }
         if total.is_some_and(|total| completed > total) {
             return self.fail(
                 poll,
@@ -314,7 +317,7 @@ where
         };
         self.delivery.last_phase_order = Some(phase.order());
 
-        if !should_deliver || poll.control.observer.is_none() {
+        if !should_deliver {
             return Ok(());
         }
         let encoded_bytes = match delivery {
@@ -376,20 +379,18 @@ where
     }
 }
 
-pub(crate) struct CoordinatorControlState<PP, U, D> {
+pub(crate) struct CoordinatorControlState<PP, U> {
     control: OperationControl<PP, U>,
     terminal: Option<ControlCause>,
     delivery: ProgressDeliveryState,
-    terminal_control_gate: Option<Result<(), PublicationCause<D>>>,
 }
 
-impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + fmt::Debug> CoordinatorControlState<PP, U, D> {
+impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
     fn new(control: OperationControl<PP, U>) -> Self {
         Self {
             control,
             terminal: None,
             delivery: ProgressDeliveryState::default(),
-            terminal_control_gate: None,
         }
     }
 
@@ -420,15 +421,12 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + fmt::Debug> CoordinatorContro
         )
     }
 
-    fn try_prepare_terminal_control<O: OperationOwner>(
+    fn try_prepare_terminal_control<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
         ledger: &mut LedgerView<'_, O, D>,
         rows: ProgressRows<'_, PP, U>,
         final_progress: FinalProgress<PP, U>,
     ) -> Result<(), PublicationCause<D>> {
-        if let Some(result) = &self.terminal_control_gate {
-            return result.clone();
-        }
         let delivery = match ledger.seal_ordinary_work() {
             Ok(()) => {
                 let (mut poll, mut progress) = self.split_progress(rows);
@@ -450,9 +448,7 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + fmt::Debug> CoordinatorContro
         let disposal = self
             .dispose_control_owners()
             .map_err(PublicationCause::Control);
-        let result = delivery.and(disposal);
-        self.terminal_control_gate = Some(result.clone());
-        result
+        delivery.and(disposal)
     }
 
     fn dispose_control_owners(&mut self) -> Result<(), ControlCause> {
@@ -465,7 +461,7 @@ impl<PP: ProgressPhase, U: ProgressUnit, D: Copy + fmt::Debug> CoordinatorContro
         Ok(())
     }
 
-    fn close_for_terminal_extraction<O: OperationOwner>(
+    fn close_for_terminal_extraction<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
         ledger: &mut LedgerView<'_, O, D>,
     ) -> Result<(), PublicationCause<D>> {
@@ -491,7 +487,7 @@ where
     U: ProgressUnit,
     D: Copy + fmt::Debug,
 {
-    control_state: CoordinatorControlState<PP, U, D>,
+    control_state: CoordinatorControlState<PP, U>,
     ledger: Ledger<O, D>,
     progress: Vec<((PP, U), ProgressState)>,
     progress_evidence_bytes: u64,

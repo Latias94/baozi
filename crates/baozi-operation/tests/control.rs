@@ -299,17 +299,51 @@ fn run_parallel_progress_workers(
 
 #[test]
 fn absent_control_is_a_no_op() {
-    let mut coordinator = operation(OperationControl::default());
+    let limits = ProgressDeliveryLimits::new(0, 0, u64::MAX).with_max_states(1);
+    let calibration = operation(OperationControl::default().with_progress_limits(limits))
+        .finish_without_output(None, final_progress())
+        .unwrap();
+    let evidence_limit = calibration.snapshot.as_ref().current_administrative_bytes();
+    drop(calibration);
+    let baseline = operation_with_evidence_limit(
+        OperationControl::default().with_progress_limits(limits),
+        evidence_limit,
+    )
+    .finish_without_output(None, final_progress())
+    .unwrap();
+    let mut coordinator = operation_with_evidence_limit(
+        OperationControl::default().with_progress_limits(limits),
+        evidence_limit,
+    );
 
     poll(&mut coordinator).expect("no-op control remains active");
-    report(&mut coordinator, Phase::Acquire, Unit::Bytes, 1, None)
-        .expect("progress without an observer is accepted");
+    for (phase, unit, completed, total) in [
+        (Phase::Parse, Unit::Records, 2, Some(4)),
+        (Phase::Parse, Unit::Records, 0, None),
+        (Phase::Acquire, Unit::Bytes, 1, None),
+        (Phase::Acquire, Unit::Nodes, u64::MAX, Some(0)),
+    ] {
+        report(&mut coordinator, phase, unit, completed, total)
+            .expect("unobserved progress needs neither validation nor state or evidence headroom");
+    }
+    let finished = coordinator
+        .finish_without_output(None, final_progress())
+        .unwrap();
+    assert_eq!(finished.control_cause, None);
+    assert_eq!(
+        finished.snapshot.as_ref().current_administrative_bytes(),
+        baseline.snapshot.as_ref().current_administrative_bytes()
+    );
 }
 
 #[test]
 fn semantic_progress_state_count_is_fallibly_bounded_and_latched() {
     let limits = ProgressDeliveryLimits::new(8, 1024, 1).with_max_states(1);
-    let mut coordinator = operation(OperationControl::default().with_progress_limits(limits));
+    let mut coordinator = operation(
+        OperationControl::default()
+            .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue)
+            .with_progress_limits(limits),
+    );
     report(&mut coordinator, Phase::Acquire, Unit::Bytes, 1, None)
         .expect("first semantic state fits");
     let expected = ControlCause::ProgressStorage {
@@ -329,7 +363,11 @@ fn semantic_progress_capacity_obeys_the_evidence_limit_and_latches() {
         .unwrap();
     let evidence_limit = baseline.snapshot.as_ref().current_administrative_bytes();
     drop(baseline);
-    let mut owner = operation_with_evidence_limit(OperationControl::default(), evidence_limit);
+    let mut owner = operation_with_evidence_limit(
+        OperationControl::default()
+            .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue),
+        evidence_limit,
+    );
     let error = report(&mut owner, Phase::Acquire, Unit::Bytes, 1, None).unwrap_err();
     assert!(matches!(error, ControlCause::ProgressStorage {
         cause: ProgressStorageError::Evidence {
@@ -350,7 +388,10 @@ fn semantic_progress_capacity_contributes_to_evidence_peak_and_final_capture() {
         .unwrap();
     let baseline_bytes = baseline.snapshot.as_ref().current_administrative_bytes();
     drop(baseline);
-    let mut owner = operation(OperationControl::default());
+    let mut owner = operation(
+        OperationControl::default()
+            .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue),
+    );
     report(&mut owner, Phase::Acquire, Unit::Bytes, 1, None).unwrap();
     report(&mut owner, Phase::Acquire, Unit::Records, 1, None).unwrap();
     let finished = owner.finish_without_output(None, final_progress()).unwrap();
@@ -371,8 +412,21 @@ fn cancellation_is_monotonic_after_the_first_observation() {
     let expected = ControlCause::Cancelled {
         origin: CancellationOrigin::Signal,
     };
+    assert_eq!(
+        report(
+            &mut coordinator,
+            Phase::Acquire,
+            Unit::Bytes,
+            u64::MAX,
+            Some(0)
+        ),
+        Err(expected.clone())
+    );
     assert_eq!(poll(&mut coordinator), Err(expected.clone()));
-    assert_eq!(poll(&mut coordinator), Err(expected));
+    assert_eq!(
+        report(&mut coordinator, Phase::Parse, Unit::Records, 0, None),
+        Err(expected)
+    );
 }
 
 #[test]
@@ -470,7 +524,10 @@ fn parallel_observer_panic_is_typed_latched_and_preserves_nested_operation_acces
 
 #[test]
 fn invalid_progress_is_a_latched_control_cause() {
-    let mut coordinator = operation(OperationControl::default());
+    let mut coordinator = operation(
+        OperationControl::default()
+            .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue),
+    );
     report(&mut coordinator, Phase::Parse, Unit::Records, 2, Some(4)).expect("initial progress");
 
     let error = report(&mut coordinator, Phase::Acquire, Unit::Bytes, 1, None)
@@ -634,7 +691,10 @@ fn every_progress_regression_is_typed_and_latched() {
     ];
 
     for (initial, invalid, expected) in cases {
-        let mut coordinator = operation(OperationControl::default());
+        let mut coordinator = operation(
+            OperationControl::default()
+                .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue),
+        );
         report(&mut coordinator, initial.0, initial.1, initial.2, initial.3)
             .expect("initial progress");
         let error = report(&mut coordinator, invalid.0, invalid.1, invalid.2, invalid.3)
@@ -699,7 +759,16 @@ fn an_expired_deadline_is_a_typed_latched_cause() {
     );
     let mut coordinator = operation(control);
 
-    assert_eq!(poll(&mut coordinator), Err(ControlCause::DeadlineExceeded));
+    assert_eq!(
+        report(
+            &mut coordinator,
+            Phase::Acquire,
+            Unit::Bytes,
+            u64::MAX,
+            Some(0)
+        ),
+        Err(ControlCause::DeadlineExceeded)
+    );
     assert_eq!(poll(&mut coordinator), Err(ControlCause::DeadlineExceeded));
 }
 
@@ -883,7 +952,10 @@ fn terminal_progress_checks_existing_history_before_delivery() {
 fn fifth_progress_row_keeps_its_real_capacity_in_the_terminal_owner() {
     let mut retained_bytes = [0; 2];
     for (case, count) in [4, 5].into_iter().enumerate() {
-        let mut owner = operation(OperationControl::default());
+        let mut owner = operation(
+            OperationControl::default()
+                .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue),
+        );
         for (phase, unit) in [
             (Phase::Acquire, Unit::Bytes),
             (Phase::Acquire, Unit::Records),

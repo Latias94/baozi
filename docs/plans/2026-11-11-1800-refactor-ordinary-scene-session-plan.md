@@ -1736,3 +1736,43 @@ Continue two bounded actual-consumer audits: default startup/progress/terminal
 reporting, and glTF normalized construction versus final table responsibilities.
 Compare the actual Assimp path and remove duplicate responsibilities where found,
 without rebuilding certificates, generic intermediate trees or compatibility routes.
+
+### Remove unobserved presentation work and audit remaining intermediates (2026-11-13)
+
+The [responsibility audit](../reviews/2026-11-13-repeated-responsibilities-audit.md)
+summarizes the successful deletion directions and current Assimp ownership paths.
+Its138 checked fresh imports locate current terminal completion at about4us for
+STL1 and5.5-6.1us for Shared1024, while the actual format callback is45-47us and
+3.1ms respectively. Completion cannot explain most of either gap. The numerical
+snapshot already moves its original admitted backing once; per-operation
+LedgerLimits owns actual mutable backing rather than a duplicate frozen template.
+
+Delete unseen progress presentation state under the user's pre-release breaking
+authorization. No observer means a real control poll followed by return: no
+progress-value checks, history search/update or progress backing growth. Keep
+signal/deadline/latched causes. An observer retains existing monotonicity, capacity,
+coalescing and final cancellation behavior. Remove the terminal gate's unused
+repeat-call result cache and its resulting dimension generic. Migrate tests of
+actual observed progress to installed observers, keeping precise failure and
+cleanup assertions; default progress proves no hidden storage under tight bounds.
+Full workspace2859tests/6existing skips passes after those migrations and the
+separate stale-hash work-floor correction. Strict workspace Clippy/fmt, assets145/
+one existing skip and independent scene9/all four formats pass. The ordinary
+four-format comparison has zero repeated gains and regressions: STL1 changes
+112.854/113.521 to106.855/108.000us within IQRs; GLB32 changes362.230/327.688 to
+352.959/337.000us. Retain this independently requested responsibility simplification
+without a speedup claim. Delete the separately identified private empty phase
+witnesses and always-Ok candidate query next; neither is included in these
+ordinary observations. Qualify that combined final source without repeating
+the inconclusive four-path treatment.
+
+A larger source read identifies one complete additional ownership cut: selected
+base glTF numbers enter format-owned F32/U32 pools whose sole production consumer
+reconstructs slices for final Core copying. Assimp extracts into actual aiMesh
+arrays. Resolve one synchronous checked destination at the existing construction
+input before implementing the corresponding Baozi deletion. Remove both base
+attribute and topology/custom-U32 transport pools together, retain real descriptors
+and separate final owners, and avoid inter-field sharing or a general producer
+framework. Source lifetimes, one-operation borrowing and detailed format failures
+must fit that interface; source-derived110592/27648staging bytes are not an elapsed
+gain. There is no final finite-only pass to disable under the existing slice seam.

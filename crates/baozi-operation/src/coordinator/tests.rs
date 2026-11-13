@@ -24,7 +24,7 @@ fn terminal_capture_rejects_progress_credit_that_disagrees_with_its_actual_buffe
     for overcounted in [false, true] {
         let limits = LedgerLimits::<u8>::new(0, [].into_iter()).unwrap();
         let mut coordinator = OperationCoordinator::<Owner, Progress, Progress, u8>::try_new(
-            OperationControl::default(),
+            OperationControl::default().with_progress_observer(|_| ProgressDecision::Continue),
             limits,
         )
         .unwrap();

@@ -115,6 +115,14 @@ from progress events. Import's session-owned `last_completed()` evidence retains
 boundaries, including `DraftBuilt` and `Validated`; observer progress retains its own phases,
 units, ordering, growth and admitted evidence.
 
+Those progress states exist only for an installed observer. Without one, reporting polls the
+original control and returns without retaining history, validating presentation values or
+admitting progress storage. Invalid unseen values therefore do not abort an operation. Signal,
+deadline and previously latched control failures still apply. An observer retains the existing
+validation, capacity bounds, coalescing and final event, including cancellation at Validate and
+terminal publication. Terminal control is executed once by consuming finish; no repeat-call
+result cache is retained.
+
 Completion does not itself end scoped ownership. A fully completed envelope must still explicitly
 finish. Forgetting a permit, including one with zero remaining units, leaves persistent ownership
 that rejects terminal finalization. Trusted wrappers may explicitly resolve a verified unfinished

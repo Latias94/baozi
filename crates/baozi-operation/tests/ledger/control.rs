@@ -340,7 +340,9 @@ fn final_callback_can_run_nested_work_and_the_last_poll_observes_its_cancellatio
 
 #[test]
 fn invalid_final_progress_still_rejects_the_consuming_direct_owner() {
-    let mut operation = direct_operation(OperationControl::default());
+    let mut operation = direct_operation(
+        OperationControl::default().with_progress_observer(|_| ProgressDecision::Continue),
+    );
     direct_progress(&mut operation, ObserverPhase::Publish, 5, 5);
     let finished = operation
         .finish_without_output(

@@ -10,7 +10,7 @@ use crate::ledger::LedgerView;
 use std::fmt;
 
 pub(crate) struct CoordinatorView<'op, O, PP, U, D> {
-    control_state: &'op mut CoordinatorControlState<PP, U, D>,
+    control_state: &'op mut CoordinatorControlState<PP, U>,
     ledger: LedgerView<'op, O, D>,
     progress: ProgressRows<'op, PP, U>,
 }
@@ -29,7 +29,7 @@ where
     D: Copy + fmt::Debug,
 {
     pub(super) fn new(
-        control_state: &'op mut CoordinatorControlState<PP, U, D>,
+        control_state: &'op mut CoordinatorControlState<PP, U>,
         ledger: LedgerView<'op, O, D>,
         progress: ProgressRows<'op, PP, U>,
     ) -> Self {

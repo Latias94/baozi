@@ -436,7 +436,10 @@ impl<P, U> OperationControl<P, U> {
         self
     }
 
-    /// Replaces the default progress delivery bounds.
+    /// Replaces the progress state and delivery bounds used by an installed observer.
+    ///
+    /// Without an observer, progress reporting only polls control. It does not retain or
+    /// validate progress values, so these bounds do not allocate state or reject unseen reports.
     pub fn with_progress_limits(mut self, limits: ProgressDeliveryLimits) -> Self {
         self.progress_limits = limits;
         self

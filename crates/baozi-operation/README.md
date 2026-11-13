@@ -53,6 +53,9 @@ copies its ten resource scalars and releases that backing. Numerical phase byte 
 work layouts, general checkpoints, interim full snapshots, generic finish and reservation relabel/split
 protocols are removed. Observer progress phases and Import's session-owned `last_completed()`
 boundaries, including `DraftBuilt` and `Validated`, remain independent of numerical accounting.
+Progress reporting without an observer is only a cancellation/deadline checkpoint; it retains
+no presentation history and does not reject unseen progress values. An installed observer keeps
+bounded state, monotonicity checks, coalescing and final cancellation delivery.
 
 See the [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md),
 [operation accounting contract](https://github.com/Latias94/baozi/blob/main/docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md),
