@@ -20,6 +20,15 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Active-goal acceptance, 2026-11-14:** The continued goal explicitly retains the
+complete U1–U9 scope and the original measured 3x timing/RSS requirement. The 1.2x
+aspiration remains a diagnostic ambition. Product acceptance, a green scoped test
+run or an improvement on selected paths cannot complete that broader goal while
+any required current path still exceeds 3x. Keep the precision, source, control,
+budget and ownership requirements intact. Historical product-priority updates
+below do not turn an unachieved gate into a pass. The current runtime has sixteen
+repeatable timing failures against that gate.
+
 **Product priority update, 2026-11-13:** The user clarifies that performance is a diagnostic
 indicator; the objective is a model-loading library that is more useful and easier to extend than
 Assimp. Distinguish shared responsibilities from format-specific work before selecting a change.
@@ -91,6 +100,16 @@ Clippy and formatting. The earlier whole-workspace/docs/archive receipt is not
 relabeled as a new run. Exact-zero elimination preserves the robust nonzero
 algorithm and does not close the remaining small first-use, publication or format
 parsing costs; the broader goal remains active.
+
+**Current integrated verification, 2026-11-14:** The
+[current qualification](../reviews/2026-11-14-current-qualification.md) executes
+workspace nextest (2,875 passed/six skips), 29 doctests, strict workspace and assets
+Clippy, fuzz-bin checks and maintained formatting on frozen runtime `76cd91b`.
+Ten actual archives contain all 445 exact Rust source members; twelve feature
+consumers execute, eight independent-format tests pass and glTF conformance is
+8/1 ignore. The same runtime's completed timing/RSS observations remain valid.
+The sixteen timing-gate failures keep the full goal open. Refresh current small
+extraction attribution next; do not replace the gate with this functional pass.
 
 ---
 

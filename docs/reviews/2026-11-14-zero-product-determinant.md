@@ -120,6 +120,11 @@ full-workspace/docs/archive qualification retains its original `4e7fa3c` identit
 No new full-workspace or package rehearsal is claimed for this private arithmetic
 change.
 
+The subsequent [integrated current-source qualification](2026-11-14-current-qualification.md)
+executes the full workspace, doctests, strict lint, fuzz binaries and actual package
+rehearsal on this accepted runtime. It is a new receipt rather than a relabeling of
+the preceding qualification. Sixteen required timing paths still fail.
+
 Local `zero-product-determinant-*` source hashes/patch, verification, decision,
 eight affected reports, four complete reports and separate RSS receipts retain the
 exact experiment. The source remains frozen through acceptance and commit.
