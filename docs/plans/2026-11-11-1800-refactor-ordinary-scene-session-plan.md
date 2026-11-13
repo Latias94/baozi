@@ -2151,3 +2151,16 @@ also improving. The separate normal-grid128 preparation2,925/2,898->2,561/2,594 
 four-path comparison's one repeated gain. These measured changes are not attributed to the unused
 branch's Input copy. Seventeen original timing breaches remain; all five whole-child RSS medians
 pass3. Next isolate the exact six-scalar determinant interface; do not bundle numerical changes.
+
+### Reject the six-scalar determinant interface (2026-11-13)
+
+The [bounded one-file experiment](../reviews/2026-11-13-scalar-normal-determinant.md) passes 328
+Postprocess tests/two existing skips, strict relevant Clippy on 1.95/1.100 and fmt. Linked code
+receives six FP coordinates directly, but two complete 110-path pairs and the separate four-path
+grids show zero repeated gains or regressions. Exact products/expansion/output/control stay unchanged.
+Reverse only the owned kernel hunk and verify it byte-identical to `6da6b79`. Keep the accepted
+required-crosses runtime and its seventeen repeated timing breaches; no new RSS or overall
+completion claim. An independent source audit supports replacing unarmed retained/Account inners
+with complete mandatory payload/lease fields, preserving last-owner header extraction and actual
+admission/rollback. That common ownership change is separate and requires its own verification
+and measurement. The actual public extraction/Assimp contract read is also independent.
