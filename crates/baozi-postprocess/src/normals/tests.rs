@@ -54,12 +54,13 @@ fn indexed<'a>(positions: &'a [[f32; 3]], ids: &'a [u32], groups: Option<&'a [u3
     }
 }
 
-fn run(input: Input<'_>, mode: Mode, cached: bool) -> Result<Vec<[f32; 3]>, Error<Infallible>> {
+fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>> {
     let corners = input.corner_count();
     let mut output = vec![[f32::NAN; 3]; corners];
     let mut order = vec![usize::MAX; if mode == Mode::Smooth { corners } else { 0 }];
     let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
-    let mut crosses = cached.then(|| vec![cross_slot(f64::NAN); corners / 3]);
+    let mut crosses =
+        vec![cross_slot(f64::NAN); if mode == Mode::Smooth { corners / 3 } else { 0 }];
     generate(
         input,
         mode,
@@ -67,7 +68,7 @@ fn run(input: Input<'_>, mode: Mode, cached: bool) -> Result<Vec<[f32; 3]>, Erro
         Workspace {
             corner_order: &mut order,
             vertex_cursors: (!cursors.is_empty()).then_some(cursors.as_mut_slice()),
-            face_crosses: crosses.as_deref_mut(),
+            face_crosses: &mut crosses,
         },
         |_| Ok::<(), Infallible>(()),
     )?;
@@ -104,27 +105,17 @@ fn winding_controls_flat_and_smooth_orientation() {
         (&reverse, [0.0, diagonal, -diagonal]),
     ] {
         for mode in [Mode::Flat, Mode::Smooth] {
-            for cached in [false, true] {
-                let normals = run(indexed(&positions, ids, None), mode, cached).unwrap();
-                assert_normals(&normals, &[expected; 3]);
-            }
+            let normals = run(indexed(&positions, ids, None), mode).unwrap();
+            assert_normals(&normals, &[expected; 3]);
         }
     }
 }
 
 #[test]
 fn flat_and_smooth_differ_at_a_shared_fold() {
-    for cached in [false, true] {
-        let input = indexed(&POSITIONS, &IDS, None);
-        assert_normals(
-            &run(input, Mode::Flat, cached).unwrap(),
-            &[Z, Z, Z, Y, Y, Y],
-        );
-        assert_normals(
-            &run(input, Mode::Smooth, cached).unwrap(),
-            &[YZ, YZ, Z, YZ, Y, YZ],
-        );
-    }
+    let input = indexed(&POSITIONS, &IDS, None);
+    assert_normals(&run(input, Mode::Flat).unwrap(), &[Z, Z, Z, Y, Y, Y]);
+    assert_normals(&run(input, Mode::Smooth).unwrap(), &[YZ, YZ, Z, YZ, Y, YZ]);
 }
 
 #[test]
@@ -132,60 +123,41 @@ fn smooth_normals_weight_unnormalized_face_areas() {
     let mut positions = POSITIONS;
     positions[3][2] = 2.0;
     let shared = [0.0, 2.0 / 5.0_f32.sqrt(), 1.0 / 5.0_f32.sqrt()];
-    for cached in [false, true] {
-        assert_normals(
-            &run(indexed(&positions, &IDS, None), Mode::Smooth, cached).unwrap(),
-            &[shared, shared, Z, shared, Y, shared],
-        );
-    }
+    assert_normals(
+        &run(indexed(&positions, &IDS, None), Mode::Smooth).unwrap(),
+        &[shared, shared, Z, shared, Y, shared],
+    );
 }
 
 #[test]
 fn group_zero_is_hard_even_between_two_zero_group_faces() {
-    for cached in [false, true] {
-        assert_normals(
-            &run(
-                indexed(&POSITIONS, &IDS, Some(&[0, 0])),
-                Mode::Smooth,
-                cached,
-            )
-            .unwrap(),
-            &[Z, Z, Z, Y, Y, Y],
-        );
-    }
+    assert_normals(
+        &run(indexed(&POSITIONS, &IDS, Some(&[0, 0])), Mode::Smooth).unwrap(),
+        &[Z, Z, Z, Y, Y, Y],
+    );
 }
 
 #[test]
 fn equal_nonzero_groups_smooth_shared_identities() {
     for group in [1, 7, u32::MAX] {
-        for cached in [false, true] {
-            assert_normals(
-                &run(
-                    indexed(&POSITIONS, &IDS, Some(&[group, group])),
-                    Mode::Smooth,
-                    cached,
-                )
-                .unwrap(),
-                &[YZ, YZ, Z, YZ, Y, YZ],
-            );
-        }
+        assert_normals(
+            &run(
+                indexed(&POSITIONS, &IDS, Some(&[group, group])),
+                Mode::Smooth,
+            )
+            .unwrap(),
+            &[YZ, YZ, Z, YZ, Y, YZ],
+        );
     }
 }
 
 #[test]
 fn differing_groups_and_mixed_hard_groups_do_not_mix() {
     for groups in [[7, 9], [0, 7], [7, 0], [1, u32::MAX]] {
-        for cached in [false, true] {
-            assert_normals(
-                &run(
-                    indexed(&POSITIONS, &IDS, Some(&groups)),
-                    Mode::Smooth,
-                    cached,
-                )
-                .unwrap(),
-                &[Z, Z, Z, Y, Y, Y],
-            );
-        }
+        assert_normals(
+            &run(indexed(&POSITIONS, &IDS, Some(&groups)), Mode::Smooth).unwrap(),
+            &[Z, Z, Z, Y, Y, Y],
+        );
     }
 }
 
@@ -198,17 +170,10 @@ fn interleaved_faces_merge_only_the_same_group_and_vertex() {
         0.0,
         std::f32::consts::FRAC_1_SQRT_2,
     ];
-    for cached in [false, true] {
-        assert_normals(
-            &run(
-                indexed(&POSITIONS, &ids, Some(&[5, 6, 5])),
-                Mode::Smooth,
-                cached,
-            )
-            .unwrap(),
-            &[xz, Z, xz, Y, Y, Y, xz, xz, x],
-        );
-    }
+    assert_normals(
+        &run(indexed(&POSITIONS, &ids, Some(&[5, 6, 5])), Mode::Smooth).unwrap(),
+        &[xz, Z, xz, Y, Y, Y, xz, xz, x],
+    );
 }
 
 #[test]
@@ -226,13 +191,11 @@ fn a_corner_uv_seam_keeps_shared_vertex_normal_smoothing() {
     assert_eq!(IDS[1], IDS[5]);
     assert_ne!(corner_uvs[0], corner_uvs[3]);
     assert_ne!(corner_uvs[1], corner_uvs[5]);
-    for cached in [false, true] {
-        let normals = run(indexed(&POSITIONS, &IDS, None), Mode::Smooth, cached).unwrap();
-        assert_normal(normals[0], YZ);
-        assert_normal(normals[3], YZ);
-        assert_normal(normals[1], YZ);
-        assert_normal(normals[5], YZ);
-    }
+    let normals = run(indexed(&POSITIONS, &IDS, None), Mode::Smooth).unwrap();
+    assert_normal(normals[0], YZ);
+    assert_normal(normals[3], YZ);
+    assert_normal(normals[1], YZ);
+    assert_normal(normals[5], YZ);
 }
 
 #[test]
@@ -247,12 +210,10 @@ fn coincident_positions_with_different_ids_are_not_welded() {
     ];
     let ids = [0, 1, 2, 3, 4, 5];
     assert_eq!(positions[0], positions[3]);
-    for cached in [false, true] {
-        assert_normals(
-            &run(indexed(&positions, &ids, None), Mode::Smooth, cached).unwrap(),
-            &[Z, Z, Z, Y, Y, Y],
-        );
-    }
+    assert_normals(
+        &run(indexed(&positions, &ids, None), Mode::Smooth).unwrap(),
+        &[Z, Z, Z, Y, Y, Y],
+    );
 }
 
 #[test]
@@ -272,9 +233,7 @@ fn nonindexed_corners_have_distinct_vertex_identity() {
             smoothing_groups: groups,
         };
         for mode in [Mode::Flat, Mode::Smooth] {
-            for cached in [false, true] {
-                assert_normals(&run(input, mode, cached).unwrap(), &[Z, Z, Z, Y, Y, Y]);
-            }
+            assert_normals(&run(input, mode).unwrap(), &[Z, Z, Z, Y, Y, Y]);
         }
     }
 }
@@ -287,12 +246,10 @@ fn source_position_bits_ids_and_groups_are_preserved() {
     let groups = [7, 7];
     let position_bits = positions.map(|position| position.map(f32::to_bits));
     for mode in [Mode::Flat, Mode::Smooth] {
-        for cached in [false, true] {
-            run(indexed(&positions, &ids, Some(&groups)), mode, cached).unwrap();
-            assert_eq!(positions.map(|p| p.map(f32::to_bits)), position_bits);
-            assert_eq!(ids, IDS);
-            assert_eq!(groups, [7, 7]);
-        }
+        run(indexed(&positions, &ids, Some(&groups)), mode).unwrap();
+        assert_eq!(positions.map(|p| p.map(f32::to_bits)), position_bits);
+        assert_eq!(ids, IDS);
+        assert_eq!(groups, [7, 7]);
     }
 }
 
@@ -308,9 +265,7 @@ fn empty_triangle_lists_succeed() {
         },
     ] {
         for mode in [Mode::Flat, Mode::Smooth] {
-            for cached in [false, true] {
-                assert!(run(input, mode, cached).unwrap().is_empty());
-            }
+            assert!(run(input, mode).unwrap().is_empty());
         }
     }
 }
@@ -327,10 +282,7 @@ fn malformed_triangle_cardinality_is_rejected() {
             },
         ] {
             for mode in [Mode::Flat, Mode::Smooth] {
-                assert_eq!(
-                    run(input, mode, false),
-                    Err(Error::CornerCount { actual: count })
-                );
+                assert_eq!(run(input, mode), Err(Error::CornerCount { actual: count }));
             }
         }
     }
@@ -343,21 +295,19 @@ fn out_of_bounds_ids_report_original_corner_and_vertex() {
             let mut ids = IDS;
             ids[corner] = bad_id;
             for mode in [Mode::Flat, Mode::Smooth] {
-                for cached in [false, true] {
-                    assert_eq!(
-                        run(indexed(&POSITIONS, &ids, None), mode, cached),
-                        Err(Error::VertexOutOfBounds {
-                            corner,
-                            vertex: bad_id as usize,
-                            vertex_count: POSITIONS.len(),
-                        })
-                    );
-                }
+                assert_eq!(
+                    run(indexed(&POSITIONS, &ids, None), mode),
+                    Err(Error::VertexOutOfBounds {
+                        corner,
+                        vertex: bad_id as usize,
+                        vertex_count: POSITIONS.len(),
+                    })
+                );
             }
         }
     }
     assert_eq!(
-        run(indexed(&[], &[0, 1, 2], None), Mode::Smooth, false),
+        run(indexed(&[], &[0, 1, 2], None), Mode::Smooth),
         Err(Error::VertexOutOfBounds {
             corner: 0,
             vertex: 0,
@@ -376,17 +326,12 @@ fn repeated_collinear_and_coincident_triangles_are_rejected() {
         indexed(&coincident, &[0, 1, 2], None),
     ] {
         for mode in [Mode::Flat, Mode::Smooth] {
-            for cached in [false, true] {
-                assert_eq!(
-                    run(input, mode, cached),
-                    Err(Error::DegenerateFace { face: 0 })
-                );
-            }
+            assert_eq!(run(input, mode), Err(Error::DegenerateFace { face: 0 }));
         }
     }
     for mode in [Mode::Flat, Mode::Smooth] {
         assert_eq!(
-            run(indexed(&POSITIONS, &[0, 1, 2, 0, 0, 1], None), mode, false,),
+            run(indexed(&POSITIONS, &[0, 1, 2, 0, 0, 1], None), mode),
             Err(Error::DegenerateFace { face: 1 })
         );
     }
@@ -396,46 +341,42 @@ fn repeated_collinear_and_coincident_triangles_are_rejected() {
 fn cancelling_face_sums_are_errors_without_a_fallback_normal() {
     let ids = [0, 1, 2, 0, 2, 1];
     for groups in [None, Some([9, 9].as_slice())] {
-        for cached in [false, true] {
-            let mut output = [[73.0; 3]; 6];
-            let mut order = [usize::MAX; 6];
-            let mut crosses = [cross_slot(f64::NAN); 2];
-            assert_eq!(
-                generate(
-                    indexed(&POSITIONS, &ids, groups),
-                    Mode::Smooth,
-                    &mut output,
-                    Workspace {
-                        corner_order: &mut order,
-                        vertex_cursors: None,
-                        face_crosses: cached.then_some(&mut crosses[..]),
-                    },
-                    |_| Ok::<(), Infallible>(()),
-                ),
-                Err(Error::InvalidSmoothSum {
-                    vertex: 0,
-                    group: groups.map(|g| g[0]),
-                    corner: 0,
-                })
-            );
-            assert_eq!(output, [[73.0; 3]; 6]);
-        }
+        let mut output = [[73.0; 3]; 6];
+        let mut order = [usize::MAX; 6];
+        let mut crosses = [cross_slot(f64::NAN); 2];
+        assert_eq!(
+            generate(
+                indexed(&POSITIONS, &ids, groups),
+                Mode::Smooth,
+                &mut output,
+                Workspace {
+                    corner_order: &mut order,
+                    vertex_cursors: None,
+                    face_crosses: &mut crosses,
+                },
+                |_| Ok::<(), Infallible>(()),
+            ),
+            Err(Error::InvalidSmoothSum {
+                vertex: 0,
+                group: groups.map(|g| g[0]),
+                corner: 0,
+            })
+        );
+        assert_eq!(output, [[73.0; 3]; 6]);
     }
     for groups in [None, Some([0, 0].as_slice()), Some([3, 4].as_slice())] {
-        for cached in [false, true] {
-            let input = indexed(&POSITIONS, &ids, groups);
-            let expected = [
-                Z,
-                Z,
-                Z,
-                [0.0, 0.0, -1.0],
-                [0.0, 0.0, -1.0],
-                [0.0, 0.0, -1.0],
-            ];
-            assert_normals(&run(input, Mode::Flat, cached).unwrap(), &expected);
-            if groups.is_some() {
-                assert_normals(&run(input, Mode::Smooth, cached).unwrap(), &expected);
-            }
+        let input = indexed(&POSITIONS, &ids, groups);
+        let expected = [
+            Z,
+            Z,
+            Z,
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 0.0, -1.0],
+        ];
+        assert_normals(&run(input, Mode::Flat).unwrap(), &expected);
+        if groups.is_some() {
+            assert_normals(&run(input, Mode::Smooth).unwrap(), &expected);
         }
     }
 }
@@ -446,7 +387,7 @@ fn group_cardinality_is_exact_in_both_modes() {
         let groups = vec![7; count];
         for mode in [Mode::Flat, Mode::Smooth] {
             assert_eq!(
-                run(indexed(&POSITIONS, &IDS, Some(&groups)), mode, false),
+                run(indexed(&POSITIONS, &IDS, Some(&groups)), mode),
                 Err(Error::GroupCount {
                     expected: 2,
                     actual: count,
@@ -460,16 +401,22 @@ fn group_cardinality_is_exact_in_both_modes() {
 fn output_and_workspace_shapes_are_exact() {
     for mode in [Mode::Flat, Mode::Smooth] {
         let expected_order = if mode == Mode::Smooth { 6 } else { 0 };
+        let expected_crosses = if mode == Mode::Smooth { 2 } else { 0 };
         let mut cases = vec![
             (Buffer::Output, 5),
             (Buffer::Output, 7),
-            (Buffer::FaceCrosses, 0),
             (Buffer::FaceCrosses, 1),
             (Buffer::FaceCrosses, 3),
             (Buffer::CornerOrder, expected_order + 1),
         ];
         if mode == Mode::Smooth {
-            cases.extend([(Buffer::CornerOrder, 0), (Buffer::CornerOrder, 5)]);
+            cases.extend([
+                (Buffer::FaceCrosses, 0),
+                (Buffer::CornerOrder, 0),
+                (Buffer::CornerOrder, 5),
+            ]);
+        } else {
+            cases.push((Buffer::FaceCrosses, 2));
         }
         for (buffer, actual) in cases {
             let output_count = if buffer == Buffer::Output { actual } else { 6 };
@@ -481,11 +428,12 @@ fn output_and_workspace_shapes_are_exact() {
             let cross_count = if buffer == Buffer::FaceCrosses {
                 actual
             } else {
-                2
+                expected_crosses
             };
             let mut output = vec![[73.0; 3]; output_count];
             let mut order = vec![usize::MAX; order_count];
             let mut crosses = vec![cross_slot(73.0); cross_count];
+            let mut events = Vec::new();
             assert_eq!(
                 generate(
                     indexed(&POSITIONS, &IDS, None),
@@ -494,21 +442,25 @@ fn output_and_workspace_shapes_are_exact() {
                     Workspace {
                         corner_order: &mut order,
                         vertex_cursors: None,
-                        face_crosses: Some(&mut crosses),
+                        face_crosses: &mut crosses,
                     },
-                    |_| Ok::<(), Infallible>(()),
+                    |event| {
+                        events.push(event);
+                        Ok::<(), Infallible>(())
+                    },
                 ),
                 Err(Error::BufferLength {
                     buffer,
                     expected: match buffer {
                         Buffer::Output => 6,
                         Buffer::CornerOrder => expected_order,
-                        Buffer::FaceCrosses => 2,
+                        Buffer::FaceCrosses => expected_crosses,
                         Buffer::VertexCursors => POSITIONS.len(),
                     },
                     actual,
                 })
             );
+            assert_eq!(events, [WorkEvent::Checkpoint]);
             assert_eq!(output, vec![[73.0; 3]; output_count]);
             assert_eq!(order, vec![usize::MAX; order_count]);
             assert!(
@@ -542,12 +494,10 @@ fn finite_extreme_triangles_do_not_overflow_or_underflow_f32_edges() {
         ),
     ] {
         for mode in [Mode::Flat, Mode::Smooth] {
-            for cached in [false, true] {
-                assert_normals(
-                    &run(indexed(&positions, &[0, 1, 2], None), mode, cached).unwrap(),
-                    &[expected; 3],
-                );
-            }
+            assert_normals(
+                &run(indexed(&positions, &[0, 1, 2], None), mode).unwrap(),
+                &[expected; 3],
+            );
         }
     }
 }
@@ -573,12 +523,10 @@ fn widely_separated_coordinates_preserve_direction_under_cyclic_permutation() {
             ([1, 0, 2], forward.map(|value| -value)),
         ] {
             for mode in [Mode::Flat, Mode::Smooth] {
-                for cached in [false, true] {
-                    assert_normals(
-                        &run(indexed(&positions, &ids, None), mode, cached).unwrap(),
-                        &[expected; 3],
-                    );
-                }
+                assert_normals(
+                    &run(indexed(&positions, &ids, None), mode).unwrap(),
+                    &[expected; 3],
+                );
             }
         }
     }
@@ -590,12 +538,10 @@ fn exact_collinearity_survives_widely_separated_coordinates() {
     let positions = [[1.0; 3], [epsilon; 3], [0.0; 3]];
     for ids in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
         for mode in [Mode::Flat, Mode::Smooth] {
-            for cached in [false, true] {
-                assert_eq!(
-                    run(indexed(&positions, &ids, None), mode, cached),
-                    Err(Error::DegenerateFace { face: 0 })
-                );
-            }
+            assert_eq!(
+                run(indexed(&positions, &ids, None), mode),
+                Err(Error::DegenerateFace { face: 0 })
+            );
         }
     }
 }
@@ -633,16 +579,14 @@ fn opposite_face_permutations_cancel_without_estimate_rounding_noise() {
     }
     let ids = [1, 2, 0, 0, 2, 1];
     for groups in [None, Some([9, 9].as_slice())] {
-        for cached in [false, true] {
-            assert_eq!(
-                run(indexed(&positions, &ids, groups), Mode::Smooth, cached),
-                Err(Error::InvalidSmoothSum {
-                    vertex: 0,
-                    group: groups.map(|groups| groups[0]),
-                    corner: 2,
-                })
-            );
-        }
+        assert_eq!(
+            run(indexed(&positions, &ids, groups), Mode::Smooth),
+            Err(Error::InvalidSmoothSum {
+                vertex: 0,
+                group: groups.map(|groups| groups[0]),
+                corner: 2,
+            })
+        );
     }
 }
 
@@ -655,12 +599,10 @@ fn smoothing_handles_extreme_finite_face_areas() {
             [0.0, scale, 0.0],
             [0.0, 0.0, scale],
         ];
-        for cached in [false, true] {
-            assert_normals(
-                &run(indexed(&positions, &IDS, None), Mode::Smooth, cached).unwrap(),
-                &[YZ, YZ, Z, YZ, Y, YZ],
-            );
-        }
+        assert_normals(
+            &run(indexed(&positions, &IDS, None), Mode::Smooth).unwrap(),
+            &[YZ, YZ, Z, YZ, Y, YZ],
+        );
     }
 }
 
@@ -682,14 +624,12 @@ fn small_face_survives_large_opposing_area_contributions() {
         let mut ids = [0, 1, 2].repeat(32);
         ids.extend([0, 3, 4]);
         ids.extend([0, 5, 6].repeat(32));
-        for cached in [false, true] {
-            let output = run(indexed(&positions, &ids, None), Mode::Smooth, cached).unwrap();
-            for (&vertex, normal) in ids.iter().zip(output) {
-                if vertex == 0 {
-                    assert_eq!(normal.map(f32::to_bits), Z.map(f32::to_bits));
-                } else {
-                    assert_normal(normal, if vertex < 5 { Z } else { [0.0, 0.0, -1.0] });
-                }
+        let output = run(indexed(&positions, &ids, None), Mode::Smooth).unwrap();
+        for (&vertex, normal) in ids.iter().zip(output) {
+            if vertex == 0 {
+                assert_eq!(normal.map(f32::to_bits), Z.map(f32::to_bits));
+            } else {
+                assert_normal(normal, if vertex < 5 { Z } else { [0.0, 0.0, -1.0] });
             }
         }
     }
@@ -736,89 +676,88 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
         indexed(&[], &[], None),
     ] {
         for mode in [Mode::Flat, Mode::Smooth] {
-            for cached in [false, true] {
-                let corners = input.corner_count();
-                let mut output = vec![[73.0; 3]; corners];
-                let mut order = vec![usize::MAX; if mode == Mode::Smooth { corners } else { 0 }];
-                let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
-                let mut crosses = vec![cross_slot(73.0); corners / 3];
-                let mut events = Vec::new();
-                generate(
+            let corners = input.corner_count();
+            let mut output = vec![[73.0; 3]; corners];
+            let mut order = vec![usize::MAX; if mode == Mode::Smooth { corners } else { 0 }];
+            let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
+            let mut crosses =
+                vec![cross_slot(73.0); if mode == Mode::Smooth { corners / 3 } else { 0 }];
+            let mut events = Vec::new();
+            generate(
+                input,
+                mode,
+                &mut output,
+                Workspace {
+                    corner_order: &mut order,
+                    vertex_cursors: (!cursors.is_empty()).then_some(cursors.as_mut_slice()),
+                    face_crosses: &mut crosses,
+                },
+                |event| {
+                    record_event(&mut events, event);
+                    Ok::<(), Stop>(())
+                },
+            )
+            .unwrap();
+            let expected = output.clone();
+            let total = events.len();
+            assert!(total >= 2);
+            assert_eq!(events.first(), Some(&WorkEvent::Checkpoint));
+            assert_eq!(events.last(), Some(&WorkEvent::Checkpoint));
+            for fail_at in 1..=total + 1 {
+                output.fill([73.0; 3]);
+                order.fill(usize::MAX);
+                cursors.fill(usize::MAX);
+                crosses.fill(cross_slot(73.0));
+                let mut calls = 0;
+                let mut observed = Vec::new();
+                let result = generate(
                     input,
                     mode,
                     &mut output,
                     Workspace {
                         corner_order: &mut order,
                         vertex_cursors: (!cursors.is_empty()).then_some(cursors.as_mut_slice()),
-                        face_crosses: cached.then_some(&mut crosses[..]),
+                        face_crosses: &mut crosses,
                     },
                     |event| {
-                        record_event(&mut events, event);
-                        Ok::<(), Stop>(())
-                    },
-                )
-                .unwrap();
-                let expected = output.clone();
-                let total = events.len();
-                assert!(total >= 2);
-                assert_eq!(events.first(), Some(&WorkEvent::Checkpoint));
-                assert_eq!(events.last(), Some(&WorkEvent::Checkpoint));
-                for fail_at in 1..=total + 1 {
-                    output.fill([73.0; 3]);
-                    order.fill(usize::MAX);
-                    cursors.fill(usize::MAX);
-                    crosses.fill(cross_slot(73.0));
-                    let mut calls = 0;
-                    let mut observed = Vec::new();
-                    let result = generate(
-                        input,
-                        mode,
-                        &mut output,
-                        Workspace {
-                            corner_order: &mut order,
-                            vertex_cursors: (!cursors.is_empty()).then_some(cursors.as_mut_slice()),
-                            face_crosses: cached.then_some(&mut crosses[..]),
-                        },
-                        |event| {
-                            record_event(&mut observed, event);
-                            calls += 1;
-                            if calls == fail_at {
-                                Err(Stop {
-                                    call: calls,
-                                    marker: "exact control error",
-                                })
-                            } else {
-                                Ok(())
-                            }
-                        },
-                    );
-                    if fail_at <= total {
-                        assert_eq!(
-                            result,
-                            Err(Error::Control(Stop {
-                                call: fail_at,
+                        record_event(&mut observed, event);
+                        calls += 1;
+                        if calls == fail_at {
+                            Err(Stop {
+                                call: calls,
                                 marker: "exact control error",
-                            })),
-                            "mode={mode:?}, cached={cached}, threshold={fail_at}"
-                        );
-                        assert_eq!(calls, fail_at);
-                        assert!(output.iter().flatten().all(|v| v.is_finite()));
-                        if fail_at == 1 {
-                            assert_eq!(output, vec![[73.0; 3]; corners]);
-                            assert!(order.iter().all(|&corner| corner == usize::MAX));
-                            assert!(cursors.iter().all(|&cursor| cursor == usize::MAX));
-                            assert!(crosses.iter().all(|cross| cross.value == [73.0; 3]));
+                            })
+                        } else {
+                            Ok(())
                         }
-                        if fail_at == total {
-                            assert_eq!(output, expected);
-                        }
-                    } else {
-                        assert_eq!(result, Ok(()));
-                        assert_eq!(calls, total);
+                    },
+                );
+                if fail_at <= total {
+                    assert_eq!(
+                        result,
+                        Err(Error::Control(Stop {
+                            call: fail_at,
+                            marker: "exact control error",
+                        })),
+                        "mode={mode:?}, threshold={fail_at}"
+                    );
+                    assert_eq!(calls, fail_at);
+                    assert!(output.iter().flatten().all(|v| v.is_finite()));
+                    if fail_at == 1 {
+                        assert_eq!(output, vec![[73.0; 3]; corners]);
+                        assert!(order.iter().all(|&corner| corner == usize::MAX));
+                        assert!(cursors.iter().all(|&cursor| cursor == usize::MAX));
+                        assert!(crosses.iter().all(|cross| cross.value == [73.0; 3]));
+                    }
+                    if fail_at == total {
                         assert_eq!(output, expected);
                     }
-                    assert_eq!(observed, events[..fail_at.min(total)]);
+                } else {
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(calls, total);
+                    assert_eq!(output, expected);
                 }
+                assert_eq!(observed, events[..fail_at.min(total)]);
             }
         }
     }
@@ -828,7 +767,6 @@ fn run_f64(
     positions: &[[f64; 3]],
     ids: &[u32],
     mode: Mode,
-    cached: bool,
 ) -> Result<Vec<[f64; 3]>, Error<Infallible>> {
     let input = Input {
         positions,
@@ -838,7 +776,14 @@ fn run_f64(
     let mut output = vec![[73.0; 3]; ids.len()];
     let mut order = vec![usize::MAX; if mode == Mode::Smooth { ids.len() } else { 0 }];
     let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
-    let mut crosses = cached.then(|| vec![cross_slot(f64::NAN); ids.len() / 3]);
+    let mut crosses = vec![
+        cross_slot(f64::NAN);
+        if mode == Mode::Smooth {
+            ids.len() / 3
+        } else {
+            0
+        }
+    ];
     super::generate_into(
         input,
         mode,
@@ -846,7 +791,7 @@ fn run_f64(
         Workspace {
             corner_order: &mut order,
             vertex_cursors: (!cursors.is_empty()).then_some(cursors.as_mut_slice()),
-            face_crosses: crosses.as_deref_mut(),
+            face_crosses: &mut crosses,
         },
         |_| Ok::<_, Infallible>(()),
     )?;
@@ -854,23 +799,21 @@ fn run_f64(
 }
 
 #[test]
-fn f64_cached_and_recomputed_cross_bounds_reject_the_same_smooth_cancellation() {
+fn f64_cross_bounds_reject_smooth_cancellation() {
     let positions = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-    for cached in [false, true] {
-        assert_eq!(
-            run_f64(&positions, &[1, 2, 0, 0, 2, 1], Mode::Smooth, cached),
-            Err(Error::SmoothNumerical {
-                vertex: 0,
-                group: None,
-                corner: 2,
-                issue: crate::GeometryNumericIssue::UncertainDirection,
-            })
-        );
-    }
+    assert_eq!(
+        run_f64(&positions, &[1, 2, 0, 0, 2, 1], Mode::Smooth),
+        Err(Error::SmoothNumerical {
+            vertex: 0,
+            group: None,
+            corner: 2,
+            issue: crate::GeometryNumericIssue::UncertainDirection,
+        })
+    );
 }
 
 #[test]
-fn f64_cache_and_recomputation_keep_area_weights_and_stop_at_every_callback() {
+fn f64_area_weights_remain_analytic_and_stop_at_every_callback() {
     let positions = [
         [0.0; 3],
         [0.5, 0.0, 0.0],
@@ -879,54 +822,52 @@ fn f64_cache_and_recomputation_keep_area_weights_and_stop_at_every_callback() {
         [0.25, 0.0, 0.0],
     ];
     let ids = [0, 1, 2, 0, 3, 4];
-    let expected = run_f64(&positions, &ids, Mode::Smooth, true).unwrap();
-    assert_eq!(
-        run_f64(&positions, &ids, Mode::Smooth, false).unwrap(),
-        expected
-    );
+    let expected = run_f64(&positions, &ids, Mode::Smooth).unwrap();
     assert!((expected[0][1] - 1.0 / 17.0_f64.sqrt()).abs() <= 8.0 * f64::EPSILON);
     assert!((expected[0][2] - 4.0 / 17.0_f64.sqrt()).abs() <= 8.0 * f64::EPSILON);
     for mode in [Mode::Flat, Mode::Smooth] {
-        for cached in [false, true] {
-            let run_at = |fail_at| {
-                let mut output = [[73.0; 3]; 6];
-                let mut order = [usize::MAX; 6];
-                let mut cursors = [usize::MAX; 5];
-                let mut crosses = [cross_slot(f64::NAN); 2];
-                let mut calls = 0;
-                let mut events = Vec::new();
-                let result = super::generate_into(
-                    Input {
-                        positions: positions.as_slice(),
-                        vertex_ids: VertexIds::Indexed(&ids),
-                        smoothing_groups: None,
+        let run_at = |fail_at| {
+            let mut output = [[73.0; 3]; 6];
+            let mut order = [usize::MAX; 6];
+            let mut cursors = [usize::MAX; 5];
+            let mut crosses = [cross_slot(f64::NAN); 2];
+            let mut calls = 0;
+            let mut events = Vec::new();
+            let result = super::generate_into(
+                Input {
+                    positions: positions.as_slice(),
+                    vertex_ids: VertexIds::Indexed(&ids),
+                    smoothing_groups: None,
+                },
+                mode,
+                super::Output::F64(&mut output),
+                Workspace {
+                    corner_order: if mode == Mode::Smooth {
+                        &mut order
+                    } else {
+                        &mut []
                     },
-                    mode,
-                    super::Output::F64(&mut output),
-                    Workspace {
-                        corner_order: if mode == Mode::Smooth {
-                            &mut order
-                        } else {
-                            &mut []
-                        },
-                        vertex_cursors: (mode == Mode::Smooth).then_some(&mut cursors),
-                        face_crosses: cached.then_some(&mut crosses),
+                    vertex_cursors: (mode == Mode::Smooth).then_some(&mut cursors),
+                    face_crosses: if mode == Mode::Smooth {
+                        &mut crosses
+                    } else {
+                        &mut []
                     },
-                    |event| {
-                        record_event(&mut events, event);
-                        calls += 1;
-                        if calls == fail_at { Err(calls) } else { Ok(()) }
-                    },
-                );
-                (result, calls)
-            };
-            let (baseline, total) = run_at(usize::MAX);
-            baseline.unwrap();
-            for fail_at in 1..=total {
-                let (result, calls) = run_at(fail_at);
-                assert_eq!(calls, fail_at);
-                assert_eq!(result, Err(Error::Control(fail_at)));
-            }
+                },
+                |event| {
+                    record_event(&mut events, event);
+                    calls += 1;
+                    if calls == fail_at { Err(calls) } else { Ok(()) }
+                },
+            );
+            (result, calls)
+        };
+        let (baseline, total) = run_at(usize::MAX);
+        baseline.unwrap();
+        for fail_at in 1..=total {
+            let (result, calls) = run_at(fail_at);
+            assert_eq!(calls, fail_at);
+            assert_eq!(result, Err(Error::Control(fail_at)));
         }
     }
 }
@@ -1164,7 +1105,6 @@ fn degenerate_face_returns_one_completed_semantic_invocation() {
     let kind = Action::FaceEvaluate {
         sparse: false,
         wide: false,
-        cached: false,
         flat: false,
     };
     let result = super::run_action(
@@ -1227,7 +1167,7 @@ fn face_denial_and_internal_unwind_never_fabricate_a_face_completion() {
                 Workspace {
                     corner_order: &mut [],
                     vertex_cursors: None,
-                    face_crosses: None,
+                    face_crosses: &mut [],
                 },
                 |event| {
                     if let WorkEvent::Begin(kind) = event {
@@ -1269,7 +1209,7 @@ fn flat_output_admission_and_completion_failures_keep_the_literal_prefix() {
             Workspace {
                 corner_order: &mut [],
                 vertex_cursors: None,
-                face_crosses: None,
+                face_crosses: &mut [],
             },
             |event| {
                 begins += usize::from(matches!(event, WorkEvent::Begin(_)));
@@ -1292,15 +1232,13 @@ fn flat_output_admission_and_completion_failures_keep_the_literal_prefix() {
 }
 
 #[test]
-fn face_unit_failure_preserves_the_width_specific_cache_prefix_and_completion_priority() {
+fn face_unit_failure_keeps_width_specific_first_error_and_completion_priority() {
     for wide in [false, true] {
         for reject_completion in [false, true] {
-            let mut cache = cross_slot(73.0);
             let mut events = Vec::new();
             let kind = Action::FaceEvaluate {
                 sparse: false,
                 wide,
-                cached: true,
                 flat: true,
             };
             let result = super::run_action(
@@ -1322,7 +1260,6 @@ fn face_unit_failure_preserves_the_width_specific_cache_prefix_and_completion_pr
                         7,
                         wide,
                         Mode::Flat,
-                        Some(&mut cache),
                     )
                 },
             );
@@ -1342,7 +1279,6 @@ fn face_unit_failure_preserves_the_width_specific_cache_prefix_and_completion_pr
                     semantic
                 })
             );
-            assert_eq!(cache.value, if wide { [73.0; 3] } else { [0.0; 3] });
             assert_eq!(events, [WorkEvent::Begin(kind), WorkEvent::Complete]);
         }
     }

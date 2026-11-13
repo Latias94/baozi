@@ -71,7 +71,7 @@ fn sample<P: PositionSource>(label: &str, positions: P, indices: &[u32], groups:
             Workspace {
                 corner_order: &mut order,
                 vertex_cursors: None,
-                face_crosses: Some(&mut crosses),
+                face_crosses: &mut crosses,
             },
             |event| {
                 match event {

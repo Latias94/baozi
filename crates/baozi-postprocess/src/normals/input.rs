@@ -186,7 +186,7 @@ pub(crate) fn generate(
             vertex_cursors,
             face_crosses: crosses
                 .as_mut()
-                .map(|crosses| crosses.values_mut().as_mut_slice()),
+                .map_or(&mut [][..], |crosses| crosses.values_mut().as_mut_slice()),
         },
         |event| observe(operation, event),
     )

@@ -29,15 +29,10 @@ pub(crate) enum Action {
     FaceEvaluate {
         sparse: bool,
         wide: bool,
-        cached: bool,
         flat: bool,
     },
     BucketStart,
-    SmoothCandidate {
-        sparse: bool,
-        wide: bool,
-        cached: bool,
-    },
+    SmoothCandidate,
     BucketFinish,
     OutputElement,
     OrientElement,
@@ -62,7 +57,7 @@ impl Action {
         match self {
             Self::PositionMagnitude { .. }
             | Self::FaceEvaluate { .. }
-            | Self::SmoothCandidate { .. }
+            | Self::SmoothCandidate
             | Self::OutputElement
             | Self::OrientElement => {
                 let count = baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS
@@ -75,9 +70,9 @@ impl Action {
 
     const fn element_cost(self) -> u16 {
         // Face: IDs1 + canonicalization3 + tuples3 + cross1; sparse adds3*33,
-        // wide adds9 scales and1 unit check; Flat narrow adds1 unit; cache adds1.
+        // wide adds9 scales and1 unit check; Flat narrow adds1 unit; Smooth stores1 cross.
         // Flat also publishes three corners inside the same chunk.
-        // Candidate: membership1 + face-cross or cache + one three-axis accumulation.
+        // Candidate: membership1 + stored face-cross1 + one three-axis accumulation.
         // Copy scans reserve their literal32-row maximum even on a shorter tail.
         match self {
             Self::PositionMagnitude { sparse } => {
@@ -87,29 +82,14 @@ impl Action {
                     2
                 }
             }
-            Self::FaceEvaluate {
-                sparse,
-                wide,
-                cached,
-                flat,
-            } => {
+            Self::FaceEvaluate { sparse, wide, flat } => {
                 8 + if sparse { 99 } else { 0 }
                     + if wide { 9 } else { 0 }
                     + if wide || flat { 1 } else { 0 }
-                    + if cached { 1 } else { 0 }
+                    + if !flat { 1 } else { 0 }
                     + if flat { 3 } else { 0 }
             }
-            Self::SmoothCandidate {
-                sparse,
-                wide,
-                cached,
-            } => {
-                if cached {
-                    3
-                } else {
-                    10 + if sparse { 99 } else { 0 } + if wide { 9 } else { 0 }
-                }
-            }
+            Self::SmoothCandidate => 3,
             Self::ScratchChunk
             | Self::UniformGroupChunk
             | Self::CursorResetChunk
@@ -422,9 +402,9 @@ pub(crate) struct Workspace<'a> {
     /// Optional V count/cursor entries only for indexed Smooth with 0 < C and V <= C.
     /// Initial contents are ignored. Without this scratch, ordering uses the general key sort.
     pub vertex_cursors: Option<&'a mut [usize]>,
-    /// Optional cache of exactly C / 3 unnormalized face crosses and their error bounds.
-    /// Initial contents are ignored. Without it, Smooth recomputes each corner's cross.
-    pub face_crosses: Option<&'a mut [Estimate3]>,
+    /// Exactly C / 3 unnormalized face crosses and their error bounds for Smooth; empty for Flat.
+    /// Initial contents are ignored.
+    pub face_crosses: &'a mut [Estimate3],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -498,7 +478,7 @@ pub(crate) enum Error<E> {
 /// Dense F32 work is O(C) for Flat or vertex-bucket Smooth, O(C log C) for general Smooth.
 /// F64 adds O(V) to collect full-domain magnitudes for a single primitive scale.
 /// Sparse lookup has at most 33 comparisons per tuple. Smooth uses C caller-owned usize
-/// entries, optional V count/cursor entries bounded by C, an optional C / 3 cross cache, and
+/// entries, optional V count/cursor entries bounded by C, C / 3 face crosses, and
 /// constant stack space; Flat needs no corner scratch.
 /// Every input-sized loop exposes semantic chunks: <=64 numeric rows or <=32 Copy rows,
 /// tightened for sparse reads and face arithmetic to the fixed cancellation frontier.
@@ -547,9 +527,11 @@ pub(crate) fn generate_into<E, P: PositionSource>(
         if mode == Mode::Smooth { corners } else { 0 },
         workspace.corner_order.len(),
     )?;
-    if let Some(crosses) = workspace.face_crosses.as_deref() {
-        check_length(Buffer::FaceCrosses, faces, crosses.len())?;
-    }
+    check_length(
+        Buffer::FaceCrosses,
+        if mode == Mode::Smooth { faces } else { 0 },
+        workspace.face_crosses.len(),
+    )?;
     if let Some(cursors) = workspace.vertex_cursors.as_deref() {
         check_length(
             Buffer::VertexCursors,
@@ -594,24 +576,21 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     let face_action = Action::FaceEvaluate {
         sparse: input.positions.is_sparse(),
         wide,
-        cached: workspace.face_crosses.is_some(),
         flat: mode == Mode::Flat,
     };
     for start in (0..faces).step_by(face_action.chunk_len()) {
         run_action(&mut control, face_action, || {
             let end = (faces - start).min(face_action.chunk_len()) + start;
+            #[allow(
+                clippy::needless_range_loop,
+                reason = "Flat evaluates every face without cross slots to iterate"
+            )]
             for face in start..end {
                 let cross = read_face_cross(input, face, scale)?;
-                let flat_normal = finish_face(
-                    cross,
-                    face,
-                    wide,
-                    mode,
-                    workspace
-                        .face_crosses
-                        .as_deref_mut()
-                        .map(|crosses| &mut crosses[face]),
-                )?;
+                let flat_normal = finish_face(cross, face, wide, mode)?;
+                if mode == Mode::Smooth {
+                    workspace.face_crosses[face] = cross;
+                }
                 if let Some(normal) = flat_normal {
                     let base = 3 * face;
                     let corners = [base, base + 1, base + 2];
@@ -659,11 +638,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                 corner: first,
                 issue,
             };
-            let candidate_action = Action::SmoothCandidate {
-                sparse: input.positions.is_sparse(),
-                wide,
-                cached: workspace.face_crosses.is_some(),
-            };
+            let candidate_action = Action::SmoothCandidate;
             while end < corners {
                 let same_bucket = run_action(&mut control, candidate_action, || {
                     let limit = (corners - end).min(candidate_action.chunk_len()) + end;
@@ -672,10 +647,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                         if smoothing_key(input, corner) != key {
                             return Ok(false);
                         }
-                        let cross = match workspace.face_crosses.as_deref() {
-                            Some(crosses) => crosses[corner / 3],
-                            None => read_face_cross(input, corner / 3, scale)?,
-                        };
+                        let cross = workspace.face_crosses[corner / 3];
                         if wide {
                             precision::area_add(&mut area, cross).map_err(numeric_error)?;
                         } else {
@@ -728,13 +700,12 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     control(WorkEvent::Checkpoint).map_err(Error::Control)
 }
 
-/// Keeps the width-dependent validation/cache order shared by every normal face evaluation.
+/// Keeps the width-dependent numeric validation shared by every normal face evaluation.
 fn finish_face<E>(
     cross: Estimate3,
     face: usize,
     wide: bool,
     mode: Mode,
-    cache: Option<&mut Estimate3>,
 ) -> Result<Option<[f64; 3]>, Error<E>> {
     let wide_normal = if wide {
         Some(
@@ -745,9 +716,6 @@ fn finish_face<E>(
     } else {
         None
     };
-    if let Some(cache) = cache {
-        *cache = cross;
-    }
     if mode == Mode::Flat {
         let normal = match wide_normal {
             Some(normal) => normal,

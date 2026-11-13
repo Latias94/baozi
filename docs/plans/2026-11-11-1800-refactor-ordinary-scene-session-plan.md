@@ -2133,3 +2133,21 @@ Next inspect exact determinant axes/expansion execution with its existing precis
 No approximate cross, fixture cache, work-budget increase or second numerical backend is selected.
 The independent private cross-slice cleanup remains source-supported by absent production callers,
 not by the cost of the unused fallback. No library source changes in this attribution report.
+
+### Require the crosses used by every production Smooth operation (2026-11-13)
+
+The [six-file private cleanup](../reviews/2026-11-13-required-normal-crosses.md) removes uncached
+Smooth and cached Flat, neither of which has a production caller. Workspace borrows a required
+slice: faces entries for Smooth, empty for Flat, checked once at entry. The real optional scratch
+owner, admission/init/drop order, original F64 unit qualification before cross storage and all
+actual costs/events/frontiers remain. No fallback, strategy, public unit change or proof is added.
+
+Postprocess328/2 existing skips, strict MSRV Clippy, assets145/one existing skip, Scene9 and fuzz16
+pass with original production prefix literals. Stable1.100's cache-iteration suggestion would skip
+Flat's faces; a narrow reasoned loop allow is the only follow-up. Both strict versions and fmt
+then pass, retaining the initial red receipt. Two complete110 pairs show four repeated gains and
+zero regressions: OBJ16384 memory prepare1,128/1,111->951/959 us, with both full pipeline modes
+also improving. The separate normal-grid128 preparation2,925/2,898->2,561/2,594 us is its extra
+four-path comparison's one repeated gain. These measured changes are not attributed to the unused
+branch's Input copy. Seventeen original timing breaches remain; all five whole-child RSS medians
+pass3. Next isolate the exact six-scalar determinant interface; do not bundle numerical changes.

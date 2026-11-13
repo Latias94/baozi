@@ -51,33 +51,31 @@ fn stable_buckets_and_general_groups_match_an_independent_total_order() {
         Some([9, 7].as_slice()),
         Some([7, 9].as_slice()),
     ] {
-        for cached in [false, true] {
-            for supplied in [false, true] {
-                let input = input(&POSITIONS, groups);
-                let mut output = [[73.0; 3]; 6];
-                let mut order = [usize::MAX; 6];
-                let mut cursors = [usize::MAX; 3];
-                let mut crosses = [Estimate3::default(); 2];
-                generate_into(
-                    input,
-                    Mode::Smooth,
-                    Output::F64(&mut output),
-                    Workspace {
-                        corner_order: &mut order,
-                        vertex_cursors: supplied.then_some(&mut cursors),
-                        face_crosses: cached.then_some(&mut crosses),
-                    },
-                    |_| Ok::<_, Infallible>(()),
-                )
-                .unwrap();
-                assert_eq!(order.as_slice(), oracle(input));
-                assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
-                if groups.is_none() {
-                    assert_eq!(order, [1, 5, 2, 3, 0, 4]);
-                }
-                if !supplied || groups.is_some_and(|g| g[0] == 0 || g[0] != g[1]) {
-                    assert_eq!(cursors, [usize::MAX; 3]);
-                }
+        for supplied in [false, true] {
+            let input = input(&POSITIONS, groups);
+            let mut output = [[73.0; 3]; 6];
+            let mut order = [usize::MAX; 6];
+            let mut cursors = [usize::MAX; 3];
+            let mut crosses = [Estimate3::default(); 2];
+            generate_into(
+                input,
+                Mode::Smooth,
+                Output::F64(&mut output),
+                Workspace {
+                    corner_order: &mut order,
+                    vertex_cursors: supplied.then_some(&mut cursors),
+                    face_crosses: &mut crosses,
+                },
+                |_| Ok::<_, Infallible>(()),
+            )
+            .unwrap();
+            assert_eq!(order.as_slice(), oracle(input));
+            assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
+            if groups.is_none() {
+                assert_eq!(order, [1, 5, 2, 3, 0, 4]);
+            }
+            if !supplied || groups.is_some_and(|g| g[0] == 0 || g[0] != g[1]) {
+                assert_eq!(cursors, [usize::MAX; 3]);
             }
         }
     }
@@ -95,6 +93,7 @@ fn cursor_domain_bound_includes_unused_rows_without_allocating_for_larger_domain
         let mut order = [usize::MAX; 6];
         let mut cursors = vec![usize::MAX; expected];
         let mut output = [[73.0; 3]; 6];
+        let mut crosses = [Estimate3::default(); 2];
         generate_into(
             input,
             Mode::Smooth,
@@ -102,7 +101,7 @@ fn cursor_domain_bound_includes_unused_rows_without_allocating_for_larger_domain
             Workspace {
                 corner_order: &mut order,
                 vertex_cursors: (!cursors.is_empty()).then_some(cursors.as_mut_slice()),
-                face_crosses: None,
+                face_crosses: &mut crosses,
             },
             |_| Ok::<_, Infallible>(()),
         )
@@ -148,6 +147,8 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
         let mut output = vec![[73.0; 3]; corners];
         let mut order = vec![usize::MAX; if mode == Mode::Smooth { corners } else { 0 }];
         let mut cursors = vec![usize::MAX; actual];
+        let mut crosses =
+            vec![Estimate3::default(); if mode == Mode::Smooth { corners / 3 } else { 0 }];
         let mut events = Vec::new();
         assert_eq!(
             generate_into(
@@ -157,7 +158,7 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
                 Workspace {
                     corner_order: &mut order,
                     vertex_cursors: Some(&mut cursors),
-                    face_crosses: None,
+                    face_crosses: &mut crosses,
                 },
                 |event| {
                     events.push(event);
@@ -174,6 +175,11 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
         assert!(output.iter().all(|row| *row == [73.0; 3]));
         assert!(order.iter().all(|slot| *slot == usize::MAX));
         assert!(cursors.iter().all(|slot| *slot == usize::MAX));
+        assert!(
+            crosses
+                .iter()
+                .all(|cross| { cross.value == [0.0; 3] && cross.abs_error == [0.0; 3] })
+        );
     }
 }
 
@@ -324,45 +330,43 @@ fn copy_scan_boundaries_admit_no_part_of_the_denied_chunk() {
 fn check_cancelling_bucket<P: PositionSource>(positions: P) {
     let ids = [1, 2, 0, 0, 2, 1];
     for groups in [None, Some([7, 7].as_slice())] {
-        for cached in [false, true] {
-            for supplied in [false, true] {
-                let mut output = [[73.0; 3]; 6];
-                let mut order = [usize::MAX; 6];
-                let mut cursors = [usize::MAX; 3];
-                let mut crosses = [Estimate3::default(); 2];
-                let result = generate_into(
-                    Input {
-                        positions,
-                        vertex_ids: VertexIds::Indexed(&ids),
-                        smoothing_groups: groups,
-                    },
-                    Mode::Smooth,
-                    Output::F64(&mut output),
-                    Workspace {
-                        corner_order: &mut order,
-                        vertex_cursors: supplied.then_some(&mut cursors),
-                        face_crosses: cached.then_some(&mut crosses),
-                    },
-                    |_| Ok::<_, Infallible>(()),
-                );
-                let group = groups.map(|groups| groups[0]);
-                let expected = if positions.is_f64() {
-                    Error::SmoothNumerical {
-                        vertex: 0,
-                        group,
-                        corner: 2,
-                        issue: GeometryNumericIssue::UncertainDirection,
-                    }
-                } else {
-                    Error::InvalidSmoothSum {
-                        vertex: 0,
-                        group,
-                        corner: 2,
-                    }
-                };
-                assert_eq!(result, Err(expected));
-                assert_eq!(output, [[73.0; 3]; 6]);
-            }
+        for supplied in [false, true] {
+            let mut output = [[73.0; 3]; 6];
+            let mut order = [usize::MAX; 6];
+            let mut cursors = [usize::MAX; 3];
+            let mut crosses = [Estimate3::default(); 2];
+            let result = generate_into(
+                Input {
+                    positions,
+                    vertex_ids: VertexIds::Indexed(&ids),
+                    smoothing_groups: groups,
+                },
+                Mode::Smooth,
+                Output::F64(&mut output),
+                Workspace {
+                    corner_order: &mut order,
+                    vertex_cursors: supplied.then_some(&mut cursors),
+                    face_crosses: &mut crosses,
+                },
+                |_| Ok::<_, Infallible>(()),
+            );
+            let group = groups.map(|groups| groups[0]);
+            let expected = if positions.is_f64() {
+                Error::SmoothNumerical {
+                    vertex: 0,
+                    group,
+                    corner: 2,
+                    issue: GeometryNumericIssue::UncertainDirection,
+                }
+            } else {
+                Error::InvalidSmoothSum {
+                    vertex: 0,
+                    group,
+                    corner: 2,
+                }
+            };
+            assert_eq!(result, Err(expected));
+            assert_eq!(output, [[73.0; 3]; 6]);
         }
     }
 }
@@ -373,44 +377,42 @@ fn check_weighted_bits<P: PositionSource>(positions: P) {
     let groups = vec![7; ids.len() / 3];
     for groups in [None, Some(groups.as_slice())] {
         let mut expected = None;
-        for cached in [false, true] {
-            for supplied in [false, true] {
-                let mut output = vec![[73.0; 3]; ids.len()];
-                let mut order = vec![usize::MAX; ids.len()];
-                let mut cursors = [usize::MAX; 5];
-                let mut crosses = vec![Estimate3::default(); ids.len() / 3];
-                generate_into(
-                    Input {
-                        positions,
-                        vertex_ids: VertexIds::Indexed(&ids),
-                        smoothing_groups: groups,
-                    },
-                    Mode::Smooth,
-                    Output::F64(&mut output),
-                    Workspace {
-                        corner_order: &mut order,
-                        vertex_cursors: supplied.then_some(&mut cursors),
-                        face_crosses: cached.then_some(&mut crosses),
-                    },
-                    |_| Ok::<_, Infallible>(()),
-                )
-                .unwrap();
-                let bits: Vec<_> = output
-                    .into_iter()
-                    .map(|row| row.map(f64::to_bits))
-                    .collect();
-                if let Some(expected) = &expected {
-                    assert_eq!(&bits, expected);
-                } else {
-                    expected = Some(bits);
-                }
+        for supplied in [false, true] {
+            let mut output = vec![[73.0; 3]; ids.len()];
+            let mut order = vec![usize::MAX; ids.len()];
+            let mut cursors = [usize::MAX; 5];
+            let mut crosses = vec![Estimate3::default(); ids.len() / 3];
+            generate_into(
+                Input {
+                    positions,
+                    vertex_ids: VertexIds::Indexed(&ids),
+                    smoothing_groups: groups,
+                },
+                Mode::Smooth,
+                Output::F64(&mut output),
+                Workspace {
+                    corner_order: &mut order,
+                    vertex_cursors: supplied.then_some(&mut cursors),
+                    face_crosses: &mut crosses,
+                },
+                |_| Ok::<_, Infallible>(()),
+            )
+            .unwrap();
+            let bits: Vec<_> = output
+                .into_iter()
+                .map(|row| row.map(f64::to_bits))
+                .collect();
+            if let Some(expected) = &expected {
+                assert_eq!(&bits, expected);
+            } else {
+                expected = Some(bits);
             }
         }
     }
 }
 
 #[test]
-fn weighted_f32_and_f64_output_bits_match_general_order_with_and_without_cache() {
+fn weighted_f32_and_f64_output_bits_match_general_order() {
     let positions = [
         [0.0_f32; 3],
         [0.5, 0.0, 0.0],
@@ -436,6 +438,7 @@ fn face_validation_precedes_cursor_access() {
     let mut output = [[73.0; 3]; 6];
     let mut order = [usize::MAX; 6];
     let mut cursors = [usize::MAX; 3];
+    let mut crosses = [Estimate3::default(); 2];
     assert_eq!(
         generate_into(
             Input {
@@ -448,7 +451,7 @@ fn face_validation_precedes_cursor_access() {
             Workspace {
                 corner_order: &mut order,
                 vertex_cursors: Some(&mut cursors),
-                face_crosses: None,
+                face_crosses: &mut crosses,
             },
             |_| Ok::<_, Infallible>(()),
         ),
@@ -468,6 +471,7 @@ fn final_checkpoint_rejects_completed_bucket_output() {
     let mut output = [[73.0; 3]; 6];
     let mut order = [usize::MAX; 6];
     let mut cursors = [usize::MAX; 3];
+    let mut crosses = [Estimate3::default(); 2];
     let mut checkpoints = 0;
     let result = generate_into(
         input(&POSITIONS, None),
@@ -476,7 +480,7 @@ fn final_checkpoint_rejects_completed_bucket_output() {
         Workspace {
             corner_order: &mut order,
             vertex_cursors: Some(&mut cursors),
-            face_crosses: None,
+            face_crosses: &mut crosses,
         },
         |event| {
             if event == WorkEvent::Checkpoint {

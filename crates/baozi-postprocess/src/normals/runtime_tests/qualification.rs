@@ -532,7 +532,7 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
                         kernel::Workspace {
                             corner_order: &mut [],
                             vertex_cursors: None,
-                            face_crosses: None,
+                            face_crosses: &mut [],
                         },
                         |event| match event {
                             kernel::WorkEvent::Begin(kind) => {
