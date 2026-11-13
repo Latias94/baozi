@@ -19,7 +19,7 @@ use crate::canonical_scene::store::typed_storage::build::{
 };
 use crate::canonical_scene::store::typed_storage::profile::build::{ProfileStatePlan, sort_rows};
 use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
-    MetadataEditCursor, MetadataEditPlan, MetadataOwnerDeletion,
+    MetadataEditCursor, MetadataEditPlan, MetadataOwnerEdit,
 };
 use crate::canonical_scene::store::typed_storage::profile::{
     ProfileState, ProfileStorage, StoredSourceOrigin,
@@ -93,6 +93,11 @@ impl<D, F: FnMut() -> Result<(), NodeSceneEditPlanError<D>>> TypedStorageBuildCo
 #[derive(Clone, Copy)]
 pub(super) struct NodeSceneEditProfilePlan<'scene> {
     output_layout: ProfileOwnerLayout,
+    rewrite: Option<ProfileStateRewrite<'scene>>,
+}
+
+#[derive(Clone, Copy)]
+struct ProfileStateRewrite<'scene> {
     targets: ProfileEditTargets<'scene>,
     state: ProfileStatePlan,
     metadata: MetadataEditPlan<ProfileEditTargets<'scene>>,
@@ -109,6 +114,12 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
             reason: "profile records disagree with the final Scene layout",
         };
         let output_layout = output.profile_owner_layout().ok_or_else(invalid)?;
+        if matches!(targets, ProfileEditTargets::Space) {
+            return Ok(Self {
+                output_layout,
+                rewrite: None,
+            });
+        }
         let source = input.tables.profile.state.as_ref();
         let metadata = MetadataEditPlan::try_new(
             &input.tables.profile,
@@ -120,9 +131,12 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
             _ => invalid(),
         })?;
         let mut origins = 0_u64;
+        let mut changes_state = metadata.changes_owners();
         for row in &source.source_origins {
             poll()?;
-            if let Some(owner) = targets.origin_owner(row.owner) {
+            let owner = targets.origin_owner(row.owner);
+            changes_state |= owner != Some(row.owner);
+            if let Some(owner) = owner {
                 if !output_layout.contains(owner) {
                     return Err(invalid());
                 }
@@ -131,15 +145,27 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         }
         Ok(Self {
             output_layout,
-            targets,
-            state: ProfileStatePlan::for_output(origins, u64::from(metadata.output_entries()))?,
-            metadata,
+            rewrite: if changes_state {
+                Some(ProfileStateRewrite {
+                    targets,
+                    state: ProfileStatePlan::for_output(
+                        origins,
+                        u64::from(metadata.output_entries()),
+                    )?,
+                    metadata,
+                })
+            } else {
+                None
+            },
         })
     }
+}
 
+impl ProfileStateRewrite<'_> {
     fn build_state<C: TypedStorageBuildControl>(
         self,
         input: &SceneStorage,
+        output_layout: ProfileOwnerLayout,
         control: &mut C,
     ) -> BuildResult<(ProfileState, u64, u64), C::Error> {
         let source = input.tables.profile.state.as_ref();
@@ -150,7 +176,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                 .run_unit(|| self.targets.origin_owner(row.owner))
                 .map_err(TypedStorageBuildError::Control)?;
             if let Some(owner) = owner {
-                if !self.output_layout.contains(owner) {
+                if !output_layout.contains(owner) {
                     return Err(TypedStorageBuildError::Invariant);
                 }
                 push(
@@ -175,7 +201,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                             let Some(owner) = self.targets.output_owner(owner) else {
                                 return Ok(None);
                             };
-                            if !self.output_layout.contains(owner) {
+                            if !output_layout.contains(owner) {
                                 return Err(TypedStorageBuildError::Invariant);
                             }
                             CanonicalMetadataOwner::Entity(owner)
@@ -235,6 +261,14 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let sources = execution.try_share_storage(&input.tables.profile.sources)?;
+    let output_layout = plan.output_layout;
+    let Some(plan) = plan.rewrite else {
+        return Ok(ProfileStorage {
+            sources,
+            state: execution.try_share_storage(&input.tables.profile.state)?,
+            metadata: execution.try_share_storage(&input.tables.profile.metadata)?,
+        });
+    };
     let metadata = if plan.metadata.rewrites_payloads() {
         execution
             .try_retain_storage(
@@ -256,7 +290,7 @@ where
             plan.state.capacities(),
             0,
             0,
-            |execution| Ok(plan.build_state(input, execution)),
+            |execution| Ok(plan.build_state(input, output_layout, execution)),
             |prepared, _control| prepared.map_err(map_storage_build),
         )
         .map_err(StoreOutputStorageBuildError::into_runtime)?;
@@ -267,14 +301,13 @@ where
     })
 }
 
-impl MetadataOwnerDeletion for ProfileEditTargets<'_> {
-    fn deletes(self, owner: CanonicalMetadataOwner) -> bool {
-        let CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute(index)) = owner else {
-            return false;
-        };
-        match self {
-            Self::Selection(plan) => plan.output_attribute(index).is_none(),
-            _ => false,
+impl MetadataOwnerEdit for ProfileEditTargets<'_> {
+    fn output_owner(self, owner: CanonicalMetadataOwner) -> Option<CanonicalMetadataOwner> {
+        match owner {
+            CanonicalMetadataOwner::Entity(owner) => {
+                self.output_owner(owner).map(CanonicalMetadataOwner::Entity)
+            }
+            CanonicalMetadataOwner::SourceObject(_) => Some(owner),
         }
     }
 }

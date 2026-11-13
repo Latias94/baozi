@@ -2434,3 +2434,22 @@ small changed preparation. It does not isolate executable pages from allocator,
 data, branch or cache warming, or authorize deleting the persistent duties that
 still run. Preserve the corrected optional-lock-entry validation failure; no
 child ran before all actually selected dependency identities were verified.
+
+### Locate changed preparation and share unchanged profile state (2026-11-14)
+
+The [nine-boundary diagnostic](../reviews/2026-11-14-small-preparation-phases.md)
+places OBJ1 input preparation at 10.1875/8.6875 us and actual Core construction
+at 16.729/12.646 us. All 92 analytic/precision checks pass. Diagnostic logging
+and code layout prevent ordinary timing or removable-time claims.
+
+The [profile-state cut](../reviews/2026-11-14-unchanged-profile-state.md) removes
+descriptor allocation/copy/sort when the real edit leaves all origins, metadata
+owners and ranges unchanged. Existing planning detects selected owner changes;
+Space preserves these addresses. Actual physical sharing, remapping/deletion,
+destination relations, cancellation and source-first release remain. The 58
+affected Core, 330 Postprocess and 145 asset tests, strict Core Clippy and fmt pass.
+Two original eight-path comparisons show zero repeated gains or regressions.
+OBJ1 preparation is nominally 48.6665/46.4165 to 42.2085/43.438 us, within both
+endpoint IQRs. Retain the removal of redundant storage without a speedup claim.
+The complete 110-path timing/RSS result remains associated with `4e7fa3c`; the
+remaining performance goal is open.

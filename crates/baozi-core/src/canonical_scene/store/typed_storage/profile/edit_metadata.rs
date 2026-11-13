@@ -1,12 +1,14 @@
 //! Concrete metadata compaction when an explicitly authorized edit removes one owner.
 //!
-//! Owner remapping belongs to the Scene edit. This plan only removes that owner's entries and
-//! gathers surviving actual ranges into compact pools. A plan that removes no entries shares the
-//! source payload owner instead of calling `build_payloads` or remapping descriptor ranges.
+//! The Scene edit supplies owner mapping. Planning records descriptor changes while gathering
+//! surviving actual ranges into compact pools. A plan that removes no entries shares the source
+//! payload owner instead of calling `build_payloads` or remapping descriptor ranges.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::canonical_scene::store::production::{CanonicalMetadataOwner, CanonicalProfileOwner};
+use crate::canonical_scene::store::production::CanonicalMetadataOwner;
+#[cfg(test)]
+use crate::canonical_scene::store::production::CanonicalProfileOwner;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
     backing_totals, capacity, count_work, finish,
@@ -19,38 +21,40 @@ use super::{TableRange, TextRange};
 #[cfg(test)]
 mod tests;
 
-pub(in crate::canonical_scene::store) trait MetadataOwnerDeletion:
+pub(in crate::canonical_scene::store) trait MetadataOwnerEdit:
     Copy
 {
-    fn deletes(self, owner: CanonicalMetadataOwner) -> bool;
+    fn output_owner(self, owner: CanonicalMetadataOwner) -> Option<CanonicalMetadataOwner>;
 }
-impl MetadataOwnerDeletion for Option<CanonicalProfileOwner> {
-    fn deletes(self, owner: CanonicalMetadataOwner) -> bool {
-        self.map(CanonicalMetadataOwner::Entity) == Some(owner)
+#[cfg(test)]
+impl MetadataOwnerEdit for Option<CanonicalProfileOwner> {
+    fn output_owner(self, owner: CanonicalMetadataOwner) -> Option<CanonicalMetadataOwner> {
+        (self.map(CanonicalMetadataOwner::Entity) != Some(owner)).then_some(owner)
     }
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::canonical_scene::store) struct MetadataEditPlan<D = Option<CanonicalProfileOwner>> {
-    deleted: D,
+pub(in crate::canonical_scene::store) struct MetadataEditPlan<D> {
+    owners: D,
     input_entries: u32,
     output_entries: u32,
     removed_entries: u32,
+    changes_owners: bool,
     capacities: [CapacityPlan; 7],
 }
 
-impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
+impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
     /// Scans descriptors once, with no payload-sized allocation or payload traversal.
     /// The caller supplies the already validated source used later by `build_payloads`.
     pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         profile: &ProfileStorage,
-        deleted: D,
+        owners: D,
         control: &mut C,
     ) -> BuildResult<Self, C::Error> {
         Self::for_entries(
             &profile.state.as_ref().metadata_entries,
             profile.metadata.as_ref(),
-            deleted,
+            owners,
             control,
         )
     }
@@ -58,7 +62,7 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
     fn for_entries<C: TypedStorageBuildControl>(
         entries: &[StoredMetadataEntry],
         payloads: &MetadataPayloads,
-        deleted: D,
+        owners: D,
         control: &mut C,
     ) -> BuildResult<Self, C::Error> {
         let input_entries =
@@ -66,16 +70,19 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
         let mut output = MetadataEditCursor::new();
         let mut output_entries = 0_u32;
         let mut removed_entries = 0_u32;
+        let mut changes_owners = false;
         for entry in entries {
             control
                 .run_unit(|| {
                     let entry = *entry;
                     validate_entry_ranges(entry, payloads)?;
-                    if deleted.deletes(entry.owner) {
-                        removed_entries = removed_entries.checked_add(1)?;
-                    } else {
+                    let owner = owners.output_owner(entry.owner);
+                    changes_owners |= owner != Some(entry.owner);
+                    if owner.is_some() {
                         output.remap(entry)?;
                         output_entries = output_entries.checked_add(1)?;
+                    } else {
+                        removed_entries = removed_entries.checked_add(1)?;
                     }
                     Some(())
                 })
@@ -99,10 +106,11 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
             })
         });
         Ok(Self {
-            deleted,
+            owners,
             input_entries,
             output_entries,
             removed_entries,
+            changes_owners,
             capacities: [text?, bytes?, bools?, i64s?, u64s?, f64s?, f32s?],
         })
     }
@@ -127,6 +135,10 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
 
     pub(in crate::canonical_scene::store) const fn rewrites_payloads(self) -> bool {
         self.removed_entries != 0
+    }
+
+    pub(in crate::canonical_scene::store) const fn changes_owners(self) -> bool {
+        self.changes_owners
     }
 
     pub(in crate::canonical_scene::store) const fn output_entries(self) -> u32 {
@@ -174,7 +186,7 @@ impl<D: MetadataOwnerDeletion> MetadataEditPlan<D> {
         let mut kept = 0_u32;
         for entry in entries {
             let entry = control
-                .run_unit(|| (!self.deleted.deletes(entry.owner)).then_some(*entry))
+                .run_unit(|| self.owners.output_owner(entry.owner).map(|_| *entry))
                 .map_err(TypedStorageBuildError::Control)?;
             let Some(entry) = entry else {
                 continue;

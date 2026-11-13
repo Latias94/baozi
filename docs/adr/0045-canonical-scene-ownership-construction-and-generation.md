@@ -537,7 +537,12 @@ operation digest, parent history or depth state.
 
 Payload pools may follow producer order while descriptors use canonical owner/key ordering.
 Readers and metadata compaction use their actual checked ranges. With no metadata deletion, edits
-share the exact payload owner and preserve its ranges. Final profile relations close real
+share the exact payload owner and preserve its ranges. When all supplied origin and metadata
+descriptors also retain their owners and ranges, the edit shares the actual state owner instead of
+allocating, copying and sorting those same rows. Space conversion preserves these addresses by
+construction; selected geometry determines descriptor changes during its existing planning passes.
+Removed generated origins, deleted metadata owners and shifted attribute addresses still rebuild
+the state. Final profile relations close real
 source-to-resource links, supplied origin owner/source references and entity/source metadata owners
 against the actual destination. They perform no absent-origin coverage pass, graph-address check,
 text/scalar replay or writer-layout proof. Relation work derives from actual retained rows on every

@@ -286,6 +286,10 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()
     ));
+    assert!(std::ptr::eq(
+        input.as_node_scene().tables.profile.state.as_ref(),
+        output.output().profile.state.as_ref()
+    ));
     drop(input);
     drop(source_report);
     assert_source_payload(&output.output().profile, 2);
@@ -351,6 +355,10 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     assert!(std::ptr::eq(
         input.as_node_scene().tables.profile.metadata.as_ref(),
         output.output().profile.metadata.as_ref()
+    ));
+    assert!(std::ptr::eq(
+        input.as_node_scene().tables.profile.state.as_ref(),
+        output.output().profile.state.as_ref()
     ));
     drop(input);
     drop(source_report);

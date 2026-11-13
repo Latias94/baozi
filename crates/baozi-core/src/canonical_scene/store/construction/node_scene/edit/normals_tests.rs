@@ -621,10 +621,14 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
 
-    assert!(plan.metadata.rewrites_payloads());
+    assert!(plan.rewrite.unwrap().metadata.rewrites_payloads());
     let output = publish_selected_edit(&input, &edits);
     let profile = &output.output().profile;
 
+    assert!(!std::ptr::eq(
+        input.as_node_scene().tables.profile.state.as_ref(),
+        profile.state.as_ref()
+    ));
     assert_eq!(profile.state.as_ref().metadata_entries.len(), 3);
 
     assert_valid_profile(output.output(), plan);
@@ -694,10 +698,14 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
 
-    assert!(!plan.metadata.rewrites_payloads());
+    assert!(!plan.rewrite.unwrap().metadata.rewrites_payloads());
     let output = publish_selected_edit(&input, &edits);
     let profile = &output.output().profile;
 
+    assert!(!std::ptr::eq(
+        input.as_node_scene().tables.profile.state.as_ref(),
+        profile.state.as_ref()
+    ));
     assert_eq!(profile.state.as_ref().metadata_entries.len(), 2);
 
     assert_valid_profile(output.output(), plan);
@@ -863,6 +871,10 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
         profile.metadata.as_ref(),
         input.as_node_scene().tables.profile.metadata.as_ref()
     ));
+    assert!(std::ptr::eq(
+        profile.state.as_ref(),
+        input.as_node_scene().tables.profile.state.as_ref()
+    ));
     assert_metadata(profile, false, 1, 5);
     assert_valid_profile(output.output(), plan);
     assert!(
@@ -924,6 +936,10 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
     assert!(std::ptr::eq(
         tables.profile.metadata.as_ref(),
         input.as_node_scene().tables.profile.metadata.as_ref()
+    ));
+    assert!(std::ptr::eq(
+        tables.profile.state.as_ref(),
+        input.as_node_scene().tables.profile.state.as_ref()
     ));
     assert_eq!(tables.spatial.as_ref().space, SceneSpace::STANDARD_TARGET);
     assert_valid_profile(tables, plan);
