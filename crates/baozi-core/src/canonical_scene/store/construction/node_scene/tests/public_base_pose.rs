@@ -262,8 +262,9 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
         AuthoredTransform::try_trs(Vec3::new(x, y, z), Quat::IDENTITY, Vec3::new(1.0, 1.0, 1.0))
             .unwrap()
     };
-    // Source IDs deliberately place the parent after its child. The two root orders also
-    // differ from source order; canonical publication remaps instance owners with the nodes.
+    // Source IDs deliberately differ from the breadth-first order [2, 1, 0, 4, 5, 3]. The two
+    // roots' children, including middle's sibling, must precede middle's leaf. Canonical
+    // publication remaps instance owners with the nodes.
     let roots = [NodeLocalId::new(2), NodeLocalId::new(1)];
     let nodes = [
         NodeAuthoringNode::new(
@@ -302,6 +303,20 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
             Presence::Absent,
         )
         .with_name("leaf"),
+        NodeAuthoringNode::new(
+            parent(2, 1),
+            translation(2.0, -1.0, 8.0),
+            Presence::Absent,
+            Presence::Absent,
+        )
+        .with_name("sibling"),
+        NodeAuthoringNode::new(
+            parent(1, 0),
+            translation(4.0, 5.0, 6.0),
+            Presence::Absent,
+            Presence::Absent,
+        )
+        .with_name("other-leaf"),
     ];
     let attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
@@ -328,18 +343,18 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
     );
     let before = snapshot_digest(&scene);
     let retained = scene.as_node_scene().account().snapshot();
-    for maximum in [0, 7] {
+    for maximum in [0, 5] {
         let allocations = allocation_counter::measure(|| {
             assert_eq!(
                 scene
                     .base_pose_world_transforms(
-                        SpatialQueryLimits::new(maximum, 4 * size_of::<[[f64; 4]; 4]>() as u64),
+                        SpatialQueryLimits::new(maximum, 6 * size_of::<[[f64; 4]; 4]>() as u64),
                         None,
                     )
                     .unwrap_err(),
                 SpatialQueryError::LimitExceeded {
                     limit: SpatialQueryLimit::Work,
-                    actual: 8,
+                    actual: 6,
                     maximum,
                 }
             );
@@ -349,16 +364,19 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
     }
     let table = scene
         .base_pose_world_transforms(
-            SpatialQueryLimits::new(8, 4 * size_of::<[[f64; 4]; 4]>() as u64),
+            SpatialQueryLimits::new(6, 6 * size_of::<[[f64; 4]; 4]>() as u64),
             None,
         )
         .unwrap();
     assert_eq!(table.generation(), scene.generation());
-    assert_eq!(table.node_count(), 4);
+    assert_eq!(table.node_count(), 6);
+    // Expected matrices are explicit numeric oracles, independent of the query's composition
+    // and traversal. Resolve each name to its published ID so misplaced appends cannot pass.
     for (name, translation) in [
         ("root", [10.0, -2.0, 3.0, 1.0]),
         ("middle", [4.0, -4.0, 1.0, 1.0]),
         ("leaf", [4.0, -2.0, 2.0, 1.0]),
+        ("sibling", [13.0, -6.0, 7.0, 1.0]),
     ] {
         let node = scene
             .nodes()
@@ -370,6 +388,24 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
                 [0.0, -2.0, 0.0, 0.0],
                 [-3.0, 0.0, 0.0, 0.0],
                 [0.0, 0.0, 0.5, 0.0],
+                translation,
+            ]
+        );
+    }
+    for (name, translation) in [
+        ("other-root", [-10.0, 0.0, 0.0, 1.0]),
+        ("other-leaf", [-6.0, 5.0, 6.0, 1.0]),
+    ] {
+        let node = scene
+            .nodes()
+            .find(|node| node.name() == Some(name))
+            .unwrap();
+        assert_eq!(
+            table.node_transform(node.id()).unwrap(),
+            [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
                 translation,
             ]
         );
@@ -1184,7 +1220,7 @@ fn spatial_limits_charge_exact_transform_bytes_and_complete_query_work() {
     let bytes = size_of::<[[f64; 4]; 4]>() as u64;
     assert_eq!(
         scene
-            .base_pose_world_transforms(SpatialQueryLimits::new(2, bytes - 1), None)
+            .base_pose_world_transforms(SpatialQueryLimits::new(1, bytes - 1), None)
             .unwrap_err(),
         SpatialQueryError::LimitExceeded {
             limit: SpatialQueryLimit::Bytes,
@@ -1194,19 +1230,19 @@ fn spatial_limits_charge_exact_transform_bytes_and_complete_query_work() {
     );
     assert_eq!(
         scene
-            .base_pose_world_transforms(SpatialQueryLimits::new(1, bytes), None)
+            .base_pose_world_transforms(SpatialQueryLimits::new(0, bytes), None)
             .unwrap_err(),
         SpatialQueryError::LimitExceeded {
             limit: SpatialQueryLimit::Work,
-            actual: 2,
-            maximum: 1,
+            actual: 1,
+            maximum: 0,
         }
     );
     let mut table = None;
     let allocations = allocation_counter::measure(|| {
         table = Some(
             scene
-                .base_pose_world_transforms(SpatialQueryLimits::new(2, bytes), None)
+                .base_pose_world_transforms(SpatialQueryLimits::new(1, bytes), None)
                 .unwrap(),
         );
     });

@@ -20,12 +20,12 @@ const IDENTITY: [[f64; 4]; 4] = [
 
 /// Explicit bounds for a derived spatial query, independent of Scene storage accounting.
 ///
-/// Work counts initialized transform slots, evaluated nodes, visited instances, effective morph
-/// weights, primitives, inspected attribute descriptors, and transformed logical Position elements.
-/// Each unit includes its fixed-size F64 arithmetic. Bytes bound the actual capacity of the owned
-/// transform table at `size_of::<[[f64; 4]; 4]>()` bytes per slot, excluding its inline owner.
-/// Traversal needs no separate queue; bounds queries allocate no heap storage or dense copies of
-/// sparse attributes.
+/// World-table work counts one unit per source node for evaluating and initializing its final world
+/// matrix. Bounds-query work counts visited instances, effective morph weights, primitives, inspected
+/// attribute descriptors, and transformed logical Position elements. Each unit includes its fixed-size
+/// F64 arithmetic. Bytes bound the actual capacity of the owned transform table at
+/// `size_of::<[[f64; 4]; 4]>()` bytes per slot, excluding its inline owner. Traversal needs no separate
+/// queue; bounds queries allocate no heap storage or dense copies of sparse attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpatialQueryLimits {
     max_work: u64,
@@ -341,9 +341,10 @@ impl ValidatedScene {
     /// the Scene and its generation. Cancellation is checked before allocation, once per work
     /// unit, and before returning; the complete table is discarded on any failure.
     ///
-    /// Construction charges two work units per node and the actual F64 transform capacity in
-    /// bytes. The requested capacity is checked before allocation and the allocator's returned
-    /// capacity before initialization. No traversal stack or attribute copies are allocated.
+    /// Construction charges one work unit per source node for evaluating and initializing its final
+    /// world matrix, and the actual F64 transform capacity in bytes. The complete node work and
+    /// requested capacity are checked before allocation; the allocator's returned capacity is checked
+    /// before initialization. No traversal stack or attribute copies are allocated.
     pub fn base_pose_world_transforms(
         &self,
         limits: SpatialQueryLimits,
@@ -351,10 +352,7 @@ impl ValidatedScene {
     ) -> Result<BasePoseWorldTransforms, SpatialQueryError> {
         let mut query = Query::new(limits, cancellation)?;
         let count = self.node_count();
-        let work = u64::try_from(count)
-            .ok()
-            .and_then(|count| count.checked_mul(2))
-            .ok_or(SpatialQueryError::SizeOverflow)?;
+        let work = u64::try_from(count).map_err(|_| SpatialQueryError::SizeOverflow)?;
         check_limit(SpatialQueryLimit::Work, work, limits.max_work)?;
         query.bytes(table_bytes(count)?)?;
         let mut transforms = Vec::new();
@@ -362,30 +360,31 @@ impl ValidatedScene {
             .try_reserve_exact(count)
             .map_err(|_| SpatialQueryError::AllocationFailed)?;
         query.bytes(table_bytes(transforms.capacity())?)?;
-        for _ in 0..count {
-            query.step()?;
-            transforms.push(IDENTITY);
-        }
+        // Canonical storage is a complete breadth-first sequence: all roots come first in
+        // declared order, then each canonical parent's children occupy the next consecutive
+        // indices in child-ordinal order. These loops append exactly the final-matrix prefix
+        // 0..count: each next public node index equals transforms.len(), and each non-root's
+        // parent already has its final matrix in that prefix. This retained invariant is
+        // stronger than parent-before-child order and is independent of authoring IDs.
         for root in self.base_pose_children(None) {
             query.step()?;
-            transforms[root.index() as usize] =
-                checked_local(self.base_pose_transform(root.index() as usize))
-                    .map_err(|source| SpatialQueryError::TransformNumeric { node: root, source })?;
+            let world = local_columns(self.base_pose_transform(root.index() as usize));
+            transforms.push(world);
         }
-        // Central node validation guarantees canonical parent-before-child order. This is an
-        // internal retained-table invariant, independent of authoring IDs and public order policy.
         for node in self.nodes() {
             query.poll()?;
             let parent = transforms[node.id().index() as usize];
             for child in self.base_pose_children(Some(node.id().index() as usize)) {
                 query.step()?;
-                let world = checked_local(self.base_pose_transform(child.index() as usize))
-                    .and_then(|local| compose(parent, local))
-                    .map_err(|source| SpatialQueryError::TransformNumeric {
-                        node: child,
-                        source,
-                    })?;
-                transforms[child.index() as usize] = world;
+                let world = compose(
+                    parent,
+                    local_columns(self.base_pose_transform(child.index() as usize)),
+                )
+                .map_err(|source| SpatialQueryError::TransformNumeric {
+                    node: child,
+                    source,
+                })?;
+                transforms.push(world);
             }
         }
         query.poll()?;
@@ -478,19 +477,17 @@ fn checked_product(left: f64, right: f64) -> Result<f64, NumericConversionError>
     Ok(product)
 }
 
-fn checked_local(transform: AuthoredTransform) -> Result<[[f64; 4]; 4], NumericConversionError> {
+fn local_columns(transform: AuthoredTransform) -> [[f64; 4]; 4] {
     if let Some(matrix) = transform.authored_matrix() {
-        return Ok(matrix.cols.map(|column| column.map(f64::from)));
+        return matrix.cols.map(|column| column.map(f64::from));
     }
     let trs = transform
         .authored_trs()
         .expect("authored transform is matrix or TRS");
-    let columns = crate::math::trs_columns_f64(trs.translation(), trs.rotation(), trs.scale());
-    // Every factor is authored F32, so this fixed TRS expression cannot underflow F64.
-    for &component in columns.iter().flatten() {
-        checked_finite(component)?;
-    }
-    Ok(columns)
+    // AuthoredTransform admits only finite F32 components. The fixed degree-three TRS
+    // expression stays below 2^388, and nonzero products stay above F64 underflow.
+    // Hierarchical composition and F64 Position transforms retain their numeric checks.
+    crate::math::trs_columns_f64(trs.translation(), trs.rotation(), trs.scale())
 }
 
 fn compose(

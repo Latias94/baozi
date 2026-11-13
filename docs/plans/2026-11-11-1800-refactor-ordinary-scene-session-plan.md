@@ -2075,3 +2075,24 @@ separate common base-pose query draft, then inspect actual generation-loop code 
 another kernel change. All 1,666 isolated baseline inputs are restored and main product source
 is unchanged. The current ordinary source remains the shared-owner cut, with 17 repeated timing
 breaches; no overall goal completion or new speedup is claimed.
+
+### Build final world matrices from qualified retained nodes (2026-11-13)
+
+The [common query cut](../reviews/2026-11-13-direct-world-transforms.md) appends final matrices in
+the stored complete breadth-first order. Deleted identity initialization contributes no work or
+polls; the public world-table bound changes from 2N to N actual final-node units. Closed finite
+F32 Matrix/TRS values derive finite local F64 columns below the conservative 2^388 bound, so the
+private local Result/finite scan disappears. Cross-hierarchy composition and F64 Position checks,
+precise errors, requested/actual capacity, cancellation, source and result lifetime remain.
+
+Core715/4 existing skips, strict Core Clippy on1.95/1.100, seven Core docs,35 assets world/reader
+cases, Scene9 and fmt pass with no post-run correction. The existing hierarchy oracle extends to
+six independently checked nodes in a branched two-root forest. Two full110 pairs have two stable
+OBJ16384 preparation gains and no regressions; that path does not execute the query, so their
+cause stays unattributed. No extraction path has a stable query gain. Seventeen timing breaches
+repeat and five whole-child RSS medians pass3. No overall completion or query speedup is claimed.
+
+An independent bounded read of the prior qualified ordinary binary confirms a full Output::publish
+call on every Smooth corner and three Flat calls per face; conversion/unit checks were not hoisted.
+The measured cached Smooth path does not repeatedly copy a Position descriptor. A two-file private
+bounded group-output draft is separate and has not changed this query candidate or its readings.

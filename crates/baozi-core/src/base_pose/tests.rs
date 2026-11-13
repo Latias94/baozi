@@ -74,7 +74,7 @@ fn trs_rotation_negative_and_zero_scales_need_no_inverse() {
         Vec3::new(-2.0, 3.0, 0.0),
     )
     .unwrap();
-    let matrix = checked_local(authored).unwrap();
+    let matrix = local_columns(authored);
     assert_eq!(
         matrix,
         authored
@@ -241,7 +241,7 @@ fn accepted_trs_retains_derived_cells_exceeding_f32_range() {
     assert!(rotation.is_unit());
     let authored =
         AuthoredTransform::try_trs(Vec3::ZERO, rotation, Vec3::new(f32::MAX, 1.0, 1.0)).unwrap();
-    let matrix = checked_local(authored).unwrap();
+    let matrix = local_columns(authored);
     let y = f64::from(rotation.y);
     assert_eq!(matrix[0][0], (1.0 - y * (y + y)) * f64::from(f32::MAX));
     assert!(matrix[0][0] < -f64::from(f32::MAX));
@@ -255,7 +255,7 @@ fn a_nonzero_trs_cell_below_f32_range_is_retained() {
         Vec3::new(f32::from_bits(1), 1.0, 1.0),
     )
     .unwrap();
-    let matrix = checked_local(authored).unwrap();
+    let matrix = local_columns(authored);
     assert_eq!(matrix[0][1], 2.0_f64.powi(-223));
 }
 

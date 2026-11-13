@@ -285,14 +285,18 @@ Authored `Mat4` and TRS components retain their F32 contract. Query derivation w
 components and composes local/world matrices in F64 without a per-node F32 projection. Dense
 and sparse Position elements of either width enter F64 point arithmetic directly. Component dot
 products add terms in increasing column order, with translation last for a point. Nonfinite
-F64 results and nonzero products underflowing to zero are errors, including for root transforms.
-`Aabb::min` and `max` are `[f64; 3]` bounds over the computed F64 world vertices. The result has
-no certified interval guarantee over exact real arithmetic. Negative, nonuniform and zero scales
+F64 results and nonzero products underflowing to zero are errors during hierarchical composition
+and Position transformation. Closed finite F32 authored components derive finite local F64 matrices
+through the fixed TRS expression, without repeating a finite-output scan. `Aabb::min` and `max` are
+`[f64; 3]` bounds over the computed F64 world vertices. The result has no certified interval guarantee
+over exact real arithmetic. Negative, nonuniform and zero scales
 need no inverse and are supported.
 
-World-table construction allocates fallibly under the explicit capacity-byte limit; traversal
-needs no separate parent index or queue. Work counts initialized slots, evaluated nodes, visited
-instances, effective morph weights, primitives, inspected attributes and logical Position elements.
+World-table construction allocates fallibly under the explicit capacity-byte limit, checking both
+requested and actual capacity; traversal needs no separate parent index or queue. It charges one work
+unit per source node for evaluating and initializing its final world matrix, with the complete node
+work checked before allocation. Bounds-query work counts visited instances, effective morph weights,
+primitives, inspected attributes and logical Position elements.
 Bounds queries allocate no heap storage and scan only the requested placement unless the caller
 explicitly asks for the complete Scene. Cancellation is polled throughout and before success.
 These derived allocations belong to the query, independently of import/postprocess retained-storage
