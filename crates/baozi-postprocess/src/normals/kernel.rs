@@ -368,33 +368,51 @@ impl Output<'_> {
         }
     }
 
-    fn publish(&mut self, corner: usize, normal: [f64; 3]) -> Result<(), GeometryNumericIssue> {
-        let (rounded, epsilon) = match self {
+    fn publish_corners(
+        &mut self,
+        corners: &[usize],
+        normal: [f64; 3],
+    ) -> Result<(), GeometryNumericIssue> {
+        let Some((&first, rest)) = corners.split_first() else {
+            return Ok(());
+        };
+        // Keep the first store before validation to preserve the numeric-error prefix.
+        match self {
             Self::F32(values) => {
                 let normal = normal.map(|value| {
                     let value = value as f32;
                     if value == 0.0 { 0.0 } else { value }
                 });
-                values[corner] = normal;
-                (normal.map(f64::from), f64::from(f32::EPSILON))
+                values[first] = normal;
+                check_rounded(normal.map(f64::from), f64::from(f32::EPSILON))?;
+                for &corner in rest {
+                    values[corner] = normal;
+                }
             }
             Self::F64(values) => {
                 let normal = normal.map(|value| if value == 0.0 { 0.0 } else { value });
-                values[corner] = normal;
-                (normal, f64::EPSILON)
+                values[first] = normal;
+                check_rounded(normal, f64::EPSILON)?;
+                for &corner in rest {
+                    values[corner] = normal;
+                }
             }
-        };
-        let length_squared = rounded[0].mul_add(
-            rounded[0],
-            rounded[1].mul_add(rounded[1], rounded[2] * rounded[2]),
-        );
-        if rounded.iter().any(|value| !value.is_finite())
-            || (length_squared - 1.0).abs() > 8.0 * epsilon
-        {
-            return Err(GeometryNumericIssue::InvalidOutput);
         }
         Ok(())
     }
+}
+
+fn check_rounded(rounded: [f64; 3], epsilon: f64) -> Result<(), GeometryNumericIssue> {
+    let length_squared = rounded[0].mul_add(
+        rounded[0],
+        rounded[1].mul_add(rounded[1], rounded[2] * rounded[2]),
+    );
+    if rounded.iter().any(|value| !value.is_finite())
+        || (length_squared - 1.0).abs() > 8.0 * epsilon
+    {
+        return Err(GeometryNumericIssue::InvalidOutput);
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -595,11 +613,11 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                         .map(|crosses| &mut crosses[face]),
                 )?;
                 if let Some(normal) = flat_normal {
-                    for corner in 3 * face..3 * face + 3 {
-                        output
-                            .publish(corner, normal)
-                            .map_err(|issue| Error::Numerical { face, issue })?;
-                    }
+                    let base = 3 * face;
+                    let corners = [base, base + 1, base + 2];
+                    output
+                        .publish_corners(&corners, normal)
+                        .map_err(|issue| Error::Numerical { face, issue })?;
                 }
             }
             Ok(())
@@ -701,10 +719,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                 workspace.corner_order[start..end].chunks(Action::OutputElement.chunk_len())
             {
                 run_action(&mut control, Action::OutputElement, || {
-                    for &corner in chunk {
-                        output.publish(corner, normal).map_err(numeric_error)?;
-                    }
-                    Ok(())
+                    output.publish_corners(chunk, normal).map_err(numeric_error)
                 })?;
             }
             start = end;

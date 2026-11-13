@@ -1020,7 +1020,7 @@ fn invalid_output_store_completes_before_its_semantic_error_is_returned() {
             Action::OutputElement,
             || {
                 let result = output
-                    .publish(0, [2.0, 0.0, 0.0])
+                    .publish_corners(&[0], [2.0, 0.0, 0.0])
                     .map_err(|issue| Error::Numerical { face: 0, issue });
                 stored.set(true);
                 result
@@ -1041,6 +1041,69 @@ fn invalid_output_store_completes_before_its_semantic_error_is_returned() {
         assert_eq!(
             events,
             [WorkEvent::Begin(Action::OutputElement), WorkEvent::Complete]
+        );
+    }
+}
+
+#[test]
+fn output_corner_groups_keep_width_bits_and_first_write_failure_prefix() {
+    let corners = [4, 1, 3];
+    let tiny = f64::MIN_POSITIVE;
+    for (normal, expected_result, expected) in [
+        (
+            [0.0, -0.0, 1.0],
+            Ok(()),
+            [
+                [73.0; 3],
+                [0.0, 0.0, 1.0],
+                [73.0; 3],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0],
+                [73.0; 3],
+            ],
+        ),
+        (
+            [0.0, 0.0, 2.0],
+            Err(crate::GeometryNumericIssue::InvalidOutput),
+            [
+                [73.0; 3],
+                [73.0; 3],
+                [73.0; 3],
+                [73.0; 3],
+                [0.0, 0.0, 2.0],
+                [73.0; 3],
+            ],
+        ),
+        (
+            [tiny, -0.0, 1.0],
+            Ok(()),
+            [
+                [73.0; 3],
+                [tiny, 0.0, 1.0],
+                [73.0; 3],
+                [tiny, 0.0, 1.0],
+                [tiny, 0.0, 1.0],
+                [73.0; 3],
+            ],
+        ),
+    ] {
+        let mut narrow = [[73.0_f32; 3]; 6];
+        assert_eq!(
+            super::Output::F32(&mut narrow).publish_corners(&corners, normal),
+            expected_result
+        );
+        assert_eq!(
+            narrow.map(|row| row.map(f32::to_bits)),
+            expected.map(|row| row.map(|value| (value as f32).to_bits()))
+        );
+        let mut wide = [[73.0_f64; 3]; 6];
+        assert_eq!(
+            super::Output::F64(&mut wide).publish_corners(&corners, normal),
+            expected_result
+        );
+        assert_eq!(
+            wide.map(|row| row.map(f64::to_bits)),
+            expected.map(|row| row.map(f64::to_bits))
         );
     }
 }

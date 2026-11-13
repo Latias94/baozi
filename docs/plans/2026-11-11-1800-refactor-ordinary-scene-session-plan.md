@@ -2096,3 +2096,26 @@ An independent bounded read of the prior qualified ordinary binary confirms a fu
 call on every Smooth corner and three Flat calls per face; conversion/unit checks were not hoisted.
 The measured cached Smooth path does not repeatedly copy a Position descriptor. A two-file private
 bounded group-output draft is separate and has not changed this query candidate or its readings.
+
+### Check each repeated normal within its actual bounded output action (2026-11-13)
+
+The [private group-output implementation](../reviews/2026-11-13-normal-group-output.md) removes
+the repeated width conversion/zero canonicalization/finite-unit predicate identified in actual
+linked corner loops. Each existing Flat face or Smooth64 action writes its first original corner,
+checks that rounded value once, then copies identical bits to its remaining original IDs.
+First-write refusal, FMA arithmetic, F32/F64 bits, every work count/cost, Begin/Complete and the
+256-credit frontier stay unchanged. No proof token, cross-action cache or public API is added.
+
+Postprocess328/2 existing skips, strict relevant Clippy on1.95/1.100, assets145/one existing skip,
+Scene9, fuzz16 and fmt pass without correction. Existing literal control/numeric tests remain;
+one independent [4,1,3] test protects width/zero bits and first-write-only refusal. Two complete
+110-path pairs show one repeated gain, OBJ16384 file preparation1,138/1,147->1,083/1,081 us,
+and zero repeated regressions. Memory preparation and the separate four normal-grid paths do
+not establish repeated improvement. Seventeen original breaches remain; five whole-child RSS
+medians pass3. This is a bounded work deletion, not a general generation speedup or completion.
+
+A source-call audit also finds no production uncached Smooth or cached Flat. A separate six-file
+private required-cross-slice draft will delete those test-only execution forms while preserving
+the existing Smooth allocation and every actual cost/frontier. It is not in this measured source.
+Further CPU attribution should use the maintained public comparison caller and actual generation
+subtrees, without treating full-loop hot throughput as official fresh-child latency.
