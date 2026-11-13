@@ -99,3 +99,9 @@ change. The final source passes the full2,871-test workspace, consumers and ten 
 with445 exact Rust members. Its full110 timing and separate RSS observations remain explicit;
 this evidence establishes the stated finite behavior and interfaces, not universal performance or
 comparative usability.
+
+The [final acceptance mapping](2026-11-13-format-depth-acceptance.md) checks the literal R1–R11
+and AE1–AE4 assertions against the actual final execution and archive records. It finds no missing
+required product behavior or command in the stated Mac scope and closes the last current-document
+identifier. It keeps the bounded publication-branch evidence, other-platform limits and 18 repeated
+timing breaches explicit. The overall active goal is not marked complete by this finite audit.

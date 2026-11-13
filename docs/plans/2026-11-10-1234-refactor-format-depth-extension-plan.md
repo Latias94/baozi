@@ -55,9 +55,16 @@ semantics/precision; 55/58 paths exceed 1.2x and 18/18 exceed 3x, with five RSS 
 These remaining differences are explicit, rather than evidence that a historical timing ceiling is
 met. The [product/extension checkpoint](../reviews/2026-11-13-product-and-extension-checkpoint.md)
 records the requirement-to-consumer mapping and the common-versus-format responsibility cut.
-The numerical source and active-reader cuts are qualified. The active goal remains open for its
-remaining acceptance audit and recorded performance differences; do not reopen a completed
+The numerical source and active-reader cuts are qualified. The active goal remains open for the
+recorded performance differences; do not reopen a completed
 interface or initiate a ratio-only abstraction search without another actual responsibility.
+
+The [requirement-by-requirement acceptance audit](../reviews/2026-11-13-format-depth-acceptance.md)
+now closes that finite audit: actual R1–R11 / AE1–AE4 paths, executed commands, archive members
+and retired production callers are checked against runtime `409802d`. It finds no missing required
+product behavior or executable command in the stated Mac scope. Publication-branch evidence and
+other-platform limits remain explicit. The active goal is still open: the same 18 timing paths
+exceed the original three-times ceiling in both final rounds.
 
 ---
 
@@ -463,8 +470,8 @@ common input and actual glTF/external calls, complete transport deletion, measur
 bounded corrections. Final behavior, independent consumers, exact archives, two full110 rounds
 and five RSS observations pass their stated checks. The unique-source state lifetime is corrected;
 immutable binding capacity and the timing differences remain explicit. Earlier checkpoints below
-keep their original source and threshold decisions. Complete the remaining requirement audit
-against this exact source rather than repeating completed experiments.
+keep their original source and threshold decisions. The requirement audit above is complete
+against this exact source; further work must address the recorded remaining differences.
 
 **Historical checkpoint (2026-11-11):** Qualified runtime was `ec1ab0e`, documented in
 [control extension ownership](../reviews/2026-11-11-control-extension-owners.md).

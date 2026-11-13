@@ -143,7 +143,7 @@ A parser tool may be added to a production crate only when all checks pass:
 - `wasm32-unknown-unknown` bytes-path build passes for the relevant format feature
 - dependency does not add native FFI, process-global runtime, threads, or filesystem assumptions to
   the default parser path
-- malformed input becomes a stable format-owned cause admitted through the selected `ParseScope`, or
+- malformed input becomes a stable format-owned cause captured through `ParseContext`, or
   bounded diagnostics/loss facts, rather than a backend-native error or panic
 - the adapter propagates opaque session-terminal capability-produced `ScopeAbort` values and never
   catches or reclassifies them as format failures; a permitted optional-dependency unavailable
