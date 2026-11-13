@@ -85,28 +85,28 @@ ignore them and perform their real data checks separately. Remove that private t
 types, aliases and argument/result threading, keeping the explicit acquisition/selection/parse
 order and actual `last_completed` facts. The completed-candidate query only returns `Ok(match
 pending)` after the old projection disappeared; return its real `Option` directly. Neither cut
-removes actual draft/validation evidence or duplicate-submission rejection. Their prepared
-five-path patch is reviewed separately and is not included in the preceding progress treatment's
-measurements until it is applied and built.
+removes actual draft/validation evidence or duplicate-submission rejection. The reviewed five-path
+patch is now applied; stale internal witness error names are updated to describe actual missing
+data. These private changes are not included in the preceding progress treatment's measurements.
 
 ### Actual progress-treatment qualification
 
 All 2859 workspace tests pass, with six existing skips. Strict all-target/all-feature workspace
-Clippy and fmt pass. Independent assets145/one existing skip and scene9/all four formats pass.
+Clippy and fmt pass. Independent assets 145/one existing skip and scene 9/all four formats pass.
 The Operation doc command succeeds with zero doctests; it is not represented as additional
 runtime coverage. A bounded independent static review of the four original code/test paths has
 zero confirmed P1/P2 issues. Subsequent fixture-only corrections are parent-reviewed and covered
 by the complete workspace run.
 
 The first workspace run stops on a facade work floor still including the deleted mandatory raw
-hash. Its independent correction is committed as `94ceb69`; the second run passes2856 tests and
+hash. Its independent correction is committed as `94ceb69`; the second run passes 2856 tests and
 finds three internal/ledger fixtures still creating progress buffers or checking final regression
 without an observer. Install real Continue observers and preserve their exact capacity injection,
-credit-mismatch and final rejection assertions. The third full run passes all2859. Both red
+credit-mismatch and final rejection assertions. The third full run passes all 2859. Both red
 receipts remain in local `unobserved-progress-verification.json`; no production control or budget
 rule is weakened to satisfy them.
 
-The same absolute isolated source path, Rust1.95/O3/ThinLTO/one codegen unit/System/unwind,
+The same absolute isolated source path, Rust 1.95/O3/ThinLTO/one codegen unit/System/unwind,
 20 retained fresh children after three excluded warmups and reverse variant order in round two
 are retained. All original analytic/precision checks pass. Reference SHA-256 is
 `2d34c2b3a51df7a60825e1c8e496b9980090cdc978a419d06067f5fe89fa30cc`; progress candidate is
@@ -123,8 +123,50 @@ Times below are microseconds, round one / round two.
 
 None of the differences exceeds both endpoint IQRs in both rounds. Do not expand this small
 presentation cleanup into repeated same-path tuning to obtain a favorable result. The 1.2-times
-goal remains open. Final combined qualification follows the separately prepared private-protocol
-deletion; these eight rows must not be attributed to that later source.
+goal remains open. The final combined qualification below includes the private-protocol deletion;
+these eight treatment rows must not be attributed to that later source.
+
+### Final combined source
+
+The five-path private cleanup passes all 466 Import tests, strict all-target/all-feature Import
+Clippy and formatting. Existing tests retain actual cancellation milestones, wrong submission,
+source/authority, finite-budget and physical release assertions. No new tests mirror the private
+empty-marker deletion. [ADR0046](../adr/0046-import-session-lifecycle-and-outcome-ownership.md)
+records actual lifecycle facts without witness plumbing. The final ordinary source SHA-256
+matches its build manifest; binary SHA-256 is
+`04816924f2c1c54f5ea8dac97c2201e6f888f0242af1baf16b3f924988c611db`.
+
+[All 220 final observations](2026-11-13-private-phase-cleanup-full-lanes.csv) cover two complete
+110-path rounds, preserving every original semantic/precision check. There are 52/53 paths above
+1.2 times, with 51 repeated; 17/18 exceed 3 times. These are current-source qualification values,
+not a paired estimate of the private cleanup's effect. In particular, the lower final STL1
+medians cannot be booked as a speedup from removing zero-sized markers.
+
+| Memory import | Baozi us R1/R2 | Assimp us R1/R2 | Baozi / Assimp |
+| --- | ---: | ---: | ---: |
+| OBJ repeated16384 | 2651.959 / 2741.021 | 2583.000 / 2673.751 | 1.0267 / 1.0252 |
+| Grid128 | 11420.355 / 11258.396 | 7821.396 / 7703.251 | 1.4601 / 1.4615 |
+| GLB1 | 194.230 / 207.375 | 109.375 / 130.521 | 1.7758 / 1.5888 |
+| GLB32 | 289.521 / 333.104 | 143.125 / 147.105 | 2.0229 / 2.2644 |
+| STL1 | 82.042 / 85.479 | 16.666 / 14.729 | 4.9225 / 5.8033 |
+| STL1024 | 120.542 / 150.375 | 37.355 / 39.771 | 3.2270 / 3.7810 |
+| PLY F64 neighbors | 102.334 / 110.459 | 129.770 / 125.895 | 0.7886 / 0.8774 |
+
+Five separate whole-child Darwin RSS cases remain below the existing 3 times memory ceiling:
+
+| Input | Baozi bytes | Assimp bytes | Ratio |
+| --- | ---: | ---: | ---: |
+| OBJ repeated16384 | 16220160 | 26869760 | 0.6037 |
+| Grid128 | 25346048 | 38043648 | 0.6662 |
+| GLB32 | 5308416 | 3031040 | 1.7514 |
+| PLY F64 neighbors | 4112384 | 4456448 | 0.9228 |
+| STL1024 | 4407296 | 2818048 | 1.5640 |
+
+Local `private-phase-cleanup-verification.json` and `private-phase-cleanup-final-summary.json`
+retain exact commands, raw observations and source/build identities. The isolated build restores
+all 1666 original inputs; no main-tree restoration or concurrent toolchain/collector runs occur.
+The latency goal remains open. Locate the actual base-geometry staging/construction contribution
+before selecting the larger destination-interface rewrite below.
 
 ## Larger next ownership cut
 

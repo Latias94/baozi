@@ -1197,7 +1197,7 @@ mod tests {
                         limit: 0,
                     }) if value > 0
                 ));
-                assert_eq!(owner.completed_scene_boundary().unwrap(), None);
+                assert_eq!(owner.completed_scene_boundary(), None);
             },
         );
         let terminal = prepared.unwrap();
@@ -1235,9 +1235,7 @@ mod tests {
                 submit_two_node(owner)
                     .expect("the import owner must activate the exact NodeScene request");
                 assert_eq!(
-                    owner
-                        .completed_scene_boundary()
-                        .expect("the private candidate boundary must remain observable"),
+                    owner.completed_scene_boundary(),
                     Some(scene_activation::ImportStoreSceneBoundary::Validated)
                 );
             },
@@ -1391,9 +1389,7 @@ mod tests {
                 ));
                 assert_eq!(owner.account().snapshot(), first_pending);
                 assert_eq!(
-                    owner
-                        .completed_scene_boundary()
-                        .expect("the first candidate must retain its validation boundary"),
+                    owner.completed_scene_boundary(),
                     Some(scene_activation::ImportStoreSceneBoundary::Validated)
                 );
             },

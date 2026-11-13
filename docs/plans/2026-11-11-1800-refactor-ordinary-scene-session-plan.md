@@ -1776,3 +1776,27 @@ and separate final owners, and avoid inter-field sharing or a general producer
 framework. Source lifetimes, one-operation borrowing and detailed format failures
 must fit that interface; source-derived110592/27648staging bytes are not an elapsed
 gain. There is no final finite-only pass to disable under the existing slice seam.
+
+### Close private phase cleanup and qualify combined runtime (2026-11-13)
+
+Remove PhaseState/PhaseProof, three private empty markers, aliases and stage argument/result
+threading. Explicit bind/select/parse calls retain all actual data checks, effects and milestone
+updates. The candidate-boundary query returns Option directly; real rejection and duplicate
+submission remain. Rename internal missing-data codes that referred to the deleted witnesses.
+All 466 Import tests, strict affected all-target Clippy and fmt pass. No implementation-mirroring
+tests are added for this private simplification.
+
+The [complete combined qualification](../reviews/2026-11-13-repeated-responsibilities-audit.md)
+uses frozen binary 04816924 and records 220 timing rows, all original semantic/precision checks
+and five separate whole-child RSS cases. Timing rounds leave 52/53 paths above 1.2, with 51
+repeated; RSS ratios 0.6037/0.6662/1.7514/0.9228/1.5640 remain below 3. Memory-input import is
+OBJ16384 2651.959/2741.021us versus 2583.000/2673.751us Assimp; Grid128 11420.355/11258.396us
+versus 7821.396/7703.251us; GLB32 289.521/333.104us versus 143.125/147.105us; STL1 82.042/85.479us
+versus 16.667/14.730us. This is the final current-source qualification, not a paired speedup
+attributable to the private marker deletion. The 1.2-times goal remains open.
+
+Next isolate actual glTF base-geometry format construction and retained Core geometry on this
+runtime before selecting a direct numerical destination. Keep original source/data contracts
+and public clocks. Whole normalization/submission spans include necessary profile, node and
+other-domain work; do not treat them as removable numerical staging. No new sharing model,
+proof inheritance, validation-off mode or generic producer framework follows from this audit.

@@ -42,7 +42,6 @@ use baozi_io::{
 };
 use baozi_operation::{ControlCause, PhysicalStorageAccount};
 use std::cell::RefCell;
-use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -181,8 +180,8 @@ fn run_import_session(
         let _span = tracing::info_span!("baozi.import").entered();
         let mut session = ImportSession::new(request, primary_io, resolver, &mut data, store);
         let execution = match bytes {
-            Some(bytes) => session.execute_bytes(bytes, SessionCreatedProof::new()),
-            None => session.execute(SessionCreatedProof::new()),
+            Some(bytes) => session.execute_bytes(bytes),
+            None => session.execute(),
         };
         let (store, outcome) = session.stage(execution);
         store.into_finish(outcome)
@@ -350,26 +349,19 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         (self.store, outcome)
     }
 
-    fn execute(&mut self, created: SessionCreatedProof) -> Result<(), ImportCause> {
-        let primary = self.bind_primary(created)?;
-        let selected = self.select_format(primary)?;
-        self.parse_selected(selected)
+    fn execute(&mut self) -> Result<(), ImportCause> {
+        self.bind_primary()?;
+        self.select_format()?;
+        self.parse_selected()
     }
 
-    fn execute_bytes(
-        &mut self,
-        bytes: &'input [u8],
-        created: SessionCreatedProof,
-    ) -> Result<(), ImportCause> {
-        let primary = self.bind_primary_bytes(bytes, created)?;
-        let selected = self.select_format(primary)?;
-        self.parse_selected(selected)
+    fn execute_bytes(&mut self, bytes: &'input [u8]) -> Result<(), ImportCause> {
+        self.bind_primary_bytes(bytes)?;
+        self.select_format()?;
+        self.parse_selected()
     }
 
-    fn bind_primary(
-        &mut self,
-        _proof: SessionCreatedProof,
-    ) -> Result<PrimaryBoundProof, ImportCause> {
+    fn bind_primary(&mut self) -> Result<(), ImportCause> {
         self.poll_boundary()?;
         self.charge_open_attempt()?;
         let expected_domain = catch_unwind(AssertUnwindSafe(|| self.primary_io.authority_domain()))
@@ -435,14 +427,10 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         self.data.primary_backend_hard_limit = backend_hard_limit;
         self.data.primary_snapshot = Some(PrimarySnapshot::Acquired(snapshot));
         self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::PrimaryBound);
-        Ok(PrimaryBoundProof::new())
+        Ok(())
     }
 
-    fn bind_primary_bytes(
-        &mut self,
-        bytes: &'input [u8],
-        _proof: SessionCreatedProof,
-    ) -> Result<PrimaryBoundProof, ImportCause> {
+    fn bind_primary_bytes(&mut self, bytes: &'input [u8]) -> Result<(), ImportCause> {
         self.poll_boundary()?;
         let primary_authority =
             catch_unwind(AssertUnwindSafe(|| self.primary_io.authority_domain())).map_err(
@@ -496,13 +484,10 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         )?;
         self.data.primary_authority = Some(primary_authority);
         self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::PrimaryBound);
-        Ok(PrimaryBoundProof::new())
+        Ok(())
     }
 
-    fn select_format(
-        &mut self,
-        _proof: PrimaryBoundProof,
-    ) -> Result<SelectionCompletedProof, ImportCause> {
+    fn select_format(&mut self) -> Result<(), ImportCause> {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.detect").entered();
 
@@ -513,7 +498,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             .as_ref()
             .ok_or_else(|| {
                 Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                    code: "primary-proof-without-snapshot",
+                    code: "primary-snapshot-missing",
                 })
             })?
             .as_slice();
@@ -629,7 +614,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         let selected = self.choose_candidate(&entries)?;
         self.data.selected = Some(selected);
         self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::SelectionCompleted);
-        Ok(SelectionCompletedProof::new())
+        Ok(())
     }
 
     fn choose_candidate(
@@ -808,14 +793,14 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         tightening.map_err(|cause| Self::scope_cause(cause.into_scope_abort_cause()))
     }
 
-    fn parse_selected(&mut self, _proof: SelectionCompletedProof) -> Result<(), ImportCause> {
+    fn parse_selected(&mut self) -> Result<(), ImportCause> {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.parse").entered();
 
         self.poll_boundary()?;
         let entry = self.data.selected.as_ref().cloned().ok_or_else(|| {
             Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                code: "selection-proof-without-entry",
+                code: "selected-entry-missing",
             })
         })?;
         self.freeze_selected_limits(&entry)?;
@@ -826,7 +811,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         })?;
         let effective_limits = self.data.effective_limits.as_ref().ok_or_else(|| {
             Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                code: "selection-proof-without-effective-limits",
+                code: "selected-limits-missing",
             })
         })?;
         let (parsed, latched) = {
@@ -835,7 +820,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 primary_io: self.primary_io,
                 primary_authority: self.data.primary_authority.as_ref().ok_or_else(|| {
                     Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                        code: "selection-proof-without-primary-authority",
+                        code: "primary-authority-missing",
                     })
                 })?,
                 primary_source: &self.data.source,
@@ -845,7 +830,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                     .as_ref()
                     .ok_or_else(|| {
                         Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                            code: "selection-proof-without-primary-snapshot",
+                            code: "primary-snapshot-missing",
                         })
                     })?
                     .as_slice(),
@@ -871,7 +856,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             let latched = context.take_terminal_abort();
             (parsed, latched)
         };
-        let completed_boundary = self.store.completed_scene_boundary().map_err(store_cause)?;
+        let completed_boundary = self.store.completed_scene_boundary();
         match completed_boundary {
             Some(ImportStoreSceneBoundary::DraftBuilt) => {
                 self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::DraftBuilt);
@@ -1321,28 +1306,6 @@ struct TerminalFailureCause {
     terminal_control_cause: Option<ControlCause>,
 }
 
-trait PhaseState {}
-
-struct SessionCreated;
-struct PrimaryBound;
-struct SelectionCompleted;
-
-impl PhaseState for SessionCreated {}
-impl PhaseState for PrimaryBound {}
-impl PhaseState for SelectionCompleted {}
-
-struct PhaseProof<S: PhaseState>(PhantomData<fn() -> S>);
-
-impl<S: PhaseState> PhaseProof<S> {
-    const fn new() -> Self {
-        Self(PhantomData)
-    }
-}
-
-type SessionCreatedProof = PhaseProof<SessionCreated>;
-type PrimaryBoundProof = PhaseProof<PrimaryBound>;
-type SelectionCompletedProof = PhaseProof<SelectionCompleted>;
-
 fn store_cause(cause: crate::store::ImportStoreHostError) -> ImportCause {
     ImportCause::Scope(ScopeAbort::new(cause.into_scope_abort_cause()))
 }
@@ -1659,7 +1622,7 @@ mod tests {
                     store,
                 );
                 session
-                    .bind_primary_bytes(&payload, SessionCreatedProof::new())
+                    .bind_primary_bytes(&payload)
                     .expect("caller-owned input does not consume the live allocation budget");
                 session
                     .store

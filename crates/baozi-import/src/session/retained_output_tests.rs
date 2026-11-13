@@ -173,7 +173,7 @@ fn run_with_control(
             &mut data,
             store,
         );
-        let execution = session.execute_bytes(b"immutable-input", SessionCreatedProof::new());
+        let execution = session.execute_bytes(b"immutable-input");
         let (store, outcome) = session.stage(execution);
         store.into_finish(outcome)
     };

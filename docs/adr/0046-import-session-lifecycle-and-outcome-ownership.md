@@ -307,6 +307,12 @@ The removed numerical phase axis neither authorized these transitions nor suppli
 phase byte limit. Implementations may refine private states, but public lifecycle evidence must
 be monotonic, cannot claim an incomplete milestone, and must not expose private typestate names.
 
+The private acquire/select/parse sequence carries no empty phase-witness objects. Those markers
+were constructible without session facts and ignored by stage methods. Explicit serial calls and
+the actual session data checks remain; they alone update completed lifecycle evidence. Reading
+the pending candidate's completed boundary is an infallible `Option`, with no retired projection
+error branch. Real draft/validation failures and duplicate-submission rejection remain separate.
+
 ## Alternatives Considered
 
 ### Option A: Let each importer construct its own report and Scene

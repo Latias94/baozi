@@ -62,16 +62,14 @@ const fn scene_final_progress() -> FinalProgress<ImportProgressPhase, ImportProg
 
 #[allow(clippy::result_large_err)]
 impl ImportStoreSessionOwner {
-    pub(crate) fn completed_scene_boundary(
-        &self,
-    ) -> Result<Option<ImportStoreSceneBoundary>, ImportStoreHostError> {
-        Ok(match &self.storage[0].pending {
+    pub(crate) fn completed_scene_boundary(&self) -> Option<ImportStoreSceneBoundary> {
+        match &self.storage[0].pending {
             ImportPendingScene::Candidate(_) => Some(ImportStoreSceneBoundary::Validated),
             ImportPendingScene::Rejected {
                 completed_boundary, ..
             } => *completed_boundary,
             ImportPendingScene::Unsubmitted | ImportPendingScene::Materializing => None,
-        })
+        }
     }
 
     pub(crate) fn submit_scene(

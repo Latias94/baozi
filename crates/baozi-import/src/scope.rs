@@ -4447,7 +4447,7 @@ mod tests {
                     assert!(optional_evidence.borrow().is_empty());
                     assert!(loss_evidence.borrow().is_empty());
                     drop(context);
-                    assert!(store.owner.completed_scene_boundary().unwrap().is_none());
+                    assert!(store.owner.completed_scene_boundary().is_none());
                 }
                 assert_eq!(
                     store.owner.account().snapshot().live_retained_bytes(),
