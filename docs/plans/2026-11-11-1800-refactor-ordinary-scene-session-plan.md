@@ -1612,3 +1612,24 @@ bytes/ranges, deferred reads, grammar, limits and bounded control. Do not assume
 that the admission share is wholly removable or that a smaller row guarantees
 a latency gain. The independent Grid128 audit remains read-only. Current
 ordinary runtime stays99442ee; the1.2-times goal remains open.
+
+
+### Reject smaller preorder index rows at the first price (2026-11-13)
+
+The three optional child/tail/sibling links can be replaced by one exclusive
+preorder subtree-end ID while preserving IDs, ranges, actual child counts,
+grammar, duplicates, deferred reads and bounded real storage/control. The
+compiler1.95 same-declaration layout probe observes96-to56-byte rows. All533
+glTF tests, strict affected all-target Clippy and fmt pass; bounded static
+review has no confirmedP1/P2 finding.
+
+The [two first-price observations](../reviews/2026-11-13-preorder-json-index.md)
+change Unique256 import2645.417/2620.584 to2475.396/2516.687us. Round one
+clears both IQRs; round two does not. This is no declared stable gain. All
+three owned paths are hash-checked and restored with no extended campaign.
+Keep accepted runtime99442ee and its full qualification. Refresh current
+native scanner attribution, then examine whether syntax traversal and typed
+declaration construction can merge while retaining real deferred extension
+and source duties. The independent Grid audit finds no repeated numeric parse;
+one unpriced dense-discovery fusion remains conditional on better location.
+The1.2-times goal remains open.

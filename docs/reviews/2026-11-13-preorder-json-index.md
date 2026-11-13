@@ -1,0 +1,20 @@
+# Reject preorder JSON index rows at the first ordinary price
+
+The local representation passes all 533 existing glTF tests, but its first two ordinary Unique256 import comparisons do not meet the declared repeated-gain gate. **Do not retain the production candidate.** Both rounds decrease nominally; the second difference is smaller than the candidate IQR. This does not prove that index storage has no cost or that every smaller representation must fail.
+
+| Round | Reference μs | Candidate μs | Difference μs | Reference / candidate IQR μs | Assimp μs | Candidate / Assimp |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 2645.416 | 2475.396 | -170.021 | 159.666 / 99.823 | 1150.688 | 2.1512 |
+| 2 | 2620.584 | 2516.687 | -103.897 | 90.323 / 170.459 | 1127.104 | 2.2329 |
+
+[All first-price rows](2026-11-13-preorder-json-index-lanes.csv) retain exact medians, IQRs and ratios. Each variant has 20 retained fresh children after three excluded warmups. Round two reverses reference/candidate order. The same absolute isolated build path, Rust 1.95/O3/ThinLTO/one codegen unit/System/unwind, original public clock and analytic geometry/precision checks are used. No fixed55, extended dependency/permutation/object controls, final110/RSS or broader consumer campaign is run for this candidate.
+
+The candidate replaces three retained optional first/tail/next links with one exclusive subtree-end ID. Existing zero-based value IDs, actual child counts and raw ranges are unchanged. It removes parent-tail and previous-sibling maintenance and traverses direct children by skipping each contiguous preorder subtree. A standalone compiler1.95 probe using the same type declarations observes 96→56-byte rows at alignment8; this is a representation observation, not a stable ABI promise or measured RSS saving. Full grammar, exact duplicate checks, limits, source selection/deferred reads and control remain in place.
+
+All 533 glTF all-feature tests, strict affected all-target/all-feature Clippy and formatting pass. Existing raw-range/sibling tests are migrated and expanded to include a following root sibling after an opaque range, plus scalar/object/nested-array children. The initial compile exposes four stale test-only field reads; these are migrated to actual child iteration, with the red receipt preserved. A bounded independent static review confirms no P1/P2 finding; it makes no runtime or performance acceptance claim.
+
+Base is documentation commit `f31038ab51252a4fa2dd669cbeb5b5e787117ce8`, accepted runtime `99442ee541df5208d7ee434ed65edcd4022552a6`. Reference binary SHA-256 is `a7d9900237adaa19cb48b63971fd14f703bf23532c5712f0581fb24695269356`; candidate is `a2c3bc38620a68b23fca32fcecb5bbf7c782a144b6c20d6a9e42a2f816ac51ea`. Assimp remains 6.0.6 at `a79ff6bbce54d3e01186a918dc6374ed55317426`. Local `preorder-json-index-*` artifacts retain the exact candidate patch/hashes, layout probe, failures, tests, build, first-price observations and review.
+
+All three owned source/test files are verified against their frozen candidate hashes and restored to exact reference bytes. No preorder traversal, subtree-end field or new fixture remains in production. The smaller row is not counted as an accepted speedup. Latest ordinary qualification remains [direct declaration sources](2026-11-13-direct-declaration-sources.md), with 57/56 full paths above1.2 and five RSS passes.
+
+Continue current accepted native scanner attribution and a bounded feasibility read of merging syntax traversal with typed declaration construction. Current [cold phases](2026-11-13-post-direct-source-gltf-phases.md) locate Unique256 admission at1.244/1.216ms and typed decode at0.347/0.340ms. Neither whole region is automatically removable. A future design must identify actual delayed extension/source readers, preserve successful-input grammar/source/precision and real authorization/control obligations, and explicitly identify any error-order contract changes. This report authorizes no unmeasured speedup claim or hidden second parser.
