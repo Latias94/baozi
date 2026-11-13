@@ -2119,3 +2119,17 @@ private required-cross-slice draft will delete those test-only execution forms w
 the existing Smooth allocation and every actual cost/frontier. It is not in this measured source.
 Further CPU attribution should use the maintained public comparison caller and actual generation
 subtrees, without treating full-loop hot throughput as official fresh-child latency.
+
+### Attribute the current generation subtree before changing exact math (2026-11-13)
+
+The [current public-consumer CPU read](../reviews/2026-11-13-normal-generation-cpu.md) samples four
+real complete comparison loops at d62cba0, with matched dependency versions and four validated
+initial outputs. All children and 5,001 subsequent calls succeed. Generation's exact determinant
+has 41.33%/41.70% of its exclusive subtree samples for OBJ16384 and 29.64%/32.16% for missing-normal
+Grid128. The grouped publisher is only 2.39%/2.44% and 2.40%/0.81%. These are warm CPU proportions,
+not cold latency or promised savings; run_action also contains real inlined body arithmetic.
+
+Next inspect exact determinant axes/expansion execution with its existing precision contract.
+No approximate cross, fixture cache, work-budget increase or second numerical backend is selected.
+The independent private cross-slice cleanup remains source-supported by absent production callers,
+not by the cost of the unused fallback. No library source changes in this attribution report.
