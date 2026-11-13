@@ -2204,3 +2204,24 @@ The next isolated draft uses the existing immutable Scene topology summary to av
 every primitive when the complete requested operation cannot change TriangleList/point/line Scenes.
 It must preserve initial/final control, exact unsupported-complex-topology behavior and explicit-target
 lookup/duplicate obligations. No draft source, new work count or benefit is in this measured consumer.
+
+### Attribute the current small-import gap before more candidates (2026-11-14)
+
+Pause the isolated topology-summary draft and all owner/error-layout searches. The
+[current-source attribution](../reviews/2026-11-14-current-small-import-causes.md) validates1,536
+diagnostic observations across real import boundaries, factory regions, allocations/faults,
+same-binary executable/stack interventions and the pinned Assimp wrapper. STL1 first/third imports
+are93.374/18.230us; common materialization is42.020us, remaining relations2.812us and report
+finish2.729us. Factory admission/finalization totals5.898us in its separate worker. Its9.416us
+builder-callback total excludes geometry directory writes in preparation and must not be described
+as all Scene writing. The actual33 construction allocation requests persist on subsequent imports.
+Reading executable pages removes most first-import minor faults; variable diagnostic clocks are
+not removable-time estimates or a production warming strategy. Residual construction causes remain
+open, and no ordinary qualification is replaced.
+
+Next remove only common detector work that cannot alter selection: `Certain` in the preferred
+candidate, or `Certain` in the sole registered extension candidate under Automatic selection,
+settles the existing ranking. Retain content confirmation, fallback comparison in every unresolved
+case, actual executed work/progress/failure evidence, cancellation and original terminal rules.
+This addresses a measured11.937us region without a format-specific route or new cache/proof layer.
+Then revisit fixed construction representations with their actual obligations and measured costs.
