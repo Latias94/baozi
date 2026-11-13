@@ -44,20 +44,20 @@ compulsory source hashing, glTF JSON index replay, unseen progress history and e
 witnesses. Their individual qualifications remain in the ordinary-session execution record.
 
 The [direct numerical source qualification](../reviews/2026-11-13-direct-numeric-sources.md)
-now supplies the latest implemented source and complete comparison evidence. It removes glTF's
-two submission-only numerical pools and the independent binary fixture's three numerical vectors
-through the existing checked writer. Both actual callers establish the common source boundary;
-PLY remains a slice consumer. Concrete Import common-stage roots prevent unrelated builder
-specialization, and actual Accessor/role reuse limits metadata duplication. Final validation
-includes the full workspace, focused final follow-up, independent consumers and ten real archives
-with 445 exact Rust source members. Two complete 110-path rounds retain all semantics/precision;
-55/52 paths exceed 1.2x and 17/18 exceed 3x, with five RSS cases below 3x. These remaining values
-are explicit; this is not a universal speedup claim or completion of a historical timing ceiling.
-The [product/extension checkpoint](../reviews/2026-11-13-product-and-extension-checkpoint.md)
+establishes the shared source boundary through actual glTF and independent-format calls, with PLY
+remaining a slice consumer. The later [glTF active-reader qualification](../reviews/2026-11-13-gltf-active-reader.md)
+keeps immutable bindings and one extraction-local cursor, reducing Unique256 requested heap peak
+by 112 KiB without another common interface. Both changes remove concrete transport or lifetime
+burdens; neither has a stable ordinary latency gain. The final source passes 2,871 workspace tests,
+29 docs, independent consumers, strict checks on the stated compiler scopes, fuzz checks, and ten
+actual archives with 445 exact Rust source members. Its two complete 110-path rounds retain all
+semantics/precision; 55/58 paths exceed 1.2x and 18/18 exceed 3x, with five RSS cases below 3x.
+These remaining differences are explicit, rather than evidence that a historical timing ceiling is
+met. The [product/extension checkpoint](../reviews/2026-11-13-product-and-extension-checkpoint.md)
 records the requirement-to-consumer mapping and the common-versus-format responsibility cut.
-A bounded next glTF question is moving mutable cursor/bounds state out of every persistent binding
-into the active field's extraction lifetime. It is not implemented by this qualification. The
-active goal remains open while that concrete cost and final requirement audit are being handled.
+The numerical source and active-reader cuts are qualified. The active goal remains open for its
+remaining acceptance audit and recorded performance differences; do not reopen a completed
+interface or initiate a ratio-only abstraction search without another actual responsibility.
 
 ---
 
@@ -458,12 +458,13 @@ Do not delete layered borrowed adapters merely because they are verbose: prove t
 **Dependencies:** U1–U8.
 
 **Current checkpoint (2026-11-13):** The [direct source report](../reviews/2026-11-13-direct-numeric-sources.md)
-records the implemented shared input and actual glTF/external calls, complete deletion, both
-measured counter-costs and their bounded corrections. Correctness and actual archive acceptance
-pass; final two-round full110/RSS and all absolute values are retained. The remaining unique-source
-metadata lifecycle has a concrete source explanation and is the next bounded format-local cut.
-Do not replace that inquiry with an unbounded compiler-profile or ratio search. Earlier checkpoints
-below keep their original source and threshold decisions.
+and [active-reader report](../reviews/2026-11-13-gltf-active-reader.md) record the implemented
+common input and actual glTF/external calls, complete transport deletion, measured costs and
+bounded corrections. Final behavior, independent consumers, exact archives, two full110 rounds
+and five RSS observations pass their stated checks. The unique-source state lifetime is corrected;
+immutable binding capacity and the timing differences remain explicit. Earlier checkpoints below
+keep their original source and threshold decisions. Complete the remaining requirement audit
+against this exact source rather than repeating completed experiments.
 
 **Historical checkpoint (2026-11-11):** Qualified runtime was `ec1ab0e`, documented in
 [control extension ownership](../reviews/2026-11-11-control-extension-owners.md).

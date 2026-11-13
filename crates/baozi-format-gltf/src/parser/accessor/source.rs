@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use baozi_import::authoring::GeometryValueSource;
 use baozi_import::{ImportWorkClass, MeteredVec, ParseContext};
 
-use super::{MeshAccessorBounds, SourceResult, bind};
+use super::{MeshAccessorDeclaration, MeshAccessorObserved, SourceResult, bind};
 use crate::GltfFailure;
 use crate::document::read::{Bound, Indices, Raw, Samples};
 use crate::document::schema::accessor::{ComponentType, Type};
@@ -46,21 +46,26 @@ impl BindingRole {
     }
 }
 
-/// Only actual accessor identity and interpretation select a reusable reader.
+/// Only actual accessor identity and interpretation select a reusable binding.
 /// The lookup is discarded before submission; sources borrow the outer buffer owners.
 pub(in crate::parser) struct BindingBuilder<'scope, 'bytes> {
     values: BindingSet<'scope, 'bytes>,
     lookup: MeteredVec<'scope, ((usize, BindingRole), usize)>,
+    active: &'bytes RefCell<ActiveRead<'bytes>>,
 }
 
 impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
-    pub(in crate::parser) fn new(ctx: &ParseContext<'scope, '_>) -> Self {
+    pub(in crate::parser) fn new(
+        ctx: &ParseContext<'scope, '_>,
+        active: &'bytes RefCell<ActiveRead<'bytes>>,
+    ) -> Self {
         Self {
             values: BindingSet {
                 attributes: ctx.vec("gltf-accessor-attribute-bindings"),
                 indices: ctx.vec("gltf-accessor-index-bindings"),
             },
             lookup: ctx.vec("gltf-accessor-binding-lookup"),
+            active,
         }
     }
 
@@ -130,6 +135,7 @@ impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
             bind(ctx, accessor, buffers)?,
             semantic,
             expected,
+            self.active,
         )?;
         let index = self.values.attributes.len();
         self.values
@@ -155,8 +161,12 @@ impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
         if self.values.attributes.len() == self.values.attributes.capacity() {
             ctx.reserve(&mut self.values.attributes, 1)?;
         }
-        let source =
-            IntegerAttributeSource::from_bound(accessor, bind(ctx, accessor, buffers)?, expected)?;
+        let source = IntegerAttributeSource::from_bound(
+            accessor,
+            bind(ctx, accessor, buffers)?,
+            expected,
+            self.active,
+        )?;
         let index = self.values.attributes.len();
         self.values
             .attributes
@@ -187,6 +197,7 @@ impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
             bind(ctx, accessor, buffers)?,
             count,
             position_count,
+            self.active,
         )?;
         let index = self.values.indices.len();
         self.values.indices.try_push_reserved(source)?;
@@ -199,11 +210,71 @@ impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
     }
 }
 
-pub(in crate::parser) enum FloatAttributeSource<'bytes> {
-    One(FloatTupleSource<'bytes, 1>),
-    Two(FloatTupleSource<'bytes, 2>),
-    Three(FloatTupleSource<'bytes, 3>),
-    Four(FloatTupleSource<'bytes, 4>),
+/// Core drains each field synchronously; only its current read owns mutable state.
+pub(in crate::parser) enum ActiveRead<'bytes> {
+    Empty,
+    FloatOne(FloatCursor<'bytes, 1>),
+    FloatTwo(FloatCursor<'bytes, 2>),
+    FloatThree(FloatCursor<'bytes, 3>),
+    FloatFour(FloatCursor<'bytes, 4>),
+    IntegerOne(IntegerCursor<'bytes, 1>),
+    IntegerTwo(IntegerCursor<'bytes, 2>),
+    IntegerThree(IntegerCursor<'bytes, 3>),
+    IntegerFour(IntegerCursor<'bytes, 4>),
+    Indices(IndexCursor<'bytes>),
+}
+
+struct AttributeBinding<'bytes> {
+    bound: Bound<'bytes>,
+    declaration: MeshAccessorDeclaration,
+    index: usize,
+    active: &'bytes RefCell<ActiveRead<'bytes>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FloatRole {
+    Position,
+    Normal,
+    Tangent,
+    QuantizedNormal,
+    QuantizedTangent,
+    Color,
+    Data,
+}
+
+impl FloatRole {
+    fn new(component: ComponentType, semantic: Semantic) -> Self {
+        match semantic {
+            Semantic::Positions => Self::Position,
+            Semantic::Normals if component == ComponentType::F32 => Self::Normal,
+            Semantic::Tangents if component == ComponentType::F32 => Self::Tangent,
+            Semantic::Normals => Self::QuantizedNormal,
+            Semantic::Tangents => Self::QuantizedTangent,
+            Semantic::Colors(_) => Self::Color,
+            _ => Self::Data,
+        }
+    }
+
+    fn lanes(self, stored: usize) -> usize {
+        if self == Self::Color && stored == 3 {
+            4
+        } else {
+            stored
+        }
+    }
+
+    fn direction_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Normal => Some("NORMAL must be unit length"),
+            Self::Tangent => Some("TANGENT XYZ must be unit length"),
+            _ => None,
+        }
+    }
+}
+
+pub(in crate::parser) struct FloatAttributeSource<'bytes> {
+    binding: AttributeBinding<'bytes>,
+    role: FloatRole,
 }
 
 impl<'bytes> FloatAttributeSource<'bytes> {
@@ -212,128 +283,148 @@ impl<'bytes> FloatAttributeSource<'bytes> {
         bound: Bound<'bytes>,
         semantic: Semantic,
         expected: usize,
+        active: &'bytes RefCell<ActiveRead<'bytes>>,
     ) -> SourceResult<Self> {
-        Ok(match accessor.row().type_ {
-            Type::Scalar => Self::One(FloatTupleSource::new(accessor, bound, semantic, expected)?),
-            Type::Vec2 => Self::Two(FloatTupleSource::new(accessor, bound, semantic, expected)?),
-            Type::Vec3 => Self::Three(FloatTupleSource::new(accessor, bound, semantic, expected)?),
-            Type::Vec4 => Self::Four(FloatTupleSource::new(accessor, bound, semantic, expected)?),
-            _ => {
-                return Err(GltfFailure::invalid_accessor(
-                    Some(accessor.index()),
-                    "invalid custom attribute shape",
-                ));
-            }
+        let invalid = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
+        let (lanes, count) = match accessor.row().type_ {
+            Type::Scalar => (1, bound.samples::<1>().map(|values| values.len())),
+            Type::Vec2 => (2, bound.samples::<2>().map(|values| values.len())),
+            Type::Vec3 => (3, bound.samples::<3>().map(|values| values.len())),
+            Type::Vec4 => (4, bound.samples::<4>().map(|values| values.len())),
+            _ => return Err(invalid("invalid custom attribute shape")),
+        };
+        let count = count
+            .ok_or_else(|| invalid("mesh accessor shape differs from its checked contract"))?;
+        let role = FloatRole::new(accessor.row().component_type, semantic);
+        let declaration = MeshAccessorDeclaration::new(
+            accessor.row(),
+            accessor.index(),
+            role == FloatRole::Position,
+            lanes,
+        )?;
+        expected
+            .checked_mul(role.lanes(lanes))
+            .ok_or_else(|| invalid("accessor logical byte range overflow"))?;
+        if count < expected {
+            return Err(invalid("mesh accessor differs from its admitted count"));
+        }
+        if count > expected {
+            return Err(invalid("mesh accessor exceeds its admitted count"));
+        }
+        Ok(Self {
+            binding: AttributeBinding {
+                bound,
+                declaration,
+                index: accessor.index(),
+                active,
+            },
+            role,
         })
+    }
+
+    fn activate(&self) -> SourceResult<ActiveRead<'bytes>> {
+        let bound = self.binding.bound;
+        if let Some(values) = bound.samples::<1>() {
+            return Ok(ActiveRead::FloatOne(FloatCursor::new(self, values)));
+        }
+        if let Some(values) = bound.samples::<2>() {
+            return Ok(ActiveRead::FloatTwo(FloatCursor::new(self, values)));
+        }
+        if let Some(values) = bound.samples::<3>() {
+            return Ok(ActiveRead::FloatThree(FloatCursor::new(self, values)));
+        }
+        if let Some(values) = bound.samples::<4>() {
+            return Ok(ActiveRead::FloatFour(FloatCursor::new(self, values)));
+        }
+        Err(GltfFailure::invalid_accessor(
+            Some(self.binding.index),
+            "mesh accessor shape differs from its checked contract",
+        ))
     }
 }
 
 impl GeometryValueSource<f32, GltfFailure> for FloatAttributeSource<'_> {
     fn read(&self, offset: usize, output: &mut [f32]) -> SourceResult<usize> {
-        match self {
-            Self::One(source) => source.read(offset, output),
-            Self::Two(source) => source.read(offset, output),
-            Self::Three(source) => source.read(offset, output),
-            Self::Four(source) => source.read(offset, output),
-        }
-    }
-}
-
-struct FloatCursor<'bytes, const N: usize> {
-    values: Samples<'bytes, N>,
-    bounds: MeshAccessorBounds<N>,
-    tuple: [f32; N],
-    offset: usize,
-}
-
-pub(in crate::parser) struct FloatTupleSource<'bytes, const N: usize> {
-    cursor: RefCell<FloatCursor<'bytes, N>>,
-    index: usize,
-    scalar_count: usize,
-    lanes: usize,
-    tangent: bool,
-    direction_reason: Option<&'static str>,
-}
-
-impl<'bytes, const N: usize> FloatTupleSource<'bytes, N> {
-    fn new(
-        accessor: Accessor<'_>,
-        bound: Bound<'bytes>,
-        semantic: Semantic,
-        expected: usize,
-    ) -> SourceResult<Self> {
-        let invalid = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
-        let values = bound
-            .samples::<N>()
-            .ok_or_else(|| invalid("mesh accessor shape differs from its checked contract"))?;
-        let bounds = MeshAccessorBounds::new(
-            accessor.row(),
-            accessor.index(),
-            semantic == Semantic::Positions,
-        )?;
-        let direction_reason = match (accessor.row().component_type, &semantic) {
-            (ComponentType::F32, Semantic::Normals) => Some("NORMAL must be unit length"),
-            (ComponentType::F32, Semantic::Tangents) => Some("TANGENT XYZ must be unit length"),
-            _ => None,
-        };
-        let lanes = if matches!(semantic, Semantic::Colors(_)) && N == 3 {
-            4
-        } else {
-            N
-        };
-        let scalar_count = expected
-            .checked_mul(lanes)
-            .ok_or_else(|| invalid("accessor logical byte range overflow"))?;
-        Ok(Self {
-            cursor: RefCell::new(FloatCursor {
-                values,
-                bounds,
-                tuple: [0.0; N],
-                offset: 0,
-            }),
-            index: accessor.index(),
-            scalar_count,
-            lanes,
-            tangent: semantic == Semantic::Tangents,
-            direction_reason,
-        })
-    }
-}
-
-impl<const N: usize> GeometryValueSource<f32, GltfFailure> for FloatTupleSource<'_, N> {
-    fn read(&self, offset: usize, output: &mut [f32]) -> SourceResult<usize> {
-        let invalid = |reason| GltfFailure::invalid_accessor(Some(self.index), reason);
-        let mut cursor = self
-            .cursor
+        let mut active = self
+            .binding
+            .active
             .try_borrow_mut()
             .map_err(|_| GltfFailure::internal("glTF attribute source is already reading"))?;
         if offset == 0 {
-            cursor.values.rewind();
-            cursor.bounds.reset_observed();
-            cursor.offset = 0;
+            *active = self.activate()?;
         }
-        if offset != cursor.offset || output.len() > self.scalar_count.saturating_sub(offset) {
+        match &mut *active {
+            ActiveRead::FloatOne(cursor) => cursor.read(self, offset, output),
+            ActiveRead::FloatTwo(cursor) => cursor.read(self, offset, output),
+            ActiveRead::FloatThree(cursor) => cursor.read(self, offset, output),
+            ActiveRead::FloatFour(cursor) => cursor.read(self, offset, output),
+            _ => Err(GltfFailure::internal(
+                "glTF attribute source offset is out of sequence",
+            )),
+        }
+    }
+}
+
+pub(in crate::parser) struct FloatCursor<'bytes, const N: usize> {
+    binding: (usize, FloatRole),
+    values: Samples<'bytes, N>,
+    observed: MeshAccessorObserved<N>,
+    tuple: [f32; N],
+    offset: usize,
+    scalar_count: usize,
+}
+
+impl<'bytes, const N: usize> FloatCursor<'bytes, N> {
+    fn new(source: &FloatAttributeSource<'bytes>, values: Samples<'bytes, N>) -> Self {
+        let scalar_count = values.len() * source.role.lanes(N);
+        Self {
+            binding: (source.binding.index, source.role),
+            values,
+            observed: MeshAccessorObserved::new(),
+            tuple: [0.0; N],
+            offset: 0,
+            scalar_count,
+        }
+    }
+
+    fn read(
+        &mut self,
+        source: &FloatAttributeSource<'_>,
+        offset: usize,
+        output: &mut [f32],
+    ) -> SourceResult<usize> {
+        let binding = &source.binding;
+        let invalid = |reason| GltfFailure::invalid_accessor(Some(binding.index), reason);
+        if self.binding != (binding.index, source.role)
+            || offset != self.offset
+            || output.len() > self.scalar_count.saturating_sub(offset)
+        {
             return Err(GltfFailure::internal(
                 "glTF attribute source offset is out of sequence",
             ));
         }
+        let lanes = source.role.lanes(N);
         for value in output.iter_mut() {
-            let lane = cursor.offset % self.lanes;
+            let lane = self.offset % lanes;
             if lane == 0 {
-                let sample = cursor
+                let sample = self
                     .values
                     .next()
                     .ok_or_else(|| invalid("mesh accessor differs from its admitted count"))?;
-                cursor.bounds.observe(&sample)?;
-                if self.tangent
-                    && sample
-                        .decoded
-                        .get(3)
-                        .is_none_or(|&sign| sign != -1.0 && sign != 1.0)
+                binding
+                    .declaration
+                    .observe(binding.index, &mut self.observed, &sample)?;
+                if matches!(
+                    source.role,
+                    FloatRole::Tangent | FloatRole::QuantizedTangent
+                ) && sample
+                    .decoded
+                    .get(3)
+                    .is_none_or(|&sign| sign != -1.0 && sign != 1.0)
                 {
                     return Err(invalid("TANGENT W must be -1 or +1"));
                 }
-                if let Some(reason) = self.direction_reason {
+                if let Some(reason) = source.role.direction_reason() {
                     let [x, y, z, ..] = sample.decoded.as_slice() else {
                         return Err(invalid("base direction sample lacks XYZ components"));
                     };
@@ -345,149 +436,185 @@ impl<const N: usize> GeometryValueSource<f32, GltfFailure> for FloatTupleSource<
                         return Err(invalid(reason));
                     }
                 }
-                cursor.tuple = sample.decoded;
+                self.tuple = sample.decoded;
             }
-            *value = if lane < N { cursor.tuple[lane] } else { 1.0 };
-            cursor.offset += 1;
+            *value = if lane < N { self.tuple[lane] } else { 1.0 };
+            self.offset += 1;
         }
-        if cursor.offset == self.scalar_count {
-            if cursor.values.next().is_some() {
+        if self.offset == self.scalar_count {
+            if self.values.next().is_some() {
                 return Err(invalid("mesh accessor exceeds its admitted count"));
             }
-            cursor.bounds.finish()?;
+            binding.declaration.finish(binding.index, &self.observed)?;
         }
         Ok(output.len())
     }
 }
 
-pub(in crate::parser) enum IntegerAttributeSource<'bytes> {
-    One(IntegerTupleSource<'bytes, 1>),
-    Two(IntegerTupleSource<'bytes, 2>),
-    Three(IntegerTupleSource<'bytes, 3>),
-    Four(IntegerTupleSource<'bytes, 4>),
-}
+pub(in crate::parser) struct IntegerAttributeSource<'bytes>(AttributeBinding<'bytes>);
 
 impl<'bytes> IntegerAttributeSource<'bytes> {
     fn from_bound(
         accessor: Accessor<'_>,
         bound: Bound<'bytes>,
         expected: usize,
+        active: &'bytes RefCell<ActiveRead<'bytes>>,
     ) -> SourceResult<Self> {
-        Ok(match accessor.row().type_ {
-            Type::Scalar => Self::One(IntegerTupleSource::new(accessor, bound, expected)?),
-            Type::Vec2 => Self::Two(IntegerTupleSource::new(accessor, bound, expected)?),
-            Type::Vec3 => Self::Three(IntegerTupleSource::new(accessor, bound, expected)?),
-            Type::Vec4 => Self::Four(IntegerTupleSource::new(accessor, bound, expected)?),
-            _ => {
-                return Err(GltfFailure::invalid_accessor(
-                    Some(accessor.index()),
-                    "invalid custom attribute shape",
-                ));
-            }
-        })
+        let invalid = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
+        let (lanes, count) = match accessor.row().type_ {
+            Type::Scalar => (1, bound.unsigned::<1>().map(|values| values.len())),
+            Type::Vec2 => (2, bound.unsigned::<2>().map(|values| values.len())),
+            Type::Vec3 => (3, bound.unsigned::<3>().map(|values| values.len())),
+            Type::Vec4 => (4, bound.unsigned::<4>().map(|values| values.len())),
+            _ => return Err(invalid("invalid custom attribute shape")),
+        };
+        let count = count
+            .ok_or_else(|| invalid("custom integer accessor differs from its checked contract"))?;
+        let declaration =
+            MeshAccessorDeclaration::new(accessor.row(), accessor.index(), false, lanes)?;
+        expected
+            .checked_mul(lanes)
+            .ok_or_else(|| invalid("accessor logical byte range overflow"))?;
+        if count < expected {
+            return Err(invalid(
+                "custom integer accessor is shorter than its admitted count",
+            ));
+        }
+        if count > expected {
+            return Err(invalid(
+                "custom integer accessor exceeds its admitted count",
+            ));
+        }
+        Ok(Self(AttributeBinding {
+            bound,
+            declaration,
+            index: accessor.index(),
+            active,
+        }))
+    }
+
+    fn activate(&self) -> SourceResult<ActiveRead<'bytes>> {
+        let bound = self.0.bound;
+        if let Some(values) = bound.unsigned::<1>() {
+            return Ok(ActiveRead::IntegerOne(IntegerCursor::new(self, values)));
+        }
+        if let Some(values) = bound.unsigned::<2>() {
+            return Ok(ActiveRead::IntegerTwo(IntegerCursor::new(self, values)));
+        }
+        if let Some(values) = bound.unsigned::<3>() {
+            return Ok(ActiveRead::IntegerThree(IntegerCursor::new(self, values)));
+        }
+        if let Some(values) = bound.unsigned::<4>() {
+            return Ok(ActiveRead::IntegerFour(IntegerCursor::new(self, values)));
+        }
+        Err(GltfFailure::invalid_accessor(
+            Some(self.0.index),
+            "custom integer accessor differs from its checked contract",
+        ))
     }
 }
 
 impl GeometryValueSource<u32, GltfFailure> for IntegerAttributeSource<'_> {
     fn read(&self, offset: usize, output: &mut [u32]) -> SourceResult<usize> {
-        match self {
-            Self::One(source) => source.read(offset, output),
-            Self::Two(source) => source.read(offset, output),
-            Self::Three(source) => source.read(offset, output),
-            Self::Four(source) => source.read(offset, output),
-        }
-    }
-}
-
-struct IntegerCursor<'bytes, const N: usize> {
-    values: Raw<'bytes, N>,
-    bounds: MeshAccessorBounds<N>,
-    tuple: [u32; N],
-    offset: usize,
-}
-
-pub(in crate::parser) struct IntegerTupleSource<'bytes, const N: usize> {
-    cursor: RefCell<IntegerCursor<'bytes, N>>,
-    index: usize,
-    scalar_count: usize,
-}
-
-impl<'bytes, const N: usize> IntegerTupleSource<'bytes, N> {
-    fn new(accessor: Accessor<'_>, bound: Bound<'bytes>, expected: usize) -> SourceResult<Self> {
-        let invalid = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
-        let values = bound
-            .unsigned::<N>()
-            .ok_or_else(|| invalid("custom integer accessor differs from its checked contract"))?;
-        let bounds = MeshAccessorBounds::new(accessor.row(), accessor.index(), false)?;
-        let scalar_count = expected
-            .checked_mul(N)
-            .ok_or_else(|| invalid("accessor logical byte range overflow"))?;
-        Ok(Self {
-            cursor: RefCell::new(IntegerCursor {
-                values,
-                bounds,
-                tuple: [0; N],
-                offset: 0,
-            }),
-            index: accessor.index(),
-            scalar_count,
-        })
-    }
-}
-
-impl<const N: usize> GeometryValueSource<u32, GltfFailure> for IntegerTupleSource<'_, N> {
-    fn read(&self, offset: usize, output: &mut [u32]) -> SourceResult<usize> {
-        let invalid = |reason| GltfFailure::invalid_accessor(Some(self.index), reason);
-        let mut cursor = self
-            .cursor
+        let mut active = self
+            .0
+            .active
             .try_borrow_mut()
             .map_err(|_| GltfFailure::internal("glTF attribute source is already reading"))?;
         if offset == 0 {
-            cursor.values.rewind();
-            cursor.bounds.reset_observed();
-            cursor.offset = 0;
+            *active = self.activate()?;
         }
-        if offset != cursor.offset || output.len() > self.scalar_count.saturating_sub(offset) {
+        match &mut *active {
+            ActiveRead::IntegerOne(cursor) => cursor.read(self, offset, output),
+            ActiveRead::IntegerTwo(cursor) => cursor.read(self, offset, output),
+            ActiveRead::IntegerThree(cursor) => cursor.read(self, offset, output),
+            ActiveRead::IntegerFour(cursor) => cursor.read(self, offset, output),
+            _ => Err(GltfFailure::internal(
+                "glTF attribute source offset is out of sequence",
+            )),
+        }
+    }
+}
+
+pub(in crate::parser) struct IntegerCursor<'bytes, const N: usize> {
+    index: usize,
+    values: Raw<'bytes, N>,
+    observed: MeshAccessorObserved<N>,
+    tuple: [u32; N],
+    offset: usize,
+    scalar_count: usize,
+}
+
+impl<'bytes, const N: usize> IntegerCursor<'bytes, N> {
+    fn new(source: &IntegerAttributeSource<'bytes>, values: Raw<'bytes, N>) -> Self {
+        let scalar_count = values.len() * N;
+        Self {
+            index: source.0.index,
+            values,
+            observed: MeshAccessorObserved::new(),
+            tuple: [0; N],
+            offset: 0,
+            scalar_count,
+        }
+    }
+
+    fn read(
+        &mut self,
+        source: &IntegerAttributeSource<'_>,
+        offset: usize,
+        output: &mut [u32],
+    ) -> SourceResult<usize> {
+        let binding = &source.0;
+        let invalid = |reason| GltfFailure::invalid_accessor(Some(binding.index), reason);
+        if self.index != binding.index
+            || offset != self.offset
+            || output.len() > self.scalar_count.saturating_sub(offset)
+        {
             return Err(GltfFailure::internal(
                 "glTF attribute source offset is out of sequence",
             ));
         }
         for value in output.iter_mut() {
-            let lane = cursor.offset % N;
+            let lane = self.offset % N;
             if lane == 0 {
-                let tuple = cursor.values.next().ok_or_else(|| {
+                let tuple = self.values.next().ok_or_else(|| {
                     invalid("custom integer accessor is shorter than its admitted count")
                 })?;
                 // U8/U16 bounds are exact in F32; final payloads stay in the integer domain.
-                cursor
-                    .bounds
-                    .observe_stored(tuple.map(|lane| lane as f32))?;
-                cursor.tuple = tuple;
+                binding.declaration.observe_stored(
+                    binding.index,
+                    &mut self.observed,
+                    tuple.map(|lane| lane as f32),
+                )?;
+                self.tuple = tuple;
             }
-            *value = cursor.tuple[lane];
-            cursor.offset += 1;
+            *value = self.tuple[lane];
+            self.offset += 1;
         }
-        if cursor.offset == self.scalar_count {
-            if cursor.values.next().is_some() {
+        if self.offset == self.scalar_count {
+            if self.values.next().is_some() {
                 return Err(invalid(
                     "custom integer accessor exceeds its admitted count",
                 ));
             }
-            cursor.bounds.finish()?;
+            binding.declaration.finish(binding.index, &self.observed)?;
         }
         Ok(output.len())
     }
 }
 
-struct IndexCursor<'bytes> {
+pub(in crate::parser) struct IndexCursor<'bytes> {
+    binding: (usize, usize),
     values: Indices<'bytes>,
     offset: usize,
+    count: usize,
 }
 
 pub(in crate::parser) struct IndexSource<'bytes> {
-    cursor: RefCell<IndexCursor<'bytes>>,
-    count: usize,
+    bound: Bound<'bytes>,
+    index: usize,
     position_count: usize,
+    active: &'bytes RefCell<ActiveRead<'bytes>>,
 }
 
 impl<'bytes> IndexSource<'bytes> {
@@ -496,29 +623,57 @@ impl<'bytes> IndexSource<'bytes> {
         bound: Bound<'bytes>,
         count: usize,
         position_count: usize,
+        active: &'bytes RefCell<ActiveRead<'bytes>>,
     ) -> SourceResult<Self> {
         let values = bound.indices().ok_or_else(|| {
             GltfFailure::invalid_accessor(Some(accessor.index()), "invalid index accessor encoding")
         })?;
+        if values.len() < count {
+            return Err(GltfFailure::invalid_document(
+                "glTF index stream differs from its admitted count",
+            ));
+        }
+        if values.len() > count {
+            return Err(GltfFailure::invalid_document(
+                "glTF index stream exceeds its admitted count",
+            ));
+        }
         Ok(Self {
-            cursor: RefCell::new(IndexCursor { values, offset: 0 }),
-            count,
+            bound,
+            index: accessor.index(),
             position_count,
+            active,
         })
     }
 }
 
 impl GeometryValueSource<u32, GltfFailure> for IndexSource<'_> {
     fn read(&self, offset: usize, output: &mut [u32]) -> SourceResult<usize> {
-        let mut cursor = self
-            .cursor
+        let mut active = self
+            .active
             .try_borrow_mut()
             .map_err(|_| GltfFailure::internal("glTF index source is already reading"))?;
         if offset == 0 {
-            cursor.values.rewind();
-            cursor.offset = 0;
+            let values = self.bound.indices().ok_or_else(|| {
+                GltfFailure::invalid_accessor(Some(self.index), "invalid index accessor encoding")
+            })?;
+            let count = values.len();
+            *active = ActiveRead::Indices(IndexCursor {
+                binding: (self.index, self.position_count),
+                values,
+                offset: 0,
+                count,
+            });
         }
-        if offset != cursor.offset || output.len() > self.count.saturating_sub(offset) {
+        let ActiveRead::Indices(cursor) = &mut *active else {
+            return Err(GltfFailure::internal(
+                "glTF index source offset is out of sequence",
+            ));
+        };
+        if cursor.binding != (self.index, self.position_count)
+            || offset != cursor.offset
+            || output.len() > cursor.count.saturating_sub(offset)
+        {
             return Err(GltfFailure::internal(
                 "glTF index source offset is out of sequence",
             ));
@@ -536,7 +691,7 @@ impl GeometryValueSource<u32, GltfFailure> for IndexSource<'_> {
             *value = index;
             cursor.offset += 1;
         }
-        if cursor.offset == self.count && cursor.values.next().is_some() {
+        if cursor.offset == cursor.count && cursor.values.next().is_some() {
             return Err(GltfFailure::invalid_document(
                 "glTF index stream exceeds its admitted count",
             ));

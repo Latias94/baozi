@@ -12,6 +12,7 @@ use baozi_import::{
 use baozi_import::{MeteredVec, ParseContext};
 use baozi_io::{AssetPath, MemoryAssetIo};
 use baozi_operation::{CancellationOrigin, CancellationToken, ControlCause};
+use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -64,7 +65,9 @@ impl Format for HandBuiltModel {
     }
 
     fn parse(&self, _: &Self::Options, context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        let result = { build_fixture(context, &self.0) }.and_then(|model| submit(context, &model));
+        let active = RefCell::new(super::super::accessor::ActiveRead::Empty);
+        let result =
+            { build_fixture(context, &self.0, &active) }.and_then(|model| submit(context, &model));
         match result {
             Ok(()) => Ok(()),
             Err(ContentError::Scope(failure)) => Err(failure),
@@ -88,10 +91,11 @@ fn one<'scope, T>(scope: &mut ParseContext<'scope, '_>, value: T) -> Result<Mete
     Ok(output)
 }
 
-fn build_fixture<'scope>(
+fn build_fixture<'scope, 'bytes>(
     scope: &mut ParseContext<'scope, '_>,
     fault: &FixtureFault,
-) -> Result<NormalizedGltf<'scope, 'static>> {
+    active: &'bytes RefCell<super::super::accessor::ActiveRead<'bytes>>,
+) -> Result<NormalizedGltf<'scope, 'bytes>> {
     use source_profile::{DOCUMENT, SelectedSourceProfile, entity};
     let surfaces = crate::admission::admit(scope)?;
     let document = crate::document::Document::decode(scope, surfaces)?;
@@ -156,18 +160,30 @@ fn build_fixture<'scope>(
         bound,
         crate::document::Semantic::Positions,
         3,
+        active,
     )?;
     let index_accessor = document.accessors().last().unwrap();
     let bound = crate::document::read::bind(index_accessor, |_| Some(FIXTURE_GEOMETRY))?;
-    let indices = super::super::accessor::IndexSource::from_bound(index_accessor, bound, 3, 3)?;
+    let indices =
+        super::super::accessor::IndexSource::from_bound(index_accessor, bound, 3, 3, active)?;
     if matches!(fault, FixtureFault::InspectGeometrySources) {
         sources.declare_origin(scope, 1, ProfileOwner::Attribute(1), position_source)?;
         let mut decoded = [0.0_f32; 9];
+        let mut decoded_indices = [0; 3];
+        {
+            let _reading = active.borrow_mut();
+            assert!(positions.read(0, &mut decoded[..2]).is_err());
+            assert!(indices.read(0, &mut decoded_indices[..1]).is_err());
+        }
+        assert_eq!(positions.read(0, &mut decoded[..2])?, 2);
+        assert_eq!(indices.read(0, &mut decoded_indices[..1])?, 1);
+        assert!(positions.read(2, &mut decoded[2..6]).is_err());
+        // A new field starts at zero even when the previous cursor was partial.
         assert_eq!(positions.read(0, &mut decoded[..2])?, 2);
         assert_eq!(positions.read(2, &mut decoded[2..6])?, 4);
         assert_eq!(positions.read(6, &mut decoded[6..])?, 3);
         assert_eq!(decoded, [0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 0.0]);
-        let mut decoded_indices = [0; 3];
+        assert!(indices.read(1, &mut decoded_indices[1..]).is_err());
         assert_eq!(indices.read(0, &mut decoded_indices[..2])?, 2);
         assert_eq!(indices.read(2, &mut decoded_indices[2..])?, 1);
         assert_eq!(decoded_indices, [2, 0, 1]);

@@ -39,13 +39,13 @@ callers, including a practical independent-format example, before implementation
 medians, before/after changes and the separate Darwin RSS evidence. Earlier threshold-only status
 statements below record historical checkpoints and do not override this decision.
 
-Latest implemented-source evidence is the [direct numerical source qualification](../reviews/2026-11-13-direct-numeric-sources.md),
-including 2,871 workspace tests before its final one-file glTF follow-up, final glTF538/control9,
-consumer/doc/fuzz/both-compiler lint checks, and ten actual archives with 445 exact Rust members.
-Its final two complete 110-path rounds preserve all outputs and precision; 55/52 exceed1.2 and
-17/18 exceed3, with five RSS cases below3. Shared and format-specific changes and the remaining
-unique-source metadata costs are recorded separately. A concrete follow-up is the lifetime of
-per-binding mutable readers; no new common interface is selected by that remaining question.
+Latest implemented-source evidence is the [glTF active-reader qualification](../reviews/2026-11-13-gltf-active-reader.md),
+following the complete [direct numerical source cut](../reviews/2026-11-13-direct-numeric-sources.md).
+It passes 2,871 workspace tests, 29 docs, consumer/fuzz checks, the stated both-compiler lint scopes,
+and ten actual archives with 445 exact Rust source members. Its final two complete 110-path rounds
+preserve all outputs/precision; 55/58 exceed1.2 and 18/18 exceed3, with five RSS cases below3.
+The format-local lifetime correction saves112KiB requested heap peak in Unique256 and has no
+repeated ordinary time change. Shared input responsibilities and glTF interpretation stay separate.
 
 S1 is committed as `9058646`: ordinary import consumes one direct session, and its affected
 55-memory-lane comparison records 32 repeated gains and one repeated regression. S4 replaces
@@ -1922,3 +1922,30 @@ Assimp's extraction-local state informs the next bounded glTF lifetime correctio
 checked descriptions and final independent owners; use the existing Core source contract, without
 an error registry, decoded cache, extra validation protocol or public scheduling API. That next
 change still needs actual implementation and measurements.
+
+
+### Keep only the active glTF field's dynamic decoding state (2026-11-13)
+
+The [qualified implementation and numerical exports](../reviews/2026-11-13-gltf-active-reader.md)
+replace per-binding cursors/observed extrema with immutable descriptions and one stack-owned active
+reader. Source model lifetimes, Core interfaces and the actual Accessor/role lookup stay unchanged.
+No adapter vectors, decoded cache, completion protocol or source-error slots are added. Fresh
+Bound projections start at zero; the old rewind calls and helpers are deleted. Morph/influence
+consumers retain their actual local observations through the same bounds interface.
+
+All10 existing source regressions, glTF538 and facadecontrol9 pass. The final whole workspace
+passes2,871 with six existing skips; docs29, assets145/one existing skip, Scene9, fuzz16/allbins,
+strictworkspace1.95lint/fmt and stable1.100libraries/Scene pass. An independent five-file source
+review finds no confirmed issue. The actual ten archives match all445 current Rust source members;
+all12 feature consumers/external8/glTFconformance8 pass, with the same one export-only skip.
+
+Unique256 requested peak2472091->2357403B saves114688B (112KiB); requests remain2916, and total
+requested bytes4655546->4426714B. Shared1024 and GLB32 each save544B; STL is unchanged. All24
+original diagnostic checks pass and remaining-after-drop bytes are unchanged. The12-path ordinary
+pair has0 repeated gains/0 repeated regressions; retain the concrete lifetime correction without
+a speedup claim. Final ordinary SHA-256 is
+`ad3bfd1ff68736ea66af018cd569b749002a052fa3ab7461d9a65aeddfe0d5e2`.
+Two complete110 rounds preserve every original analytic/precision check, leaving55/58 paths
+above1.2 and18/18 above3; five separate RSS medians pass3. No new timing ceiling is declared met.
+The finite source/format implementation is qualified; remaining acceptance and performance status
+must be audited explicitly before any overall goal completion.

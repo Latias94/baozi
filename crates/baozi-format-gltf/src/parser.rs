@@ -24,7 +24,7 @@ use baozi_import::{
 };
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::{DecodeError, DecodeSliceError, Engine as _};
-use std::fmt;
+use std::{cell::RefCell, fmt};
 
 mod accessor;
 use accessor::{AccessorContract, validate_accessor};
@@ -233,7 +233,9 @@ fn read_and_submit_gltf<'scope>(
     )?;
     let buffers = load_buffers(ctx, &gltf, gltf.bin_bytes(), &prepared.resource_closure)?;
     accessor::validate_sparse_indices(ctx, &gltf, buffers.as_slice(), &prepared.resource_closure)?;
-    let normalized = normalize_document(ctx, &gltf, &buffers, &prepared, lights)?;
+    // The active read and immutable bindings borrow the same stable outer buffer owners.
+    let active = RefCell::new(accessor::ActiveRead::Empty);
+    let normalized = normalize_document(ctx, &gltf, &buffers, &active, &prepared, lights)?;
     drop(prepared);
     drop(gltf);
     normalized::submit(ctx, &normalized)
@@ -960,6 +962,7 @@ fn normalize_document<'scope, 'bytes>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'scope>,
     buffers: &'bytes BufferSet<'scope>,
+    active: &'bytes RefCell<accessor::ActiveRead<'bytes>>,
     prepared: &PreparedDocument<'_, '_>,
     lights: lights::LightStorage<'scope>,
 ) -> Result<NormalizedGltf<'scope, 'bytes>> {
@@ -983,6 +986,7 @@ fn normalize_document<'scope, 'bytes>(
         ctx,
         gltf,
         buffers.as_slice(),
+        active,
         &prepared.geometry_contracts,
         &appearance_storage,
     )?;
@@ -1936,6 +1940,7 @@ fn build_geometry_storage<'scope, 'bytes>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     buffers: &'bytes [Option<BufferData<'_>>],
+    active: &'bytes RefCell<accessor::ActiveRead<'bytes>>,
     contracts: &GeometryContracts<'_>,
     appearance: &AppearanceStorage<'_>,
 ) -> Result<GeometryStorage<'scope, 'bytes>> {
@@ -1953,7 +1958,7 @@ fn build_geometry_storage<'scope, 'bytes>(
     }
     ctx.reserve(&mut logical_meshes, selected_mesh_count)?;
     let mut logical_mesh_ids = try_vec_filled(ctx, mesh_count, None, "gltf-logical-mesh-id-map")?;
-    let mut bindings = accessor::BindingBuilder::new(ctx);
+    let mut bindings = accessor::BindingBuilder::new(ctx, active);
     for (mesh_ordinal, mesh) in gltf.meshes().enumerate() {
         poll_parser_loop(ctx, mesh_ordinal)?;
         let mesh_contracts = contracts

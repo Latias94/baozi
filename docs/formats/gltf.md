@@ -522,15 +522,17 @@ document borrows these surfaces and the source index; it never materializes an e
   bounded source reads and final writes; the eliminated full F32/U32 transport pools and their
   decode/copy admissions are absent. Sparse qualification retains `DecodeWork`, and influence
   decoding retains its `WorkUnits` and `InfluenceCells` admissions.
-- Source bindings retain immutable buffer spans and copied interpretation, with only one tuple,
-  bounds and cursor state per actual Accessor/interpretation binding. Fields referencing that same
-  binding reuse the reader; Position, Normal, Tangent, Color, data and index-position-domain roles
-  remain distinct. They validate stored and decoded values, complete tuple
-  semantics and final bounds even when scalar blocks cross tuple boundaries. Reading offset zero
-  restarts that same source for another actual field. Buffer owners live through synchronous
-  submission, while the typed document and prepared contracts are released beforehand. Source
-  failures preserve the original glTF code, accessor index and bounded reason through the existing
-  format-failure capture path; they do not produce a Scene validation result.
+- Source bindings retain immutable buffer spans, checked stored-bound declarations and copied
+  interpretation. Fields referencing the same actual Accessor and role reuse that binding;
+  Position, Normal, Tangent, Color, data and index-position-domain roles remain distinct.
+  A single extraction-local cursor holds the active field's partial tuple, sparse position,
+  observed bounds and scalar progress. Reading offset zero creates a fresh cursor from the
+  immutable binding; contiguous reads advance that cursor without rescanning a sparse prefix.
+  Stored and decoded values, complete tuple semantics and final bounds remain checked even when
+  scalar blocks cross tuple boundaries. Buffer owners live through synchronous submission, while
+  the typed document and prepared contracts are released beforehand. Source failures preserve the
+  original glTF code, accessor index and bounded reason through the existing format-failure
+  capture path; they do not produce a Scene validation result.
 
 These contracts are exercised by `crates/baozi-format-gltf/tests/text_preflight.rs` and
 `crates/baozi-format-gltf/tests/limits.rs`.
@@ -567,7 +569,7 @@ and import-contract tests.
   data stays borrowed until selected buffer materialization. Canonical dependency identities remain
   session-opaque; the resource observation report retains resolver stability evidence.
 - The selected-profile document remains private. Canonical authoring reads the bounded normalized
-  model after document tables, decoded strings and syntax indexes have been released.
+  model after document tables and decoded strings have been released.
 
 ## Descriptive Source Extras
 

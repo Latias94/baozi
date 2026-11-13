@@ -8,7 +8,7 @@ use crate::document::mesh_encoding::{
 };
 
 mod source;
-pub(super) use source::{AttributeSource, BindingBuilder, BindingSet};
+pub(super) use source::{ActiveRead, AttributeSource, BindingBuilder, BindingSet};
 #[cfg(test)]
 pub(super) use source::{FloatAttributeSource, IndexSource};
 
@@ -132,21 +132,14 @@ pub(super) fn validate_mesh_attribute(
         {
             (|| -> Result<()> {
                 let required = semantic == &Semantic::Positions;
-                match accessor.type_ {
-                    json::accessor::Type::Scalar => {
-                        MeshAccessorBounds::<1>::new(accessor, index, required)?;
-                    }
-                    json::accessor::Type::Vec2 => {
-                        MeshAccessorBounds::<2>::new(accessor, index, required)?;
-                    }
-                    json::accessor::Type::Vec3 => {
-                        MeshAccessorBounds::<3>::new(accessor, index, required)?;
-                    }
-                    json::accessor::Type::Vec4 => {
-                        MeshAccessorBounds::<4>::new(accessor, index, required)?;
-                    }
+                let lanes = match accessor.type_ {
+                    json::accessor::Type::Scalar => 1,
+                    json::accessor::Type::Vec2 => 2,
+                    json::accessor::Type::Vec3 => 3,
+                    json::accessor::Type::Vec4 => 4,
                     _ => return Err(invalid("mesh accessor must use a vector shape").into()),
-                }
+                };
+                MeshAccessorDeclaration::new(accessor, index, required, lanes)?;
                 Ok(())
             })()
         }
@@ -168,22 +161,20 @@ pub(super) fn validate_mesh_attribute(
     Ok(AccessorInfo { count })
 }
 
-/// Bounds retain the stored component domain, including signed normalized endpoints.
+/// Checked declarations retain only the stored component domain and data-check policy.
 #[derive(Clone, Copy)]
-pub(super) struct MeshAccessorBounds<const N: usize> {
-    index: usize,
-    declared_min: Option<[f32; N]>,
-    declared_max: Option<[f32; N]>,
-    minimum: [f32; N],
-    maximum: [f32; N],
+struct MeshAccessorDeclaration {
+    declared_min: Option<[f32; 4]>,
+    declared_max: Option<[f32; 4]>,
     check_data: bool,
 }
 
-impl<const N: usize> MeshAccessorBounds<N> {
-    pub(super) fn new(
+impl MeshAccessorDeclaration {
+    fn new(
         accessor: &json::accessor::Accessor,
         index: usize,
         required: bool,
+        lanes: usize,
     ) -> SourceResult<Self> {
         use json::accessor::ComponentType as C;
         let invalid = |reason| GltfFailure::invalid_accessor(Some(index), reason);
@@ -198,17 +189,17 @@ impl<const N: usize> MeshAccessorBounds<N> {
             C::F32 => None,
             C::U32 => return Err(invalid("U32 is not a mesh attribute encoding")),
         };
-        let convert = |bounds: Option<json::accessor::Bounds>| -> SourceResult<Option<[f32; N]>> {
+        let convert = |bounds: Option<json::accessor::Bounds>| -> SourceResult<Option<[f32; 4]>> {
             let Some(bounds) = bounds else {
                 return Ok(None);
             };
-            if bounds.len != N {
+            if bounds.len != lanes {
                 return Err(invalid(
                     "mesh accessor bounds lane count differs from its shape",
                 ));
             }
-            let mut result = [0.0; N];
-            for (lane, output) in result.iter_mut().enumerate() {
+            let mut result = [0.0; 4];
+            for (lane, output) in result.iter_mut().enumerate().take(lanes) {
                 let value = bounds.values[lane];
                 if !value.is_finite() {
                     return Err(invalid("mesh accessor bounds must be finite"));
@@ -230,49 +221,51 @@ impl<const N: usize> MeshAccessorBounds<N> {
         let declared_min = convert(accessor.min)?;
         let declared_max = convert(accessor.max)?;
         if let Some((minimum, maximum)) = declared_min.zip(declared_max)
-            && (0..N).any(|lane| minimum[lane] > maximum[lane])
+            && (0..lanes).any(|lane| minimum[lane] > maximum[lane])
         {
             return Err(invalid("mesh accessor bounds must be ordered min <= max"));
         }
         Ok(Self {
-            index,
             declared_min,
             declared_max,
-            minimum: [f32::INFINITY; N],
-            maximum: [f32::NEG_INFINITY; N],
             // Core permits unrelated descriptor bounds for a wholly implicit zero accessor.
             check_data: accessor.buffer_view.is_some() || accessor.sparse.is_some(),
         })
     }
 
-    pub(super) fn reset_observed(&mut self) {
-        self.minimum = [f32::INFINITY; N];
-        self.maximum = [f32::NEG_INFINITY; N];
-    }
-
-    pub(super) fn observe(
-        &mut self,
+    fn observe<const N: usize>(
+        &self,
+        index: usize,
+        observed: &mut MeshAccessorObserved<N>,
         sample: &crate::document::read::Sample<N>,
     ) -> SourceResult<()> {
         if sample.decoded.iter().any(|value| !value.is_finite()) {
             return Err(GltfFailure::invalid_accessor(
-                Some(self.index),
+                Some(index),
                 "mesh accessor values must be finite",
             ));
         }
-        self.observe_stored(sample.stored)
+        self.observe_stored(index, observed, sample.stored)
     }
 
-    pub(super) fn observe_stored(&mut self, stored: [f32; N]) -> SourceResult<()> {
+    fn observe_stored<const N: usize>(
+        &self,
+        index: usize,
+        observed: &mut MeshAccessorObserved<N>,
+        stored: [f32; N],
+    ) -> SourceResult<()> {
         if stored.iter().any(|value| !value.is_finite()) {
             return Err(GltfFailure::invalid_accessor(
-                Some(self.index),
+                Some(index),
                 "mesh accessor stored values must be finite",
             ));
         }
         if self.check_data && (self.declared_min.is_some() || self.declared_max.is_some()) {
-            for ((minimum, maximum), value) in
-                self.minimum.iter_mut().zip(&mut self.maximum).zip(stored)
+            for ((minimum, maximum), value) in observed
+                .minimum
+                .iter_mut()
+                .zip(&mut observed.maximum)
+                .zip(stored)
             {
                 *minimum = minimum.min(value);
                 *maximum = maximum.max(value);
@@ -281,21 +274,80 @@ impl<const N: usize> MeshAccessorBounds<N> {
         Ok(())
     }
 
-    pub(super) fn finish(&self) -> SourceResult<()> {
+    fn finish<const N: usize>(
+        &self,
+        index: usize,
+        observed: &MeshAccessorObserved<N>,
+    ) -> SourceResult<()> {
         if self.check_data
             && (self
                 .declared_min
-                .is_some_and(|minimum| minimum != self.minimum)
+                .is_some_and(|minimum| minimum[..N] != observed.minimum[..])
                 || self
                     .declared_max
-                    .is_some_and(|maximum| maximum != self.maximum))
+                    .is_some_and(|maximum| maximum[..N] != observed.maximum[..]))
         {
             return Err(GltfFailure::invalid_accessor(
-                Some(self.index),
+                Some(index),
                 "mesh accessor bounds do not match the stored values",
             ));
         }
         Ok(())
+    }
+}
+
+/// Extrema belong to the current extraction, never to a persistent binding.
+#[derive(Clone, Copy)]
+struct MeshAccessorObserved<const N: usize> {
+    minimum: [f32; N],
+    maximum: [f32; N],
+}
+
+impl<const N: usize> MeshAccessorObserved<N> {
+    fn new() -> Self {
+        Self {
+            minimum: [f32::INFINITY; N],
+            maximum: [f32::NEG_INFINITY; N],
+        }
+    }
+}
+
+/// Extraction-local bounds for morph and influence readers.
+#[derive(Clone, Copy)]
+pub(super) struct MeshAccessorBounds<const N: usize> {
+    index: usize,
+    declaration: MeshAccessorDeclaration,
+    observed: MeshAccessorObserved<N>,
+}
+
+impl<const N: usize> MeshAccessorBounds<N> {
+    pub(super) fn new(
+        accessor: &json::accessor::Accessor,
+        index: usize,
+        required: bool,
+    ) -> SourceResult<Self> {
+        Ok(Self {
+            index,
+            declaration: MeshAccessorDeclaration::new(accessor, index, required, N)?,
+            observed: MeshAccessorObserved::new(),
+        })
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        sample: &crate::document::read::Sample<N>,
+    ) -> SourceResult<()> {
+        self.declaration
+            .observe(self.index, &mut self.observed, sample)
+    }
+
+    pub(super) fn observe_stored(&mut self, stored: [f32; N]) -> SourceResult<()> {
+        self.declaration
+            .observe_stored(self.index, &mut self.observed, stored)
+    }
+
+    pub(super) fn finish(&self) -> SourceResult<()> {
+        self.declaration.finish(self.index, &self.observed)
     }
 }
 

@@ -18,7 +18,7 @@ priority explicitly. This checkpoint does not claim comparative usability from a
 | Presentation state existed with no observer | Poll actual control without maintaining invisible progress history | Cancellation is an execution responsibility; presentation state belongs to an observer |
 | Submission-only numerical pools duplicated final storage | Read bounded native scalars through the existing checked destination writer | Generalize the common ownership boundary only after complete calls from two real adapters |
 | One format error type specialized unrelated construction algorithms | Keep typed source errors in geometry, with concrete common construction roots | Carry a type only through the work whose behavior depends on it |
-| Replacing small ranges with large per-field readers increased peak heap | Reuse the same actual glTF Accessor and interpretation binding | Price metadata and capacity growth, as well as the payload copy being removed |
+| Replacing small ranges with large per-field readers increased peak heap | Reuse actual glTF Accessor/role bindings and retain dynamic cursor/extrema only in the active extraction | Price metadata, its lifetime and capacity growth alongside the payload copy being removed |
 
 These principles have different scopes. The session and destination checks are common mechanisms.
 glTF JSON, Accessor normalization and sparse rules remain private format behavior. Their measured
@@ -92,5 +92,10 @@ layer. Current-source execution and package evidence remain separate from this s
 The [complete numerical source qualification](2026-11-13-direct-numeric-sources.md) now supplies
 executed final-source behavior and archive evidence for this interface cut, plus24 paired timing
 rows,220 complete comparison rows and five separate RSS observations. It records the final
-Unique256 timing correction and the concrete remaining per-binding metadata lifecycle. That
-format-local lifetime question remains separate from the now implemented common input boundary.
+Unique256 timing correction and the concrete remaining per-binding metadata lifecycle. The later
+[active-reader qualification](2026-11-13-gltf-active-reader.md) implements that format-local lifetime
+correction, saving112KiB of requested peak heap in Unique256 without a repeated ordinary timing
+change. The final source passes the full2,871-test workspace, consumers and ten actual archives
+with445 exact Rust members. Its full110 timing and separate RSS observations remain explicit;
+this evidence establishes the stated finite behavior and interfaces, not universal performance or
+comparative usability.
