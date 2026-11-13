@@ -27,14 +27,14 @@ repeated gains and zero repeated regressions, with all paths below 1.2x.
 
 The regression is in import/file, which does not execute normal preparation. Removing the F32 scan
 therefore did not remove work from that endpoint. The source change also shrinks the public and
-private error shapes, so the observed difference is a compiler layout/code-generation treatment,
-not evidence that this import path needed more validation or that Rust needs threads or async work.
+private error shapes. Compiler layout/code generation is a possible explanation; it was not isolated
+by this experiment. The observed difference is not evidence that this import path needed more validation or that Rust needs threads or async work.
 Keeping a dead public variant solely to stabilize layout would preserve the stale error contract and
 would be an overfit compatibility carrier. Reject the complete deletion until a broader error
 vocabulary/layout change has an independent design and measurement.
 
-The exact 220 paired rows and eight grid rows are in
-[unreachable-face-cross-lanes.csv](2026-11-13-unreachable-face-cross-lanes.csv). Machine-local
+The [220 paired rows](2026-11-13-unreachable-face-cross-lanes.csv) and
+[eight grid rows](2026-11-13-unreachable-face-cross-grid-lanes.csv) preserve all observations. Machine-local
 `remove-invalid-face-cross-*` artifacts retain the source freeze, build identity, four ordinary
 collector reports and both summaries. The current source is restored byte-for-byte to the accepted
 required-crosses implementation. The numeric proof remains useful: if a future error-vocabulary

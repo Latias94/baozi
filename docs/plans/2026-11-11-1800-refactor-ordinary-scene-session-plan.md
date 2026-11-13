@@ -2171,8 +2171,9 @@ The [complete-inner ownership experiment](../reviews/2026-11-13-mandatory-inner-
 the full semantic, two-toolchain, consumer and package qualification, but its two reversed complete
 110-path comparisons show zero repeated gains and twelve repeated prepare regressions across small
 OBJ, glTF, STL and PLY cases. RSS remains below3x, while candidate binary size falls by181,776 bytes;
-that does not compensate for the measured latency loss. A bounded linked read identifies the changed
-retained-owner construction/drop layout as the root class, without assigning time to one instruction.
+that does not compensate for the measured latency loss. Those preserve-only lanes return through
+read-only discovery and unchanged completion; they do not construct a retained header or Account.
+The actual caller/layout/residency cause remains unresolved; changed owner-body sizes do not locate it.
 Reject the whole five-file RAII cut and keep the accepted two-phase implementation. Preserve the
 machine-local reports and exact paired rows; do not add a compatibility carrier or a second owner
 type to recover an unqualified experiment.
@@ -2183,7 +2184,7 @@ The [numeric reachability candidate](../reviews/2026-11-13-unreachable-face-cros
 mathematically supported and passes Postprocess tests, strict Clippy on both toolchains and fmt,
 but two complete 110-path rounds show zero repeated gains and one repeated import/file regression
 of +248.021/+184.647 us on `obj-repeated-16384`. Four additional missing-normal-grid paths are
-neutral. The regression is outside normal preparation and follows the changed public/private error
-layout; retaining a dead compatibility variant would overfit the binary. Restore the accepted
+neutral. The regression is outside normal preparation; changed public/private error layout is an
+unisolated possible explanation. Retaining a dead compatibility variant would overfit the binary. Restore the accepted
 source and defer this deletion to a broader error-vocabulary/layout change. Keep the finite-input
 proof and its exact paired rows as evidence; preserve all real F64, Smooth and output checks.

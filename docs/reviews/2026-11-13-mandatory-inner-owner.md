@@ -68,23 +68,25 @@ prepare path is faster or that the retained-owner representation is a good trade
 
 ## Root-cause boundary
 
-The A/B source identity is strong: the candidate differs from the reference in the retained-owner
-implementation, and the regressions are concentrated in the preparation path that constructs and
-retains typed scene storage. The candidate executable is 181,776 bytes smaller, so this is not a
-simple “more code is slower” explanation. A bounded linked read shows that every instantiated
-`RetainedStorageLease::try_bind_shared` body changes shape: representative reference bodies are
-520/552/660/692/712/1,016 bytes while candidate bodies are 280/308/328/364/368/384/444/488 bytes.
-`PhysicalStorageAccountFactory::try_create_account` changes from about 1,124 to 704 bytes in the
-same symbol-address comparison. The rewrite changes the generated ownership/layout and cleanup
-code across the shared construction boundary. The exact dynamic cost cannot be assigned to one
-instruction from these linked sizes; no sampling result is used to overstate it.
+The A/B source identity establishes a source treatment followed by repeated latency regressions.
+It does not yet establish their instruction-level cause. These twelve lanes request preserve normals
+and preserve triangle topology, and therefore return through `prepare::lean::Host` effect discovery,
+`finish_read_only` and the unchanged report. They never start `run_canonical`, allocate a retained
+header, or construct a new physical Account. The measured prepare interval cannot be attributed to
+extra payload cleanup or header allocation in those functions.
 
-This is enough to identify the root class: the RAII representation and its generated construction/drop
-path regress the hot small preparation workload. It is not evidence that Rust is slower than C++,
-that missing threads or async work caused the gap, or that the parser formats need separate fixes.
-A local patch to keep only one half of the old/new representation would recreate the two-phase state
-or add a second owner type; it has no measured justification and would violate the simplification's
-purpose. Reject the whole candidate instead of layering a compatibility carrier around it.
+The candidate executable is 181,776 bytes smaller. A linked symbol-address read shows changed
+`RetainedStorageLease::try_bind_shared` and factory-construction bodies, but those bodies do not
+execute within the regressing unchanged interval. Their size reductions are not a root cause or
+an elapsed cost. Changes to the inlined caller, result/drop layout, or instruction residency may
+explain the effect, but this experiment has not separated them. No dynamic samples were collected.
+
+Reject the complete candidate at this measurement boundary. A later attempt to retain the simpler
+ownership design must first locate the actual unchanged-path treatment; it need not assume that
+two-phase construction is inherently faster. No partial compatibility owner or public placeholder
+is introduced. The source-supported RAII simplification remains a legitimate design option with
+an unresolved measured regression, not an incorrect design disproved by the benchmark. No conclusion
+about Rust versus C++, threading or async execution follows.
 
 The complete raw summaries, four collector reports, RSS report, source manifest, build manifest and
 paired CSV remain under the machine-local `target/review/format-depth-execution/mandatory-inner-owner-*`
