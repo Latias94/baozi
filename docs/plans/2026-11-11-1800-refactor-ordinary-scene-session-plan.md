@@ -2328,3 +2328,16 @@ cancellation, physical ownership or terminal evidence. Keep the common account a
 obligations. The next bounded experiment is OBJ-specific charge batching at existing numeric
 record boundaries, preserving exact admission/error order; do not reopen rejected direct-cursor
 or inline/layout experiments.
+
+### Reject deleting the empty parser poll charge (2026-11-14)
+
+The [empty-poll candidate](../reviews/2026-11-14-poll-without-empty-charge.md) retained terminal
+preflight, callback reentry, running/work-open, control/deadline and failure-state behavior while
+omitting only the empty attempted-work ledger charge. It passed the relevant check and 726/726
+Operation+Import tests. Two complete 14-case memory rounds show 0 repeatable gains and 0 repeatable
+regressions; 6 paths remain over 1.2 and 1 over 3 in both rounds. Restore the source exactly to
+20ecc08.
+
+The poll count is locating evidence, not a removable-time budget. Keep the common ledger and
+control boundary; pursue actual format or construction work instead of deleting individual safety
+checks. The earlier OBJ charge-batching question remains format-specific and separately scoped.
