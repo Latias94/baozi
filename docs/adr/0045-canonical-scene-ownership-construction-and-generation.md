@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-12
+updated: 2026-11-13
 authors:
   - Codex
 decision_type: architecture
@@ -218,10 +218,11 @@ writes for every multi-target Selected topology, Normal and Tangent edit. It pre
 ownership, material assignments and instance links, and shares the immutable node/spatial,
 appearance, deformation and animation owners. Its target checks and writer retain geometry
 shape/numeric checks, source projection, precision, generated conventions and morph/base dependencies.
-Profile writes retain source/options provenance and metadata rules. The rebuilt profile's owner
-membership, qualified addresses and parents close against actual output, including shifted attributes, before the constructor
-returns the existing candidate. Selected does not replay relations over those preserved columns
-or shared domains, or allocate and initialize their relation scratch. Space retains explicit
+Profile writes retain supplied direct origins and metadata. Their owner/source/resource references
+close against actual output, including shifted attributes, before the constructor returns the
+existing candidate. Generated fields receive no invented source or operation-history node.
+Selected does not replay relations over those preserved columns or shared domains, or allocate
+and initialize their relation scratch. Space retains explicit
 source/result correspondence and full relation closure; fresh construction retains full closure.
 No global validation switch, caller skip flag, inherited proof or transported count plan selects
 these obligations.
@@ -373,8 +374,9 @@ existing `RetainedStorage<T>` owner without a separate header per path.
 Final relation validation borrows the actual immutable tables and scalar pools. It allocates only
 mutable marks, traversal state, and caches required by an algorithm; immutable node, geometry, spatial,
 appearance, deformation, or animation rows are not copied into a second validation projection. Reads and semantic validation remain
-cancellable and metered. Complete owner coverage, topology, payload shape, finite values, range
-bounds, sparse index order, and cross-domain references remain mandatory before generation reservation.
+cancellable and metered. Topology, payload shape, finite values, range bounds, sparse index order
+and actual source/cross-domain references remain mandatory before generation reservation. Optional
+direct origins do not require a row for every owner.
 
 Geometry float pools establish finiteness at their closed write boundary. Initial scalar writes,
 selected reconstruction and bounded spatial tuple writes qualify the final-width values inside
@@ -433,7 +435,7 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v17` contract describes the concrete
+`typed-scene-preparation-actions/v19` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
@@ -486,39 +488,33 @@ remain charged until their last real owners release storage. Startup or completi
 snapshot. `StoreCompletionError<D>` carries publication-ID exhaustion or the exact local Ledger
 cause; it does not quarantine sibling physical owners.
 
-The draft revision-1 semantic snapshot continues to use the core-owned encoder consumed through
-`ValidatedScene`, retaining assignment presence, current material groups and emission strength,
-lights and attribute-owned tangent conventions. The direct UV index keeps the existing kind-zero
-and set-value encoding. Removing the private record directory does not change snapshot semantics.
+The revision-2 semantic snapshot uses the core-owned encoder consumed through `ValidatedScene`.
+It retains assignment presence, material groups/emission, lights, tangent conventions, exact source
+identities, optional direct origins and metadata. The direct UV index keeps its kind-zero and
+set-value encoding. Snapshot revision 2 removes the retired semantic derivation graph; physical
+account/publication lineage remains an internal ownership mechanism.
 
-Profile state owns the current typed owner/attachment table, immutable lineage segment handles,
-and owner-bearing metadata descriptors. Each lineage segment and the metadata payload pools have
-independent retained owners. Operation digests are inline typed values. Lineage text and metadata
-text are `String` values, retaining UTF-8 validity through construction and cancellation. A single
-source-bound profile construction measures descriptor lengths and consumes that input to write
-the three actual owners. It compiles DAG depth from preceding actual provenance rows, checks local
-source/resource/evidence references and metadata values at their writes, and scatters final owner
-and metadata descriptors directly. Only genuine owner-bucket normalization scratch is allocated;
-there is no validated batch, metadata-entry permutation, owner-plan mirror or separate depth array.
+Profile has three actual retained owners: immutable resource/source/text payloads, sparse direct
+source-origin and metadata descriptors, and typed metadata payloads. Text remains valid UTF-8
+through construction and cancellation. One source-bound construction measures descriptor lengths
+and writes those owners, checking real resource/source IDs, duplicate supplied origin owners,
+metadata keys and typed values. It creates no Source/Operation DAG, all-owner attachment table,
+operation digest, parent history or depth state.
 
-Payload pools may follow producer order while semantic entries remain canonically grouped. Readers
-and metadata compaction use their actual checked ranges. Semantic attachment offsets describe the
-canonical enumeration prefix, keeping snapshots independent of physical pool placement. With no
-metadata deletion, edits share the exact payload owner and preserve its existing ranges. Final
-profile validation closes destination owner coverage, metadata membership and nonce-qualified
-provenance addresses against actual output. It does not parse copied grammar, rescan scalar values
-or re-prove writer layout/depth. Relation work is derived from the actual output on every import
-and edit. Missing coverage retains typed detail and the real DraftBuilt boundary; malformed local
-input rejected before complete tables cannot claim that boundary.
+Payload pools may follow producer order while descriptors use canonical owner/key ordering.
+Readers and metadata compaction use their actual checked ranges. With no metadata deletion, edits
+share the exact payload owner and preserve its ranges. Final profile relations close real
+source-to-resource links, supplied origin owner/source references and entity/source metadata owners
+against the actual destination. They perform no absent-origin coverage pass, graph-address check,
+text/scalar replay or writer-layout proof. Relation work derives from actual retained rows on every
+import and edit. A remaining relation failure after complete tables retains DraftBuilt; a malformed
+local input rejected before complete tables cannot claim that boundary.
 
-An edit derives its owner catalog from its concrete final domain layout. Every changed owner gets
-its own operation node with its actual parent attachments; unaffected attachments preserve their
-segment qualification. Existing node-transform and triangulation edits share ancestor lineage and
-metadata payloads. New operations that change owner coordinates must update the same concrete
-mapping for attachments and metadata descriptors before publication. Neither a fixed input-owner
-row count nor an independent optional geometry plan authorizes the output layout. Profile maximum
-depth is factual data in its owning state; no central Scene proof, depth scratch or inherited work
-schedule remains.
+An edit derives its owner layout from concrete final domain tables. It remaps supplied direct
+origins and metadata when owner coordinates change, shares unchanged source inventories and
+payloads, and gives generated fields no fabricated origin. Target/Corner/Face correspondence and
+source precision remain actual edit obligations. No independent owner-count plan, semantic history
+or inherited validation proof authorizes the destination. ADR 0048 owns the source-fact contract.
 
 The D1 behavior gates cover borrowed Vertex/Corner/Face data, dense F64 values, sparse defaults and
 ordered indices, malformed ranges and references, interruption before a validation or copy action,

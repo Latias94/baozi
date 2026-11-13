@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-12
+updated: 2026-11-13
 authors:
   - Codex
 decision_type: architecture
@@ -129,7 +129,7 @@ without constructing a canonical operation.
 `committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
 `published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
 buffers, not an encoded record graph or terminal record count. Inline Space facts count zero.
-The current work contract is `typed-scene-preparation-actions/v18`, with semantic catalog revision 2.
+The current work contract is `typed-scene-preparation-actions/v19`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
 ### Direct Single-Primitive Triangulation
@@ -140,9 +140,9 @@ exact no-op. Polygon triangulation requires simple planar rings without holes.
 
 The replacement preserves Vertex identity/order, primitive and mesh ownership, material binding and
 unrelated values. Corner/Face attributes follow the actual origin relation, retaining dense/sparse
-shape, scalar kind and bits, and explicit sparse entries/defaults. Each affected owner retains its own
-lineage parents. The existing whole geometry-table owner is rebuilt; primitive-granular sharing is
-not promised.
+shape, scalar kind and bits, and explicit sparse entries/defaults. Supplied direct source origins
+and metadata follow the actual owner mapping; generated owners receive no invented origin. The
+existing whole geometry-table owner is rebuilt; primitive-granular sharing is not promised.
 
 `TriangulationRemap` owns selected evidence independently of both Scene lifetimes. Its typed target
 row addresses the actual retained Corner origins and Face offsets. The same checked source mapping
@@ -187,7 +187,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v18"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v19"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
@@ -206,8 +206,9 @@ Normal/Tangent dependencies and dependency widths. The writer preserves mesh own
 assignments and instance links; node/spatial, both appearance owners, deformation and animation
 are shared from the exact immutable source. Selected does not repeat placement, appearance,
 material/instance, deformation or animation relation loops, their sizing or scratch initialization.
-Source/options provenance and metadata rules remain mandatory. The rebuilt profile's owners,
-qualified addresses and parents still close against actual output, including shifted attribute addresses.
+Direct source-origin and metadata rules remain mandatory. The rebuilt profile closes supplied
+origin owners, source/resource references and metadata owners against actual output, including
+shifted attributes. It creates no operation/options history or all-owner coverage requirement.
 The direct operation checks source and operation bindings. This constructor does not accept a
 global validation switch, caller skip flag, inherited proof or transported count plan. Space keeps
 its separate correspondence contract and full relation closure; fresh construction keeps full

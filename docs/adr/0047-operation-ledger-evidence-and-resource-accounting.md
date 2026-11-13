@@ -422,7 +422,7 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v17`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v19`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning an account or storage handle no longer introduces two numerical micro-actions.
 Work totals and exact exhaustion boundaries describe this smaller vocabulary without replacement
@@ -436,11 +436,12 @@ and animation charges target/width/uniqueness relations plus their scratch initi
 Appearance charges actual texture targets, material binding
 ranges, each owned binding and final coverage; local scalar/text/image checks belong to actual
 writes. It retains no resolved-slice scratch, full central scan or inherited appearance counts.
-Profile charges actual destination owners and qualified
-addresses; its DAG/local metadata checks belong to actual writes and its normalization scratch has
-one physical lifetime. No profile depth array, count mirror, scalar/grammar replay or inherited
-work rebind remains. Geometry layout and animation scalar/name replay are also absent. Real
-construction, correspondence and publication actions remain. Node graph compilation retains its
+Profile charges actual source/resource rows, supplied direct origins and metadata. Local values
+qualify at writes, and final relations check retained resource/source/owner references. Actual
+normalization scratch has one physical lifetime. There is no semantic DAG, all-owner coverage,
+profile depth state, count mirror, scalar/grammar replay or inherited work rebind. Geometry layout
+and animation scalar/name replay are also absent. Real construction, correspondence and publication
+actions remain. Node graph compilation retains its
 actual linear algorithm and map; local names/targets qualify at writes, and final placement closes
 actual declarations. Deformation keeps globally omitted defaults implicit and checks authored local payloads
 once; actual requirements/uniqueness/palette relations use scoped scratch after Validate. The Scene
@@ -452,8 +453,9 @@ restored to a looser ceiling.
 
 Selected's private `graph::construct_scene_edit` constructor owns the source-bound
 `GeometrySelectionPlan` writes and unchanged-domain sharing, then charges the rebuilt profile's
-actual owner/address/parent closure against the destination. Its preserved mesh/material/instance columns
-and shared node/spatial, appearance, deformation and animation owners require no repeated placement,
+actual supplied origin/source/resource and metadata-owner closure against the destination. Its
+preserved mesh/material/instance columns and shared node/spatial, appearance, deformation and
+animation owners require no repeated placement,
 appearance, material/instance, deformation or animation relation loops. Removed loops also remove
 their real sizing, scratch initialization and charged actions; no consumed work is fabricated for
 them. Geometry/Normal/Tangent checks, morph/base dependencies, source precision, metadata and
