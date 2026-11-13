@@ -1462,3 +1462,19 @@ remains. No larger campaign is justified. Continue the newly located caller-loca
 initial decoded-key admission batch using the existing ordered API, preserving
 the individual failing increments and all real work/control duties. This is
 unimplemented and has no performance result. Runtime 794eeab and goal stay open.
+
+### Reject initial decoded-key admission coalescing (2026-11-13)
+
+The one-function candidate retains two individual attempted increments through
+the existing ordered batch API. All 531 original glTF tests, strict affected
+lint and formatting pass. The first dependency-eight comparison has zero
+repeated gains or regressions: Unique256 import changes 3405.542 / 3412.709 to
+3359.312 / 3399.833 us, within both IQRs. [The sixteen rows and fixture limits](../reviews/2026-11-13-decoded-key-batch.md)
+retain the negative result. A new test's incorrect global-zero-work assumption
+is explicitly removed; the original test file is unchanged. The scanner is
+hash-checked and restored, with no larger campaign. Next implement one local
+adaptive adjacent-key pass: actual corpus ordering allows Unique256's
+source-derived 20006 heap-plus-adjacent comparisons to become 6409, with the
+old heap path retained at first inversion. This is an algorithm hypothesis,
+not a measured gain, and preserves all real validation/control duties. The
+separate raw-UTF8 draft stays independent. Runtime 794eeab and goal remain open.
