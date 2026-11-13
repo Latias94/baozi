@@ -2176,3 +2176,14 @@ retained-owner construction/drop layout as the root class, without assigning tim
 Reject the whole five-file RAII cut and keep the accepted two-phase implementation. Preserve the
 machine-local reports and exact paired rows; do not add a compatibility carrier or a second owner
 type to recover an unqualified experiment.
+
+### Reject the unreachable F32 face-cross error-chain deletion (2026-11-13)
+
+The [numeric reachability candidate](../reviews/2026-11-13-unreachable-face-cross.md) is
+mathematically supported and passes Postprocess tests, strict Clippy on both toolchains and fmt,
+but two complete 110-path rounds show zero repeated gains and one repeated import/file regression
+of +248.021/+184.647 us on `obj-repeated-16384`. Four additional missing-normal-grid paths are
+neutral. The regression is outside normal preparation and follows the changed public/private error
+layout; retaining a dead compatibility variant would overfit the binary. Restore the accepted
+source and defer this deletion to a broader error-vocabulary/layout change. Keep the finite-input
+proof and its exact paired rows as evidence; preserve all real F64, Smooth and output checks.
