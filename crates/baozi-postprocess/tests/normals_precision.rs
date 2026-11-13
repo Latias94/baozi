@@ -660,6 +660,45 @@ fn f64_scaling_loss_reports_the_original_position_component() {
 }
 
 #[test]
+fn unused_f64_positions_and_sparse_defaults_participate_in_the_common_scale() {
+    let tiny = power_of_two(-500);
+    let triangle = [[0.0; 3], [tiny, 0.0, 0.0], [0.0, tiny, 0.0]];
+    for mode in [NormalMode::Flat, NormalMode::Smooth] {
+        let dense = Fixture::triangle(triangle, Storage::Dense);
+        assert_normals(&generate(&dense, mode).0, Width::F64, &[[0.0, 0.0, 1.0]; 3]);
+        let mut unused = dense;
+        unused.positions.push([f64::MAX, 0.0, 0.0]);
+        assert_eq!(
+            reject(&unused, mode),
+            NormalIssue::PositionNumerical {
+                vertex: 1,
+                component: 0,
+                issue: GeometryNumericIssue::ScalingUnderflow,
+            }
+        );
+
+        let mut sparse = Fixture::triangle(triangle, Storage::Sparse { logical_count: 7 });
+        sparse.positions.insert(0, [0.0; 3]);
+        sparse.indices = vec![1, 2, 3];
+        assert_normals(
+            &generate(&sparse, mode).0,
+            Width::F64,
+            &[[0.0, 0.0, 1.0]; 3],
+        );
+        // The default is unused by the draw, but still supplies other logical Position rows.
+        sparse.positions[0] = [f64::MAX, 0.0, 0.0];
+        assert_eq!(
+            reject(&sparse, mode),
+            NormalIssue::PositionNumerical {
+                vertex: 2,
+                component: 0,
+                issue: GeometryNumericIssue::ScalingUnderflow,
+            }
+        );
+    }
+}
+
+#[test]
 fn f32_positions_replacing_f64_normals_publish_actual_dense_f64_values() {
     let epsilon = f64::from(f32::from_bits(1));
     let expected = [
@@ -720,13 +759,13 @@ fn sparse_f64_logical_domain_is_scanned_without_densifying_positions() {
     let resources = result.1.resources();
     assert!(resources.peak_staging_bytes() < 64 * 1024);
     assert_eq!(resources.committed_scene_outputs(), 1);
-    // Sparse logical validation admits at most seven rows per semantic work chunk.
-    let validation_chunks = u64::from(logical_count).div_ceil(7);
+    // Full-domain F64 magnitude collection admits at most seven rows per work chunk.
+    let magnitude_chunks = u64::from(logical_count).div_ceil(7);
     let attempted = resources.attempted_work_actions();
     let consumed = resources.consumed_work_actions();
-    assert!(consumed >= validation_chunks);
+    assert!(consumed >= magnitude_chunks);
     assert!(attempted >= consumed);
-    assert!(attempted < validation_chunks + 10_000);
+    assert!(attempted < magnitude_chunks + 10_000);
 }
 
 #[test]

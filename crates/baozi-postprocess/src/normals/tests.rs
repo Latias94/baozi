@@ -367,33 +367,6 @@ fn out_of_bounds_ids_report_original_corner_and_vertex() {
 }
 
 #[test]
-fn nonfinite_positions_are_rejected_even_when_unreferenced() {
-    let base = [
-        POSITIONS[0],
-        POSITIONS[1],
-        POSITIONS[2],
-        POSITIONS[3],
-        [12.0, 13.0, 14.0],
-    ];
-    for vertex in 0..base.len() {
-        for component in 0..3 {
-            for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-                let mut positions = base;
-                positions[vertex][component] = invalid;
-                for mode in [Mode::Flat, Mode::Smooth] {
-                    for cached in [false, true] {
-                        assert_eq!(
-                            run(indexed(&positions, &IDS, None), mode, cached),
-                            Err(Error::NonFinitePosition { vertex, component })
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn repeated_collinear_and_coincident_triangles_are_rejected() {
     let collinear = [[0.0; 3], [1.0, 2.0, 3.0], [2.0, 4.0, 6.0]];
     let coincident = [[0.0; 3], [0.0; 3], [1.0, 0.0, 0.0]];
@@ -881,28 +854,6 @@ fn run_f64(
 }
 
 #[test]
-fn f64_finite_validation_includes_unused_logical_vertices() {
-    let base = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [7.0; 3]];
-    for component in 0..3 {
-        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let mut positions = base;
-            positions[3][component] = invalid;
-            for mode in [Mode::Flat, Mode::Smooth] {
-                for cached in [false, true] {
-                    assert_eq!(
-                        run_f64(&positions, &[0, 1, 2], mode, cached),
-                        Err(Error::NonFinitePosition {
-                            vertex: 3,
-                            component
-                        })
-                    );
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn f64_cached_and_recomputed_cross_bounds_reject_the_same_smooth_cancellation() {
     let positions = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
     for cached in [false, true] {
@@ -1117,7 +1068,8 @@ fn panicking_action_does_not_emit_completion_during_unwind() {
 }
 
 #[test]
-fn position_admission_and_storage_error_have_distinct_completions() {
+fn magnitude_admission_and_storage_error_have_distinct_completions() {
+    let positions = POSITIONS.map(|position| position.map(f64::from));
     for reject_begin in [false, true] {
         let mut events = Vec::new();
         let result = super::run_action(
@@ -1129,8 +1081,8 @@ fn position_admission_and_storage_error_have_distinct_completions() {
                     Ok(())
                 }
             },
-            Action::PositionValidate { sparse: false },
-            || POSITIONS.as_slice().read(4),
+            Action::PositionMagnitude { sparse: false },
+            || positions.as_slice().read(4),
         );
         if reject_begin {
             assert_eq!(result, Err(Error::Control("read rejected")));
@@ -1164,6 +1116,7 @@ fn degenerate_face_returns_one_completed_semantic_invocation() {
     assert_eq!(events, [WorkEvent::Begin(kind), WorkEvent::Complete]);
 }
 
+/// Counts reads of a fixed, finite F32 domain without changing its logical values or width.
 #[derive(Clone, Copy)]
 struct CountedPositions<'a> {
     reads: &'a std::cell::Cell<usize>,
@@ -1184,13 +1137,14 @@ impl PositionSource for CountedPositions<'_> {
         let count = self.reads.get() + 1;
         self.reads.set(count);
         assert_ne!(self.panic_at, Some(count), "injected pure read panic");
-        POSITIONS.as_slice().read(vertex)
+        let positions = &POSITIONS[..3];
+        positions.read(vertex)
     }
 }
 
 #[test]
 fn face_denial_and_internal_unwind_never_fabricate_a_face_completion() {
-    for panic_at in [None, Some(5)] {
+    for panic_at in [None, Some(2)] {
         let reads = std::cell::Cell::new(0);
         let mut output = [[73.0; 3]; 3];
         let mut began = 0;
@@ -1226,19 +1180,19 @@ fn face_denial_and_internal_unwind_never_fabricate_a_face_completion() {
         }));
         if panic_at.is_some() {
             assert!(result.is_err());
-            assert_eq!(reads.get(), 5);
+            assert_eq!(reads.get(), 2);
         } else {
             assert_eq!(result.unwrap(), Err(Error::Control("face denied")));
-            assert_eq!(reads.get(), 3);
+            assert_eq!(reads.get(), 0);
         }
-        assert_eq!((began, completed), (2, 1));
+        assert_eq!((began, completed), (1, 0));
         assert_eq!(output, [[73.0; 3]; 3]);
     }
 }
 
 #[test]
 fn flat_output_admission_and_completion_failures_keep_the_literal_prefix() {
-    // One position chunk precedes face chunks of at most21 faces, including their outputs.
+    // F32 starts with chunks of at most21 faces, including their outputs.
     // Denying the second face chunk or the first chunk's completion keeps the same63 rows.
     let ids = [0, 1, 2].repeat(22);
     for reject_begin in [true, false] {
@@ -1257,8 +1211,8 @@ fn flat_output_admission_and_completion_failures_keep_the_literal_prefix() {
             |event| {
                 begins += usize::from(matches!(event, WorkEvent::Begin(_)));
                 completes += usize::from(event == WorkEvent::Complete);
-                if (reject_begin && matches!(event, WorkEvent::Begin(_)) && begins == 3)
-                    || (!reject_begin && event == WorkEvent::Complete && completes == 2)
+                if (reject_begin && matches!(event, WorkEvent::Begin(_)) && begins == 2)
+                    || (!reject_begin && event == WorkEvent::Complete && completes == 1)
                 {
                     Err("output boundary rejected")
                 } else {
@@ -1269,8 +1223,8 @@ fn flat_output_admission_and_completion_failures_keep_the_literal_prefix() {
         assert_eq!(result, Err(Error::Control("output boundary rejected")));
         assert_eq!(output[..63], [Z; 63]);
         assert_eq!(output[63..], [[73.0; 3]; 3]);
-        assert_eq!(completes, 2);
-        assert_eq!(begins, if reject_begin { 3 } else { 2 });
+        assert_eq!(completes, 1);
+        assert_eq!(begins, if reject_begin { 2 } else { 1 });
     }
 }
 

@@ -9,10 +9,6 @@ use thiserror::Error;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NormalIssue {
-    NonFinitePosition {
-        vertex: usize,
-        component: usize,
-    },
     VertexOutOfBounds {
         corner: usize,
         vertex: usize,
@@ -255,9 +251,6 @@ impl From<super::input::InputError> for NormalCause {
             }
             InputError::Kernel(error) => Self::Issue {
                 issue: match error {
-                    Error::NonFinitePosition { vertex, component } => {
-                        NormalIssue::NonFinitePosition { vertex, component }
-                    }
                     Error::VertexOutOfBounds {
                         corner,
                         vertex,

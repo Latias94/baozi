@@ -389,6 +389,12 @@ columns at its writer and shares their immutable targets. Other domains likewise
 values at their actual writers. Generated unit normals, tangent signs, exact
 bit correspondence and spatial overflow/underflow remain separate obligations.
 
+Normal generation binds these immutable qualified positions once. It does not revalidate all
+logical F32 source scalars; its narrow internal source contract requires exact finite F32 widening.
+The F64 full-domain magnitude pass remains a computation for the common primitive scale, including
+unreferenced positions and implicit defaults. Removing the redundant F32 work changes actual work
+and cancellation prefixes, not the remaining action costs or the shared 256-cost frontier.
+
 The append-only primitive table maintains `PrimitiveTopologies` as each actual row is written.
 Its immutable reader supplies `ValidatedScene::topologies()` without traversing geometry. The
 set includes empty primitives and contains no counts, source identity or validation authority.
@@ -451,7 +457,7 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v19` contract describes the concrete
+`typed-scene-preparation-actions/v20` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,

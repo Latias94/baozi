@@ -2016,3 +2016,29 @@ suite passes1,048/6existing skips, strict Core lint and fmt. Two eight-path reve
 comparisons have zero repeated gains or regressions. Retain the real work deletion without a
 speedup claim or a new full-matrix claim. A separate normal finite-source contract draft must
 preserve F64 global magnitude/scale computation while deleting only redundant F32 finite reads.
+
+### Consume qualified positions without a repeated F32 finite pass (2026-11-13)
+
+The [normal source-contract change](../reviews/2026-11-13-normal-finite-source-contract.md) uses
+the actual immutable finite pools as its input boundary. Its private PositionSource requires
+fixed valid finite width-faithful rows; only the F32 full-logical finite pass disappears. F64
+keeps every logical magnitude and one common scale, including unused rows/defaults. Actual
+selector/numerical/rounding checks and surviving action costs/frontier remain. The unreachable
+public NonFinitePosition error spelling and two raw-nonfinite kernel tests are deleted; one
+public precision test protects unused dense/sparse-default MAX changing the common scale.
+
+All1,047 affected Core/Postprocess tests and strict lint pass, including literal budget/cancel
+prefix migrations and zero failure publication. The original two110-path ordinary pairs have
+zero repeated gains/regressions and17/17 timing breaches. Separate normal-grid derivatives remove
+authored normals from the original analytic grids without changing geometry/UV expectations.
+Finalv20Grid128 preparation improves3.022/3.025->2.883/2.900ms versus Assimp5.848/5.851ms;
+the extra four paths have one repeated gain/no regression. They do not replace the fixed110.
+Five fresh whole-child RSS cases pass3. The complete algorithm source passes workspace2,870 with
+six existing skips, docs29, assets145/one existing skip, Scene9, fuzz16/allbins, strictworkspace
+1.95lint, stable1.100libraries/Scene and fmt. Ten actual archives match all617 frozen Rust source
+members; all12 feature consumers/external8/glTFconformance8 pass with one existing exporter skip.
+The final metadata follow-up identifies the actual smaller vocabulary as
+`typed-scene-preparation-actions/v20` and `bounded-normal-actions/v4`, updating existing public
+consumer assertions together. It leaves the five qualified algorithm/test files unchanged;
+Postprocess8/affectedassets3/Scene9, strictstablePostprocesslint and fmt pass. The final executable
+and four-path pair are recorded separately from the already measured pre-label full110/RSS.

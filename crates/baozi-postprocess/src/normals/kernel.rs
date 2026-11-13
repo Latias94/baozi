@@ -22,7 +22,7 @@ pub(crate) enum VertexIds<'a> {
 /// Closed normal-work vocabulary. Numeric loops admit bounded chunks, never individual scalars.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
-    PositionValidate {
+    PositionMagnitude {
         sparse: bool,
     },
     PrimitiveScale,
@@ -60,7 +60,7 @@ impl Action {
     /// Every chunk stays within the existing fixed-cost cancellation frontier.
     pub(crate) const fn chunk_len(self) -> usize {
         match self {
-            Self::PositionValidate { .. }
+            Self::PositionMagnitude { .. }
             | Self::FaceEvaluate { .. }
             | Self::SmoothCandidate { .. }
             | Self::OutputElement
@@ -80,7 +80,7 @@ impl Action {
         // Candidate: membership1 + face-cross or cache + one three-axis accumulation.
         // Copy scans reserve their literal32-row maximum even on a shorter tail.
         match self {
-            Self::PositionValidate { sparse } => {
+            Self::PositionMagnitude { sparse } => {
                 if sparse {
                     35
                 } else {
@@ -187,7 +187,19 @@ impl<P: PositionSource> Input<'_, P> {
     }
 }
 
-/// Pure logical reads, bounded by the validated u32 sparse domain; never emit work events.
+/// A fixed, structurally valid three-lane logical Position domain of finite scalars.
+///
+/// Every row in `0..len()`, including unused rows and implicit sparse defaults, must be finite.
+/// Tuple storage and sparse indices/defaults must match that logical domain. Width and layout
+/// queries must describe the backing storage so the admitted chunk costs remain valid.
+/// Length, width, sparse layout and values stay fixed throughout generation. When `is_f64()`
+/// is false, `read()` must return exact F32-to-F64 widenings; arbitrary finite F64 values do
+/// not satisfy the narrow determinant contract. Reads are pure with respect to the source,
+/// bounded by the validated u32 sparse domain, and never emit work events.
+///
+/// BoundPositions is the only production implementation. Its immutable Scene payload retains
+/// Core's FiniteScalarPool qualification for dense, sparse explicit and default scalars.
+/// Private test slices and instrumented wrappers must obey the same finite and width contract.
 pub(crate) trait PositionSource: Copy {
     fn len(&self) -> usize;
     fn is_f64(&self) -> bool;
@@ -240,6 +252,7 @@ pub(crate) struct BoundPositions<'scene> {
 }
 
 impl<'scene> BoundPositions<'scene> {
+    /// Binds a three-lane floating Position attribute from an immutable validated Scene.
     pub(crate) fn new(attribute: AttributeRef<'scene>) -> Self {
         Self {
             count: attribute.len(),
@@ -419,10 +432,6 @@ pub(crate) enum Error<E> {
         expected: usize,
         actual: usize,
     },
-    NonFinitePosition {
-        vertex: usize,
-        component: usize,
-    },
     InvalidPositionStorage {
         vertex: usize,
     },
@@ -463,11 +472,13 @@ pub(crate) enum Error<E> {
 
 /// Writes one finite unit normal per original corner, within f32 rounding.
 ///
-/// All position rows, including unused indexed vertices, must be finite. No coordinate welding
-/// or UV inspection occurs. Only vertex identity and optional Face groups determine smoothing.
-/// The input slices are never modified. Output and workspace are provisional on any error.
+/// PositionSource supplies structurally valid, finite, width-faithful logical rows, including
+/// unused indexed vertices. No coordinate welding or UV inspection occurs. Only vertex identity
+/// and optional Face groups determine smoothing. The input slices are never modified.
+/// Output and workspace are provisional on any error.
 ///
-/// Dense work is O(V + C) for Flat or vertex-bucket Smooth, O(V + C log C) for general Smooth.
+/// Dense F32 work is O(C) for Flat or vertex-bucket Smooth, O(C log C) for general Smooth.
+/// F64 adds O(V) to collect full-domain magnitudes for a single primitive scale.
 /// Sparse lookup has at most 33 comparisons per tuple. Smooth uses C caller-owned usize
 /// entries, optional V count/cursor entries bounded by C, an optional C / 3 cross cache, and
 /// constant stack space; Flat needs no corner scratch.
@@ -489,7 +500,8 @@ pub(crate) fn generate<E>(
     generate_into(input, mode, Output::F32(output), workspace, control)
 }
 
-/// Validates all logical Position rows; source width chooses determinant arithmetic.
+/// Generates from qualified logical positions; source width chooses determinant arithmetic.
+/// F64 magnitudes include every logical row, including unused rows and implicit sparse defaults.
 pub(crate) fn generate_into<E, P: PositionSource>(
     input: Input<'_, P>,
     mode: Mode,
@@ -529,20 +541,18 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     }
 
     let wide = input.positions.is_f64();
-    let mut maximum = 0.0_f64;
-    let position_action = Action::PositionValidate {
-        sparse: input.positions.is_sparse(),
-    };
-    for start in (0..input.positions.len()).step_by(position_action.chunk_len()) {
-        run_action(&mut control, position_action, || {
-            let end = (input.positions.len() - start).min(position_action.chunk_len()) + start;
-            for vertex in start..end {
-                let position = input.positions.read(vertex)?;
-                for (component, value) in position.into_iter().enumerate() {
-                    if !value.is_finite() {
-                        return Err(Error::NonFinitePosition { vertex, component });
-                    }
-                    if wide {
+    // Every face and smoothing bucket uses this single scale, retaining relative areas.
+    let scale = if wide {
+        let mut maximum = 0.0_f64;
+        let position_action = Action::PositionMagnitude {
+            sparse: input.positions.is_sparse(),
+        };
+        for start in (0..input.positions.len()).step_by(position_action.chunk_len()) {
+            run_action(&mut control, position_action, || {
+                let end = (input.positions.len() - start).min(position_action.chunk_len()) + start;
+                for vertex in start..end {
+                    let position = input.positions.read(vertex)?;
+                    for (component, value) in position.into_iter().enumerate() {
                         precision::observe_magnitude(&mut maximum, value).map_err(|issue| {
                             Error::PositionNumerical {
                                 vertex,
@@ -552,12 +562,9 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                         })?;
                     }
                 }
-            }
-            Ok(())
-        })?;
-    }
-    // Every face and smoothing bucket uses this single scale, retaining relative areas.
-    let scale = if wide {
+                Ok(())
+            })?;
+        }
         Some(run_action(&mut control, Action::PrimitiveScale, || {
             Ok(precision::common_scale(maximum))
         })?)

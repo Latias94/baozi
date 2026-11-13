@@ -129,7 +129,7 @@ without constructing a canonical operation.
 `committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
 `published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
 buffers, not an encoded record graph or terminal record count. Inline Space facts count zero.
-The current work contract is `typed-scene-preparation-actions/v19`, with semantic catalog revision 2.
+The current work contract is `typed-scene-preparation-actions/v20`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
 ### Direct Single-Primitive Triangulation
@@ -187,7 +187,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v19"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v20"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
@@ -262,14 +262,32 @@ When generation would need to select, merge, or remove multiple such fields, thi
 an explicit capability error before replacement. It does not silently select a domain or merge
 owner-local metadata. Typed attribute reads require both semantic and domain.
 
+The private normal PositionSource accepts fixed, structurally valid finite logical positions.
+Its sole production binding borrows a sealed Scene attribute; Core's finite scalar pools already
+qualify dense values, sparse explicit values and defaults at their actual write boundaries.
+The F32 kernel therefore performs no repeated whole-domain finite scan. A narrow source must
+return exact F32-to-F64 widenings so the determinant arithmetic above retains its prerequisites.
+F64 still collects magnitudes over every logical position, including unused vertices and implicit
+defaults, before deriving one primitive-wide scale. Referenced-only collection changes numerical
+admissibility and is not permitted. Complete pre-projection source qualification remains in Core,
+because discarded source values cannot be recovered from the final retained attribute.
+Selector bounds, exact scaling, face/accumulation checks, normalization and output rounding remain
+at their actual use sites. NormalIssue has no NonFinitePosition variant: real nonfinite user input
+is rejected during authoring/import, before this operation can bind its positions.
+The v20 action contract removes the F32 position prefix and names the surviving F64 action
+PositionMagnitude. It adds no replacement charge for the deleted finite scan. The manual normal
+kernel diagnostic identifies the same change as `bounded-normal-actions/v4`; its JSON shape stays
+unchanged.
+
 Ordering preserves the original Corner order within each smoothing bucket, including its
 floating accumulation and first-error attribution. Indexed Smooth input may use a stable
 Vertex histogram/prefix/forward scatter when groups are absent or uniformly nonzero and the
 logical Vertex count V fits the Corner count C. The optional V-slot cursor tail shares the
 C-slot order allocation, is bounded by C, and is admitted before use. The kernel proves group
-uniformity after ordinary position/face validation. Mixed/zero groups and source-sparse domains
-use the general key sort. Both routes share the same cross, accumulation, normalization and
-publication logic; allocation/work/control rejection never silently selects another route.
+uniformity after F64 magnitude collection when needed and actual face evaluation. Mixed/zero
+groups and source-sparse domains use the general key sort. Both routes share the same cross,
+accumulation, normalization and publication logic; allocation/work/control rejection never
+silently selects another route.
 Cursor scratch changes actual work/peak evidence without changing the options or scene-value
 contract. Every bounded physical leaf retains immediate completion and the shared control bound.
 

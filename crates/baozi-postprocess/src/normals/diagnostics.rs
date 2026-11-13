@@ -91,7 +91,7 @@ fn sample<P: PositionSource>(label: &str, positions: P, indices: &[u32], groups:
         }
     }
     println!(
-        "{{\"schema\":\"baozi-normal-kernel-diagnostic/v3\",\"position_source\":\"{label}\",\"faces\":{},\"work_actions\":{work_actions},\"checkpoints\":{checkpoints},\"work_action_contract\":\"bounded-normal-actions/v3\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"kernel only, preallocated workspace, local counting observer, no operation accounting or publication\"}}",
+        "{{\"schema\":\"baozi-normal-kernel-diagnostic/v3\",\"position_source\":\"{label}\",\"faces\":{},\"work_actions\":{work_actions},\"checkpoints\":{checkpoints},\"work_action_contract\":\"bounded-normal-actions/v4\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"kernel only, preallocated workspace, local counting observer, no operation accounting or publication\"}}",
         groups.len()
     );
 }
@@ -161,6 +161,6 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
     drop(source_evidence);
     drop(scene);
     println!(
-        "{{\"schema\":\"baozi-observed-unit-diagnostic/v4\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"work_action_contract\":\"typed-scene-preparation-actions/v19\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual direct action executor with empty actions; startup, entry, final checkpoint and no-output completion outside timer; not geometric work or a replacement benchmark\"}}"
+        "{{\"schema\":\"baozi-observed-unit-diagnostic/v4\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"work_action_contract\":\"typed-scene-preparation-actions/v20\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual direct action executor with empty actions; startup, entry, final checkpoint and no-output completion outside timer; not geometric work or a replacement benchmark\"}}"
     );
 }
