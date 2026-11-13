@@ -2415,3 +2415,22 @@ No broader campaign or common API follows. This lowers the priority of deleting
 adjacent parser entries; it does not establish that all accounting/control costs
 nothing. Continue with current small changed-normal preparation, whose fixed
 residual is not explained by the historical large-normal arithmetic profile.
+
+### Separate current small preparation first use from persistent work (2026-11-14)
+
+The [current uninstrumented caller](../reviews/2026-11-14-small-preparation-first-use.md)
+performs 24,656 complete maintained comparison calls in 184 fresh children, retaining
+the original Prepare clock and creating all import/Scene/operation owners anew each
+time. First/last summaries pass 368 original analytic/precision validations, and
+every other returned summary field matches across all calls. OBJ1 first preparation
+is 29.417/29.0415 us versus subsequent child medians 3.375/3.375 us; OBJ1024 is
+92.6665/86.3955 versus 55.1045/55.93725 us. These are same-binary diagnostic times,
+not ordinary Assimp ratios. Tiny unchanged-path zero medians reflect timer
+quantization. Original ordinary OBJ1 preparation is still 44.0205/48.375 us versus
+Assimp 4.792/4.917 us; no product code or full comparison result changes.
+
+This narrows the next question to first-use startup/construction/finalization in
+small changed preparation. It does not isolate executable pages from allocator,
+data, branch or cache warming, or authorize deleting the persistent duties that
+still run. Preserve the corrected optional-lock-entry validation failure; no
+child ran before all actually selected dependency identities were verified.
