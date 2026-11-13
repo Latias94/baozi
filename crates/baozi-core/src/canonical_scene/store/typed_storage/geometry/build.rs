@@ -51,6 +51,7 @@ const F64: usize = 6;
 const U32: usize = 7;
 const I32: usize = 8;
 const SOURCE_CHECK_SCALARS: usize = 32;
+const FLOAT_WRITE_SCALARS: usize = 64;
 
 #[cfg(test)]
 mod tests;
@@ -708,7 +709,7 @@ fn attribute_shape<E>(
             lanes,
             element_count,
             scalars,
-            payload_work: scalars[pool],
+            payload_work: payload_copy_work(kind, count)?,
         })
     };
     match payload {
@@ -752,12 +753,12 @@ fn attribute_shape<E>(
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
             let mut shape = dense(Kind::F32, lanes, count, 0)?;
-            shape.payload_work = checked_add(
-                shape.payload_work,
+            shape.payload_work = checked_mul(
                 usize_count(
                     count.div_ceil(SOURCE_CHECK_SCALARS),
-                    "geometry source reads",
+                    "geometry source chunks",
                 )?,
+                2,
                 "geometry source payload work",
             )?;
             Ok(shape)
@@ -774,12 +775,12 @@ fn attribute_shape<E>(
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
             let mut shape = dense(Kind::F64, lanes, count, 1)?;
-            shape.payload_work = checked_add(
-                shape.payload_work,
+            shape.payload_work = checked_mul(
                 usize_count(
                     count.div_ceil(SOURCE_CHECK_SCALARS),
-                    "geometry source reads",
+                    "geometry source chunks",
                 )?,
+                2,
                 "geometry source payload work",
             )?;
             Ok(shape)
@@ -940,13 +941,26 @@ fn sparse_shape(
         payload_work: checked_add(
             checked_add(
                 usize_count(index_count, "sparse selector actions")?,
-                usize_count(value_count, "sparse value actions")?,
+                payload_copy_work(kind, value_count)?,
                 "sparse payload work",
             )?,
-            usize_count(default_count, "sparse default actions")?,
+            payload_copy_work(kind, default_count)?,
             "sparse payload work",
         )?,
     })
+}
+
+fn payload_copy_work(
+    kind: GeometryAttributeScalarKind,
+    scalar_count: usize,
+) -> Result<u64, GeometryAuthoringSemanticError> {
+    let actions = match kind {
+        GeometryAttributeScalarKind::F32 | GeometryAttributeScalarKind::F64 => {
+            scalar_count.div_ceil(FLOAT_WRITE_SCALARS)
+        }
+        GeometryAttributeScalarKind::U32 | GeometryAttributeScalarKind::I32 => scalar_count,
+    };
+    usize_count(actions, "geometry payload copy actions")
 }
 
 fn scalar_element_count(
@@ -2025,16 +2039,18 @@ fn append_finite<T: FiniteScalar, C: TypedStorageBuildControl>(
     control: &mut C,
 ) -> GeometryBuildResult<TableRange<T>, C::Error> {
     let start = values.len();
-    for (relative_scalar, value) in source.iter().enumerate() {
+    for (block, scalars) in source.chunks(FLOAT_WRITE_SCALARS).enumerate() {
         let result = control
-            .run_unit(|| values.try_push(*value, plan))
+            .run_bounded_unit(scalars.len() as u16, || {
+                values.try_extend_tuple(scalars, plan)
+            })
             .map_err(TypedStorageBuildError::Control)?;
         match result {
             Ok(()) => {}
             Err(FiniteWriteError::Capacity) => return Err(TypedStorageBuildError::Invariant.into()),
-            Err(FiniteWriteError::NonFinite { .. }) => {
+            Err(FiniteWriteError::NonFinite { scalar }) => {
                 let scalar = scalar_offset
-                    .checked_add(relative_scalar)
+                    .checked_add(block * FLOAT_WRITE_SCALARS + scalar)
                     .ok_or(TypedStorageBuildError::Invariant)?;
                 return Err(GeometryAuthoringSemanticError::NonFiniteAttributeValue {
                     attribute,

@@ -12,6 +12,7 @@ struct Control {
     completed: u64,
     deny_before: Option<u64>,
     panic_before: Option<u64>,
+    bounded_costs: Vec<u16>,
 }
 
 impl TypedStorageBuildControl for Control {
@@ -34,6 +35,65 @@ impl TypedStorageBuildControl for Control {
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         self.run_unit(action)
     }
+
+    fn run_bounded_unit<R>(
+        &mut self,
+        cost: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        let value = self.run_unit(action)?;
+        self.bounded_costs.push(cost);
+        Ok(value)
+    }
+}
+
+#[test]
+fn complete_finite_field_uses_bounded_native_copies_and_preserves_literal_bits() {
+    let mut source = [1.0_f64; 132];
+    source[0] = -0.0;
+    source[63] = f64::from_bits(1);
+    source[64] = 1.0e200;
+    source[131] = -f64::from_bits(1);
+    let payload: GeometryAttributePayloadAuthoring<'_> =
+        GeometryAttributePayloadAuthoring::DenseF64 {
+            lanes: 3,
+            values: &source,
+        };
+    let shape = attribute_shape(7, payload).unwrap();
+    assert_eq!(shape.payload_work, 3);
+    let plans = payload_capacities(payload, shape).unwrap();
+    let mut control = Control::default();
+    let (written, _, allocations) = write_payload(plans, payload, 7, &mut control).unwrap();
+    let StoredAttributePayload::DenseF64(values) = written else {
+        panic!("dense field changed representation");
+    };
+    assert_eq!(
+        values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        source.map(f64::to_bits)
+    );
+    assert_eq!(control.completed, 3);
+    assert_eq!(control.bounded_costs, [64, 64, 4]);
+    assert_eq!(allocations, 1);
+}
+
+#[test]
+fn finite_block_rejection_preserves_global_scalar_coordinates_and_prior_blocks() {
+    for invalid in [0, 63, 64, 131] {
+        let mut source = [1.0_f32; 132];
+        source[invalid] = f32::NAN;
+        let plan = capacity::<f32>(132).unwrap();
+        let mut pool = FiniteScalarPool::allocate::<u64>(plan).unwrap();
+        let mut control = Control::default();
+        assert!(matches!(
+            append_finite(&mut pool, plan, &source, 7, 6, &mut control),
+            Err(GeometryStorageBuildError::Semantic(
+                GeometryAuthoringSemanticError::NonFiniteAttributeValue { attribute: 7, scalar }
+            )) if scalar == invalid + 6
+        ));
+        assert_eq!(pool.len(), (invalid / 64) * 64);
+        assert!(pool.iter().all(|&v| v == 1.0));
+        assert_eq!(control.completed, (invalid / 64 + 1) as u64);
+    }
 }
 
 #[test]
@@ -50,48 +110,43 @@ fn nonfinite_write_returns_source_coordinates_and_completes_its_attempt() {
             }
         )),
     ));
-    assert_eq!(&*pool, &[1.0]);
-    assert_eq!(control.completed, 2);
+    assert!(pool.is_empty());
+    assert_eq!(control.completed, 1);
 }
 
 #[test]
 fn denial_before_nonfinite_observation_preserves_the_control_cause() {
-    let plan = capacity::<f64>(3).unwrap();
+    let plan = capacity::<f64>(65).unwrap();
     let mut pool = FiniteScalarPool::allocate::<u64>(plan).unwrap();
+    let mut source = [1.0; 65];
+    source[64] = f64::INFINITY;
     let mut control = Control {
         deny_before: Some(1),
         ..Control::default()
     };
     assert!(matches!(
-        append_finite(
-            &mut pool,
-            plan,
-            &[1.0, f64::INFINITY, 2.0],
-            2,
-            0,
-            &mut control
-        ),
+        append_finite(&mut pool, plan, &source, 2, 0, &mut control),
         Err(GeometryStorageBuildError::Storage(
             TypedStorageBuildError::Control(1)
         )),
     ));
-    assert_eq!(&*pool, &[1.0]);
+    assert_eq!(&*pool, &[1.0; 64]);
     assert_eq!(control.completed, 1);
 }
 
 #[test]
 fn interrupted_write_preserves_only_the_completed_prefix() {
-    let plan = capacity::<f32>(3).unwrap();
+    let plan = capacity::<f32>(65).unwrap();
     let mut pool = FiniteScalarPool::allocate::<u64>(plan).unwrap();
     let mut control = Control {
         panic_before: Some(1),
         ..Control::default()
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        append_finite(&mut pool, plan, &[1.0, 2.0, 3.0], 0, 0, &mut control)
+        append_finite(&mut pool, plan, &[1.0; 65], 0, 0, &mut control)
     }));
     assert!(result.is_err());
-    assert_eq!(&*pool, &[1.0]);
+    assert_eq!(&*pool, &[1.0; 64]);
     assert_eq!(control.completed, 1);
 }
 
@@ -455,7 +510,7 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
     );
     let payload = attribute.payload();
     let shape = attribute_shape(0, payload).unwrap();
-    assert_eq!(shape.payload_work, 96 + 3);
+    assert_eq!(shape.payload_work, 3 + 3);
     let mut operation = fixture_operation();
     let before = operation.account().snapshot();
     let result = operation.with_output_execution(|execution| {

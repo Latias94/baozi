@@ -2242,3 +2242,33 @@ on an already reserved producer row; do not call it a ledger lock/admission per 
 persistent cost from finite predicates, copying and actual source decode before selecting a broader
 construction change. The former32scalar rewrite is an explicitly rejected experiment, not missing
 code; revisiting it requires new causal evidence. The topology-summary draft remains isolated.
+
+### Keep bounded finite writes after locating the persistent hotspot (2026-11-14)
+
+The [new accepted-source sample](../reviews/2026-11-14-current-float-writer-cpu.md) assigns
+64.31%/63.47% of warmSTL1024 sampled execution to append_finite. The actual success loop performs
+per-scalar control, remaining-work, pending-state, row-completion and debt operations beside finite
+checking/copying. These use a preadmitted row, not per-scalar ledger locks. This supplies the missing
+causal evidence to revisit numeric writer granularity after the earlier neutral cold-only variant.
+
+Keep the [bounded floating writer](../reviews/2026-11-14-bounded-float-writes.md): at most64F32/F64
+scalars per existing finite append, one real returned action, actual scalar-length control cost,
+same physical field owners and complete destination validity. Source callbacks retain32-scalar
+read frontiers and now count one read plus one finite write per chunk. Complete projected-source
+checks, projected selectors and integer writers stay. Rejections retain exact original coordinates
+and only prior completed private blocks. Work counts actual blocks; no removed scalar callbacks
+are charged. Only the common geometry builder/tests change runtime; no Operation API/framework.
+
+Core717/4skip, workspace libraries1,452/6skip, Import session/cancellation61, facade scale/typed
+geometry5, assets145/1skip, strict Core library Clippy on1.95/1.100 and fmt pass. Preserve the initial
+nonexistent facade test-target command and its successful correction as separate receipts. Do not
+relabel the earlier fullworkspace integration campaign as validation of this candidate.
+
+Same-driver public warm imports improve STL1024 from35.927/36.354→16.625/16.6145us,53.73%/54.30%,
+with repeated separation across20child medians per variant/round and complete first/last Scene
+digests. STL1, GLB32 and tiny F64 PLY remain neutral. Two full ordinary110pairs show one repeated
+OBJ16384import/file gain and zero repeated regressions; its tiny final Position payload means the
+OBJ difference is not assigned to scalar-copy work. All original analytic/precision checks and
+five same-method whole-child RSS medians pass. Seventeen original over3paths still repeat; the
+1.2aspiration and final U1–U9 acceptance remain open. First-use fixed construction, richer glTF
+declarations and remaining format/postprocess costs require their own actual attribution.

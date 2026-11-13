@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-13
+updated: 2026-11-14
 authors:
   - Codex
 decision_type: architecture
@@ -449,7 +449,15 @@ selecting tuples, including an empty projection. The complete source check uses 
 32 scalars. Each batch consumes one work action, declares its actual scalar count to the original
 weighted polling kernel, and reports the first invalid original scalar. It does not weaken the
 256-cost cancellation frontier. Each projected selector and finite tuple write share one action
-with control cost `lanes + 1`; ordinary scalar payloads retain their scalar actions. A normally
+with control cost `lanes + 1`. Ordinary dense/sparse floats and sparse defaults use contiguous
+finite writes of at most 64 scalars per action; integer payloads retain their scalar actions.
+The floating block declares its actual scalar-length control cost, checks the admitted end and
+original scalar coordinates, and appends only after the entire block is finite. Earlier completed
+blocks remain private on rejection; no part of the rejected block is appended. Canonical capacity
+and logical scalar counts remain unchanged, while work counts actual returned blocks. Numerical
+source readers keep their separate 32-scalar callback frontier, with one read action and one
+finite-write action per actual source chunk. No removed scalar action is charged synthetically.
+A normally
 returned rejection completes its actual
 attempt while retaining original primitive/corner or attribute/scalar/element coordinates. Work and
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
