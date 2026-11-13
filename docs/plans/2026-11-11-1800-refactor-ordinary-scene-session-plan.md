@@ -1500,3 +1500,17 @@ retain the absolute data and limits. Full110 rounds leave 58 / 57 paths above
 checks and final formatting pass. Retain this candidate. The
 overall goal stays open; the separate raw-UTF8 comparator draft must be priced
 against this outcome and contribute no unmeasured gain to this report.
+
+### Reject raw UTF-8 key comparison at its first price (2026-11-13)
+
+The private scan-time escape bit and bounded raw/raw key slice comparison pass
+535 glTF tests, four focused cases and strict affected lint/fmt. Either escaped
+key retains the original scalar route. The declared first Unique256 import
+comparison has zero repeated gain or regression: 3096.562 / 3163.333 becomes
+2994.709 / 3109.750 us, below the paired IQR threshold in both rounds. The
+[two rows and test correction](../reviews/2026-11-13-decoded-key-raw.md)
+retain the negative result. All three owned paths are hash-checked and restored;
+the accepted adaptive validator is preserved, with no escape bit/raw branch or
+new test remaining. No larger campaign is justified. Next finish the read-only
+audit of repeated accessor payload ownership before choosing another structural
+change. Runtime 71c7ef4 and the 1.2-times goal remain open.
