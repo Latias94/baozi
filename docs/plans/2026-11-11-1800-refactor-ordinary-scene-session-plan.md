@@ -1594,3 +1594,21 @@ Darwin RSS cases pass3x. Final GLB32 import is340.730/364.084us against
 the existing cold glTF phase partition before another treatment. Small first-use
 cost and repeated payload work remain separate questions. The1.2-times goal is
 still open.
+
+
+### Locate cold phases after direct declaration sources (2026-11-13)
+
+The refreshed [seven-phase partition / 230 checked fresh imports](../reviews/2026-11-13-post-direct-source-gltf-phases.md)
+uses the actual99442ee parser. Unique256 admission remains1243.875/1215.646us,
+about48% of its instrumented import; typed decode346.667/340.312us, preflight
+88.855/87.375us and submission517.708/516.438us. Shared1024 submission remains
+1327.542/1324.313us. All original analytic/precision checks pass; the isolated
+baseline is restored. These are location clocks, not ordinary gains.
+
+Next price one local structural-index representation change: depth-first rows
+already define each subtree contiguously, so one exclusive subtree-end ID can
+replace retained first/tail/next optional links. Keep real row count, source
+bytes/ranges, deferred reads, grammar, limits and bounded control. Do not assume
+that the admission share is wholly removable or that a smaller row guarantees
+a latency gain. The independent Grid128 audit remains read-only. Current
+ordinary runtime stays99442ee; the1.2-times goal remains open.
