@@ -186,7 +186,6 @@ fn read_normalized_gltf<'scope>(
     }
     source::preflight(
         ctx,
-        gltf.source_map(),
         &gltf,
         &node_graph,
         &resource_closure,
@@ -238,7 +237,7 @@ fn read_normalized_gltf<'scope>(
     )?;
     let buffers = load_buffers(ctx, &gltf, gltf.bin_bytes(), &prepared.resource_closure)?;
     accessor::validate_sparse_indices(ctx, &gltf, buffers.as_slice(), &prepared.resource_closure)?;
-    let normalized = normalize_document(ctx, &gltf, buffers, &prepared, gltf.source_map(), lights)?;
+    let normalized = normalize_document(ctx, &gltf, buffers, &prepared, lights)?;
     drop(prepared);
     drop(gltf);
     Ok(normalized)
@@ -963,10 +962,9 @@ fn gltf_parse_error(message: impl fmt::Display) -> ContentError {
 
 fn normalize_document<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
-    gltf: &crate::document::Document<'_>,
+    gltf: &crate::document::Document<'scope>,
     buffers: BufferSet<'scope>,
     prepared: &PreparedDocument<'_, '_>,
-    source_map: &crate::source_map::GltfSourceMap<'_>,
     lights: lights::LightStorage<'scope>,
 ) -> Result<NormalizedGltf<'scope>> {
     let external_image_resource_offset = {
@@ -1045,7 +1043,7 @@ fn normalize_document<'scope>(
             })?;
         }
     }
-    let sources = source_profile::SelectedSourceProfile::from_source_map(ctx, source_map, |id| {
+    let sources = source_profile::SelectedSourceProfile::from_document(ctx, gltf, |id| {
         source::selected(
             id,
             gltf,

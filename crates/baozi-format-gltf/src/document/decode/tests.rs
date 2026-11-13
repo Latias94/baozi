@@ -100,7 +100,7 @@ impl Format for InspectFieldLookups {
     }
 
     fn parse(&self, _: &Self::Options, context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        let (bytes, _, source_map, index) = crate::admission::admit(context)?.into_parts();
+        let (bytes, _, raw_base, payloads, index) = crate::admission::admit(context)?.into_parts();
         let decoder = Decoder {
             bytes,
             index: &index,
@@ -119,7 +119,7 @@ impl Format for InspectFieldLookups {
             LookupCase::MemberTags => {
                 assert_eq!(bytes, MEMBER_TAGS);
                 assert_eq!(decoder.value(0).member, None);
-                assert_eq!(source_map.entities().len(), 1);
+                assert!(payloads.payloads().is_empty());
                 let expected = [
                     (r#""na\u006de""#, Some(SourceMember::Name)),
                     (r#""nameSuffix""#, None),
@@ -210,8 +210,7 @@ impl Format for InspectFieldLookups {
                 // The full value tree has 47 rows; only 31 have consumers outside opaque values.
                 assert_eq!(index.values.len(), 31);
                 assert_eq!(decoder.value(0).child_count, 5);
-                assert_eq!(source_map.entities().len(), 3);
-                assert_eq!(source_map.payloads().len(), 8);
+                assert_eq!(payloads.payloads().len(), 8);
                 let vendor = decoder.children(0).next().unwrap();
                 assert_eq!(decoder.value(vendor).member, None);
                 assert_eq!(
@@ -232,11 +231,6 @@ impl Format for InspectFieldLookups {
                     .unwrap();
                 assert_eq!(decoder.fixed::<3>(translation, context)?, [1., 2., 3.]);
                 let node_extras = decoder.field(node, SourceMember::Extras, context)?.unwrap();
-                let raw_base = if context.primary_bytes().starts_with(b"glTF") {
-                    20
-                } else {
-                    0
-                };
                 for (id, expected, kind) in [
                     (
                         vendor,
@@ -265,8 +259,8 @@ impl Format for InspectFieldLookups {
                     assert_eq!(value.first_child, None);
                     assert_eq!(value.child_count, 0);
                     assert_eq!(decoder.children(id).count(), 0);
-                    let payload = source_map.payloads().iter().find(|payload| {
-                        payload.value_range.byte_offset == (raw_base + value.start) as u64
+                    let payload = payloads.payloads().iter().find(|payload| {
+                        payload.value_range.byte_offset == raw_base + value.start as u64
                     });
                     if id == vendor {
                         assert!(payload.is_none());
@@ -281,8 +275,9 @@ impl Format for InspectFieldLookups {
                     }
                 }
                 let materials = decoder.field(0, SourceMember::Materials, context)?.unwrap();
-                let material =
-                    decoder.material(decoder.children(materials).next().unwrap(), context)?;
+                let material_id = decoder.children(materials).next().unwrap();
+                let material = decoder.material(material_id, context)?;
+                assert_eq!(material.source_value, material_id);
                 // Exercise the same retained IDs used by deferred extension decoding.
                 let sheen = decoder.sheen(material.sheen.unwrap(), context)?;
                 assert_eq!(sheen.color, [0.25, 0.5, 0.75]);

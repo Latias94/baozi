@@ -566,6 +566,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         )?;
         let _name = name.map(|id| self.text(id, ctx)).transpose()?;
         Ok(accessor::Accessor {
+            source_value: id,
             buffer_view: view.map(|id| self.id(id, ctx)).transpose()?,
             byte_offset: offset.map(|id| self.size(id, ctx)).transpose()?,
             count: self.size(self.required_value(count, SourceMember::Count, ctx)?, ctx)?,
@@ -758,6 +759,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             }
         };
         Ok(mesh::Primitive {
+            source_value: id,
             attributes: mesh::Attributes(List(attributes)),
             indices: self.optional_id(id, SourceMember::Indices, ctx)?,
             material: self.optional_id(id, SourceMember::Material, ctx)?,
@@ -881,6 +883,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
         ctx: &mut ParseContext<'session, '_>,
     ) -> ParseResult<Material<'scope>> {
         Ok(Material {
+            source_value: id,
             name: self.name(id, ctx)?,
             pbr_metallic_roughness: self.pbr(
                 self.field(id, SourceMember::PbrMetallicRoughness, ctx)?,
@@ -987,6 +990,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
             )
         })?;
         Ok(Camera {
+            source_value: id,
             name: self.name(id, ctx)?,
             projection,
         })
@@ -1335,6 +1339,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 |id, ctx| {
                     let _name = self.name(id, ctx)?;
                     Ok(Scene {
+                        source_value: id,
                         nodes: self.list(
                             self.field(id, SourceMember::Nodes, ctx)?,
                             |id, ctx| self.id(id, ctx),
@@ -1376,6 +1381,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                         .map_err(|reason| self.invalid(reason, ctx))?;
                     }
                     Ok(Node {
+                        source_value: id,
                         name: self.name(id, ctx)?,
                         children: self.list(
                             self.field(id, SourceMember::Children, ctx)?,
@@ -1413,6 +1419,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 self.field(0, SourceMember::Meshes, ctx)?,
                 |id, ctx| {
                     Ok(mesh::Mesh {
+                        source_value: id,
                         name: self.name(id, ctx)?,
                         primitives: self.list(
                             Some(self.required(id, SourceMember::Primitives, ctx)?),
@@ -1443,6 +1450,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                     )?;
                     let _name = name.map(|id| self.text(id, ctx)).transpose()?;
                     Ok(Buffer {
+                        source_value: id,
                         uri: uri.map(|id| self.text(id, ctx)).transpose()?,
                         byte_length: length.map_or(Ok(0), |id| self.size(id, ctx))?,
                     })
@@ -1470,6 +1478,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                         return Err(self.invalid("glTF byteStride must be in 4..=252", ctx));
                     }
                     Ok(buffer::View {
+                        source_value: id,
                         buffer: self
                             .id(self.required_value(buffer, SourceMember::Buffer, ctx)?, ctx)?,
                         byte_length: self.size(
@@ -1489,6 +1498,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 self.field(0, SourceMember::Skins, ctx)?,
                 |id, ctx| {
                     Ok(Skin {
+                        source_value: id,
                         name: self.name(id, ctx)?,
                         joints: self.list(
                             Some(self.required(id, SourceMember::Joints, ctx)?),
@@ -1509,6 +1519,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 self.field(0, SourceMember::Images, ctx)?,
                 |id, ctx| {
                     Ok(Image {
+                        source_value: id,
                         name: self.name(id, ctx)?,
                         uri: self
                             .field(id, SourceMember::Uri, ctx)?
@@ -1527,6 +1538,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 self.field(0, SourceMember::Textures, ctx)?,
                 |id, ctx| {
                     Ok(Texture {
+                        source_value: id,
                         name: self.name(id, ctx)?,
                         source: self.required_id(id, SourceMember::Source, ctx)?,
                         sampler: self.optional_id(id, SourceMember::Sampler, ctx)?,
@@ -1538,6 +1550,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 self.field(0, SourceMember::Samplers, ctx)?,
                 |id, ctx| {
                     Ok(Sampler {
+                        source_value: id,
                         name: self.name(id, ctx)?,
                         mag_filter: self
                             .field(id, SourceMember::MagFilter, ctx)?
@@ -1613,12 +1626,14 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                 self.field(0, SourceMember::Animations, ctx)?,
                 |id, ctx| {
                     Ok(animation::Animation {
+                        source_value: id,
                         name: self.name(id, ctx)?,
                         channels: self.list(
                             Some(self.required(id, SourceMember::Channels, ctx)?),
                             |id, ctx| {
                                 let target = self.required(id, SourceMember::Target, ctx)?;
                                 Ok(animation::Channel {
+                                    source_value: id,
                                     sampler: self.required_id(id, SourceMember::Sampler, ctx)?,
                                     target: animation::Target {
                                         node: self
@@ -1647,6 +1662,7 @@ impl<'a, 'scope> Decoder<'a, 'scope> {
                             Some(self.required(id, SourceMember::Samplers, ctx)?),
                             |id, ctx| {
                                 Ok(animation::Sampler {
+                                    source_value: id,
                                     input: self.required_id(id, SourceMember::Input, ctx)?,
                                     output: self.required_id(id, SourceMember::Output, ctx)?,
                                     interpolation: self

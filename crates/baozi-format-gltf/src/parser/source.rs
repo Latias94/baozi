@@ -1,22 +1,21 @@
-//! Selection-aware checks over the existing admission scanner's raw source map.
+//! Selection-aware checks over typed declarations and scanner-owned raw payloads.
 
 use baozi_import::ParseContext;
 
-use super::{GltfFailure, NodeGraph, ResourceClosure, Result, animation, gltf_parse_error};
+use super::{GltfFailure, NodeGraph, ResourceClosure, Result, animation};
 use crate::document::{
     KHR_LIGHTS_PUNCTUAL, KHR_MATERIALS_CLEARCOAT, KHR_MATERIALS_EMISSIVE_STRENGTH,
     KHR_MATERIALS_SHEEN, KHR_MATERIALS_UNLIT, KHR_TEXTURE_TRANSFORM,
 };
 use crate::source_map::{
-    GltfSourceMap, SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayload,
-    SourcePayloadKind, SourcePayloadSite,
+    SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayload, SourcePayloadKind,
+    SourcePayloadSite,
 };
 use baozi_import::ImportWorkClass;
 
-pub(super) fn preflight(
-    ctx: &mut ParseContext<'_, '_>,
-    map: &GltfSourceMap<'_>,
-    document: &crate::document::Document<'_>,
+pub(super) fn preflight<'scope>(
+    ctx: &mut ParseContext<'scope, '_>,
+    document: &crate::document::Document<'scope>,
     graph: &NodeGraph<'_, '_>,
     closure: &ResourceClosure<'_>,
     animations: &animation::AnimationContracts<'_, '_>,
@@ -42,100 +41,9 @@ pub(super) fn preflight(
             .into());
         }
     }
-    let required =
-        |kind, parent_index, source_index, ctx: &mut ParseContext<'_, '_>| -> Result<()> {
-            let comparisons = u64::from(usize::BITS - map.entities().len().leading_zeros()) + 1;
-
-            {
-                ctx.charge_batch([(ImportWorkClass::WorkUnits, comparisons)])?;
-                {
-                    map.get(SourceEntityId {
-                        kind,
-                        parent_index,
-                        source_index,
-                    })
-                }
-            }
-            .ok_or_else(|| gltf_parse_error("selected glTF entity has no raw source range"))?;
-            Ok(())
-        };
-    required(SourceEntityKind::Document, None, 0, ctx)?;
-    if let Some(index) = graph.selection_outcome.selected_scene_index() {
-        required(SourceEntityKind::Scene, None, index, ctx)?;
-    }
-    for (kind, selection) in [
-        (SourceEntityKind::Node, graph.selected.as_slice()),
-        (SourceEntityKind::Mesh, closure.meshes.as_slice()),
-        (SourceEntityKind::Material, closure.materials.as_slice()),
-        (SourceEntityKind::Texture, closure.textures.as_slice()),
-        (SourceEntityKind::Image, closure.images.as_slice()),
-        (SourceEntityKind::Sampler, closure.samplers.as_slice()),
-        (SourceEntityKind::Skin, closure.skins.as_slice()),
-        (SourceEntityKind::Buffer, closure.buffers.as_slice()),
-        (
-            SourceEntityKind::BufferView,
-            closure.buffer_views.as_slice(),
-        ),
-        (SourceEntityKind::Accessor, closure.accessors.as_slice()),
-        (SourceEntityKind::Camera, closure.cameras.as_slice()),
-        (SourceEntityKind::Light, closure.lights.as_slice()),
-        (
-            SourceEntityKind::Animation,
-            animations.selected_animations.as_slice(),
-        ),
-    ] {
-        for (index, selected) in selection.iter().enumerate() {
-            let selected = {
-                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                *selected
-            };
-            if selected {
-                required(kind, None, index, ctx)?;
-            }
-        }
-    }
-    for (index, mesh) in document.tables().meshes.iter().enumerate() {
-        let mesh_selected = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            closure.meshes.as_slice()[index]
-        };
-        if mesh_selected {
-            for primitive in 0..mesh.primitives.len() {
-                required(SourceEntityKind::Primitive, Some(index), primitive, ctx)?;
-            }
-        }
-    }
-    for (index, clip) in document.tables().animations.iter().enumerate() {
-        let clip_selected = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            animations.selected_animations.as_slice()[index]
-        };
-        if !clip_selected {
-            continue;
-        }
-        for channel in 0..clip.channels.len() {
-            required(
-                SourceEntityKind::AnimationChannel,
-                Some(index),
-                channel,
-                ctx,
-            )?;
-        }
-        let range = &closure.animation_sampler_ranges.as_slice()[index];
-        for sampler in 0..clip.samplers.len() {
-            let sampler_selected = {
-                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                closure.animation_samplers.as_slice()[range.start + sampler]
-            };
-            if sampler_selected {
-                required(
-                    SourceEntityKind::AnimationSampler,
-                    Some(index),
-                    sampler,
-                    ctx,
-                )?;
-            }
-        }
+    if document.source_payloads().is_empty() {
+        ctx.poll()?;
+        return Ok(());
     }
 
     // Payload ownership comes from scanner contexts, so unknown data cannot disappear in serde.
@@ -161,29 +69,25 @@ pub(super) fn preflight(
         }
     }
     let mut extras = super::extras::ExtrasPreflight::default();
-    for entity in map.entities() {
-        let entity_selected = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            selected(entity.id, document, graph, closure, animations)
-        };
+    document.visit_source_ids(ctx, |entity, ctx| {
+        let entity_selected = selected(entity, document, graph, closure, animations);
         // Node absence only permits the core ignore rule. Inspect this channel's extension
         // containers and members even in an omitted clip, without retaining its extras.
-        let core_ignored_channel = entity.id.kind == SourceEntityKind::AnimationChannel
+        let core_ignored_channel = entity.kind == SourceEntityKind::AnimationChannel
             && entity
-                .id
                 .parent_index
                 .and_then(|animation| document.tables().animations.get(animation))
-                .and_then(|animation| animation.channels.get(entity.id.source_index))
+                .and_then(|animation| animation.channels.get(entity.source_index))
                 .is_some_and(|channel| channel.target.node.is_none());
         if !entity_selected && !core_ignored_channel {
-            continue;
+            return Ok(());
         }
         // Every payload occupies primary bytes, so the byte length bounds both searches even
         // though the scanner intentionally keeps its payload storage private.
         let comparisons = u64::from(usize::BITS - ctx.primary_bytes().len().leading_zeros()) + 1;
         let payloads = {
             ctx.charge_batch([(ImportWorkClass::WorkUnits, 2 * comparisons)])?;
-            map.payloads_for(entity.id)
+            document.source_payloads().payloads_for(entity)
         };
         for payload in payloads {
             let range = {
@@ -212,7 +116,7 @@ pub(super) fn preflight(
                     }
                 }
                 SourcePayloadKind::Extension(SourceExtensionKind::KhrTextureTransform)
-                    if entity.id.kind == SourceEntityKind::Material
+                    if entity.kind == SourceEntityKind::Material
                         && matches!(
                             payload.site,
                             SourcePayloadSite::BaseColorTexture
@@ -236,14 +140,14 @@ pub(super) fn preflight(
                 }
                 SourcePayloadKind::Extension(SourceExtensionKind::KhrLightsPunctual)
                     if matches!(
-                        entity.id.kind,
+                        entity.kind,
                         SourceEntityKind::Document | SourceEntityKind::Node
                     ) && payload.site == SourcePayloadSite::Entity =>
                 {
                     validate_extension_payload(ctx, payload, KHR_LIGHTS_PUNCTUAL, lights_declared)?;
                 }
                 SourcePayloadKind::Extension(kind)
-                    if entity.id.kind == SourceEntityKind::Material
+                    if entity.kind == SourceEntityKind::Material
                         && payload.site == SourcePayloadSite::Entity =>
                 {
                     let (name, declared) = match kind {
@@ -285,8 +189,8 @@ pub(super) fn preflight(
                 }
             }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn validate_extension_payload(

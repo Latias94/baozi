@@ -152,39 +152,22 @@ pub(crate) struct SourcePayload {
     pub(crate) value_range: SourceRange,
 }
 
-/// Admission-owned source ranges, retained with the typed document during normalization.
+/// Admission-owned raw payload ranges, retained with the typed document during normalization.
 /// Copying an individual range does not retain that reservation or the primary snapshot;
 /// callers must keep the map and the session-owned immutable snapshot for their required phase.
-pub(crate) struct GltfSourceMap<'scope> {
-    entities: MeteredVec<'scope, SourceEntity>,
+pub(crate) struct SourcePayloads<'scope> {
     payloads: MeteredVec<'scope, SourcePayload>,
 }
 
-impl<'scope> GltfSourceMap<'scope> {
+impl<'scope> SourcePayloads<'scope> {
     pub(super) fn new(ctx: &mut ParseContext<'scope, '_>) -> Self {
         Self {
-            entities: ctx.vec("gltf-source-entities"),
             payloads: ctx.vec("gltf-source-payloads"),
         }
     }
 
-    /// Builds hand-authored normalized fixtures from the real primary snapshot without a backend.
-    #[cfg(test)]
-    pub(crate) fn from_primary_for_test(ctx: &mut ParseContext<'scope, '_>) -> ParseResult<Self> {
-        Ok(crate::admission::admit(ctx)?.into_source_map())
-    }
-
-    /// Only available after successful admission has completed and sorted the map.
-    pub(crate) fn get(&self, id: SourceEntityId) -> Option<&SourceEntity> {
-        let entities = self.entities.as_slice();
-        let index = entities
-            .binary_search_by_key(&id, |entity| entity.id)
-            .ok()?;
-        entities.get(index)
-    }
-
-    pub(crate) fn entities(&self) -> &[SourceEntity] {
-        self.entities.as_slice()
+    pub(crate) fn is_empty(&self) -> bool {
+        self.payloads.is_empty()
     }
 
     /// Includes all declared owners, so unsupported unselected payloads remain observable.
@@ -198,21 +181,6 @@ impl<'scope> GltfSourceMap<'scope> {
         let start = payloads.partition_point(|payload| payload.owner < owner);
         let end = payloads.partition_point(|payload| payload.owner <= owner);
         &payloads[start..end]
-    }
-
-    pub(super) fn begin_entity(
-        &mut self,
-        ctx: &mut ParseContext<'scope, '_>,
-        id: SourceEntityId,
-        start: SourceRange,
-    ) -> ParseResult<usize> {
-        let index = self.entities.len();
-        ctx.push(&mut self.entities, SourceEntity { id, range: start })?;
-        Ok(index)
-    }
-
-    pub(super) fn entity_mut(&mut self, index: usize) -> Option<&mut SourceEntity> {
-        self.entities.as_mut_slice().get_mut(index)
     }
 
     pub(super) fn begin_payload(
@@ -230,9 +198,6 @@ impl<'scope> GltfSourceMap<'scope> {
     }
 
     pub(super) fn finish(&mut self, ctx: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        sort_entries(ctx, &mut self.entities, |left, right| {
-            left.id.cmp(&right.id)
-        })?;
         sort_entries(ctx, &mut self.payloads, |left, right| {
             left.owner
                 .cmp(&right.owner)

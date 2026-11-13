@@ -1567,3 +1567,30 @@ and construction order before choosing table removal, grouping or a narrower
 numeric repair. The separate optional-link layout opportunity remains unpriced
 and deferred. Production remains 71c7ef4; no new speedup or goal completion is
 claimed.
+
+The direct typed-declaration replacement now removes the admission entity table,
+its range-completion writes, growth and numeric heap sort. Sixteen real typed
+declarations keep their existing JSON value IDs; Document retains the original
+raw base and projects selected ranges from the actual index. An ordered bounded
+ID visitor preserves parent/local ordinals and charges empty parents. Raw payload
+owner/site/ranges and sorting remain; actual empty payloads skip only their
+search/policy population after image checks and a real poll. The old existence-only
+binary-search preflight loops and test-only entity producer are deleted.
+
+All533 glTF tests, strict affected all-target Clippy and formatting pass, including
+real signal cancellation before empty animation-parent traversal and typed nested
+JSON/GLB source-order fixtures. Independent assets145/one skip, fuzz16, scene9,
+conformance8/one skip and all fuzz binaries pass. Bounded source review and its
+ID-only/empty-payload follow-up have no confirmed P1/P2 findings. Paired first
+Unique256 import improves3173.604/3153.480 to2584.563/2572.729us; wider dependency8
+has three separated gains, permutation8 five, fixed55 one linked preparation
+observation, and object3 none, with zero repeated regressions throughout.
+
+The [implementation,150 paired and220 final observations](../reviews/2026-11-13-direct-declaration-sources.md)
+include two complete110 rounds:57/56 paths above1.2,55 repeated; all five separate
+Darwin RSS cases pass3x. Final GLB32 import is340.730/364.084us against
+153.459/155.146us Assimp; Grid128 is11709.230/11915.292us against
+7437.980/7600.188us. Retain the demonstrated scaling improvement, then refresh
+the existing cold glTF phase partition before another treatment. Small first-use
+cost and repeated payload work remain separate questions. The1.2-times goal is
+still open.

@@ -48,7 +48,7 @@ fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
             bytes.len()
         } as u64;
         let inspected = Arc::new(AtomicBool::new(false));
-        let plan = admission_plan(|_, _| {}, Arc::clone(&inspected))?;
+        let plan = admission_plan(|_, _, _| {}, Arc::clone(&inspected))?;
         let source = AssetPath::new(if is_glb {
             "long-keys.glb"
         } else {
@@ -139,7 +139,7 @@ fn opaque_descendants_keep_original_admission_errors() -> TestResult {
         for is_glb in [false, true] {
             let bytes = if is_glb { glb(&json) } else { json.clone() };
             let inspected = Arc::new(AtomicBool::new(false));
-            let plan = admission_plan(|_, _| {}, Arc::clone(&inspected))?;
+            let plan = admission_plan(|_, _, _| {}, Arc::clone(&inspected))?;
             let failure = plan
                 .read_bytes(
                     AssetPath::new(if is_glb {

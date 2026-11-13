@@ -52,7 +52,7 @@ pub(super) fn prepare<'scope>(
                 parent_index: None,
                 source_index: index,
             };
-            match document.source_map().get(id) {
+            match document.source_entity(id) {
                 Some(entity) => GltfFailure::unsupported_at(
                     "light",
                     entity.range.byte_offset,
@@ -63,10 +63,8 @@ pub(super) fn prepare<'scope>(
                 None => GltfFailure::internal("selected glTF light has no source range").into(),
             }
         };
-        let comparisons =
-            u64::from(usize::BITS - document.source_map().entities().len().leading_zeros()) + 1;
         let supported = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, comparisons)])?;
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
             matches!(source.kind.as_str(), "directional" | "point" | "spot")
         };
         if !supported {

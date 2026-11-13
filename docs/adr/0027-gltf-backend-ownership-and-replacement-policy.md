@@ -37,11 +37,19 @@ Scene or expanding the supported glTF profile.
 ## Decision
 
 `baozi-format-gltf` owns a private selected-profile document over the immutable primary snapshot.
-The iterative JSON scanner builds one admitted structural index and the raw source map. Typed
+The iterative JSON scanner builds one admitted structural index and raw payload ranges. Typed
 tables and nested collections use existing metered storage; raw JSON/BIN and unescaped strings
 borrow the snapshot. Escaped strings decode once after their capacity is admitted. There is no
 owning generic JSON Value tree, global allocator context, opaque byte multiplier or legacy decoder
 feature. The maintained `baozi-gltf` and `baozi-gltf-json` production paths are removed at cutover.
+
+Each typed declaration retains its existing indexed value ID. Its source identity follows actual
+table and parent/local ordinals; its raw range comes directly from the retained index and original
+JSON byte base. Source preflight visits these typed identities, and selected source production
+materializes only its final selected locators. No separate admission entity table, complete entity
+sort or presence-only binary-search preflight remains. Raw extension/extras payloads retain their
+scanner-owned owner/site/ranges and independent ordering. Empty payload storage skips only the
+corresponding searches after the required control check.
 
 Schema/default/enum/reference validation is global where the source format requires it. Selected
 payload interpretation, dependencies, losses, accessor layouts and normalized semantics retain
@@ -52,10 +60,11 @@ indices, errors and lifetimes remain private; public consumers use canonical Bao
 
 1. `ImportSession` supplies the single immutable primary `.gltf`/GLB snapshot.
 2. Bounded container/JSON admission validates framing, strict text, nesting, tokens and ranges
-   while building the structural index and source inventory through admitted storage.
+   while building the structural index and raw payload records through admitted storage.
 3. Typed document decoding admits every input-controlled allocation before it grows. Collection
    and escaped-string owners carry their charges until destruction; getters borrow and allocate
-   nothing. Syntax/index lookup does not repeatedly reparse full JSON objects.
+   nothing. Declarations retain their original indexed value IDs. Syntax/index lookup does not
+   repeatedly reparse full JSON objects.
 4. Global document checks precede selected closure and payload contracts. Only selected buffers
    and images enter dependency IO, through `ParseScope`; the document has no host path or raw IO.
 5. Accessor readers bind checked dense/sparse layouts to immutable buffer slices. Normalization
@@ -67,7 +76,7 @@ indices, errors and lifetimes remain private; public consumers use canonical Bao
 
 ```mermaid
 flowchart TB
-    Primary[Immutable glTF or GLB snapshot] --> Syntax[Metered syntax index and source map]
+    Primary[Immutable glTF or GLB snapshot] --> Syntax[Metered syntax index and raw payloads]
     Syntax --> Document[Private selected-profile typed document]
     Document --> Closure[Validated selected closure and accessor contracts]
     Scope[ParseScope dependency snapshots] --> Normalize

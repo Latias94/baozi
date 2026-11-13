@@ -1,7 +1,7 @@
 use crate::GltfFailure;
 use crate::source_map::{
-    GltfSourceMap, SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayload,
-    SourcePayloadKind, SourcePayloadSite, SourceRange,
+    SourceEntityId, SourceEntityKind, SourceExtensionKind, SourcePayload, SourcePayloadKind,
+    SourcePayloadSite, SourcePayloads, SourceRange,
 };
 use baozi_import::ParseContext;
 use baozi_import::{ImportWorkClass, MeteredVec, ParseFailure, ParseResult};
@@ -23,7 +23,7 @@ pub(crate) fn admit<'scope>(
     bytes: &[u8],
     raw_base: u64,
     is_glb: bool,
-) -> ParseResult<(GltfSourceMap<'scope>, JsonIndex<'scope>)> {
+) -> ParseResult<(SourcePayloads<'scope>, JsonIndex<'scope>)> {
     let limits = ctx.limits();
     ctx.enforce_resource_limit(
         "gltf-decoded-utf8-bytes",
@@ -38,7 +38,7 @@ pub(crate) fn admit<'scope>(
         frames,
         keys,
         stats,
-        mut source_map,
+        mut source_payloads,
         index,
         ..
     } = scanner;
@@ -54,8 +54,8 @@ pub(crate) fn admit<'scope>(
     ])?;
     debug_assert_eq!(stats.containers, stats.objects + stats.arrays);
     drop(keys);
-    source_map.finish(ctx)?;
-    Ok((source_map, index))
+    source_payloads.finish(ctx)?;
+    Ok((source_payloads, index))
 }
 
 pub(crate) type ValueId = usize;
@@ -168,7 +168,6 @@ enum SourceContext {
     Other,
     Entity {
         id: SourceEntityId,
-        map_index: usize,
     },
     EntityArray {
         kind: SourceEntityKind,
@@ -465,7 +464,7 @@ struct JsonScanner<'scope, 'bytes> {
     root_end: Option<usize>,
     frames: MeteredVec<'scope, JsonFrame>,
     keys: MeteredVec<'scope, JsonKey>,
-    source_map: GltfSourceMap<'scope>,
+    source_payloads: SourcePayloads<'scope>,
     index: JsonIndex<'scope>,
     stats: JsonStats,
 }
@@ -488,7 +487,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
             root_end: None,
             frames: ctx.vec("gltf-json-frame-stack"),
             keys: ctx.vec("gltf-json-object-keys"),
-            source_map: GltfSourceMap::new(ctx),
+            source_payloads: SourcePayloads::new(ctx),
             index: JsonIndex {
                 values: ctx.vec("gltf-json-structural-index"),
             },
@@ -793,14 +792,13 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
     ) -> ScanResult<SourceContext> {
         let first = self.peek();
         match parent {
-            None if first == Some(b'{') => self.begin_source_entity(
-                SourceEntityId {
+            None if first == Some(b'{') => Ok(SourceContext::Entity {
+                id: SourceEntityId {
                     kind: SourceEntityKind::Document,
                     parent_index: None,
                     source_index: 0,
                 },
-                ctx,
-            ),
+            }),
             Some(
                 frame @ JsonFrame {
                     source: SourceContext::Entity { id, .. },
@@ -954,26 +952,15 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 source: SourceContext::EntityArray { kind, parent_index },
                 next_ordinal,
                 ..
-            }) if first == Some(b'{') => self.begin_source_entity(
-                SourceEntityId {
+            }) if first == Some(b'{') => Ok(SourceContext::Entity {
+                id: SourceEntityId {
                     kind,
                     parent_index,
                     source_index: next_ordinal,
                 },
-                ctx,
-            ),
+            }),
             _ => Ok(SourceContext::Other),
         }
-    }
-
-    fn begin_source_entity(
-        &mut self,
-        id: SourceEntityId,
-        ctx: &mut ParseContext<'scope, '_>,
-    ) -> ScanResult<SourceContext> {
-        let start = self.source_range(self.cursor, ctx)?;
-        let map_index = self.source_map.begin_entity(ctx, id, start)?;
-        Ok(SourceContext::Entity { id, map_index })
     }
 
     fn source_range(
@@ -1029,7 +1016,7 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
                 member_range: self.source_range(frame.member_key_start, ctx)?,
                 value_range: self.source_range(self.cursor, ctx)?,
             };
-            self.source_map.begin_payload(ctx, argument_0)
+            self.source_payloads.begin_payload(ctx, argument_0)
         }?;
         if self.peek() != Some(b'{') {
             return Ok(SourceContext::Payload { payload_index });
@@ -1138,33 +1125,27 @@ impl<'scope, 'bytes> JsonScanner<'scope, 'bytes> {
         ctx: &mut ParseContext<'scope, '_>,
     ) -> ScanResult<()> {
         match source {
-            SourceContext::Entity { map_index, .. } => {
-                let range = self.source_range(raw_start, ctx)?;
-                let services = ctx;
-                let entity = self.source_map.entity_mut(map_index).ok_or_else(|| {
-                    services.format_failure(GltfFailure::internal(
-                        "JSON source range refers to a missing glTF entity",
-                    ))
-                })?;
-                entity.range = range;
-            }
             SourceContext::Payload { payload_index }
             | SourceContext::Extensions { payload_index, .. }
             | SourceContext::ExtensionProperty { payload_index, .. } => {
                 let range = self.source_range(raw_start, ctx)?;
                 let raw_end = self.absolute_offset(self.cursor, ctx)?;
                 let services = ctx;
-                let payload = self.source_map.payload_mut(payload_index).ok_or_else(|| {
-                    services.format_failure(GltfFailure::internal(
-                        "JSON source range refers to a missing glTF payload",
-                    ))
-                })?;
+                let payload = self
+                    .source_payloads
+                    .payload_mut(payload_index)
+                    .ok_or_else(|| {
+                        services.format_failure(GltfFailure::internal(
+                            "JSON source range refers to a missing glTF payload",
+                        ))
+                    })?;
                 payload.value_range = range;
                 payload.member_range.byte_length = raw_end
                     .checked_sub(payload.member_range.byte_offset)
                     .ok_or_else(|| services.allocation_failure("gltf-source-member-range"))?;
             }
             SourceContext::Other
+            | SourceContext::Entity { .. }
             | SourceContext::EntityArray { .. }
             | SourceContext::Property { .. } => {}
         }
@@ -2369,7 +2350,7 @@ mod tests {
     };
 
     type TestResult = Result<(), Box<dyn Error>>;
-    type Inspect = fn(&mut ParseContext<'_, '_>, &GltfSourceMap<'_>);
+    type Inspect = fn(&mut ParseContext<'_, '_>, &SourcePayloads<'_>, &JsonIndex<'_>);
 
     struct InspectAdmission {
         inspect: Inspect,
@@ -2407,8 +2388,9 @@ mod tests {
             _: &Self::Options,
             context: &mut baozi_import::ParseContext<'_, '_>,
         ) -> ParseResult<()> {
-            let map = GltfSourceMap::from_primary_for_test(context)?;
-            (self.inspect)(context, &map);
+            let surfaces = crate::admission::admit(context)?;
+            let (_, _, _, payloads, index) = surfaces.into_parts();
+            (self.inspect)(context, &payloads, &index);
             self.inspected.store(true, AtomicOrdering::SeqCst);
             // The test stops at admission, before either backend decode or scene construction.
             Err(context.format_failure(GltfFailure::internal("source map inspection completed")))
@@ -2492,26 +2474,38 @@ mod tests {
     #[test]
     fn raw_ranges_preserve_unicode_escaped_keys_and_glb_offsets() -> TestResult {
         let json = " \r\n{\"asset\":{\"version\":\"2.0\"},\"n\\u006fdes\":[{\"name\":\"包子🦀\",\"e\\u0078tras\": [\"原始\",{\"nodes\":[{}]}]}]}\n";
-        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(
+            scope: &mut ParseContext<'_, '_>,
+            map: &SourcePayloads<'_>,
+            index: &JsonIndex<'_>,
+        ) {
             let base = if scope.primary_bytes().starts_with(b"glTF") {
                 20
             } else {
                 0
             };
-            let document = map.get(id(SourceEntityKind::Document, None, 0)).unwrap();
-            assert_eq!(document.range.byte_offset, base + 3);
+            let document = &index.values.as_slice()[0];
+            let document_range =
+                SourceRange::from_json_offsets(base, document.start, document.end).unwrap();
+            assert_eq!(document_range.byte_offset, base + 3);
             assert_raw(
                 scope,
-                document.range,
+                document_range,
                 "{\"asset\":{\"version\":\"2.0\"},\"n\\u006fdes\":[{\"name\":\"包子🦀\",\"e\\u0078tras\": [\"原始\",{\"nodes\":[{}]}]}]}",
             );
-            let node = map.get(id(SourceEntityKind::Node, None, 0)).unwrap();
+            let nodes = index
+                .values
+                .as_slice()
+                .iter()
+                .find(|value| value.member == Some(SourceMember::Nodes))
+                .unwrap();
+            let node = &index.values.as_slice()[nodes.first_child.unwrap()];
             assert_raw(
                 scope,
-                node.range,
+                SourceRange::from_json_offsets(base, node.start, node.end).unwrap(),
                 "{\"name\":\"包子🦀\",\"e\\u0078tras\": [\"原始\",{\"nodes\":[{}]}]}",
             );
-            let payloads = map.payloads_for(node.id);
+            let payloads = map.payloads_for(id(SourceEntityKind::Node, None, 0));
             assert_eq!(payloads.len(), 1);
             assert_eq!(payloads[0].kind, SourcePayloadKind::Extras);
             assert_raw(scope, payloads[0].key_range, "\"e\\u0078tras\"");
@@ -2525,80 +2519,27 @@ mod tests {
                 payloads[0].value_range,
                 "[\"原始\",{\"nodes\":[{}]}]",
             );
-            assert_eq!(
-                map.entities().len(),
-                2,
-                "payload contents must not create entities"
-            );
         }
         inspect_admission(json.as_bytes(), inspect)?;
         inspect_admission(&glb(json.as_bytes()), inspect)
     }
 
     #[test]
-    fn indexed_entities_keep_local_ordinals_and_missing_ranges() -> TestResult {
-        let json = br#"{
-            "scenes":[{"name":"scene"}], "nodes":[null,{"name":"node"},[{}]],
-            "meshes":[{"primitives":[{"name":"m0p0"},{"name":"m0p1"}]},
-                      {"primitives":[{"name":"m1p0"}]}],
-            "materials":[{"name":"material"}], "textures":[{"name":"texture"}],
-            "images":[{"name":"image"}], "samplers":[{"name":"sampler"}],
-            "skins":[{"name":"skin"}], "buffers":[{"name":"buffer"}],
-            "bufferViews":[{"name":"view"}], "accessors":[{"name":"accessor"}],
-            "animations":[{"channels":[],"samplers":[{"name":"a0s0"}]},
-                          {"channels":[{"name":"a1c0"}],"samplers":[{"name":"a1s0"}]}],
-            "cameras":[{"name":"camera"}], "extras":{"meshes":[{}]}
-        }"#;
-        inspect_admission(json, |scope, map| {
-            let top_level = [
-                (SourceEntityKind::Scene, "scene"),
-                (SourceEntityKind::Material, "material"),
-                (SourceEntityKind::Texture, "texture"),
-                (SourceEntityKind::Image, "image"),
-                (SourceEntityKind::Sampler, "sampler"),
-                (SourceEntityKind::Skin, "skin"),
-                (SourceEntityKind::Buffer, "buffer"),
-                (SourceEntityKind::BufferView, "view"),
-                (SourceEntityKind::Accessor, "accessor"),
-                (SourceEntityKind::Camera, "camera"),
-            ];
-            for (kind, name) in top_level {
-                assert_raw(
-                    scope,
-                    map.get(id(kind, None, 0)).unwrap().range,
-                    &format!(r#"{{"name":"{name}"}}"#),
-                );
-            }
-            assert_raw(
-                scope,
-                map.get(id(SourceEntityKind::Node, None, 1)).unwrap().range,
-                r#"{"name":"node"}"#,
-            );
-            assert!(map.get(id(SourceEntityKind::Node, None, 0)).is_none());
-            assert!(map.get(id(SourceEntityKind::Node, None, 2)).is_none());
-            for (kind, parent, index, name) in [
-                (SourceEntityKind::Primitive, 0, 0, "m0p0"),
-                (SourceEntityKind::Primitive, 0, 1, "m0p1"),
-                (SourceEntityKind::Primitive, 1, 0, "m1p0"),
-                (SourceEntityKind::AnimationSampler, 0, 0, "a0s0"),
-                (SourceEntityKind::AnimationSampler, 1, 0, "a1s0"),
-                (SourceEntityKind::AnimationChannel, 1, 0, "a1c0"),
-            ] {
-                assert_raw(
-                    scope,
-                    map.get(id(kind, Some(parent), index)).unwrap().range,
-                    &format!(r#"{{"name":"{name}"}}"#),
-                );
-            }
-            assert!(
-                map.get(id(SourceEntityKind::AnimationChannel, Some(0), 0))
-                    .is_none()
-            );
-            assert!(
-                map.get(id(SourceEntityKind::Primitive, Some(2), 0))
-                    .is_none()
-            );
-            assert_eq!(map.entities().len(), 22);
+    fn indexed_array_children_keep_null_object_and_array_ordinals() -> TestResult {
+        let json = br#"{"nodes":[null,{"name":"node"},[{}]],"extras":{"nodes":[{}]}}"#;
+        inspect_admission(json, |_, payloads, index| {
+            let rows = index.values.as_slice();
+            let nodes = &rows[rows[0].first_child.unwrap()];
+            assert_eq!(nodes.member, Some(SourceMember::Nodes));
+            assert_eq!(nodes.child_count, 3);
+            let null = &rows[nodes.first_child.unwrap()];
+            let object = &rows[null.next_sibling.unwrap()];
+            let array = &rows[object.next_sibling.unwrap()];
+            assert!(null.kind == ValueKind::Null);
+            assert!(object.kind == ValueKind::Object);
+            assert!(array.kind == ValueKind::Array);
+            assert!(array.next_sibling.is_none());
+            assert_eq!(payloads.payloads().len(), 1);
         })
     }
 
@@ -2623,7 +2564,7 @@ mod tests {
           "animations":[{"channels":[{"target":{"extras":3}}],"samplers":[{"extras":4}]}],
           "cameras":[{"perspective":{"extras":5}}]
         }"#;
-        inspect_admission(json, |scope, map| {
+        inspect_admission(json, |scope, map, _index| {
             let material = id(SourceEntityKind::Material, None, 0);
             let payloads = map.payloads_for(material);
             for (site, tex_coord) in [
@@ -2673,13 +2614,6 @@ mod tests {
                 scope,
                 unsupported_site.value_range,
                 r#"{"extras":{"nodes":[{}]}}"#,
-            );
-            assert_eq!(
-                map.entities()
-                    .iter()
-                    .filter(|entity| entity.id.kind == SourceEntityKind::Node)
-                    .count(),
-                2
             );
             let node_payloads = map.payloads_for(id(SourceEntityKind::Node, None, 1));
             assert_eq!(node_payloads.len(), 2);
@@ -2748,7 +2682,11 @@ mod tests {
                 {"extensions":{"KHR_materials_unlit" : [{"extras":false,"extensions":{"KHR_materials_unlit":{}}}]}}
             ]
         }"#;
-        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(
+            scope: &mut ParseContext<'_, '_>,
+            map: &SourcePayloads<'_>,
+            _index: &JsonIndex<'_>,
+        ) {
             let expected = [
                 ("{}", None, None),
                 (r#"{"extras":null}"#, Some("null"), None),
@@ -2769,7 +2707,6 @@ mod tests {
                     None,
                 ),
             ];
-            assert_eq!(map.entities().len(), expected.len() + 1);
             for (index, (value, extras, extensions)) in expected.into_iter().enumerate() {
                 let owner = id(SourceEntityKind::Material, None, index);
                 let payloads = map.payloads_for(owner);
@@ -2830,8 +2767,7 @@ mod tests {
                 }}}
             }]
         }"#;
-        inspect_admission(json, |scope, map| {
-            assert_eq!(map.entities().len(), 2);
+        inspect_admission(json, |scope, map, _index| {
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             assert_eq!(payloads.len(), 12);
             assert_eq!(
@@ -2935,8 +2871,11 @@ mod tests {
                 }
             }]
         }"#;
-        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
-            assert_eq!(map.entities().len(), 2);
+        fn inspect(
+            scope: &mut ParseContext<'_, '_>,
+            map: &SourcePayloads<'_>,
+            _index: &JsonIndex<'_>,
+        ) {
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             assert_eq!(payloads.len(), 5);
             for (site, kind, key, member, value) in [
@@ -3008,9 +2947,7 @@ mod tests {
                 "label":"raw"
             }}}]
         }"#;
-        inspect_admission(json, |scope, map| {
-            assert_eq!(map.entities().len(), 2);
-            assert!(map.get(id(SourceEntityKind::Node, None, 0)).is_none());
+        inspect_admission(json, |scope, map, _index| {
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             let expected = [
                 ("nodes", "[{}]"),
@@ -3057,7 +2994,7 @@ mod tests {
                 "extensions":{"KHR_materials_unlit":{"extensions":{"KHR_materials_unlit":{"extras":8}}}}
             }]
         }"#;
-        inspect_admission(json, |scope, map| {
+        inspect_admission(json, |scope, map, _index| {
             let document = id(SourceEntityKind::Document, None, 0);
             let material = id(SourceEntityKind::Material, None, 0);
             for (owner, site, marker) in [
@@ -3129,10 +3066,7 @@ mod tests {
                 }}
             }]
         }"#;
-        inspect_admission(json, |scope, map| {
-            assert_eq!(map.entities().len(), 2);
-            assert!(map.get(id(SourceEntityKind::Node, None, 0)).is_none());
-            assert!(map.get(id(SourceEntityKind::Material, None, 1)).is_none());
+        inspect_admission(json, |scope, map, _index| {
             assert_eq!(map.payloads().len(), 5);
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             assert_eq!(payloads.len(), 4);
@@ -3181,12 +3115,13 @@ mod tests {
                 }
             }]
         }"#;
-        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(
+            scope: &mut ParseContext<'_, '_>,
+            map: &SourcePayloads<'_>,
+            _index: &JsonIndex<'_>,
+        ) {
             use SourcePayloadSite as Site;
-            assert_eq!(map.entities().len(), 2);
-            assert!(map.get(id(SourceEntityKind::Material, None, 0)).is_none());
             let owner = id(SourceEntityKind::Material, None, 1);
-            assert!(map.get(owner).is_some());
             let payloads = map.payloads_for(owner);
             assert_eq!(payloads.len(), 26);
             assert_eq!(map.payloads().len(), payloads.len());
@@ -3308,8 +3243,11 @@ mod tests {
                 }
             }}
         ]}"#;
-        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
-            assert_eq!(map.entities().len(), 14);
+        fn inspect(
+            scope: &mut ParseContext<'_, '_>,
+            map: &SourcePayloads<'_>,
+            _index: &JsonIndex<'_>,
+        ) {
             assert_eq!(map.payloads().len(), 37);
             for (start, kind, name, array) in [
                 (
@@ -3402,9 +3340,12 @@ mod tests {
                 "sheenRoughnessTexture":{"index":4,"unexpected" : 8,"extensions":{"KHR_texture_transform":{"unexpected" : true}}}
             }
         }}]}"#;
-        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(
+            scope: &mut ParseContext<'_, '_>,
+            map: &SourcePayloads<'_>,
+            _index: &JsonIndex<'_>,
+        ) {
             use SourcePayloadSite as Site;
-            assert_eq!(map.entities().len(), 2);
             let payloads = map.payloads_for(id(SourceEntityKind::Material, None, 0));
             let properties = payloads
                 .iter()
@@ -3490,12 +3431,15 @@ mod tests {
                 }
             }]
         }"#;
-        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
+        fn inspect(
+            scope: &mut ParseContext<'_, '_>,
+            map: &SourcePayloads<'_>,
+            _index: &JsonIndex<'_>,
+        ) {
             use SourceExtensionKind as Extension;
             use SourcePayloadSite as Site;
             let document = id(SourceEntityKind::Document, None, 0);
             let material = id(SourceEntityKind::Material, None, 0);
-            assert_eq!(map.entities().len(), 4);
             for (owner, site, kind, name, marker) in [
                 (
                     document,
@@ -3711,23 +3655,31 @@ mod tests {
     }
 
     #[test]
-    fn empty_objects_and_arrays_do_not_fabricate_source_entities() -> TestResult {
-        inspect_admission(b"{}", |scope, map| {
-            assert_eq!(map.entities().len(), 1);
-            assert_raw(scope, map.entities()[0].range, "{}");
-            assert!(map.payloads().is_empty());
+    fn empty_values_keep_only_their_actual_structural_rows() -> TestResult {
+        inspect_admission(b"{}", |scope, payloads, index| {
+            let root = &index.values.as_slice()[0];
+            assert!(root.kind == ValueKind::Object);
+            assert_eq!(index.values.len(), 1);
+            assert_eq!(&scope.primary_bytes()[root.start..root.end], b"{}");
+            assert!(payloads.payloads().is_empty());
         })?;
         inspect_admission(
             br#"{"scenes":[],"nodes":[],"meshes":[],"animations":[]}"#,
-            |_, map| {
-                assert_eq!(map.entities().len(), 1);
-                assert!(map.get(id(SourceEntityKind::Scene, None, 0)).is_none());
-                assert!(map.payloads().is_empty());
+            |_, payloads, index| {
+                assert_eq!(index.values.len(), 5);
+                assert_eq!(index.values.as_slice()[0].child_count, 4);
+                assert!(
+                    index.values.as_slice()[1..]
+                        .iter()
+                        .all(|row| row.kind == ValueKind::Array && row.child_count == 0)
+                );
+                assert!(payloads.payloads().is_empty());
             },
         )?;
-        inspect_admission(b"[]", |_, map| {
-            assert!(map.entities().is_empty());
-            assert!(map.get(id(SourceEntityKind::Document, None, 0)).is_none());
+        inspect_admission(b"[]", |_, _, index| {
+            assert_eq!(index.values.len(), 1);
+            assert!(index.values.as_slice()[0].kind == ValueKind::Array);
+            assert_eq!(index.values.as_slice()[0].child_count, 0);
         })
     }
 
@@ -3745,14 +3697,17 @@ mod tests {
             "materials":[{"extensions":{"KHR_lights_punctual":{"lights":[{}]}}}],
             "extras":{"extensions":{"KHR_lights_punctual":{"lights":[{}]}}}
         }"#;
-        fn inspect(scope: &mut ParseContext<'_, '_>, map: &GltfSourceMap<'_>) {
-            let lights = map
-                .entities()
-                .iter()
-                .filter(|entity| entity.id.kind == SourceEntityKind::Light)
-                .collect::<Vec<_>>();
-            assert_eq!(lights.len(), 1);
-            assert_eq!(lights[0].id, id(SourceEntityKind::Light, None, 0));
+        fn inspect(
+            scope: &mut ParseContext<'_, '_>,
+            map: &SourcePayloads<'_>,
+            _index: &JsonIndex<'_>,
+        ) {
+            assert!(
+                map.payloads()
+                    .iter()
+                    .filter(|payload| payload.owner.kind == SourceEntityKind::Light)
+                    .all(|payload| payload.owner == id(SourceEntityKind::Light, None, 0))
+            );
             for (owner, site, raw) in [
                 (
                     id(SourceEntityKind::Document, None, 0),

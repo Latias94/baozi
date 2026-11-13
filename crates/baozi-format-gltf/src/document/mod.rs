@@ -13,9 +13,9 @@ mod validate;
 use crate::{
     admission::AdmittedSurfaces,
     json_syntax::{JsonIndex, ValueId},
-    source_map::GltfSourceMap,
+    source_map::{SourceEntity, SourceEntityId, SourceEntityKind, SourcePayloads, SourceRange},
 };
-use baozi_import::ParseResult;
+use baozi_import::{ImportWorkClass, ParseFailure, ParseResult};
 use schema::Text;
 pub(crate) use schema::{
     AlphaMode, MagFilter, MinFilter, WrappingMode,
@@ -46,9 +46,10 @@ pub(crate) fn is_supported_extension(name: &str) -> bool {
 pub(crate) struct Document<'scope> {
     tables: schema::Tables<'scope>,
     has_mesh_quantization: bool,
-    source_map: GltfSourceMap<'scope>,
+    source_payloads: SourcePayloads<'scope>,
     index: JsonIndex<'scope>,
     json: &'scope [u8],
+    json_raw_base: u64,
     bin: Option<&'scope [u8]>,
 }
 
@@ -57,7 +58,7 @@ impl<'scope> Document<'scope> {
         ctx: &mut ParseContext<'session, '_>,
         surfaces: AdmittedSurfaces<'scope>,
     ) -> ParseResult<Self> {
-        let (json, bin, source_map, index) = surfaces.into_parts();
+        let (json, bin, json_raw_base, source_payloads, index) = surfaces.into_parts();
         let tables = decode::Decoder {
             bytes: json,
             index: &index,
@@ -67,9 +68,10 @@ impl<'scope> Document<'scope> {
         Ok(Self {
             tables,
             has_mesh_quantization,
-            source_map,
+            source_payloads,
             index,
             json,
+            json_raw_base,
             bin,
         })
     }
@@ -80,8 +82,172 @@ impl<'scope> Document<'scope> {
     pub(crate) fn has_mesh_quantization(&self) -> bool {
         self.has_mesh_quantization
     }
-    pub(crate) fn source_map(&self) -> &GltfSourceMap<'scope> {
-        &self.source_map
+    pub(crate) fn source_payloads(&self) -> &SourcePayloads<'scope> {
+        &self.source_payloads
+    }
+
+    pub(crate) fn source_entity(&self, id: SourceEntityId) -> Option<SourceEntity> {
+        use SourceEntityKind::*;
+
+        let value = match (id.kind, id.parent_index, id.source_index) {
+            (Document, None, 0) => 0,
+            (Scene, None, index) => self.tables.scenes.get(index)?.source_value,
+            (Node, None, index) => self.tables.nodes.get(index)?.source_value,
+            (Mesh, None, index) => self.tables.meshes.get(index)?.source_value,
+            (Primitive, Some(parent), index) => {
+                self.tables
+                    .meshes
+                    .get(parent)?
+                    .primitives
+                    .get(index)?
+                    .source_value
+            }
+            (Material, None, index) => self.tables.materials.get(index)?.source_value,
+            (Texture, None, index) => self.tables.textures.get(index)?.source_value,
+            (Image, None, index) => self.tables.images.get(index)?.source_value,
+            (Sampler, None, index) => self.tables.samplers.get(index)?.source_value,
+            (Skin, None, index) => self.tables.skins.get(index)?.source_value,
+            (Buffer, None, index) => self.tables.buffers.get(index)?.source_value,
+            (BufferView, None, index) => self.tables.buffer_views.get(index)?.source_value,
+            (Accessor, None, index) => self.tables.accessors.get(index)?.source_value,
+            (Animation, None, index) => self.tables.animations.get(index)?.source_value,
+            (AnimationChannel, Some(parent), index) => {
+                self.tables
+                    .animations
+                    .get(parent)?
+                    .channels
+                    .get(index)?
+                    .source_value
+            }
+            (AnimationSampler, Some(parent), index) => {
+                self.tables
+                    .animations
+                    .get(parent)?
+                    .samplers
+                    .get(index)?
+                    .source_value
+            }
+            (Camera, None, index) => self.tables.cameras.get(index)?.source_value,
+            (Light, None, index) => *self.tables.lights.get(index)?,
+            _ => return None,
+        };
+        Some(SourceEntity {
+            id,
+            range: self.source_range(value)?,
+        })
+    }
+
+    fn source_range(&self, value: ValueId) -> Option<SourceRange> {
+        let value = self.index.values.as_slice().get(value)?;
+        SourceRange::from_json_offsets(self.json_raw_base, value.start, value.end)
+    }
+
+    pub(crate) fn visit_source_ids<'session: 'scope, E>(
+        &self,
+        ctx: &mut ParseContext<'session, '_>,
+        mut visit: impl FnMut(SourceEntityId, &mut ParseContext<'session, '_>) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<ParseFailure>,
+    {
+        use SourceEntityKind::*;
+
+        // Keep the enum order and each table's original source ordinals without staging rows.
+        self.visit_source_ids_in_table(ctx, Document, None, 1, &mut visit)?;
+        self.visit_source_ids_in_table(ctx, Scene, None, self.tables.scenes.len(), &mut visit)?;
+        self.visit_source_ids_in_table(ctx, Node, None, self.tables.nodes.len(), &mut visit)?;
+        self.visit_source_ids_in_table(ctx, Mesh, None, self.tables.meshes.len(), &mut visit)?;
+        for (parent, mesh) in self.tables.meshes.iter().enumerate() {
+            // Empty parents still perform bounded work and observe cancellation.
+            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+            self.visit_source_ids_in_table(
+                ctx,
+                Primitive,
+                Some(parent),
+                mesh.primitives.len(),
+                &mut visit,
+            )?;
+        }
+        self.visit_source_ids_in_table(
+            ctx,
+            Material,
+            None,
+            self.tables.materials.len(),
+            &mut visit,
+        )?;
+        self.visit_source_ids_in_table(ctx, Texture, None, self.tables.textures.len(), &mut visit)?;
+        self.visit_source_ids_in_table(ctx, Image, None, self.tables.images.len(), &mut visit)?;
+        self.visit_source_ids_in_table(ctx, Sampler, None, self.tables.samplers.len(), &mut visit)?;
+        self.visit_source_ids_in_table(ctx, Skin, None, self.tables.skins.len(), &mut visit)?;
+        self.visit_source_ids_in_table(ctx, Buffer, None, self.tables.buffers.len(), &mut visit)?;
+        self.visit_source_ids_in_table(
+            ctx,
+            BufferView,
+            None,
+            self.tables.buffer_views.len(),
+            &mut visit,
+        )?;
+        self.visit_source_ids_in_table(
+            ctx,
+            Accessor,
+            None,
+            self.tables.accessors.len(),
+            &mut visit,
+        )?;
+        self.visit_source_ids_in_table(
+            ctx,
+            Animation,
+            None,
+            self.tables.animations.len(),
+            &mut visit,
+        )?;
+        for (parent, animation) in self.tables.animations.iter().enumerate() {
+            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+            self.visit_source_ids_in_table(
+                ctx,
+                AnimationChannel,
+                Some(parent),
+                animation.channels.len(),
+                &mut visit,
+            )?;
+        }
+        for (parent, animation) in self.tables.animations.iter().enumerate() {
+            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+            self.visit_source_ids_in_table(
+                ctx,
+                AnimationSampler,
+                Some(parent),
+                animation.samplers.len(),
+                &mut visit,
+            )?;
+        }
+        self.visit_source_ids_in_table(ctx, Camera, None, self.tables.cameras.len(), &mut visit)?;
+        self.visit_source_ids_in_table(ctx, Light, None, self.tables.lights.len(), &mut visit)
+    }
+
+    fn visit_source_ids_in_table<'session: 'scope, E>(
+        &self,
+        ctx: &mut ParseContext<'session, '_>,
+        kind: SourceEntityKind,
+        parent_index: Option<usize>,
+        count: usize,
+        visit: &mut impl FnMut(SourceEntityId, &mut ParseContext<'session, '_>) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<ParseFailure>,
+    {
+        for source_index in 0..count {
+            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+            visit(
+                SourceEntityId {
+                    kind,
+                    parent_index,
+                    source_index,
+                },
+                ctx,
+            )?;
+        }
+        Ok(())
     }
     pub(crate) fn bin_bytes(&self) -> Option<&'scope [u8]> {
         self.bin

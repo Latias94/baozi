@@ -1,5 +1,6 @@
 //! The private selected profile. Containers own their admission; source ordinals never compact.
 
+use crate::json_syntax::ValueId;
 use baozi_import::{MeteredString, MeteredVec};
 use std::{fmt, ops::Deref};
 
@@ -98,9 +99,11 @@ pub(crate) struct Tables<'scope> {
 }
 
 pub(crate) struct Scene<'scope> {
+    pub(crate) source_value: ValueId,
     pub(crate) nodes: List<'scope, Index>,
 }
 pub(crate) struct Node<'scope> {
+    pub(crate) source_value: ValueId,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) children: List<'scope, Index>,
     pub(crate) mesh: Option<Index>,
@@ -114,6 +117,7 @@ pub(crate) struct Node<'scope> {
     pub(crate) weights: Option<List<'scope, f32>>,
 }
 pub(crate) struct Buffer<'scope> {
+    pub(crate) source_value: ValueId,
     pub(crate) uri: Option<Text<'scope>>,
     pub(crate) byte_length: u64,
 }
@@ -135,6 +139,7 @@ pub(crate) struct LightSpot {
 pub(crate) mod buffer {
     use super::*;
     pub(crate) struct View {
+        pub(crate) source_value: ValueId,
         pub(crate) buffer: Index,
         pub(crate) byte_offset: Option<u64>,
         pub(crate) byte_length: u64,
@@ -169,6 +174,7 @@ pub(crate) mod accessor {
         pub(crate) len: usize,
     }
     pub(crate) struct Accessor {
+        pub(crate) source_value: ValueId,
         pub(crate) buffer_view: Option<Index>,
         pub(crate) byte_offset: Option<u64>,
         pub(crate) component_type: ComponentType,
@@ -254,11 +260,13 @@ pub(crate) mod mesh {
         }
     }
     pub(crate) struct Mesh<'scope> {
+        pub(crate) source_value: ValueId,
         pub(crate) name: Option<Text<'scope>>,
         pub(crate) primitives: List<'scope, Primitive<'scope>>,
         pub(crate) weights: Option<List<'scope, f32>>,
     }
     pub(crate) struct Primitive<'scope> {
+        pub(crate) source_value: ValueId,
         pub(crate) attributes: Attributes<'scope>,
         pub(crate) indices: Option<Index>,
         pub(crate) material: Option<Index>,
@@ -294,11 +302,13 @@ pub(crate) mod animation {
         CubicSpline,
     }
     pub(crate) struct Animation<'scope> {
+        pub(crate) source_value: ValueId,
         pub(crate) name: Option<Text<'scope>>,
         pub(crate) channels: List<'scope, Channel>,
         pub(crate) samplers: List<'scope, Sampler>,
     }
     pub(crate) struct Channel {
+        pub(crate) source_value: ValueId,
         pub(crate) sampler: Index,
         pub(crate) target: Target,
     }
@@ -307,24 +317,28 @@ pub(crate) mod animation {
         pub(crate) path: Property,
     }
     pub(crate) struct Sampler {
+        pub(crate) source_value: ValueId,
         pub(crate) input: Index,
         pub(crate) output: Index,
         pub(crate) interpolation: Interpolation,
     }
 }
 pub(crate) struct Skin<'scope> {
+    pub(crate) source_value: ValueId,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) joints: List<'scope, Index>,
     pub(crate) skeleton: Option<Index>,
     pub(crate) inverse_bind_matrices: Option<Index>,
 }
 pub(crate) struct Image<'scope> {
+    pub(crate) source_value: ValueId,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) uri: Option<Text<'scope>>,
     pub(crate) mime_type: Option<Text<'scope>>,
     pub(crate) buffer_view: Option<Index>,
 }
 pub(crate) struct Texture<'scope> {
+    pub(crate) source_value: ValueId,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) source: Index,
     pub(crate) sampler: Option<Index>,
@@ -350,6 +364,7 @@ pub(crate) enum WrappingMode {
     Repeat,
 }
 pub(crate) struct Sampler<'scope> {
+    pub(crate) source_value: ValueId,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) mag_filter: Option<MagFilter>,
     pub(crate) min_filter: Option<MinFilter>,
@@ -363,6 +378,7 @@ pub(crate) enum AlphaMode {
     Blend,
 }
 pub(crate) struct Material<'scope> {
+    pub(crate) source_value: ValueId,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) pbr_metallic_roughness: Pbr,
     pub(crate) emissive_factor: [f32; 3],
@@ -417,6 +433,7 @@ pub(crate) mod extensions {
     }
 }
 pub(crate) struct Camera<'scope> {
+    pub(crate) source_value: ValueId,
     pub(crate) name: Option<Text<'scope>>,
     pub(crate) projection: Projection,
 }

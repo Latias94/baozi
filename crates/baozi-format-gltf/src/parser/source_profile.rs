@@ -6,9 +6,7 @@ use super::{
     gltf_parse_error, model::NormalizedGltf, poll_parser_loop, to_u64,
 };
 use crate::document::schema as json;
-use crate::source_map::{
-    GltfSourceMap, SourceEntity, SourceEntityId, SourceEntityKind, SourcePayloadKind,
-};
+use crate::source_map::{SourceEntity, SourceEntityId, SourceEntityKind, SourcePayloadKind};
 use baozi_import::ImportWorkClass;
 use baozi_import::MeteredVec;
 use baozi_import::authoring::{
@@ -46,20 +44,21 @@ pub(super) const fn entity(
 pub(super) const DOCUMENT: SourceEntityId = entity(SourceEntityKind::Document, None, 0);
 
 impl<'scope> SelectedSourceProfile<'scope> {
-    pub(super) fn from_source_map(
+    pub(super) fn from_document(
         ctx: &mut ParseContext<'scope, '_>,
-        map: &GltfSourceMap<'_>,
+        document: &crate::document::Document<'scope>,
         selected: impl Fn(SourceEntityId) -> bool,
     ) -> Result<Self> {
         let mut entries = ctx.vec("gltf-selected-source-identities");
         let mut extras = ctx.vec("gltf-selected-source-extras");
         let primary_len = to_u64(ctx.primary_bytes().len());
-        for (index, &source) in map.entities().iter().enumerate() {
-            poll_parser_loop(ctx, index)?;
-            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
-            if !selected(source.id) {
-                continue;
+        document.visit_source_ids(ctx, |id, ctx| -> Result<()> {
+            if !selected(id) {
+                return Ok(());
             }
+            let source = document.source_entity(id).ok_or_else(|| {
+                GltfFailure::internal("typed glTF declaration has no admitted source range")
+            })?;
             let locator = source_locator(source, primary_len)?;
             ctx.push(
                 &mut entries,
@@ -68,15 +67,20 @@ impl<'scope> SelectedSourceProfile<'scope> {
                     locator,
                 },
             )?;
-            let primary_bytes = ctx.primary_bytes().len();
-            let payloads = lookup(ctx, primary_bytes, 2, || map.payloads_for(source.id))?;
-            for payload in payloads {
-                ctx.charge(ImportWorkClass::WorkUnits, 1)?;
-                if payload.kind == SourcePayloadKind::Extras {
-                    ctx.push(&mut extras, SourceExtras::new(payload)?)?;
+            if !document.source_payloads().is_empty() {
+                let primary_bytes = ctx.primary_bytes().len();
+                let payloads = lookup(ctx, primary_bytes, 2, || {
+                    document.source_payloads().payloads_for(source.id)
+                })?;
+                for payload in payloads {
+                    ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+                    if payload.kind == SourcePayloadKind::Extras {
+                        ctx.push(&mut extras, SourceExtras::new(payload)?)?;
+                    }
                 }
             }
-        }
+            Ok(())
+        })?;
         // Multiple extras sites can belong to one declaration. Keep their real metadata keys
         // ordered independently of the source map's schema-site enumeration.
         let mut comparisons = 0;

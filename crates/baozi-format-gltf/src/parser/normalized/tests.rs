@@ -1,7 +1,8 @@
 use super::*;
+use crate::GltfFailure;
 use crate::parser::model::{AttributeStorage, LogicalMeshStorage, PrimitiveStorage};
 use crate::parser::{ContentError, animation, owned_name};
-use crate::source_map::{GltfSourceMap, SourceEntityKind};
+use crate::source_map::SourceEntityKind;
 use baozi_import::{
     DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor, FormatSelection,
     ImportConfigOverlay, ImportOperationControl, ImportRequest, ImportRequestLayer,
@@ -10,12 +11,14 @@ use baozi_import::{
 };
 use baozi_import::{MeteredVec, ParseContext};
 use baozi_io::{AssetPath, MemoryAssetIo};
+use baozi_operation::{CancellationOrigin, CancellationToken, ControlCause};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const FIXTURE_PRIMARY: &[u8] =
-    br#"{"fixture":true,"nodes":[{}],"meshes":[{"primitives":[{}]}],"accessors":[{},{}]}"#;
+    br#"{"asset":{"version":"2.0"},"fixture":true,"nodes":[{}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]}]}"#;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 enum FixtureFault {
     #[default]
     None,
@@ -23,6 +26,7 @@ enum FixtureFault {
     MissingNodeOrigin,
     InspectSourceMap,
     Light,
+    CancelSourceParents(CancellationToken, Arc<AtomicUsize>),
 }
 
 struct HandBuiltModel(FixtureFault);
@@ -54,7 +58,7 @@ impl Format for HandBuiltModel {
     }
 
     fn parse(&self, _: &Self::Options, context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
-        let result = { build_fixture(context, self.0) }.and_then(|model| submit(context, &model));
+        let result = { build_fixture(context, &self.0) }.and_then(|model| submit(context, &model));
         match result {
             Ok(()) => Ok(()),
             Err(ContentError::Scope(failure)) => Err(failure),
@@ -80,12 +84,25 @@ fn one<'scope, T>(scope: &mut ParseContext<'scope, '_>, value: T) -> Result<Mete
 
 fn build_fixture<'scope>(
     scope: &mut ParseContext<'scope, '_>,
-    fault: FixtureFault,
+    fault: &FixtureFault,
 ) -> Result<NormalizedGltf<'scope>> {
     use source_profile::{DOCUMENT, SelectedSourceProfile, entity};
-    let map = GltfSourceMap::from_primary_for_test(scope)?;
+    let surfaces = crate::admission::admit(scope)?;
+    let document = crate::document::Document::decode(scope, surfaces)?;
+    if let FixtureFault::CancelSourceParents(token, visited) = fault {
+        document.visit_source_ids(scope, |id, _| {
+            if id.kind == SourceEntityKind::Animation {
+                visited.fetch_add(1, Ordering::SeqCst);
+                if id.source_index + 1 == document.tables().animations.len() {
+                    token.cancel();
+                }
+            }
+            Ok::<(), baozi_import::ParseFailure>(())
+        })?;
+        return Err(GltfFailure::internal("empty source parents ignored cancellation").into());
+    }
     if matches!(fault, FixtureFault::InspectSourceMap) {
-        inspect_source_inventory(scope, &map)?;
+        inspect_source_inventory(scope, &document)?;
     }
     let node_source = entity(SourceEntityKind::Node, None, 0);
     let mesh_source = entity(SourceEntityKind::Mesh, None, 0);
@@ -102,7 +119,7 @@ fn build_fixture<'scope>(
         delta_source,
         light_source,
     ];
-    let mut sources = SelectedSourceProfile::from_source_map(scope, &map, |id| {
+    let mut sources = SelectedSourceProfile::from_document(scope, &document, |id| {
         inventory.contains(&id)
             && !(matches!(fault, FixtureFault::MissingNodeSource) && id == node_source)
     })?;
@@ -293,6 +310,12 @@ fn import_fixture(
     baozi_import::ImportResult<baozi_import::ImportReport>,
     Box<dyn std::error::Error>,
 > {
+    let control = match &fault {
+        FixtureFault::CancelSourceParents(token, _) => {
+            ImportOperationControl::default().with_cancellation(token.clone())
+        }
+        _ => ImportOperationControl::default(),
+    };
     let mut registry = RegistryBuilder::new();
     registry.register(HandBuiltModel(fault))?;
     let request = registry.freeze(RegistryBuildLimits::default())?.plan(
@@ -308,14 +331,43 @@ fn import_fixture(
     let io = MemoryAssetIo::new();
     let path = AssetPath::new("hand-built.gltf")?;
     io.try_insert(path.clone(), Arc::<[u8]>::from(primary))?;
-    Ok(request.read_asset(&io, path, ImportOperationControl::default()))
+    Ok(request.read_asset(&io, path, control))
+}
+
+#[test]
+fn source_id_traversal_cancels_before_skipping_empty_animation_parents()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut document: serde_json::Value = serde_json::from_slice(FIXTURE_PRIMARY)?;
+    document["animations"] = serde_json::json!(vec![
+        serde_json::json!({"channels": [], "samplers": []});
+        257
+    ]);
+    let visited = Arc::new(AtomicUsize::new(0));
+    let failure = import_fixture(
+        &serde_json::to_vec(&document)?,
+        FixtureFault::CancelSourceParents(CancellationToken::new(), Arc::clone(&visited)),
+    )?
+    .expect_err("empty-parent traversal must observe the armed signal")
+    .into_operation_failure()?;
+    assert_eq!(visited.load(Ordering::SeqCst), 257);
+    assert!(matches!(
+        failure.cause(),
+        baozi_import::ImportCause::Scope(abort)
+            if matches!(abort.cause(), baozi_import::ScopeAbortCause::Control(
+                ControlCause::Cancelled { origin: CancellationOrigin::Signal }
+            ))
+    ));
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    assert_eq!(failure.ledger().active_reservations(), 0);
+    Ok(())
 }
 
 #[test]
 fn hand_built_light_reaches_spatial_authoring_and_direct_source_origin()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     // The light payload deliberately has no decoder meaning; this seam submits the owned model.
-    let primary = br#"{"fixture":true,"nodes":[{}],"meshes":[{"primitives":[{}]}],"accessors":[{},{}],"extensions":{"KHR_lights_punctual":{"lights":[{"fixture":true}]}}}"#;
+    let primary = br#"{"asset":{"version":"2.0"},"fixture":true,"nodes":[{}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]}],"extensions":{"KHR_lights_punctual":{"lights":[{"fixture":true}]}}}"#;
     let report = import_fixture(primary, FixtureFault::Light)??;
     let scene = report.scene();
     let light = scene.lights().next().unwrap();
@@ -340,7 +392,7 @@ fn hand_built_light_reaches_spatial_authoring_and_direct_source_origin()
 }
 
 #[test]
-fn canonical_authoring_accepts_a_hand_built_model_without_a_decoder()
+fn canonical_authoring_accepts_a_hand_built_model_with_real_declaration_sources()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let report = import_fixture(FIXTURE_PRIMARY, FixtureFault::None)??;
     let scene = report.scene();
@@ -562,7 +614,7 @@ fn decoded_geometry_pools_preserve_mixed_streams_across_primitives()
 #[test]
 fn normalized_authoring_rejects_missing_declared_source_ranges()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let missing_source = br#"{"fixture":true,"meshes":[{"primitives":[{}]}],"accessors":[{},{}]}"#;
+    let missing_source = br#"{"asset":{"version":"2.0"},"fixture":true,"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]}]}"#;
     for (primary, fault) in [
         (missing_source.as_slice(), FixtureFault::None),
         (FIXTURE_PRIMARY, FixtureFault::MissingNodeSource),
@@ -576,12 +628,12 @@ fn normalized_authoring_rejects_missing_declared_source_ranges()
     Ok(())
 }
 
-fn inspect_source_inventory(
-    scope: &mut ParseContext<'_, '_>,
-    map: &GltfSourceMap<'_>,
+fn inspect_source_inventory<'scope>(
+    scope: &mut ParseContext<'scope, '_>,
+    document: &crate::document::Document<'scope>,
 ) -> Result<()> {
     use source_profile::{DOCUMENT, SelectedSourceProfile, entity};
-    let mut sources = SelectedSourceProfile::from_source_map(scope, map, |id| {
+    let mut sources = SelectedSourceProfile::from_document(scope, document, |id| {
         id.kind != SourceEntityKind::Node || id.source_index < 2
     })?;
     let raw_base = if scope.primary_bytes().starts_with(b"glTF") {
@@ -670,29 +722,32 @@ fn inspect_source_inventory(
 }
 
 #[test]
-fn selected_inventory_preserves_nested_parent_identity_and_glb_raw_offsets_without_a_decoder()
+fn selected_inventory_preserves_nested_parent_identity_and_glb_raw_offsets_from_typed_declarations()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let json = br#"{"fixture":true,"nodes":[{"name":"same"},{"name":"same"},{"name":"omitted"}],"meshes":[{"primitives":[{},{}]},{"primitives":[{}]}],"accessors":[{},{}],"animations":[{"channels":[{},{}],"samplers":[{}]},{"channels":[{}],"samplers":[{}]}]}"#;
-    let padded_length = json.len().div_ceil(4) * 4;
-    let mut glb = Vec::new();
-    glb.extend_from_slice(b"glTF");
-    glb.extend_from_slice(&2u32.to_le_bytes());
-    glb.extend_from_slice(&(20 + padded_length as u32).to_le_bytes());
-    glb.extend_from_slice(&(padded_length as u32).to_le_bytes());
-    glb.extend_from_slice(b"JSON");
-    glb.extend_from_slice(json);
-    glb.resize(20 + padded_length, b' ');
-    for primary in [json.as_slice(), glb.as_slice()] {
-        let report = import_fixture(primary, FixtureFault::InspectSourceMap)??;
-        let snapshot =
-            report
-                .scene()
-                .capture_snapshot(baozi_import::SceneSnapshotLimits::try_new(
-                    32 * 1024,
-                    256,
-                    1_000_000,
-                )?)?;
-        assert_eq!(snapshot.profile_source_count(), 6);
+    let json = br#"{"asset":{"version":"2.0"},"fixture":true,"nodes":[{"name":"same"},{"name":"same"},{"name":"omitted"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}},{"attributes":{"POSITION":0}}]},{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[3,3,3]},{"componentType":5126,"count":3,"type":"SCALAR"}],"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},{"sampler":0,"target":{"node":1,"path":"translation"}}],"samplers":[{"input":2,"output":0}]},{"channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],"samplers":[{"input":2,"output":0}]}]}"#;
+    let reordered = serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(json)?)?;
+    for json in [json.as_slice(), reordered.as_slice()] {
+        let padded_length = json.len().div_ceil(4) * 4;
+        let mut glb = Vec::new();
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(20 + padded_length as u32).to_le_bytes());
+        glb.extend_from_slice(&(padded_length as u32).to_le_bytes());
+        glb.extend_from_slice(b"JSON");
+        glb.extend_from_slice(json);
+        glb.resize(20 + padded_length, b' ');
+        for primary in [json, glb.as_slice()] {
+            let report = import_fixture(primary, FixtureFault::InspectSourceMap)??;
+            let snapshot =
+                report
+                    .scene()
+                    .capture_snapshot(baozi_import::SceneSnapshotLimits::try_new(
+                        32 * 1024,
+                        256,
+                        1_000_000,
+                    )?)?;
+            assert_eq!(snapshot.profile_source_count(), 6);
+        }
     }
     Ok(())
 }
