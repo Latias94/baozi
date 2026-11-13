@@ -2402,3 +2402,16 @@ granularity is the next OBJ responsibility question. No new runtime treatment,
 claimed speedup, broad ownership rewrite or repeat of a neutral micro experiment
 follows from these samples alone. Small-import first-use time remains only partly
 explained by the existing causal executable-page intervention.
+
+### Reject the adjacent OBJ record admission merge (2026-11-14)
+
+The [four-file format-local candidate](../reviews/2026-11-14-obj-record-admission.md)
+puts Records and the first lexical chunk into one existing ordered charge_batch.
+All 198 OBJ tests, strict affected lint and fmt pass, including the added real
+two-limit rejection regression. Two original four-path memory comparisons show
+zero repeatable gains or regressions; none of the eight differences exceeds both
+IQRs. Restore all four owned files and verify all 610 accepted release inputs.
+No broader campaign or common API follows. This lowers the priority of deleting
+adjacent parser entries; it does not establish that all accounting/control costs
+nothing. Continue with current small changed-normal preparation, whose fixed
+residual is not explained by the historical large-normal arithmetic profile.
