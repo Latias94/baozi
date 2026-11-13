@@ -2453,3 +2453,21 @@ OBJ1 preparation is nominally 48.6665/46.4165 to 42.2085/43.438 us, within both
 endpoint IQRs. Retain the removal of redundant storage without a speedup claim.
 The complete 110-path timing/RSS result remains associated with `4e7fa3c`; the
 remaining performance goal is open.
+
+### Remove exact-zero expansion from shared normal generation (2026-11-14)
+
+The [paired complete callers](../reviews/2026-11-14-paired-preparation-first-use.md)
+and [subsequent intervals](../reviews/2026-11-14-subsequent-preparation-phases.md)
+separate persistent small-Scene publication from payload-dependent generation.
+The [zero-product cut](../reviews/2026-11-14-zero-product-determinant.md) returns
+the original-order zero sum when all six exact F32 determinant products are zero.
+Nonzero expansion/order, F64 behavior, precision and actual control/work remain.
+Two full 14-case/110-path pairs establish four repeatable gains and zero regressions;
+OBJ16384 memory preparation is 796.1045/788.791 us versus 532.125/530.0005 for
+Assimp, and its complete pipeline is 3469.375/3454.625 versus 3359.9585/3356.063 us.
+Three separate missing-normal-grid paths also improve twice. Five whole-child RSS
+cases succeed. Current qualification is 330 Postprocess, 145 assets, nine Scene
+and sixteen fuzz-library tests, strict affected Clippy and fmt. The preceding full
+workspace/docs/archive receipts retain their exact original source identity.
+Remaining first-use, small publication and format-parser differences are explicit;
+49 paths exceed 1.2 in both rounds and sixteen exceed the historical 3x ceiling.

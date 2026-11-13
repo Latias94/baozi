@@ -828,6 +828,9 @@ fn determinant(a: [f64; 3], b: [f64; 3], c: [f64; 3], i: usize, j: usize) -> f64
         a[i] * b[j],
         -a[j] * b[i],
     ];
+    if products.iter().all(|value| *value == 0.0) {
+        return products.iter().sum();
+    }
     // Grow a nonoverlapping expansion using TwoSum, eliminating zero residuals. Six exact
     // products need at most six stack entries; no input-sized scratch or approximation cutoff.
     // Algorithm: https://www.cs.cmu.edu/~quake/robust.html (grow_expansion_zeroelim).

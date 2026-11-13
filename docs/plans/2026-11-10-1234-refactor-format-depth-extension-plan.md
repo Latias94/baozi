@@ -79,6 +79,19 @@ absolute median. The 1.2 aspiration is unmet in 42 paths in both rounds, with 16
 historical over-3 paths. The active follow-up is to explain the current remaining
 costs; the already repaired per-scalar float writer is not an unresolved hotspot.
 
+**Latest measured follow-up, 2026-11-14:** The
+[shared normal-kernel zero-product cut](../reviews/2026-11-14-zero-product-determinant.md)
+has four repeatable gains and zero regressions in two complete 110-path pairs.
+OBJ16384 memory preparation takes 796.1045/788.791 us versus Assimp
+532.125/530.0005; complete memory pipeline takes 3469.375/3454.625 versus
+3359.9585/3356.063 us. Three separate missing-normal-grid paths also improve.
+All five separate RSS cases succeed. The current source passes 330 Postprocess,
+145 assets, nine independent Scene and sixteen fuzz-library tests, strict affected
+Clippy and formatting. The earlier whole-workspace/docs/archive receipt is not
+relabeled as a new run. Exact-zero elimination preserves the robust nonzero
+algorithm and does not close the remaining small first-use, publication or format
+parsing costs; the broader goal remains active.
+
 ---
 
 ## Product Contract

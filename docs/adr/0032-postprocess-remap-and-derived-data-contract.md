@@ -261,7 +261,9 @@ fallback normal. Unsupported position or smoothing-group encodings return a type
 Face crosses expand each determinant into six products of original F32 coordinates. Those
 products are exact in F64 throughout the finite F32 exponent range; a fixed six-entry TwoSum
 expansion retains cancellation residuals before estimating each component. This avoids losing
-direction when rounded edge differences erase a small coordinate. Normalization scales before
+direction when rounded edge differences erase a small coordinate. If all six products are zero,
+their original-order sum returns the identical signed-zero result directly; no nonzero residual
+exists to expand. Nonzero products retain the same expansion and final estimate. Normalization scales before
 computing length, and smoothing uses compensated sums of unnormalized face crosses. Determinant
 products use a fixed Vertex-ID order, restoring the input winding by an exact sign change, so
 cyclic permutations have identical estimates and opposite faces cancel bit-for-bit.
