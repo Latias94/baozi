@@ -21,9 +21,10 @@ fresh children per engine/path after three excluded warmups and reverse the vari
 | `obj-repeated-16384/import/file` | 2,442.479 / 2,469.437 | 2,690.500 / 2,654.084 | +248.021 / +184.647 |
 
 Both deltas separate beyond the reference and candidate IQRs in both rounds. No other full-matrix
-lane separates in both rounds. The candidate has 52/52 paths above 1.2x and 17/17 above 3x, exactly
-the same parity counts as the reference. The additional four missing-normal-grid paths have zero
-repeated gains and zero repeated regressions, with all paths below 1.2x.
+lane separates in both rounds. The candidate has 52/52 paths above 1.2x and 17/17 above 3x,
+the same 3x counts as the reference; the reference's 1.2x counts are 53/49. The additional four
+missing-normal-grid paths have zero repeated gains and zero repeated regressions, with all paths
+below 1.2x.
 
 The regression is in import/file, which does not execute normal preparation. Removing the F32 scan
 therefore did not remove work from that endpoint. The source change also shrinks the public and

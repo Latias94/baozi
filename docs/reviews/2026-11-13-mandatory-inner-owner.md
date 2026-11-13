@@ -50,7 +50,7 @@ both variants' IQRs in both rounds.
 | `ply-f64-neighbors/prepare/file` | 0.500 / 0.500 | 1.375 / 1.125 | +0.875 / +0.625 |
 
 No path has a repeated gain. The candidate has 58/56 paths above 1.2x in the two rounds and
-22/20 above 3x; the reference had 52/50 above 1.2x and 17/17 above 3x. The rewrite therefore
+22/20 above 3x; the reference had 55/54 above 1.2x and 17/17 above 3x. The rewrite therefore
 makes the aggregate parity count worse while removing no measured hot cost.
 
 The five whole-child Darwin RSS medians remain below 3x:
