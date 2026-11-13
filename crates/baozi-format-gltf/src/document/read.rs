@@ -1,13 +1,10 @@
 //! One checked dense, sparse or implicit-zero binding, independent of buffer-owner lifetimes.
 
-use baozi_import::ParseContext;
-
 use super::{
     Accessor,
     schema::accessor::{ComponentType as C, Type},
 };
 use crate::GltfFailure;
-use baozi_import::ParseResult;
 
 #[derive(Clone, Copy)]
 struct Stream<'bytes> {
@@ -34,80 +31,72 @@ pub(crate) struct Bound<'bytes> {
 }
 
 pub(crate) fn bind<'bytes>(
-    ctx: &mut ParseContext<'_, '_>,
     accessor: Accessor<'_>,
     mut buffer: impl FnMut(usize) -> Option<&'bytes [u8]>,
-) -> ParseResult<Bound<'bytes>> {
-    let fail = |reason, ctx: &mut ParseContext<'_, '_>| {
-        ctx.format_failure(GltfFailure::invalid_accessor(
-            Some(accessor.index()),
-            reason,
-        ))
-    };
+) -> Result<Bound<'bytes>, GltfFailure> {
+    let fail = |reason| GltfFailure::invalid_accessor(Some(accessor.index()), reason);
     let row = accessor.row();
     let component = row.component_type;
     let dimension = row.type_;
     let size = component_size(component);
     let element = size
         .checked_mul(lanes(dimension))
-        .ok_or_else(|| fail("accessor element size overflow", ctx))?;
+        .ok_or_else(|| fail("accessor element size overflow"))?;
     let count =
-        usize::try_from(row.count).map_err(|_| fail("accessor count exceeds host domain", ctx))?;
+        usize::try_from(row.count).map_err(|_| fail("accessor count exceeds host domain"))?;
     if count == 0 {
-        return Err(fail("accessor count is zero", ctx));
+        return Err(fail("accessor count is zero"));
     }
     count
         .checked_mul(element)
-        .ok_or_else(|| fail("accessor logical byte range overflow", ctx))?;
+        .ok_or_else(|| fail("accessor logical byte range overflow"))?;
     if row.buffer_view.is_none() && row.byte_offset.is_some() {
         return Err(fail(
             "accessor without bufferView must not define byteOffset",
-            ctx,
         ));
     }
     let view_bytes = |id: super::schema::Index,
-                      buffer: &mut dyn FnMut(usize) -> Option<&'bytes [u8]>,
-                      ctx: &mut ParseContext<'_, '_>|
-     -> ParseResult<&'bytes [u8]> {
+                      buffer: &mut dyn FnMut(usize) -> Option<&'bytes [u8]>|
+     -> Result<&'bytes [u8], GltfFailure> {
         let view = accessor
             .doc
             .tables
             .buffer_views
             .get(id.value())
-            .ok_or_else(|| fail("accessor view is missing", ctx))?;
+            .ok_or_else(|| fail("accessor view is missing"))?;
         let start = usize::try_from(view.byte_offset.map_or(0, |offset| offset))
-            .map_err(|_| fail("view offset exceeds host domain", ctx))?;
+            .map_err(|_| fail("view offset exceeds host domain"))?;
         let length = usize::try_from(view.byte_length)
-            .map_err(|_| fail("view length exceeds host domain", ctx))?;
+            .map_err(|_| fail("view length exceeds host domain"))?;
         let end = start
             .checked_add(length)
-            .ok_or_else(|| fail("view byte range overflow", ctx))?;
+            .ok_or_else(|| fail("view byte range overflow"))?;
         buffer(view.buffer.value())
             .and_then(|bytes| bytes.get(start..end))
-            .ok_or_else(|| fail("accessor buffer is unavailable or truncated", ctx))
+            .ok_or_else(|| fail("accessor buffer is unavailable or truncated"))
     };
     let base = row
         .buffer_view
-        .map(|id| -> ParseResult<_> {
+        .map(|id| -> Result<_, GltfFailure> {
             let view = &accessor.doc.tables.buffer_views[id.value()];
-            let bytes = view_bytes(id, &mut buffer, ctx)?;
+            let bytes = view_bytes(id, &mut buffer)?;
             let stride = view.byte_stride.map_or(element, |stride| stride);
             if stride < element {
-                return Err(fail("accessor stride is smaller than its element", ctx));
+                return Err(fail("accessor stride is smaller than its element"));
             }
             let start = usize::try_from(row.byte_offset.map_or(0, |offset| offset))
-                .map_err(|_| fail("accessor offset exceeds host domain", ctx))?;
+                .map_err(|_| fail("accessor offset exceeds host domain"))?;
             let length = (count - 1)
                 .checked_mul(stride)
                 .and_then(|size| size.checked_add(element))
-                .ok_or_else(|| fail("accessor byte range overflow", ctx))?;
+                .ok_or_else(|| fail("accessor byte range overflow"))?;
             let end = start
                 .checked_add(length)
-                .ok_or_else(|| fail("accessor byte range overflow", ctx))?;
+                .ok_or_else(|| fail("accessor byte range overflow"))?;
             Ok(Stream {
                 bytes: bytes
                     .get(start..end)
-                    .ok_or_else(|| fail("accessor data is truncated", ctx))?,
+                    .ok_or_else(|| fail("accessor data is truncated"))?,
                 stride,
             })
         })
@@ -115,45 +104,40 @@ pub(crate) fn bind<'bytes>(
     let sparse = row
         .sparse
         .as_ref()
-        .map(|sparse| -> ParseResult<_> {
+        .map(|sparse| -> Result<_, GltfFailure> {
             let index_size = match sparse.indices.component_type {
                 C::U8 => 1,
                 C::U16 => 2,
                 C::U32 => 4,
-                _ => return Err(fail("invalid sparse index component", ctx)),
+                _ => return Err(fail("invalid sparse index component")),
             };
             let count = usize::try_from(sparse.count)
-                .map_err(|_| fail("sparse count exceeds host domain", ctx))?;
+                .map_err(|_| fail("sparse count exceeds host domain"))?;
             if count == 0 || count > row.count as usize {
-                return Err(fail("sparse count is out of range", ctx));
+                return Err(fail("sparse count is out of range"));
             }
-            let slice = |bytes: &'bytes [u8],
-                         offset: u64,
-                         width: usize,
-                         ctx: &mut ParseContext<'_, '_>|
-             -> ParseResult<_> {
-                let start = usize::try_from(offset)
-                    .map_err(|_| fail("sparse offset exceeds host domain", ctx))?;
-                let end = count
-                    .checked_mul(width)
-                    .and_then(|size| start.checked_add(size))
-                    .ok_or_else(|| fail("sparse byte range overflow", ctx))?;
-                bytes
-                    .get(start..end)
-                    .ok_or_else(|| fail("sparse data is truncated", ctx))
-            };
+            let slice =
+                |bytes: &'bytes [u8], offset: u64, width: usize| -> Result<_, GltfFailure> {
+                    let start = usize::try_from(offset)
+                        .map_err(|_| fail("sparse offset exceeds host domain"))?;
+                    let end = count
+                        .checked_mul(width)
+                        .and_then(|size| start.checked_add(size))
+                        .ok_or_else(|| fail("sparse byte range overflow"))?;
+                    bytes
+                        .get(start..end)
+                        .ok_or_else(|| fail("sparse data is truncated"))
+                };
             Ok(Sparse {
                 indices: slice(
-                    view_bytes(sparse.indices.buffer_view, &mut buffer, ctx)?,
+                    view_bytes(sparse.indices.buffer_view, &mut buffer)?,
                     sparse.indices.byte_offset,
                     index_size,
-                    ctx,
                 )?,
                 values: slice(
-                    view_bytes(sparse.values.buffer_view, &mut buffer, ctx)?,
+                    view_bytes(sparse.values.buffer_view, &mut buffer)?,
                     sparse.values.byte_offset,
                     element,
-                    ctx,
                 )?,
                 count,
                 index_size,

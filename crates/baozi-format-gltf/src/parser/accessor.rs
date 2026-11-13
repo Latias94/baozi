@@ -16,12 +16,13 @@ pub(super) fn bind<'bytes>(
     accessor: crate::document::Accessor<'_>,
     buffers: &'bytes [Option<BufferData<'_>>],
 ) -> Result<crate::document::read::Bound<'bytes>> {
-    Ok(crate::document::read::bind(ctx, accessor, |index| {
+    Ok(crate::document::read::bind(accessor, |index| {
         buffers
             .get(index)
             .and_then(Option::as_ref)
             .map(BufferData::as_slice)
-    })?)
+    })
+    .map_err(|failure| ctx.format_failure(failure))?)
 }
 
 #[derive(Clone, Copy)]
