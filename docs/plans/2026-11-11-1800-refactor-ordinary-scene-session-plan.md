@@ -2006,3 +2006,13 @@ tangent-dependency scan already satisfied by the typed transaction on the same i
 It is not part of the measured borrowed-view source and must receive its own actual-work/control
 verification and ordinary measurement. Do not assign the roughly49us small-OBJ preparation gap
 to that scan from source inspection alone.
+
+### Keep tangent policy at the actual selected transaction (2026-11-13)
+
+The [14-line duplicate scan deletion](../reviews/2026-11-13-selected-tangent-scan.md) retains the
+earlier typed transaction refusal and all real local-shape/writer work. One stale private-test
+Invariant assertion is removed after an actual1,047-pass/one-failure run; the corrected affected
+suite passes1,048/6existing skips, strict Core lint and fmt. Two eight-path reversed-order ordinary
+comparisons have zero repeated gains or regressions. Retain the real work deletion without a
+speedup claim or a new full-matrix claim. A separate normal finite-source contract draft must
+preserve F64 global magnitude/scale computation while deleting only redundant F32 finite reads.

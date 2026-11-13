@@ -1127,7 +1127,7 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
 }
 
 #[test]
-fn selection_checks_targets_cardinality_topology_and_unremoved_tangents() {
+fn selection_checks_targets_and_cardinality_without_allocating() {
     let mut fixtures = GeometryFixtures::new();
     let data = geometry(&mut fixtures, true, true);
     let source = fixtures.finish(data);
@@ -1164,18 +1164,6 @@ fn selection_checks_targets_cardinality_topology_and_unremoved_tangents() {
             Err(TypedStorageBuildError::Invariant)
         ));
     }
-    let mut edit = SceneGeometryReplacement::new(target(1));
-    edit.normals = Some(VectorValues::F32(&NORMALS));
-    let edits = [edit];
-    assert!(matches!(
-        GeometrySelectionPlan::try_new(
-            &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
-            &mut Control::default()
-        ),
-        Err(TypedStorageBuildError::Invariant)
-    ));
     for normals in [&NORMALS[..0], &NORMALS[..5], &[[0.0, 0.0, 1.0]; 7][..]] {
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(VectorValues::F32(normals));

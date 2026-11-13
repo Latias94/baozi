@@ -312,20 +312,6 @@ fn validate_local<C: TypedStorageBuildControl>(
         .primitives
         .get(row)
         .ok_or(TypedStorageBuildError::Invariant)?;
-    if edit.normals.is_some() && edit.tangents.is_none() && !edit.remove_tangents {
-        for attribute in p
-            .attributes
-            .get(&source.attributes)
-            .ok_or(TypedStorageBuildError::Invariant)?
-        {
-            if control
-                .run_unit(|| attribute.semantic == Semantic::Tangent)
-                .map_err(TypedStorageBuildError::Control)?
-            {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-        }
-    }
     if let Some(origins) = edit.origins {
         if origins.face_offsets.len() != p.face_count as usize + 1
             || origins.face_offsets.first() != Some(&0)
