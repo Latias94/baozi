@@ -757,10 +757,6 @@ impl<'scene, T: Copy> NodeSceneGeometryLeafCursor<'scene, T> {
         self.values.len()
     }
 
-    pub(in crate::canonical_scene::store) const fn into_slice(self) -> &'scene [T] {
-        self.values
-    }
-
     pub(in crate::canonical_scene::store) fn next(&mut self) -> NodeSceneSemanticResult<Option<T>> {
         if self.next == self.values.len() {
             return Ok(None);

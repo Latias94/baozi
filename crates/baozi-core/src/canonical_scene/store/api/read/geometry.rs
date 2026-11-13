@@ -1,13 +1,11 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
-use super::super::super::construction::node_scene::semantic::geometry::{
-    NodeSceneGeometryAttribute, NodeSceneGeometryAttributePayload,
-    NodeSceneGeometryAttributeSemantic, NodeSceneGeometryLogicalMesh,
-    NodeSceneGeometryMeshInstance, NodeSceneGeometryPrimitive, NodeSceneGeometryTables,
-    NodeSceneGeometryTangentBasis, NodeSceneGeometryTangentEncoding,
+use super::super::super::typed_storage::{
+    GeometryStorage, StoredAttributePayload, StoredAttributeSemantic, StoredLogicalMesh,
+    StoredMeshInstance, StoredPrimitive, StoredTangentBasis, StoredTangentEncoding,
 };
-use super::{ValidatedScene, checked_index, expect_validated};
+use super::{ValidatedScene, checked_index};
 use crate::attribute::AttributeDomain;
 use crate::geometry::TopologyKind;
 use crate::identity::{
@@ -17,8 +15,8 @@ use crate::identity::{
 #[cfg(test)]
 mod tests;
 
-fn tables(scene: &ValidatedScene) -> NodeSceneGeometryTables<'_> {
-    NodeSceneGeometryTables::new(scene.as_node_scene().read_geometry())
+fn tables(scene: &ValidatedScene) -> &GeometryStorage {
+    scene.as_node_scene().read_geometry()
 }
 
 /// An allocation-free semantic, including borrowed namespaced custom names.
@@ -157,66 +155,67 @@ pub struct AttributeRef<'s> {
 }
 
 impl<'s> AttributeRef<'s> {
-    fn from_semantic(scene: &ValidatedScene, attribute: NodeSceneGeometryAttribute<'s>) -> Self {
-        use NodeSceneGeometryAttributePayload as P;
-        use NodeSceneGeometryAttributeSemantic as S;
-        let semantic = match attribute.semantic() {
+    fn from_stored(scene: &'s ValidatedScene, row: usize) -> Self {
+        use StoredAttributePayload as P;
+        use StoredAttributeSemantic as S;
+        let storage = tables(scene);
+        let attribute = &storage.attributes[row];
+        let semantic = match attribute.semantic {
             S::Position => AttributeSemanticRef::Position,
             S::Normal => AttributeSemanticRef::Normal,
             S::Tangent => AttributeSemanticRef::Tangent,
             S::Texcoord(set) => AttributeSemanticRef::Texcoord(set),
             S::Color(set) => AttributeSemanticRef::Color(set),
             S::SmoothingGroup => AttributeSemanticRef::SmoothingGroup,
-            S::Custom(name) => AttributeSemanticRef::Custom(name),
+            S::Custom(name) => AttributeSemanticRef::Custom(
+                name.get(&storage.names)
+                    .expect("validated attribute semantic name exists"),
+            ),
         };
         let tangent_conventions =
             attribute
-                .tangent_conventions()
+                .tangent_conventions
                 .map(|conventions| TangentConventionsRef {
                     basis: match conventions.basis {
-                        NodeSceneGeometryTangentBasis::Unknown => TangentBasisRef::Unknown,
-                        NodeSceneGeometryTangentBasis::MikkTspace => TangentBasisRef::MikkTspace,
-                        NodeSceneGeometryTangentBasis::TriangleUvDerivative => {
+                        StoredTangentBasis::Unknown => TangentBasisRef::Unknown,
+                        StoredTangentBasis::MikkTspace => TangentBasisRef::MikkTspace,
+                        StoredTangentBasis::TriangleUvDerivative => {
                             TangentBasisRef::TriangleUvDerivative
                         }
-                        NodeSceneGeometryTangentBasis::Namespaced { name, version } => {
-                            TangentBasisRef::Namespaced { name, version }
+                        StoredTangentBasis::Namespaced { name, version } => {
+                            TangentBasisRef::Namespaced {
+                                name: name
+                                    .get(&storage.names)
+                                    .expect("validated tangent basis name exists"),
+                                version,
+                            }
                         }
                     },
                     encoding: match conventions.encoding {
-                        NodeSceneGeometryTangentEncoding::Unknown => TangentEncodingRef::Unknown,
-                        NodeSceneGeometryTangentEncoding::SignInW => TangentEncodingRef::SignInW,
-                        NodeSceneGeometryTangentEncoding::Namespaced { name, version } => {
-                            TangentEncodingRef::Namespaced { name, version }
+                        StoredTangentEncoding::Unknown => TangentEncodingRef::Unknown,
+                        StoredTangentEncoding::SignInW => TangentEncodingRef::SignInW,
+                        StoredTangentEncoding::Namespaced { name, version } => {
+                            TangentEncodingRef::Namespaced {
+                                name: name
+                                    .get(&storage.names)
+                                    .expect("validated tangent encoding name exists"),
+                                version,
+                            }
                         }
                     },
                 });
-        let domain = attribute.domain();
-        let lanes = attribute.lanes();
-        let count = attribute.element_count();
+        let domain = attribute.domain;
+        let lanes = attribute.lanes;
+        let count = attribute.element_count;
         let metadata_owner = super::EntityMetadataOwner::new(
             scene,
-            crate::canonical_scene::store::production::CanonicalProfileOwner::Attribute(
-                attribute.source_index() as u32,
-            ),
+            crate::canonical_scene::store::production::CanonicalProfileOwner::Attribute(row as u32),
         );
-        let data = match attribute.into_payload() {
-            P::DenseF32 { values } => AttributeData::DenseF32 {
-                lanes,
-                values: values.into_slice(),
-            },
-            P::DenseF64 { values } => AttributeData::DenseF64 {
-                lanes,
-                values: values.into_slice(),
-            },
-            P::DenseU32 { values } => AttributeData::DenseU32 {
-                lanes,
-                values: values.into_slice(),
-            },
-            P::DenseI32 { values } => AttributeData::DenseI32 {
-                lanes,
-                values: values.into_slice(),
-            },
+        let data = match attribute.payload.as_ref() {
+            P::DenseF32(values) => AttributeData::DenseF32 { lanes, values },
+            P::DenseF64(values) => AttributeData::DenseF64 { lanes, values },
+            P::DenseU32(values) => AttributeData::DenseU32 { lanes, values },
+            P::DenseI32(values) => AttributeData::DenseI32 { lanes, values },
             P::SparseF32 {
                 values,
                 indices,
@@ -224,9 +223,9 @@ impl<'s> AttributeRef<'s> {
             } => AttributeData::SparseF32 {
                 lanes,
                 logical_count: count,
-                indices: indices.into_slice(),
-                values: values.into_slice(),
-                default: default.into_slice(),
+                indices,
+                values,
+                default,
             },
             P::SparseF64 {
                 values,
@@ -235,9 +234,9 @@ impl<'s> AttributeRef<'s> {
             } => AttributeData::SparseF64 {
                 lanes,
                 logical_count: count,
-                indices: indices.into_slice(),
-                values: values.into_slice(),
-                default: default.into_slice(),
+                indices,
+                values,
+                default,
             },
             P::SparseU32 {
                 values,
@@ -246,9 +245,9 @@ impl<'s> AttributeRef<'s> {
             } => AttributeData::SparseU32 {
                 lanes,
                 logical_count: count,
-                indices: indices.into_slice(),
-                values: values.into_slice(),
-                default: default.into_slice(),
+                indices,
+                values,
+                default,
             },
             P::SparseI32 {
                 values,
@@ -257,9 +256,9 @@ impl<'s> AttributeRef<'s> {
             } => AttributeData::SparseI32 {
                 lanes,
                 logical_count: count,
-                indices: indices.into_slice(),
-                values: values.into_slice(),
-                default: default.into_slice(),
+                indices,
+                values,
+                default,
             },
         };
         Self {
@@ -400,26 +399,29 @@ impl<'s> LogicalMeshRef<'s> {
         Self { scene, index }
     }
 
-    fn read(self) -> NodeSceneGeometryLogicalMesh<'s> {
-        expect_validated(tables(self.scene).logical_mesh_at(self.index))
+    fn read(self) -> &'s StoredLogicalMesh {
+        &tables(self.scene).logical_meshes[self.index]
     }
     pub fn id(self) -> LogicalMeshId {
         LogicalMeshId::new(self.scene.generation(), self.index as u32)
     }
     pub fn name(self) -> Option<&'s str> {
-        self.read().name()
+        self.read().name.map(|name| {
+            name.get(&tables(self.scene).names)
+                .expect("validated logical mesh name exists")
+        })
     }
     pub fn primitive_count(self) -> usize {
-        self.read().primitive_count()
+        self.read().primitives.len()
     }
     pub fn primitives(
         self,
     ) -> impl ExactSizeIterator<Item = PrimitiveRef<'s>> + DoubleEndedIterator + Clone + 's {
         let mesh = self.read();
-        (0..mesh.primitive_count()).map(move |local| PrimitiveRef {
+        (0..mesh.primitives.len()).map(move |local| PrimitiveRef {
             scene: self.scene,
             mesh: self.index,
-            row: mesh.primitive_offset() + local,
+            row: mesh.primitives.start() + local,
             local,
         })
     }
@@ -437,12 +439,12 @@ impl<'s> LogicalMeshRef<'s> {
             SceneEntityKind::Primitive,
             id.generation(),
             id.local(),
-            mesh.primitive_count(),
+            mesh.primitives.len(),
         )?;
         Ok(PrimitiveRef {
             scene: self.scene,
             mesh: self.index,
-            row: mesh.primitive_offset() + local,
+            row: mesh.primitives.start() + local,
             local,
         })
     }
@@ -488,8 +490,8 @@ impl<'s> PrimitiveRef<'s> {
         self.row
     }
 
-    fn read(self) -> NodeSceneGeometryPrimitive<'s> {
-        expect_validated(tables(self.scene).primitive_at(self.row))
+    fn read(self) -> &'s StoredPrimitive {
+        &tables(self.scene).primitives[self.row]
     }
     pub fn id(self) -> PrimitiveId {
         PrimitiveId::new(
@@ -501,32 +503,30 @@ impl<'s> PrimitiveRef<'s> {
         LogicalMeshRef::at(self.scene, self.mesh)
     }
     pub fn topology(self) -> TopologyKind {
-        self.read().topology()
+        self.read().topology
     }
     pub fn vertex_count(self) -> u32 {
-        self.read().vertex_count()
+        self.read().vertex_count
     }
     pub fn corner_count(self) -> u32 {
-        self.read().corner_count()
+        self.read().corner_count
     }
     pub fn face_count(self) -> u32 {
-        self.read().face_count()
+        self.read().face_count
     }
     /// Absent indices denote the validated implicit index stream; authored emptiness is preserved.
     pub fn indices(self) -> Option<&'s [u32]> {
-        self.read().take_indices().map(|values| values.into_slice())
+        self.read().indices()
     }
     /// Number of corners in each polygon face, present only for polygon topology.
     pub fn polygon_face_sizes(self) -> Option<&'s [u32]> {
-        self.read()
-            .take_polygon_boundaries()
-            .map(|values| values.into_slice())
+        self.read().polygon_face_sizes()
     }
     /// Reads the complete authored/implicit/unspecified assignment without allocating.
     pub fn material_assignment(self) -> crate::MaterialAssignment<super::MaterialRef<'s>> {
         self.read()
-            .material_assignment()
-            .map(|index| super::MaterialRef::at(self.scene, index))
+            .material
+            .map(|index| super::MaterialRef::at(self.scene, index as usize))
     }
     pub fn authored_material(self) -> Option<super::MaterialRef<'s>> {
         self.material_assignment().authored()
@@ -538,13 +538,9 @@ impl<'s> PrimitiveRef<'s> {
         self,
     ) -> impl ExactSizeIterator<Item = AttributeRef<'s>> + DoubleEndedIterator + Clone + 's {
         let primitive = self.read();
-        let offset = primitive.attribute_offset();
-        (offset..offset + primitive.attribute_count()).map(move |row| {
-            AttributeRef::from_semantic(
-                self.scene,
-                expect_validated(tables(self.scene).attribute_at(row)),
-            )
-        })
+        let offset = primitive.attributes.start();
+        (offset..offset + primitive.attributes.len())
+            .map(move |row| AttributeRef::from_stored(self.scene, row))
     }
     /// Looks up an exact semantic/domain pair in O(attribute count), without copying its values.
     pub fn attribute(
@@ -589,17 +585,20 @@ impl<'s> MeshInstanceRef<'s> {
         self.scene
     }
 
-    fn read(self) -> NodeSceneGeometryMeshInstance {
-        expect_validated(tables(self.scene).mesh_instance_at(self.index))
+    fn read(self) -> &'s StoredMeshInstance {
+        &tables(self.scene).mesh_instances[self.index]
     }
     pub fn id(self) -> MeshInstanceId {
         MeshInstanceId::new(self.scene.generation(), self.index as u32)
     }
     pub fn node(self) -> super::NodeRef<'s> {
-        super::NodeRef::at(self.scene, self.read().owner_node())
+        let index = (self.read().owner_node.0 as usize)
+            .checked_sub(1)
+            .expect("synthetic root cannot own a validated mesh instance");
+        super::NodeRef::at(self.scene, index)
     }
     pub fn mesh(self) -> LogicalMeshRef<'s> {
-        LogicalMeshRef::at(self.scene, self.read().logical_mesh())
+        LogicalMeshRef::at(self.scene, self.read().logical_mesh.0 as usize)
     }
 }
 

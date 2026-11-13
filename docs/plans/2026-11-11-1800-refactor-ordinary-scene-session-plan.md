@@ -1949,3 +1949,33 @@ Two complete110 rounds preserve every original analytic/precision check, leaving
 above1.2 and18/18 above3; five separate RSS medians pass3. No new timing ceiling is declared met.
 The finite source/format implementation is qualified; remaining acceptance and performance status
 must be audited explicitly before any overall goal completion.
+
+### Read final geometry without construction projections (2026-11-13)
+
+The [bounded factory attribution](../reviews/2026-11-13-retained-factory-cost.md) selects no
+factory change. Its four non-overlapping protocol regions do not explain the complete small
+import gap; typed builders and actual physical/work ownership cannot be counted as generic
+duplication from symbol size alone.
+
+The [direct public geometry reader](../reviews/2026-11-13-direct-geometry-reads.md) instead removes
+an actual intermediate representation. Mesh, primitive and instance readers borrow final rows;
+the existing eager AttributeRef is constructed directly from its descriptor and payload. Public
+const APIs, checked external lookup, original-precision slices and construction/snapshot consumers
+remain. A real first-draft node-offset regression produces19 existing test failures, then closes
+by restoring the canonical-to-public checked subtraction, without changing tests. Corrected
+Core/Postprocess1048, assets145, eleven relevant doctests, strict lint and fmt pass.
+
+Two reversed-order complete110-path pairings identify two repeated gains and zero repeated
+regressions: GLB32 memory extraction14.208/14.1455->11.3545/11.6665us and file
+extraction14.104/13.646->11.5415/11.7295us. That fixture has32 draws and64 placements; this is a
+common reader change, not a format-specific parser speedup. Candidate ratios remain47/48 above1.2
+and17/17 above3. Five fresh whole-child RSS cases remain below3. Final source also passes
+workspace2871/6 existing skips, docs29, assets145/one existing skip, Scene9, fuzz16/allbins,
+strictworkspace1.95lint, stable1.100libraries/Scene and fmt. Ten actual archives match all617
+packaged Rust members; all12 feature executions, external8 and glTFconformance8 pass, with the
+same one exporter skip. The frozen runtime is qualified for the precise implementation commit.
+
+The next borrowed-attribute experiment is isolated in a draft and is not part of this source.
+It must price both binding and actual element reads before any retention decision. Do not add a
+compatibility view, a descriptor cache or a new proof protocol merely to preserve the current
+eager private layout. The overall timing goal remains open.
