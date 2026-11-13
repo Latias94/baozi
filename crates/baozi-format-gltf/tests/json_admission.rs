@@ -256,6 +256,36 @@ fn extension_declaration_lists_reject_duplicates_and_empty_names() -> TestResult
 }
 
 #[test]
+fn ordered_object_keys_use_actual_reduced_comparison_work() -> TestResult<()> {
+    const SOURCE: &str = "ordered-key-work.gltf";
+    let ordered = br#"{"asset":{"version":"2.0"},"extras":{"a":0,"b":0,"c":0,"d":0,"e":0,"f":0,"g":0,"h":0}}"#.to_vec();
+    let permuted = br#"{"asset":{"version":"2.0"},"extras":{"h":0,"a":0,"b":0,"c":0,"d":0,"e":0,"f":0,"g":0}}"#.to_vec();
+    assert_eq!(ordered.len(), permuted.len());
+    let (ordered_report, ordered_diagnostics) =
+        import_assets(SOURCE, [(SOURCE, ordered)], GltfTestOptions::memory())?;
+    let (permuted_report, permuted_diagnostics) = import_assets(
+        SOURCE,
+        [(SOURCE, permuted.clone())],
+        GltfTestOptions::memory(),
+    )?;
+    assert!(ordered_diagnostics.is_empty() && permuted_diagnostics.is_empty());
+    let ordered_work = dimension_attempted(ordered_report.ledger(), ImportDimension::WorkUnits);
+    let permuted_work = dimension_attempted(permuted_report.ledger(), ImportDimension::WorkUnits);
+    assert!(ordered_work < permuted_work);
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_work_units = ordered_work;
+    let (result, diagnostics) = import_assets_result(SOURCE, [(SOURCE, permuted)], options)?;
+    let failure = expected_error(result)?;
+    assert!(diagnostics.is_empty());
+    assert_ledger_limit(&failure, ImportDimension::WorkUnits, ordered_work);
+    assert!(dimension_attempted(failure.ledger(), ImportDimension::WorkUnits) > ordered_work);
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    assert_eq!(failure.ledger().active_reservations(), 0);
+    Ok(())
+}
+
+#[test]
 fn extension_declaration_sort_obeys_the_work_budget() -> TestResult<()> {
     const SOURCE: &str = "extension-work.gltf";
     let document = br#"{

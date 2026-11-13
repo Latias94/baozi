@@ -2127,19 +2127,37 @@ fn validate_duplicate_keys(
         return Ok(());
     }
     let mut compared_bytes = 0;
-    keys.try_sort_range_unstable_by(start..end, |left, right| {
-        Ok::<_, ParseFailure>(
-            decoded_keys_cmp(ctx, bytes, left, right, &mut compared_bytes)?
-                .then_with(|| left.raw_start.cmp(&right.raw_start)),
-        )
-    })?;
-
     let mut duplicate: Option<JsonKey> = None;
+    let mut ordered = true;
     for pair in keys.as_slice()[start..].windows(2) {
-        if decoded_keys_cmp(ctx, bytes, &pair[0], &pair[1], &mut compared_bytes)? == Ordering::Equal
-            && duplicate.is_none_or(|current| pair[1].raw_start < current.raw_start)
-        {
-            duplicate = Some(pair[1]);
+        match decoded_keys_cmp(ctx, bytes, &pair[0], &pair[1], &mut compared_bytes)? {
+            Ordering::Greater => {
+                ordered = false;
+                break;
+            }
+            Ordering::Equal => {
+                if duplicate.is_none_or(|current| pair[1].raw_start < current.raw_start) {
+                    duplicate = Some(pair[1]);
+                }
+            }
+            Ordering::Less => {}
+        }
+    }
+    if !ordered {
+        keys.try_sort_range_unstable_by(start..end, |left, right| {
+            Ok::<_, ParseFailure>(
+                decoded_keys_cmp(ctx, bytes, left, right, &mut compared_bytes)?
+                    .then_with(|| left.raw_start.cmp(&right.raw_start)),
+            )
+        })?;
+        duplicate = None;
+        for pair in keys.as_slice()[start..].windows(2) {
+            if decoded_keys_cmp(ctx, bytes, &pair[0], &pair[1], &mut compared_bytes)?
+                == Ordering::Equal
+                && duplicate.is_none_or(|current| pair[1].raw_start < current.raw_start)
+            {
+                duplicate = Some(pair[1]);
+            }
         }
     }
     ctx.poll()?;

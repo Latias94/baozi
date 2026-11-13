@@ -1478,3 +1478,25 @@ source-derived 20006 heap-plus-adjacent comparisons to become 6409, with the
 old heap path retained at first inversion. This is an algorithm hypothesis,
 not a measured gain, and preserves all real validation/control duties. The
 separate raw-UTF8 draft stays independent. Runtime 794eeab and goal remain open.
+
+### Adapt duplicate-key validation to existing object order (2026-11-13)
+
+The local validator checks adjacent exact decoded keys once. A complete
+nondecreasing pass also establishes the earliest later duplicate; the first
+inversion selects the original heap-plus-adjacent path. Both passes share the
+same real compared-byte control debt. No persistent sorted flag, global sorter,
+proof or second parser is introduced. All actual comparisons retain budget,
+source-range, duplicate-scope and cancellation duties.
+
+532 glTF tests, strict affected lint/fmt and the real ordered/permuted-budget
+test pass. Bounded source review finds zero substantiated P1/P2 issues. Two
+ordinary dependency comparisons establish Unique256 import/pipeline gains:
+import changes 3429.709 / 3391.104 to 3151.833 / 3191.458 us, against Assimp
+1242.896 / 1230.146 us. The fixed55 and eight reverse/late-inversion control
+paths have no repeated regression. [All 142 paired and 220 final rows](../reviews/2026-11-13-ordered-object-keys.md)
+retain the absolute data and limits. Full110 rounds leave 58 / 57 paths above
+1.2 times, with 56 repeated; all five separate RSS cases pass. The 145 assets,
+16 fuzz, nine independent scene and eight conformance tests, all fuzz binary
+checks and final formatting pass. Retain this candidate. The
+overall goal stays open; the separate raw-UTF8 comparator draft must be priced
+against this outcome and contribute no unmeasured gain to this report.
