@@ -2,6 +2,36 @@
 
 Use this checklist before adding or promoting a `baozi-format-*` crate.
 
+## Start from a complete adapter
+
+The [independent binary format](../../tools/consumers/scene/fixtures/external-format/src/lib.rs)
+uses only public Core and Import APIs. It reads dynamic F64 geometry, Corner UVs, a typed scalar
+option and nested material/texture dependencies, then submits borrowed authoring data through the
+same host that produces owned Scenes for built-ins. The [scene consumer](../../tools/consumers/scene)
+exercises this crate against both local dependencies and extracted package archives.
+
+A format implements `Format`, reads through `ParseContext`, and submits `StaticSceneBuilder` or
+`SceneAuthoringBatch`. Start with the data your source actually contains; omitted domains receive
+their final defaults from Core. Scratch vectors collect parse results without exposing a ledger,
+physical account, validation proof or publication token to the format. Keep normal generation,
+triangulation and application buffer layout as explicit consumer operations.
+
+| Responsibility | Owner |
+| --- | --- |
+| Grammar, encoding, source widths, schema references and facts lost by projection | Format |
+| Source-specific conversions, such as glTF normalized Accessors or PLY property interpretation | Format |
+| Declaring origins and meaningful source locators | Format supplies them; host resolves and records actual resources |
+| Aggregate configured budgets, cancellation, dependency authority/cache and terminal error capture | Import host and its original operation |
+| Final storage admission, finite values, indices, cardinality and cross-domain relations | Core construction and actual destination checks |
+| Owned Scene lifetime and atomic edit/publication behavior | Host/Core |
+
+Implement a shared helper when real adapters need the same capability. A format's private binding
+or conversion does not need a public abstraction merely because it is expensive. Conversely, do
+not duplicate a common storage or ownership fix inside each format. Use Assimp's actual loader and
+destination ownership as a comparison, while preserving Baozi's source domains and declared
+precision. Performance measurements help find duplicate work; a benchmark ratio does not define
+the public parser interface.
+
 ## Before Coding
 
 - Read [ADR 0004](../adr/0004-parser-backend-and-format-coverage-policy.md).

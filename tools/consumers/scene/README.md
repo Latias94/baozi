@@ -22,6 +22,14 @@ through `NoFormatOptions::compile_defaults`. Its `parse` method receives the typ
 `ParseContext`, then submits the original hierarchy, geometry, appearance, camera and light rows
 through `ParseContext::submit` with `StaticSceneBuilder`.
 
+The separate [external format crate](fixtures/external-format/src/lib.rs) reads a small binary
+dialect with dynamic F64 positions, U32 topology and F64 Corner UVs. It adds a typed vertex-cap
+option and resolves a material sidecar's texture references from that sidecar's origin. The
+[external-format tests](tests/external_format.rs) check exact values, shared image acquisition,
+copied-buffer lifetime and actionable failures, including cancellation and rejection after
+submission. The package rehearsal runs this same source against extracted archives. This is an
+extension-interface fixture, not another supported production format.
+
 Run from the repository root, reusing its target directory:
 
 ```text

@@ -29,11 +29,20 @@ performance goal. It replaces the previous policy of considering only small chan
 all internal Store protocols and failure schedules. Historical experiments retain their results;
 their scope restrictions do not prohibit this newly authorized replacement.
 
-On 2026-11-12 the user tightens the existing latency target to Baozi/Assimp at most **1.2x**.
-This supersedes the former 3x timing checkpoint in the parent plan, without changing the corpus,
-precision, outputs, clocks or two-round evidence requirement. Report absolute engine medians and
-before/after changes. The separate prescribed Darwin whole-child RSS limit remains 3x.
-Historical 3x observations in this execution record are not relabeled as 1.2x qualification.
+On 2026-11-13 the user clarifies the product objective: build a model-loading library that is more
+useful and easier to extend than Assimp. Performance exposes design problems and verifies changes;
+it is not the final purpose. The earlier **1.2x** aspiration remains a reported comparison, with
+unchanged corpus, precision, outputs and clocks, rather than an instruction for an endless search.
+Separate shared improvements from format-local changes. A common execution/ownership defect belongs
+in its common owner; a glTF decoding rule belongs in glTF. A new shared interface needs actual
+callers, including a practical independent-format example, before implementation. Keep absolute
+medians, before/after changes and the separate Darwin RSS evidence. Earlier threshold-only status
+statements below record historical checkpoints and do not override this decision.
+
+Latest complete comparisons use runtime `6699294`, followed by evidence-only `1227f4d`, with two-round timing and
+five-case RSS evidence in the [responsibility audit](../reviews/2026-11-13-repeated-responsibilities-audit.md).
+Its ratio differences remain explicit. Product/extension acceptance and the current source's final
+package qualification still need closure; neither is replaced by further ratio counting.
 
 S1 is committed as `9058646`: ordinary import consumes one direct session, and its affected
 55-memory-lane comparison records 32 repeated gains and one repeated regression. S4 replaces
@@ -54,7 +63,7 @@ acceptance remain open.
 Until each affected route switches, its current ADR describes the current implementation. Amend
 ADRs 0044–0047 and the format onboarding material with the corresponding implementation change.
 
-## Evidence and limits
+## Initial evidence and limits
 
 The accepted measured runtime is `f3bc310`; later source maintenance deletes inaccessible helpers.
 Two full comparisons still breach 3x in the same 41 of 110 lanes. All five prescribed Darwin RSS
@@ -1811,12 +1820,20 @@ and retained Core profile 380/376us. Unique256 geometry covers only 14.6/14.5%, 
 format geometry and 189/188us in Core geometry. GLB32 geometry covers about 20.7%; STL1 actual
 Core geometry is 4.2us. All these regions contain necessary work and are not available savings.
 
-Proceed with one bounded direct base-geometry destination design and complete implementation,
-priced first on Shared1024 with Unique256 and small formats as distinct controls. The required
-deletion is format F32/U32 numerical transport, its ranges as transport and final replay copying;
-include indices/custom U32 so the old glTF numerical pool does not survive beside a new path.
-Retain real descriptors, original source ordinals and independent final owners. Slice-producing
-formats/fixtures remain genuine consumers of one common checked final writer, not a glTF fallback.
+The concrete problem is format-owned F32/U32 numerical transport followed by final replay copying.
+Include indices/custom U32 in any replacement so an old numerical pool does not survive beside a
+new route. Retain real descriptors, source ordinals and independent final owners. Measurements
+establish where work occurs; they do not select a public producer abstraction.
+
+The 2026-11-13 caller check distinguishes three actual shapes. glTF has pre-bound, typed Accessor
+streams; PLY decodes row-ordered mixed properties and variable-length face lists; the independent
+binary fixture has fixed F64/U32 blocks. PLY's current accumulators are also used to collect those
+rows, unlike glTF's submission-only numerical transport. Do not force every parser to mimic a
+glTF Accessor or expose mutable final Vecs to erase that difference. Core already owns the shared
+finite/index, allocation and lifetime checks. Before changing that seam, show the complete glTF
+and independent-format calls, including errors and source lifetimes, and explain how the existing
+PLY slice input remains a simple client of the same checks. Keep the public surface smaller than
+the choreography it replaces. This interface is not yet selected or implemented.
 
 Resolve these three actual interface issues first: bound source bytes must live through writing
 without a self-referential owner; conversion and destination work must borrow the same original
@@ -1833,3 +1850,9 @@ Use actual checked destination mutation and exact emission completion. Keep full
 pre-IO qualification, sparse ordering, precise values and source failure coordinates. Qualify
 the complete source-to-final path before ordinary comparison. No speedup is established yet;
 this cut cannot explain Unique256's or STL1's whole remaining latency gap.
+
+The first local step removes ParseContext from `document::read::bind`: byte binding returns its
+own bounded GltfFailure, and the parser's thin adapter captures that error through the existing
+host boundary. That is a glTF separation of responsibilities, not a new common writer. Existing
+finite input checks and real work admission remain. Do not replace redundant dimension emissions
+with a source credit/permit or completion protocol merely to reproduce previous snapshot numbers.

@@ -14,18 +14,21 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 ## Goal Capsule
 
 - **Objective:** Applications can use richer STL, OBJ/MTL, PLY and glTF assets without losing the admitted source semantics, and independent Rust developers can implement a format through the same practical public interfaces as Baozi's built-ins.
-- **Means:** Simplify the existing parse/context and authoring paths, then exercise the shared model with the bounded format slices in R2–R6; measure the resulting complete workflows against Assimp 6.0.6.
+- **Means:** Use the existing formats and an independent adapter to expose model, interface and ownership problems. Simplify their actual responsibilities, and use complete-workflow measurements against Assimp 6.0.6 to find duplicate work and guard against regressions.
 - **Authority:** The Product Contract owns behavior; the Planning Contract owns implementation decisions; existing ADRs supply constraints where consistent with this plan. Superseded pre-release implementation rules must be updated with their replacement rather than preserved as compatibility obligations.
 - **Execution profile:** One coordinated change set with focused implementation commits in dependency order. This plan does not require a PR, publication or registry action. Normal build/test parallelism is available on the current machine; retained timing runs without competing builds, tests, profiling or another timed worker.
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
-- **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or declare performance completion from instruction counts alone. A failed performance criterion remains unfinished work; it is not silently converted into a passing average.
+- **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Performance target update, 2026-11-12:** The user tightens the latency objective to
-Baozi/Assimp **at most 1.2** for every existing timed lane, replacing the previous 3x engineering
-checkpoint. Retain two complete same-host 14-case/110-lane rounds, the pinned 6.0.6 controls,
-precision, fields, output and timing boundaries. Report absolute medians and before/after changes,
-not threshold counts alone. The separate same-method whole-child RSS limit remains 3x; the user
-has not changed that memory criterion. Historical 3x results below keep their original meaning.
+**Product priority update, 2026-11-13:** The user clarifies that performance is a diagnostic
+indicator; the objective is a model-loading library that is more useful and easier to extend than
+Assimp. Distinguish shared responsibilities from format-specific work before selecting a change.
+Promote a new common capability only from actual needs in more than one adapter, including the
+independent format. Keep conversion rules and source-specific qualification in the format.
+Compare absolute medians, precision and outputs against the pinned 6.0.6 control. The earlier
+**1.2x** aspiration remains visible in reports, but exceeding it alone no longer keeps U9 open or
+justifies another abstraction. Retain the prescribed final two-round comparison and separate RSS
+observations. Historical threshold-based decisions below describe their original execution context.
 
 **Active architectural follow-up, 2026-11-11:** The user delegates deciding which ordinary session,
 account, record, preflight, validation and terminal-evidence responsibilities should remain, including
@@ -33,23 +36,24 @@ breaking replacement. The [ordinary Scene session plan](2026-11-11-1800-refactor
 owns the next execution order under U9: remove the general retained-publication protocol from
 ordinary imports, simplify that same ledger, and replace repeated semantic preparation with checked
 construction plus actual final relations. It supersedes the earlier small-experiment-only direction,
-not R1–R11, the Assimp pin, terminal-cause precedence, or the absolute performance/memory criteria.
-S1/S2/S4 now provide one direct import owner, fixed Import rows and actual resource observations.
-S3 completes checked domain writes and actual destination relations; its
-[integrated qualification](../reviews/2026-11-12-checked-scene-relations.md) passes 3,750 workspace
-tests and two affected 55-path rounds with no repeated gains or regressions. Nineteen endpoints
-remain above 3x in both rounds. S5's qualified direct edits remove the generic publication products
-and establish one repeated OBJ preparation gain with no repeated regression, while 19/55 still
-exceed 3x in each round. The final numerical cleanup removes zero-only publication columns/limits
-and the single-value work role; all checks pass, and two affected comparisons establish no repeated
-time change with 20/19 paths still over 3x. S6's diagnostic cut retains original quarantine causes
-without copied full account statistics and removes empty phase metadata. All checks pass; its two
-affected rounds establish one large-OBJ pipeline gain and no repeated regression, still 19/19 over3x.
-Its [integrated full110/RSS campaign](../reviews/2026-11-12-direct-scene-full-qualification.md)
-passes all semantics and five RSS cases, but both rounds retain 34 timing breaches, 33 repeated.
-The [current staged attribution](../reviews/2026-11-12-remaining-scene-cost-attribution.md) selects
-private Selected output construction as the next deepening boundary. Absolute timing acceptance
-remains outstanding; the active goal is unfinished.
+not R1–R11, the Assimp pin, terminal-cause precedence, or the declared comparison method. The
+2026-11-13 product priority above supersedes its threshold-only completion rule.
+S1–S5 provide one direct import owner, fixed Import rows, actual resource observations, checked
+domain writes/relations and direct edits. Subsequent changes remove generic provenance machinery,
+compulsory source hashing, glTF JSON index replay, unseen progress history and empty private phase
+witnesses. Their individual qualifications remain in the ordinary-session execution record.
+
+The latest fully measured runtime `6699294`, followed by evidence-only `1227f4d`, has two complete 110-path
+comparisons and five same-method RSS cases in the
+[responsibility audit](../reviews/2026-11-13-repeated-responsibilities-audit.md). It passes all
+comparison semantics and precision checks; remaining ratios and absolute times are reported there.
+The [geometry/source capture](../reviews/2026-11-13-geometry-source-regions.md) identifies glTF
+numerical transport followed by Core copying as an architectural candidate. It does not select
+a new shared interface or price the entire measured regions as removable work. Close current
+product/extension and package evidence, and require concrete adapter calls before promoting
+that candidate. The active goal remains unfinished while those finite obligations are open.
+The [product/extension checkpoint](../reviews/2026-11-13-product-and-extension-checkpoint.md)
+records the actual requirement-to-consumer mapping and the common-versus-format responsibility cut.
 
 ---
 
@@ -98,16 +102,16 @@ See `docs/reviews/2026-11-10-depth-assimp-606-baseline.md` for source identities
 
 **Performance and maintenance**
 
-- R10. Establish and improve same-task native performance against Assimp 6.0.6 with the precision, fields, normal policies and endpoint boundaries declared by the comparison protocol.
+- R10. Use same-task native performance against Assimp 6.0.6 to diagnose avoidable work and verify changes, with the precision, fields, normal policies and endpoint boundaries declared by the comparison protocol. Report absolute values and remaining causes alongside product outcomes.
 - R11. Remove replaced pre-release APIs, duplicate authoring/validation paths and abandoned experimental machinery, and update the maintained documentation to describe the implemented path.
 
 ### Success Criteria
 
 - Every accepted format slice has literal source-to-reader expectations plus the relevant explicit-operation handoff; the old general `Unverified` maturity label is not substituted for this finite evidence.
 - One external format crate parses real bytes, exercises a scalar typed option and nested host IO, and produces usable owned output against both local public dependencies and extracted package artifacts.
-- Following the user's 2026-11-12 refinement, every admitted import/preparation/extraction/pipeline lane in the **same-host 6.0.6 comparison** has a Baozi median at most **1.2x** its control, independently checked in two completed rounds. Report each engine's absolute median and the remaining difference. This is a development target, not release authorization.
+- The **same-host 6.0.6 comparison** reports each engine's absolute median and dispersion, before/after changes and remaining differences in two completed rounds. Keep the user's earlier **1.2x** aspiration visible. Following the 2026-11-13 clarification, a ratio alone neither proves product success nor requires another runtime rewrite.
 - Every selected memory/pipeline case in the final same-method Darwin whole-child observation has a median ratio at most 3x. Heap attribution is required only to explain a remaining breach or an otherwise unexplained increase; it is not another mandatory campaign.
-- A runtime refactor is retained only when its targeted ordinary import/pipeline improvement exceeds observed dispersion in both rounds and affected lanes show no unexplained time or memory regression. Report absolute times and IQRs for short endpoints; unresolved noise remains unresolved.
+- A runtime refactor must solve a concrete source-semantic, ownership, application or extension problem, or remove a responsibility with no actual consumer. A change pursued solely for speed needs an ordinary improvement beyond dispersion in both rounds. In either case explain time or memory regressions; do not claim a speedup from an unseparated difference.
 - The full existing 14-case/110-lane comparison is run for the final source, including the separately built F64 PLY control. Intermediate changes use affected subsets. Historical Windows/GNU gaps and platform release qualification remain distinct work.
 
 ### Acceptance Examples
@@ -255,9 +259,11 @@ The current machine is available for normal parallel builds and tests, as direct
 That does not justify concurrent retained measurements; isolated timing prevents interference from changing the result being optimized.
 Rust 1.95.0 remains the qualification toolchain while the default local toolchain is newer.
 
-The 1.2x latency target supersedes the earlier 3x checkpoint; the RSS criterion remains separate.
-If the target is not met after the named refactors, U9 remains incomplete and attribution continues within the same four-format scope.
-No fallback target is created by averaging lanes or dropping work.
+The earlier 1.2x latency aspiration and separate RSS criterion retain their measurement definitions.
+The user's 2026-11-13 clarification makes finite product behavior, practical public extension and
+removal of replaced implementations the completion authority. Keep remaining ratios and their
+causes explicit. They must not be hidden by averaging lanes or dropping work, and they must not
+generate an endless sequence of speculative refactors after the product obligations are met.
 
 An extra ecosystem facade was rejected because it would preserve the old protocol beneath another API.
 Mutable public canonical storage was rejected because formats already have a usable data-only seam and owned publication boundary.
@@ -440,7 +446,7 @@ Do not delete layered borrowed adapters merely because they are verbose: prove t
 
 ### U9. Prove independent extension, remove leftovers and qualify the new source
 
-**Goal:** The simplified public route works for another crate and the final four-format source meets the finite behavior/performance contract. Covers R1, R7–R11.
+**Goal:** The simplified public route works for another crate, replaced implementations are gone, and the final four-format source has complete behavior, package and comparison evidence. Covers R1, R7–R11. The 2026-11-13 product priority governs completion; historical ratio-only checkpoints below remain historical.
 
 **Dependencies:** U1–U8.
 
