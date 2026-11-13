@@ -2059,3 +2059,19 @@ Two complete110-path pairs have zero repeated gains/regressions;17 paths exceed3
 and the1.2 aspiration remains open. All five fresh whole-child RSS medians pass3. The ordinary
 executable is98,160 bytes smaller, without a loading or heap-saving claim. Next price normal
 generation versus actual checked-field retention; a separate base-pose query draft has not landed.
+
+### Price generated-normal storage before another ownership change (2026-11-13)
+
+The [two-function diagnostic](../reviews/2026-11-13-generated-normal-stage-costs.md) preserves the
+actual generation and final-field bodies in an isolated overlay. All 184 fresh-child analytic and
+precision checks pass. OBJ16384 generation takes 939/965 us and final checked-field retention
+98/110 us, about 86% and 9.4% of each instrumented preparation respectively. Missing-normal
+Grid128 generation takes 2,612/2,667 us and retention 203/204 us, about 91% and 7%. Fractions are
+computed per child; these intervals include real allocation/control and are not pure arithmetic
+or memcpy. The instrumented outer clocks do not replace ordinary acceptance.
+
+Do not open a larger producer/adoption protocol on this latency evidence. First execute the
+separate common base-pose query draft, then inspect actual generation-loop code before selecting
+another kernel change. All 1,666 isolated baseline inputs are restored and main product source
+is unchanged. The current ordinary source remains the shared-owner cut, with 17 repeated timing
+breaches; no overall goal completion or new speedup is claimed.
