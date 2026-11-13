@@ -1514,3 +1514,30 @@ the accepted adaptive validator is preserved, with no escape bit/raw branch or
 new test remaining. No larger campaign is justified. Next finish the read-only
 audit of repeated accessor payload ownership before choosing another structural
 change. Runtime 71c7ef4 and the 1.2-times goal remain open.
+
+### Price cold geometry and glTF phases before another interface rewrite (2026-11-13)
+
+The repeated-Accessor audit confirms Shared1024's 3072 field descriptors have
+only three exact Accessor/use inputs, while Unique256 has 768 distinct inputs.
+Assimp6.0.6 also copies fields per primitive. An explicit authoring payload table
+could express sharing, but this is a new breaking capability rather than an
+explanation of the reference advantage. Defer that broad implementation until
+its cost fits the actual distribution.
+
+[Ten geometry observations / 230 real imports](../reviews/2026-11-13-cold-geometry-retain.md)
+locate whole Core geometry retention at 663.667 / 687.979 us on Shared1024,
+170.042 / 172.250 us on Unique256, and 2.979 / 4.354 us on STL1. The region
+includes necessary work and is not wholly removable. A separate clean
+[seven-phase capture / 230 real glTF imports](../reviews/2026-11-13-cold-gltf-phases.md)
+finds Unique256 admission at 1486.750 / 1516.687 us, versus typed decode
+332/336 us, source preflight 178/177 us, normalization 238/242 us and submission
+490/490 us. Shared1024 has admission 744/747 us, normalization 639/657 us and
+submission 1230/1256 us. All analytic/precision checks pass; isolated original
+inputs are restored. These instrumented clocks never replace ordinary timing.
+
+Next audit the existing exact SourceMember tags as duplicate-key identities:
+known names may use one finite local set while unknown names retain exact
+fallible comparison. Preserve earliest later raw ranges across both sets,
+all grammar/source/counter/physical duties and bounded real work/control.
+No implementation or gain is established yet. Current ordinary runtime remains
+71c7ef4, with 58/57 full paths above 1.2; the overall goal stays open.
