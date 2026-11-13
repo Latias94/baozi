@@ -63,7 +63,7 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
                         exec,
                         &authority,
                         &AssetPath::new("main.bin").unwrap(),
-                        b"primary",
+                        b"primary".len(),
                     )
                     .unwrap();
                 let target = dependency_identity(&authority, "target.bin");
@@ -247,7 +247,7 @@ fn rejected_relation_completion_commits_no_new_node_cache_binding_or_links() {
                     exec,
                     &authority,
                     &AssetPath::new("main.bin").unwrap(),
-                    b"primary",
+                    b"primary".len(),
                 )
                 .unwrap();
             let identity = dependency_identity(&authority, "new.bin");
@@ -308,7 +308,7 @@ fn prepared_target_rejects_interleaved_commits_that_change_depth_or_create_a_bac
                         exec,
                         &authority,
                         &AssetPath::new("main.bin").unwrap(),
-                        b"primary",
+                        b"primary".len(),
                     )
                     .unwrap();
                 let a = dependency_identity(&authority, "a.bin");
@@ -379,8 +379,6 @@ fn cancellation_after_cached_target_preparation_cannot_commit_the_edge_or_depths
                 };
                 assert_eq!(depth_updates.is_empty(), !changes_depth);
                 let (cache, snapshot) = cache_snapshot(&mut graph, exec, &target, b"a");
-                // Ensure completion can reuse an already calculated digest rather than polling in hashing.
-                snapshot.content_digest(exec).unwrap();
                 let before = committed(&graph);
                 cancellation.cancel();
                 assert!(matches!(

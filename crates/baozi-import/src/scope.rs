@@ -434,20 +434,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     pub fn submit_complete(&mut self, input: SceneAuthoringBatch<'_>) -> ParseResult<()> {
         preflight_terminal(self.terminal)?;
         self.check_execution_running()?;
-        let content_digest = self
-            .resource_graph
-            .try_borrow()
-            .map_err(|_| {
-                latch_abort(
-                    self.terminal,
-                    ScopeAbortCause::DescriptorContract {
-                        code: "parse-capability-reentered",
-                    },
-                )
-            })?
-            .primary_content_digest()
-            .map_err(|cause| latch_abort(self.terminal, cause.into_scope_cause()))?;
-        self.complete_authoring(input, content_digest)
+        self.complete_authoring(input)
     }
 
     pub(crate) fn publish_scene(&mut self, input: SceneAuthoringBatch<'_>) -> ParseResult<()> {
@@ -4194,7 +4181,7 @@ mod tests {
                         .with_root_execution(|host| {
                             graph
                                 .borrow_mut()
-                                .bind_primary(host, &authority, &source, b"primary")
+                                .bind_primary(host, &authority, &source, b"primary".len())
                                 .unwrap();
                             Ok::<_, ImportStoreHostError>(())
                         })

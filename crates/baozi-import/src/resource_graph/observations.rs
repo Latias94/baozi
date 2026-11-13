@@ -3,24 +3,6 @@ use crate::metered_storage::AccountedVec;
 use crate::store::ImportStoreReservation;
 use baozi_io::AssetPath;
 
-/// SHA-256 of the complete immutable acquired snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SnapshotDigest([u8; 32]);
-
-impl SnapshotDigest {
-    pub const fn as_bytes(self) -> [u8; 32] {
-        self.0
-    }
-    pub(crate) const fn from_bytes(bytes: [u8; 32]) -> Self {
-        Self(bytes)
-    }
-    #[cfg(test)]
-    pub(super) fn of(bytes: &[u8]) -> Self {
-        use sha2::{Digest, Sha256};
-        Self(Sha256::digest(bytes).into())
-    }
-}
-
 /// An index into one report's resource observations, unrelated to Scene/source IDs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ResourceRecordId(pub(super) usize);
@@ -45,7 +27,6 @@ pub struct ImportResource {
     pub(super) kind: ResourceKind,
     pub(super) identity: ResourceIdentity,
     pub(super) byte_length: u64,
-    pub(super) content_digest: SnapshotDigest,
     pub(super) _identity_storage: ImportStoreReservation,
 }
 
@@ -61,9 +42,6 @@ impl ImportResource {
     }
     pub const fn byte_length(&self) -> u64 {
         self.byte_length
-    }
-    pub const fn content_digest(&self) -> SnapshotDigest {
-        self.content_digest
     }
 }
 

@@ -89,15 +89,6 @@ fn imports_ascii_triangle_with_common_vertex_streams() -> TestResult<()> {
     assert_eq!(primary.kind(), ResourceKind::Primary);
     assert_eq!(primary.identity().value().as_str(), "triangle.ply");
     assert_eq!(primary.byte_length(), ascii_triangle().len() as u64);
-    // SHA-256 covers the original header and every source row, independently of Scene profiles.
-    assert_eq!(
-        primary.content_digest().as_bytes(),
-        [
-            0x70, 0xe1, 0x89, 0xe0, 0xc7, 0xc8, 0xc5, 0x28, 0xb9, 0xb8, 0xb9, 0xa5, 0x30, 0x41,
-            0xc9, 0xfa, 0xb8, 0x61, 0x6b, 0x51, 0x9e, 0x17, 0x65, 0xb9, 0x05, 0x28, 0xdc, 0xf1,
-            0x99, 0x9a, 0x9b, 0xcf,
-        ]
-    );
     assert_eq!(scene.source_identity_count(), 0);
     assert_eq!(scene.profile_resource_count(), 0);
     let mesh = scene.meshes().next().unwrap();

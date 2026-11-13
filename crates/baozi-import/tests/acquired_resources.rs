@@ -3,7 +3,6 @@
     reason = "resource handoff tests retain complete terminal failure evidence"
 )]
 
-use std::fmt::Write as _;
 use std::num::NonZeroU64;
 use std::sync::{
     Arc, Mutex,
@@ -36,7 +35,6 @@ use baozi_io::{
     ImmutableMemoryAssetIo, OpenedAsset,
 };
 use baozi_operation::{CancellationToken, ControlCause};
-use sha2::{Digest, Sha256};
 
 const FORMAT: &str = "dev.baozi.test.acquired-resources";
 const PRIMARY: &str = "models/asset.resources";
@@ -45,6 +43,10 @@ const TEXTURE: &str = "models/textures/color.bin";
 const PRIMARY_BYTES: &[u8] = b"materials/library.side";
 const MATERIAL_BYTES: &[u8] = b"../textures/color.bin";
 const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nowned-encoded-payload";
+const IMAGE_DIGEST: [u8; 32] = [
+    0x93, 0x9b, 0x02, 0x83, 0xb9, 0x85, 0x1b, 0x83, 0xb0, 0xb3, 0xd8, 0x0f, 0x13, 0x28, 0x6c, 0x56,
+    0xea, 0xee, 0x9e, 0xb6, 0xfe, 0x9c, 0x19, 0xef, 0xbc, 0x87, 0x04, 0xe9, 0x5a, 0xd6, 0xb5, 0x31,
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -246,7 +248,7 @@ impl Format for ResourceImporter {
                     &format,
                     &fine_locator,
                 )
-                .with_content_digest(ContentDigest::sha256(Sha256::digest(IMAGE).into())),
+                .with_content_digest(ContentDigest::sha256(IMAGE_DIGEST)),
             ];
         let fine_origins = [SourceOriginAuthoring::new(
             ProfileOwner::Image(1),
@@ -408,10 +410,6 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
         assert_eq!(request.role().as_str(), "texture.image");
     }
     assert_eq!(texture.byte_length(), IMAGE.len() as u64);
-    assert_eq!(
-        texture.content_digest().as_bytes(),
-        <[u8; 32]>::from(Sha256::digest(IMAGE))
-    );
     assert_eq!(report.scene().profile_resource_count(), 3);
     assert_eq!(report.scene().source_identity_count(), 0);
     let resources: Vec<_> = report
@@ -439,10 +437,7 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
                 texture.id()
             })
             .unwrap();
-        assert_eq!(
-            resource.content_digest().as_bytes(),
-            <[u8; 32]>::from(Sha256::digest(image.encoded_bytes()))
-        );
+        assert_eq!(resource.byte_length(), image.encoded_bytes().len() as u64);
     }
     assert_released(&report);
     let (scene, evidence) = report.into_parts();
@@ -453,7 +448,7 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
 }
 
 #[test]
-fn repeated_registration_reuses_one_resource_identity_and_the_cached_digest() {
+fn repeated_registration_reuses_one_resource_identity_and_snapshot() {
     let (once, _) = run(Mode::Default);
     let (repeated, observation) = run(Mode::RepeatedRegistration);
     let once = once.unwrap();
@@ -473,7 +468,7 @@ fn repeated_registration_reuses_one_resource_identity_and_the_cached_digest() {
             .dimension(ImportDimension::WorkUnits)
             .unwrap()
             .consumed(),
-        "registration and observation finalization must reuse each snapshot's cached hash"
+        "registration reuses the acquired snapshot without additional parser work"
     );
     assert_released(&once);
     assert_released(&repeated);
@@ -521,7 +516,7 @@ fn supplied_image_source_and_owner_ids_survive_host_resource_completion() {
     assert_eq!(image.encoded_bytes(), IMAGE);
     assert_eq!(
         source.content_digest(),
-        Some((DigestAlgorithm::Sha256, Sha256::digest(IMAGE).as_slice()))
+        Some((DigestAlgorithm::Sha256, &IMAGE_DIGEST[..]))
     );
     let metadata: Vec<_> = source.metadata_entries().collect();
     assert_eq!(metadata.len(), 1);
@@ -531,22 +526,15 @@ fn supplied_image_source_and_owner_ids_survive_host_resource_completion() {
 }
 
 #[test]
-fn invalid_logical_identities_use_digest_and_dense_ordinal_without_truncation() {
+fn automatic_resource_labels_are_generated_dense_ordinals() {
     let (report, observation) = run(Mode::InvalidIdentities);
     let report = report.unwrap();
     assert_eq!(observation.opens.lock().unwrap().len(), 4);
-    let mut expected_digest = String::new();
-    for byte in Sha256::digest(IMAGE) {
-        write!(expected_digest, "{byte:02x}").unwrap();
-    }
     for (index, resource) in report.scene().profile_resources().enumerate().skip(2) {
-        assert_eq!(
-            resource.identity(),
-            format!("resource/{index}/sha256/{expected_digest}")
-        );
+        assert_eq!(resource.identity(), format!("session/resource/{index}"));
         assert_eq!(
             resource.stability(),
-            ProfileResourceStabilityRef::SessionOpaque(ProfileSessionOpaqueReason::SessionFallback)
+            ProfileResourceStabilityRef::SessionOpaque(ProfileSessionOpaqueReason::Generated)
         );
     }
     assert_ne!(

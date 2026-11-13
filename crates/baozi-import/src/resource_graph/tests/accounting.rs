@@ -19,7 +19,7 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
             let authority = AuthorityDomain::new();
             let mut graph = ResourceGraph::new(limits);
             graph
-                .bind_primary(exec, &authority, &source, b"immutable-primary")
+                .bind_primary(exec, &authority, &source, b"immutable-primary".len())
                 .unwrap();
             let role = DependencyRoleId::new("test.resource").unwrap();
             let dependency = dependency_identity(&authority, "models/dependency.bin");
@@ -162,7 +162,7 @@ fn denied_output_capacity_does_not_consume_observation_payloads() {
                         exec,
                         &authority,
                         &AssetPath::new("primary.bin").unwrap(),
-                        b"primary",
+                        b"primary".len(),
                     )
                     .unwrap();
                 let role = DependencyRoleId::new("test.resource").unwrap();
@@ -265,7 +265,7 @@ fn incomplete_request_does_not_consume_observation_payloads() {
                     exec,
                     &authority,
                     &AssetPath::new("primary.bin").unwrap(),
-                    b"primary",
+                    b"primary".len(),
                 )
                 .unwrap();
             let role = DependencyRoleId::new("test.resource").unwrap();
@@ -399,7 +399,7 @@ fn graph_path_capacity_stays_charged_until_its_owner_drops() {
             let path = AssetPath::new("models/primary.asset").unwrap();
             let mut graph = ResourceGraph::new(limits);
             graph
-                .bind_primary(exec, &authority, &path, b"primary")
+                .bind_primary(exec, &authority, &path, b"primary".len())
                 .unwrap();
             let node = &graph.nodes[0];
             assert_eq!(node.exact_identity.path(), &path);
@@ -533,7 +533,7 @@ fn rejected_reference_retains_only_honest_original_length() {
                     exec,
                     &authority,
                     &AssetPath::new("primary.bin").unwrap(),
-                    b"primary",
+                    b"primary".len(),
                 )
                 .unwrap();
             let raw = format!("\n{}", "文".repeat(AssetPath::MAX_BYTES));

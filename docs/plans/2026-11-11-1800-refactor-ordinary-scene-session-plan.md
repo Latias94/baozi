@@ -1668,3 +1668,42 @@ claimed until measured. The [separate138-import hash span](../reviews/2026-11-13
 locates Grid128 SHA at640/638us (~5.5%) but Unique256 at48/48us (~1.9%) and STL1
 below1us. Hash necessity is being examined separately; do not credit its whole
 span as an available saving. Accepted runtime remains99442ee, goal open.
+
+
+### Delete compulsory raw snapshot fingerprints (2026-11-13)
+
+Remove importer SnapshotDigest/report hashes, shared digest cache, complete raw
+hash implementation, mandatory submit threading and hash-derived fallback labels.
+Keep actual authority/cache-owner/slice/length/node checks and immutable snapshots.
+Preserve suitable logical source paths with CallerLabel opacity. Only invalid,
+colliding or reserved labels use generated dense session-local ordinals. Reserve
+session/resource/ for these generated fallbacks so caller labels cannot collide.
+Explicit resource-image tables supply their aligned actual snapshots; delete
+implicit primary-label byte repair. Core optional source digests and canonical
+Scene hashing remain separate. No unrequested optional hashing subsystem remains.
+
+The [150 corrected ordinary paired rows](../reviews/2026-11-13-snapshot-hash-removal.md)
+isolate this deletion using frozen99442ee glTF. First Grid128 improves11863.979/
+11836.271 to11250.938/11327.146us, yielding1.4524/1.4722 versus same-runAssimp.
+Broader fixed55 has three repeated gains, dependency8 and permuted8 one each,
+object3 none, with zero repeated regressions. All original analytic/precision
+observations pass. The STL1024 separation barely clears the declared threshold;
+do not describe this as fixing small first-call overhead.
+
+An initial generated-only label treatment lost useful MTL provenance paths.
+Three real source tests expose this consumer; preserve the paths and requalify
+rather than weaken those tests. Earlier6f30c7 measurements remain historical.
+Corrected Import465, a new reserved-prefix regression, and OBJ/PLY/STL376 tests
+pass. Strict joint Import/glTF lint, importer docs and fmt pass. A bounded review's
+real P2 cancellation-coverage omission is restored withoutSHA: cancel at every
+actual first-dependency completion poll including the last, with no publication
+or physical leakage. Its original receipt and source closure remain intact.
+
+Retain the corrected deletion as an independent unit. The streamed-declaration
+replacement has535 cases covered after a single malformed UTF8 fixture correction,
+strict lint and zero confirmed bounded-review findings. Its first ordinary
+Unique256 price improves2472/2503 to2270/2292us against the no-hash reference,
+but still takes2.01/2.04 timesAssimp. Remove unused issue-only range metadata,
+rebuild/reprice that final source and perform wider controls/consumers plus
+combined full110/RSS. Historical last complete qualification remains99442ee.
+The1.2-times latency goal remains open.

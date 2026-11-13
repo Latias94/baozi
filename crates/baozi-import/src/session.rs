@@ -427,7 +427,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                     .as_mut()
                     .expect("session is active")
                     .get_mut()
-                    .bind_primary(exec, &expected_domain, &self.data.source, &snapshot)
+                    .bind_primary(exec, &expected_domain, &self.data.source, snapshot.len())
                     .map_err(|cause| cause.into_scope_cause())
             })
             .map_err(Self::scope_cause)?;
@@ -483,7 +483,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                     .as_mut()
                     .expect("session is active")
                     .get_mut()
-                    .bind_primary(exec, &primary_authority, &self.data.source, bytes)
+                    .bind_primary(exec, &primary_authority, &self.data.source, bytes.len())
                     .map_err(|cause| cause.into_scope_cause())
             })
             .map_err(Self::scope_cause)?;

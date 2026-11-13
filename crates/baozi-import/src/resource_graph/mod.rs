@@ -5,7 +5,7 @@ pub use observations::{
     ImportResource, ImportResources, ResourceIdentity, ResourceIdentityStability, ResourceKind,
     ResourceRecordId, ResourceReference, ResourceReferenceDetail, ResourceRequest,
     ResourceRequestOutcome, ResourceSessionOpaqueReason, ResourceUnavailableClass,
-    ResourceUnavailableCode, SnapshotDigest,
+    ResourceUnavailableCode,
 };
 
 use crate::dependency::{
@@ -17,7 +17,6 @@ use crate::error::ScopeAbortCause;
 use crate::ledger::ImportDimension;
 use crate::limits::ResourceLimits;
 use crate::metered_storage::{AccountedVec, capacity_plan_cause};
-use crate::resource_hash::chunked_sha256;
 use crate::store::{ImportRootExecution, ImportStoreReservation};
 use baozi_io::__semantic_identity::StableResourceIdentitySchema;
 use baozi_io::{AssetPath, AuthorityDomain};
@@ -458,7 +457,7 @@ impl ResourceGraph {
         exec: &mut ImportRootExecution<'_, '_>,
         authority: &AuthorityDomain,
         path: &AssetPath,
-        bytes: &[u8],
+        byte_length: usize,
     ) -> Result<(), ResourceGraphError> {
         if self.primary.is_some() || self.sealed_resources.is_some() {
             return Err(ResourceGraphError::AlreadySealed);
@@ -469,9 +468,6 @@ impl ResourceGraph {
             .try_reserve(1, "resource-graph-nodes", |bytes| {
                 reserve_graph_storage(exec, bytes)
             })
-            .map_err(ResourceGraphError::Scope)?;
-        let content_digest = chunked_sha256(exec, bytes, ImportDimension::WorkUnits)
-            .map(SnapshotDigest::from_bytes)
             .map_err(ResourceGraphError::Scope)?;
         let exact_path = clone_graph_path(exec, path, "resource-graph-primary-identity")?;
         let public_identity = resource_identity(
@@ -486,9 +482,8 @@ impl ResourceGraph {
                 id: ResourceRecordId(0),
                 kind: ResourceKind::Primary,
                 identity: public_identity.0,
-                byte_length: u64::try_from(bytes.len())
+                byte_length: u64::try_from(byte_length)
                     .map_err(|_| ResourceGraphError::Overflow)?,
-                content_digest,
                 _identity_storage: public_identity.1,
             },
             first_outgoing: None,
@@ -508,14 +503,6 @@ impl ResourceGraph {
 
     pub(crate) fn source_for_primary(&self) -> Result<usize, ResourceGraphError> {
         self.primary.ok_or(ResourceGraphError::MissingPrimary)
-    }
-
-    /// Reuses the digest of the immutable primary snapshot without hashing it again.
-    pub(crate) fn primary_content_digest(&self) -> Result<SnapshotDigest, ResourceGraphError> {
-        self.nodes
-            .get(self.source_for_primary()?)
-            .map(|node| node.observation.content_digest)
-            .ok_or(ResourceGraphError::DanglingNode)
     }
 
     pub(crate) fn source_for_cache(&self, cache_index: usize) -> Result<usize, ResourceGraphError> {
@@ -647,10 +634,6 @@ impl ResourceGraph {
             return Err(ResourceGraphError::IdentityMismatch);
         }
         let byte_length = u64::try_from(bytes.len()).map_err(|_| ResourceGraphError::Overflow)?;
-        let content_digest = snapshot
-            .bytes
-            .content_digest(exec)
-            .map_err(ResourceGraphError::Scope)?;
         let (target, new_node, depth_updates) = match target_admission {
             TargetAdmission::Existing {
                 index,
@@ -662,7 +645,6 @@ impl ResourceGraph {
                     .ok_or(ResourceGraphError::DanglingNode)?;
                 if &node.exact_identity != identity.exact
                     || node.observation.byte_length != byte_length
-                    || node.observation.content_digest != content_digest
                 {
                     return Err(ResourceGraphError::IdentityMismatch);
                 }
@@ -692,7 +674,6 @@ impl ResourceGraph {
                         kind: ResourceKind::Dependency,
                         identity: public_identity.0,
                         byte_length,
-                        content_digest,
                         _identity_storage: public_identity.1,
                     },
                     first_outgoing: None,
@@ -1474,7 +1455,7 @@ mod tests {
     #[path = "depth.rs"]
     mod depth_tests;
     mod growth;
-    mod hashing;
+    mod snapshot_binding;
 
     fn store_owner_and_account(
         limits: &ResourceLimits,
@@ -1635,7 +1616,7 @@ mod tests {
         let role = DependencyRoleId::new("test.resource").unwrap();
         let mut graph = ResourceGraph::new(limits);
         graph
-            .bind_primary(exec, &authority, &primary_path, b"primary")
+            .bind_primary(exec, &authority, &primary_path, b"primary".len())
             .unwrap();
         let primary = graph.source_for_primary().unwrap();
         let identity_a = dependency_identity(&authority, "a.asset");
@@ -1738,7 +1719,7 @@ mod tests {
                     - baseline;
 
                 graph
-                    .bind_primary(exec, &authority, &primary_path, b"primary")
+                    .bind_primary(exec, &authority, &primary_path, b"primary".len())
                     .unwrap();
                 let primary = graph.source_for_primary().unwrap();
                 add_available(&mut graph, exec, primary, &role, &identity, b"dependency");
@@ -1823,7 +1804,7 @@ mod tests {
 
                 assert!(
                     graph
-                        .bind_primary(exec, &authority, &primary_path, b"primary")
+                        .bind_primary(exec, &authority, &primary_path, b"primary".len())
                         .is_err()
                 );
                 assert!(graph.nodes.is_empty());

@@ -349,14 +349,14 @@ fn acquired_external_buffer_tail_changes_observations_without_changing_scene() -
             .iter()
             .find(|row| row.identity().value().as_str() == "models/triangle.bin")
             .unwrap()
-            .content_digest(),
+            .byte_length(),
         extended
             .resources()
             .acquired()
             .iter()
             .find(|row| row.identity().value().as_str() == "models/triangle.bin")
             .unwrap()
-            .content_digest()
+            .byte_length()
     );
     let extended_node = extended
         .resources()

@@ -1037,7 +1037,7 @@ fn equal_labels_and_bytes_acquired_under_distinct_authorities_keep_distinct_repo
     let first = resources.resource(targets[0]).unwrap();
     let second = resources.resource(targets[1]).unwrap();
     assert_eq!(first.identity(), second.identity());
-    assert_eq!(first.content_digest(), second.content_digest());
+    assert_eq!(first.byte_length(), second.byte_length());
     assert_eq!(first.byte_length(), 4);
     assert_eq!(second.byte_length(), 4);
     assert_eq!(

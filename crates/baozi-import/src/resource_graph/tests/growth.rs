@@ -28,7 +28,7 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
                 let role = DependencyRoleId::new("test.resource").unwrap();
                 let mut graph = ResourceGraph::new(limits);
                 graph
-                    .bind_primary(exec, &authority, &primary_path, b"primary")
+                    .bind_primary(exec, &authority, &primary_path, b"primary".len())
                     .unwrap();
                 let primary = graph.source_for_primary().unwrap();
                 let count = u64::try_from(leaf_count).unwrap();
@@ -207,7 +207,7 @@ fn indexed_node_lookup_requires_an_available_bound_exact_identity() {
             let role = DependencyRoleId::new("test.resource").unwrap();
             let mut graph = ResourceGraph::new(limits);
             graph
-                .bind_primary(exec, &authority, &primary_path, b"primary")
+                .bind_primary(exec, &authority, &primary_path, b"primary".len())
                 .unwrap();
             let primary = graph.source_for_primary().unwrap();
             let primary_identity = dependency_identity(&authority, primary_path.as_str());
@@ -280,7 +280,7 @@ fn abandoned_cache_slot_reuse_binds_only_the_new_available_identity() {
             let role = DependencyRoleId::new("test.resource").unwrap();
             let mut graph = ResourceGraph::new(limits);
             graph
-                .bind_primary(exec, &authority, &primary_path, b"primary")
+                .bind_primary(exec, &authority, &primary_path, b"primary".len())
                 .unwrap();
             let primary = graph.source_for_primary().unwrap();
             let anchor = dependency_identity(&authority, "anchor.bin");
@@ -379,7 +379,7 @@ fn acquisition_operations_observe_cancellation_before_the_next_probe() {
                     exec,
                     &authority,
                     &AssetPath::new("main.bin").unwrap(),
-                    b"primary",
+                    b"primary".len(),
                 )
                 .unwrap();
             let anchor = dependency_identity(&authority, "anchor.bin");

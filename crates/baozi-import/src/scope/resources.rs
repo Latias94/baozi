@@ -2,12 +2,12 @@
 
 use super::*;
 use crate::authoring::{
-    DIGEST_LEN, MAX_RESOURCE_IDENTITY_LEN, ResourceIdentity, ResourceIdentityError,
-    ResourceIdentityLocalId, SessionOpaqueReason,
+    MAX_RESOURCE_IDENTITY_LEN, ResourceIdentity, ResourceIdentityError, ResourceIdentityLocalId,
+    SessionOpaqueReason,
 };
 use crate::dependency::SharedDependencySnapshot;
 use crate::metered_storage::capacity_plan_cause;
-use crate::{MeteredOpaqueAllowance, MeteredVec, SnapshotDigest};
+use crate::{MeteredOpaqueAllowance, MeteredVec};
 
 pub(crate) struct AuthoringResource<'session> {
     pub(crate) identity: AuthoringResourceIdentity<'session>,
@@ -30,7 +30,8 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     ///
     /// Submission supplies resource rows and transient bytes. Do not
     /// also supply an explicit resource or snapshot table; direct source and origin rows may refer
-    /// to these IDs without being renumbered. Logical paths remain session-opaque identities.
+    /// to these IDs without being renumbered. Suitable logical paths remain session-opaque labels;
+    /// generated session-local ordinals distinguish rejected or colliding labels.
     pub fn resource(
         &mut self,
         dependency: &DependencySnapshot<'session>,
@@ -71,26 +72,13 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
             self.resource_limit_exceeded("scene-resource-count", u64::from(u32::MAX))
         })?;
         let id = resource_id(self, ordinal)?;
-        let digest = self.with_operation(|operation| {
-            snapshot
-                .content_digest(&mut operation.store)
-                .map_err(|cause| operation.abort(cause))
-        })?;
         let path = dependency.identity().path().as_str();
-        let primary_digest = self
-            .resource_graph
-            .try_borrow()
-            .map_err(|_| self.descriptor_contract_failure("parse-capability-reentered"))?
-            .primary_content_digest()
-            .map_err(|cause| latch_abort(self.terminal, cause.into_scope_cause()))?;
-        let mut primary_fallback = [0; FALLBACK_BYTES];
         let collision = path == self.primary_source.as_str()
-            || path == fallback_identity(primary_digest, 0, &mut primary_fallback)
             || resources
                 .as_slice()
                 .iter()
                 .any(|resource| resource.identity.value.as_str() == path);
-        let identity = resource_identity(self, (!collision).then_some(path), digest, ordinal)?;
+        let identity = resource_identity(self, (!collision).then_some(path), ordinal)?;
         self.push(
             resources,
             AuthoringResource {
@@ -101,18 +89,13 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         Ok(id)
     }
 
-    pub(crate) fn complete_authoring(
-        &mut self,
-        input: SceneAuthoringBatch<'_>,
-        digest: SnapshotDigest,
-    ) -> ParseResult<()> {
+    pub(crate) fn complete_authoring(&mut self, input: SceneAuthoringBatch<'_>) -> ParseResult<()> {
         // Local ownership permits borrowing snapshot bytes while completion mutates the context.
         // The registry keeps its IDs until the parse context is dropped; no borrow enters Scene.
         let resources = self.authoring_resources.take();
         let result = crate::authoring::completion::submit(
             self,
             input,
-            digest,
             resources.as_ref().map_or(&[], MeteredVec::as_slice),
         );
         self.authoring_resources = resources;
@@ -121,9 +104,8 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
 
     pub(crate) fn primary_resource_identity(
         &mut self,
-        digest: SnapshotDigest,
     ) -> ParseResult<AuthoringResourceIdentity<'session>> {
-        resource_identity(self, Some(self.primary_source.as_str()), digest, 0)
+        resource_identity(self, Some(self.primary_source.as_str()), 0)
     }
 }
 
@@ -139,61 +121,35 @@ fn resource_id(
 fn resource_identity<'session>(
     context: &mut ParseContext<'session, '_>,
     path: Option<&str>,
-    digest: SnapshotDigest,
     ordinal: usize,
 ) -> ParseResult<AuthoringResourceIdentity<'session>> {
+    const GENERATED_PREFIX: &str = "session/resource/";
     if let Some(path) = path
+        && !path.starts_with(GENERATED_PREFIX)
         && let Some(identity) = copy_identity(context, path, SessionOpaqueReason::CallerLabel)?
     {
         return Ok(identity);
     }
-    let mut fallback = [0; FALLBACK_BYTES];
-    let fallback = fallback_identity(digest, ordinal, &mut fallback);
-    copy_identity(context, fallback, SessionOpaqueReason::SessionFallback)?
-        .ok_or_else(|| context.descriptor_contract_failure("authoring-resource-identity-rejected"))
-}
-
-const FALLBACK_BYTES: usize = 40 + DIGEST_LEN * 2;
-
-fn fallback_identity(
-    digest: SnapshotDigest,
-    ordinal: usize,
-    fallback: &mut [u8; FALLBACK_BYTES],
-) -> &str {
-    // The ordinal distinguishes equal-content resources whose logical identities cannot be used.
-    // Keep the primary spelling established by the document-only authoring path.
-    let prefix = if ordinal == 0 {
-        "document/sha256/"
-    } else {
-        "resource/"
-    };
-    let mut len = prefix.len();
-    fallback[..len].copy_from_slice(prefix.as_bytes());
-    if ordinal != 0 {
-        let mut digits = [0_u8; 20];
-        let mut next = ordinal;
-        let mut start = digits.len();
-        loop {
-            start -= 1;
-            digits[start] = b'0' + (next % 10) as u8;
-            next /= 10;
-            if next == 0 {
-                break;
-            }
+    let mut label = [0; 40];
+    let prefix = GENERATED_PREFIX.as_bytes();
+    label[..prefix.len()].copy_from_slice(prefix);
+    let mut digits = [0_u8; 20];
+    let mut next = ordinal;
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + (next % 10) as u8;
+        next /= 10;
+        if next == 0 {
+            break;
         }
-        let digits = &digits[start..];
-        fallback[len..len + digits.len()].copy_from_slice(digits);
-        len += digits.len();
-        fallback[len..len + 8].copy_from_slice(b"/sha256/");
-        len += 8;
     }
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    for byte in digest.as_bytes() {
-        fallback[len] = HEX[usize::from(byte >> 4)];
-        fallback[len + 1] = HEX[usize::from(byte & 0xf)];
-        len += 2;
-    }
-    std::str::from_utf8(&fallback[..len]).expect("ASCII resource fallback")
+    let digits = &digits[start..];
+    let end = prefix.len() + digits.len();
+    label[prefix.len()..end].copy_from_slice(digits);
+    let label = std::str::from_utf8(&label[..end]).expect("ASCII session resource ordinal");
+    copy_identity(context, label, SessionOpaqueReason::Generated)?
+        .ok_or_else(|| context.descriptor_contract_failure("authoring-resource-identity-rejected"))
 }
 
 fn copy_identity<'session>(
@@ -201,10 +157,10 @@ fn copy_identity<'session>(
     value: &str,
     reason: SessionOpaqueReason,
 ) -> ParseResult<Option<AuthoringResourceIdentity<'session>>> {
-    const RESOURCE: &str = "scene-resource-identity";
     if value.len() > MAX_RESOURCE_IDENTITY_LEN {
         return Ok(None);
     }
+    const RESOURCE: &str = "scene-resource-identity";
     let plan = CapacityPlan::for_type::<u8>(0, 0, value.len())
         .map_err(|cause| latch_abort(context.terminal, capacity_plan_cause(RESOURCE, cause)))?;
     let bytes = plan
@@ -318,6 +274,21 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn generated_labels_cannot_collide_with_caller_paths() {
+        with_context(ResourceLimits::default(), |context| {
+            let generated = resource_identity(context, None, 0).unwrap();
+            let reserved = resource_identity(context, Some("session/resource/0"), 1).unwrap();
+            let logical = resource_identity(context, Some("materials/paint.mtl"), 2).unwrap();
+            assert_eq!(generated.value.as_str(), "session/resource/0");
+            assert_eq!(reserved.value.as_str(), "session/resource/1");
+            assert_eq!(logical.value.as_str(), "materials/paint.mtl");
+            assert_eq!(generated.reason, SessionOpaqueReason::Generated);
+            assert_eq!(reserved.reason, SessionOpaqueReason::Generated);
+            assert_eq!(logical.reason, SessionOpaqueReason::CallerLabel);
+        });
     }
 
     #[test]

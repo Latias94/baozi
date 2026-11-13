@@ -108,12 +108,12 @@ pub use baozi_import::{
     ResourceLimitsOverlay, ResourceRecordId, ResourceReference, ResourceReferenceDetail,
     ResourceRequest, ResourceRequestOutcome, ResourceSessionOpaqueReason, ResourceUnavailableClass,
     ResourceUnavailableCode, SceneSnapshot, SceneSnapshotError, SceneSnapshotLimits, ScopeAbort,
-    ScopeAbortCause, SnapshotDigest, SourceScopeCounts, SourceScopeDisposition,
-    SourceScopeDocumentIdentity, SourceScopeEntityKind, SourceScopeRecord,
-    SourceScopeSelectionOutcome, SourceScopeSelectionRequest, SourceScopeSourceIdentity,
-    TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCapDimension, TextHardCaps,
-    TextLexicalMode, TextNewline, TextProfile, TextProfileBuilder, TextProfileError,
-    TextProfileField, TextSourceEncoding, TrustedExtensionBoundary, ValidatedScene,
+    ScopeAbortCause, SourceScopeCounts, SourceScopeDisposition, SourceScopeDocumentIdentity,
+    SourceScopeEntityKind, SourceScopeRecord, SourceScopeSelectionOutcome,
+    SourceScopeSelectionRequest, SourceScopeSourceIdentity, TextBomPolicy, TextControlPolicy,
+    TextDecodingMode, TextHardCapDimension, TextHardCaps, TextLexicalMode, TextNewline,
+    TextProfile, TextProfileBuilder, TextProfileError, TextProfileField, TextSourceEncoding,
+    TrustedExtensionBoundary, ValidatedScene,
 };
 pub use baozi_io::{
     AssetIo, AssetLength, AssetObjectKind, AssetOpenError, AssetOpenErrorKind, AssetOpenStage,

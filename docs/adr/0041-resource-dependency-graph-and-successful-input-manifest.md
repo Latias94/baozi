@@ -74,7 +74,7 @@ Each acquired row retains:
 
 - a typed report-local resource ID and primary/dependency distinction;
 - the sanitized authorized target identity and a separate honest stable/session-opaque fact;
-- the exact complete-snapshot byte length and SHA-256 content digest.
+- the exact byte length of the acquired immutable snapshot.
 
 Different authority-qualified acquisitions have different local rows even when their public labels
 or bytes match. Private authority domains never enter public output. Content equality neither merges
@@ -149,10 +149,23 @@ adjacency and depth data are destroyed rather than retained in the result.
 
 ### Content and source facts
 
-Compute complete-snapshot SHA-256 through the existing bounded, cancellable chunked work. Reuse the
-completed digest on the actual acquired snapshot; repeated requests and source registrations do not
-rehash the payload. Changing an acquired buffer tail changes its length/digest even if selected
-geometry happens to be identical.
+Resource observations do not promise raw content fingerprints. Acquisition identity is qualified by
+actual authority and logical target, while cache reuse is tied to the immutable snapshot owner and
+exact slice. Preserve those checks, lengths, cache-to-node binding and first-snapshot semantics;
+rescanning identical owned bytes does not establish independent authenticity or replay stability.
+
+Automatic authoring resources preserve suitable logical path labels with `CallerLabel` opacity,
+including the actual MTL source path used by provenance readers. Invalid or colliding labels use
+generated session-local ordinals (`session/resource/0`, `session/resource/1`, ...), with `Generated`
+opacity. Reserve the `session/resource/` label prefix for those generated rows, so an authored label
+cannot collide with another row's fallback. Dense IDs still align with the actual automatic snapshot
+table. Neither kind of opaque label is a content fingerprint or persistent cache key. Explicit producer
+resource tables supply their own aligned snapshots for resource images; completion does not infer
+a primary-byte association from a matching label. Mixing automatic and explicit tables is rejected.
+
+Core source declarations may still explicitly supply an optional content digest. Canonical Scene
+snapshot hashing is a separate operation. Neither capability requires ordinary import to hash all
+raw input or to retain a second compulsory digest product.
 
 Embedded views and data URIs within an already acquired document are not fabricated external
 acquisitions. Selected glTF closure need not open omitted resources to fill a report. Preserve actual
@@ -187,7 +200,7 @@ Tests assert joined actual observations rather than reproduce the deleted graph 
 | Original requests | Cache hits remain separate requests with their actual origins and roles |
 | First failure | One session freezes its first eligible failure; a fresh session can observe change |
 | Requiredness and limits | Required/control/contract/aggregate failures stay fatal; eligible optional omissions retain their typed reason |
-| Complete content | Tail-byte changes alter the acquired resource digest without requiring geometry change |
+| Actual snapshots | Available cache entries preserve their immutable byte owner; foreign owners/slices are rejected before relationship publication |
 | Selection and sources | Omitted resources stay unopened; actual source/owner IDs and coverage survive |
 | Recursion | Private cycle/depth/work limits reject expansion without corrupting prior committed state |
 | Physical lifetime | Report/Scene/image/backend drop orders and unwind retain bytes only for their actual owners |
@@ -199,7 +212,7 @@ and the parent plan's final complete timing/RSS acceptance remain separate evide
 ## Consequences
 
 The public result is smaller in meaning: it says what was acquired and requested, with truthful
-content, identity and failure facts. Future portable replay or persistent caches must explicitly
+length, identity and failure facts. Future portable replay or persistent caches must explicitly
 choose their input/absence/producer semantics instead of relying on a digest that ordinary import
 produced without such a consumer.
 
@@ -210,3 +223,15 @@ produced without such a consumer.
 Remove the unreleased quotient/transcript/replay/negative-proof product and its compatibility
 surface. Retain declaring origins, per-request authorization, first-snapshot/failure caching,
 complete-content digests, source fidelity, real limits and physical ownership.
+
+
+### 2026-11-13: Remove mandatory raw snapshot fingerprints
+
+Delete `SnapshotDigest`, compulsory observation hashes, the importer hash cache and chunked hashing,
+and hash-derived automatic resource labels. No independent production consumer requires that
+product. Primary/dependency authorization, immutable byte ownership, exact cache binding, request
+relationships, actual snapshots, real limits and source locators remain. Explicit tables must
+supply bytes required by their resource images. Optional declared core source digests and canonical
+Scene hashes remain independent. Do not retain an optional hashing subsystem without an identified
+consumer. The measured primary span is about640/638us on Grid128; ordinary endpoint qualification
+remains separate from that diagnostic location.

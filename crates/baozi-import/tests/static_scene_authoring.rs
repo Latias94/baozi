@@ -31,11 +31,14 @@ use baozi_import::{
     SceneValidationLimit,
 };
 use baozi_io::AssetPath;
-use sha2::{Digest, Sha256};
 
 const FORMAT: &str = "dev.baozi.test.static-scene";
 const PATH: &str = "models/triangle.static";
 const SOURCE: &[u8] = b"abc";
+const SOURCE_DIGEST: [u8; 32] = [
+    0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+    0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad,
+];
 const IMAGE: &[u8] = b"encoded-image";
 
 #[derive(Clone, Copy)]
@@ -139,7 +142,7 @@ impl Format for CustomImporter {
                         &format,
                         &locator,
                     )
-                    .with_content_digest(ContentDigest::sha256(Sha256::digest(SOURCE).into())),
+                    .with_content_digest(ContentDigest::sha256(SOURCE_DIGEST)),
                 ];
             let origins = [SourceOriginAuthoring::new(
                 ProfileOwner::Image(0),
@@ -639,52 +642,40 @@ fn primary_document_resource_references_use_the_session_snapshot() {
 }
 
 #[test]
-fn explicit_resource_profiles_resolve_omitted_snapshots_and_preserve_explicit_bytes() {
-    for input in [
-        Input::FullPrimaryProfile,
-        Input::FullPrimaryExplicitSnapshot,
-    ] {
-        let report = import(input);
-        assert_eq!(
-            report.scene().images().next().unwrap().encoded_bytes(),
-            if matches!(input, Input::FullPrimaryExplicitSnapshot) {
-                IMAGE
-            } else {
-                SOURCE
-            },
-        );
-        assert_eq!(report.scene().profile_resource_count(), 1);
-        assert_eq!(report.scene().source_identity_count(), 1);
-        let image = report.scene().images().next().unwrap();
-        let source = report
-            .scene()
-            .source_origin(image.metadata_owner())
-            .unwrap()
-            .unwrap();
-        assert_eq!(source.index(), 0);
-        assert_eq!(
-            source.locator(),
-            baozi_core::SourceObjectLocatorRef::Indexed {
-                kind: SourceObjectKind::Image,
-                index: 17
-            }
-        );
-        assert_eq!(source.resource().identity(), PATH);
-        assert_eq!(source.format(), FORMAT);
-        assert_eq!(
-            source.content_digest(),
-            Some((
-                baozi_core::DigestAlgorithm::Sha256,
-                Sha256::digest(SOURCE).as_slice()
-            ))
-        );
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-        assert_eq!(report.ledger().active_reservations(), 0);
-    }
+fn explicit_resource_profiles_require_snapshots_and_preserve_supplied_bytes() {
+    let report = import(Input::FullPrimaryExplicitSnapshot);
+    assert_eq!(
+        report.scene().images().next().unwrap().encoded_bytes(),
+        IMAGE,
+    );
+    assert_eq!(report.scene().profile_resource_count(), 1);
+    assert_eq!(report.scene().source_identity_count(), 1);
+    let image = report.scene().images().next().unwrap();
+    let source = report
+        .scene()
+        .source_origin(image.metadata_owner())
+        .unwrap()
+        .unwrap();
+    assert_eq!(source.index(), 0);
+    assert_eq!(
+        source.locator(),
+        baozi_core::SourceObjectLocatorRef::Indexed {
+            kind: SourceObjectKind::Image,
+            index: 17
+        }
+    );
+    assert_eq!(source.resource().identity(), PATH);
+    assert_eq!(source.format(), FORMAT);
+    assert_eq!(
+        source.content_digest(),
+        Some((baozi_core::DigestAlgorithm::Sha256, &SOURCE_DIGEST[..]))
+    );
+    assert_eq!(report.ledger().current_live_bytes(), 0);
+    assert_eq!(report.ledger().active_reservations(), 0);
 }
 
 #[test]
-fn empty_profile_keeps_complete_primary_digests_in_the_resource_report() {
+fn empty_profile_records_actual_primary_length_without_payload_work() {
     let automatic = import(Input::Triangle);
     let larger_source = SOURCE.repeat(32 * 1024);
     let larger = import_with(
@@ -695,20 +686,16 @@ fn empty_profile_keeps_complete_primary_digests_in_the_resource_report() {
     )
     .unwrap();
     for (report, bytes) in [(&automatic, SOURCE), (&larger, larger_source.as_slice())] {
-        let primary_digest = report
+        let primary = report
             .resources()
             .resource(report.resources().primary())
-            .unwrap()
-            .content_digest()
-            .as_bytes();
-        assert_eq!(primary_digest, <[u8; 32]>::from(Sha256::digest(bytes)));
+            .unwrap();
+        assert_eq!(primary.byte_length(), bytes.len() as u64);
         assert_eq!(report.scene().profile_resource_count(), 0);
         assert_eq!(report.scene().source_identity_count(), 0);
         assert_eq!(report.ledger().current_live_bytes(), 0);
         assert_eq!(report.ledger().active_reservations(), 0);
     }
-    // The parser authors identical tables for both inputs. Only the initial snapshot hash
-    // scales with source length; rehashing during completion would double this exact delta.
     assert_eq!(
         larger
             .ledger()
@@ -719,9 +706,8 @@ fn empty_profile_keeps_complete_primary_digests_in_the_resource_report() {
             .ledger()
             .dimension(ImportDimension::WorkUnits)
             .unwrap()
-            .consumed()
-            + (larger_source.len() - SOURCE.len()) as u64,
-        "source growth must charge exactly one complete snapshot hash pass",
+            .consumed(),
+        "resource observation must not scan bytes the format does not consume",
     );
     let changed = import_with(
         Input::Triangle,
@@ -730,27 +716,13 @@ fn empty_profile_keeps_complete_primary_digests_in_the_resource_report() {
         ResourceLimitsOverlay::default(),
     )
     .unwrap();
-    let primary_digest = |report: &ImportReport| {
-        report
-            .resources()
-            .resource(report.resources().primary())
-            .unwrap()
-            .content_digest()
-            .as_bytes()
-    };
-    assert_ne!(primary_digest(&automatic), primary_digest(&changed));
     assert_eq!(snapshot(&automatic).digest(), snapshot(&changed).digest());
 }
 
 #[test]
-fn unsuitable_document_paths_use_a_digest_identity_with_truthful_fallback_classification() {
-    use std::fmt::Write as _;
-
+fn unsuitable_resource_labels_use_generated_ordinals_without_fingerprints() {
     let long_path = format!("models/{}.static", "long-name".repeat(64));
-    let mut expected_identity = String::from("document/sha256/");
-    for byte in Sha256::digest(SOURCE) {
-        write!(expected_identity, "{byte:02x}").unwrap();
-    }
+    let expected_identity = "session/resource/0";
     for path in [long_path.as_str(), "models/triangle#variant.static"] {
         let automatic = import_with(
             Input::PrimaryImage,
@@ -765,9 +737,7 @@ fn unsuitable_document_paths_use_a_digest_identity_with_truthful_fallback_classi
         assert_eq!(resource.identity(), expected_identity);
         assert_eq!(
             resource.stability(),
-            baozi_core::ProfileResourceStabilityRef::SessionOpaque(
-                SessionOpaqueReason::SessionFallback
-            )
+            baozi_core::ProfileResourceStabilityRef::SessionOpaque(SessionOpaqueReason::Generated)
         );
         assert_eq!(
             automatic.scene().images().next().unwrap().encoded_bytes(),
@@ -869,6 +839,13 @@ fn static_submission_preserves_central_semantic_errors_and_their_source_chain() 
                 owner: baozi_core::SceneProfileOwner::Scene,
                 source_index: 0,
                 source_count: 0,
+            },
+        ),
+        (
+            Input::FullPrimaryProfile,
+            SceneValidationError::ImageResourceSnapshotAbsent {
+                image: 0,
+                resource: 0,
             },
         ),
         (

@@ -37,7 +37,6 @@ mod outcome;
 mod registry;
 mod request;
 mod resource_graph;
-mod resource_hash;
 mod scope;
 mod session;
 mod source_scope;
@@ -123,7 +122,7 @@ pub use resource_graph::{
     ImportResource, ImportResources, ResourceIdentity, ResourceIdentityStability, ResourceKind,
     ResourceRecordId, ResourceReference, ResourceReferenceDetail, ResourceRequest,
     ResourceRequestOutcome, ResourceSessionOpaqueReason, ResourceUnavailableClass,
-    ResourceUnavailableCode, SnapshotDigest,
+    ResourceUnavailableCode,
 };
 pub use scope::{ImportWorkClass, ParseContext, ParseFailure, ParseResult};
 pub use session::ReadHint;

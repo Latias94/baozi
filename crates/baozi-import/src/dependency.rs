@@ -2,8 +2,6 @@ use crate::diagnostic::DiagnosticSource;
 use crate::error::{CauseOwner, ScopeAbortCause};
 use crate::ledger::ImportDimension;
 use crate::metered_storage::AccountedVec;
-use crate::resource_graph::SnapshotDigest;
-use crate::resource_hash::chunked_sha256;
 use crate::store::{ImportRootExecution, ImportStoreReservation};
 use baozi_io::__semantic_identity::{
     RegisteredAssetResolution, RegisteredResolverProfile, StableResourceIdentitySchema,
@@ -18,7 +16,7 @@ use std::fmt;
 use std::hash::{BuildHasher, Hash};
 use std::marker::PhantomData;
 use std::mem::size_of;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 pub const MAX_DEPENDENCY_ROLE_ID_BYTES: usize = 64;
 
@@ -628,7 +626,6 @@ impl<'scope> DependencySnapshot<'scope> {
 
 pub(crate) struct SharedDependencySnapshot {
     bytes: AccountedVec<u8>,
-    content_digest: OnceLock<SnapshotDigest>,
     _sharing_reservation: ImportStoreReservation,
 }
 
@@ -645,27 +642,12 @@ impl SharedDependencySnapshot {
     ) -> Self {
         Self {
             bytes,
-            content_digest: OnceLock::new(),
             _sharing_reservation: sharing_reservation,
         }
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.bytes
-    }
-
-    pub(crate) fn content_digest(
-        &self,
-        exec: &mut ImportRootExecution<'_, '_>,
-    ) -> Result<SnapshotDigest, ScopeAbortCause> {
-        if let Some(digest) = self.content_digest.get() {
-            return Ok(*digest);
-        }
-        // ResourceGraph serializes access to this session's immutable snapshots. Publish only a
-        // complete digest; cancellation or rejected work admission must not seal a partial hash.
-        let digest = chunked_sha256(exec, self.bytes(), ImportDimension::WorkUnits)
-            .map(SnapshotDigest::from_bytes)?;
-        Ok(*self.content_digest.get_or_init(|| digest))
     }
 }
 

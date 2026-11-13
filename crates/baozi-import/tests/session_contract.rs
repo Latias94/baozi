@@ -24,7 +24,6 @@ use baozi_io::{
     AuthorityDomain, ImmutableMemoryAssetIo, OpenedAsset,
 };
 use baozi_operation::{CancellationToken, LedgerCause, ProgressDecision};
-use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -1927,7 +1926,6 @@ fn direct_bytes_borrows_the_callers_snapshot_for_detection_and_parsing() {
     let input = b"direct primary bytes".to_vec();
     let input_address = input.as_ptr() as usize;
     let input_length = input.len() as u64;
-    let input_digest: [u8; 32] = Sha256::digest(&input).into();
 
     let report = read_bytes(
         &request,
@@ -1947,7 +1945,6 @@ fn direct_bytes_borrows_the_callers_snapshot_for_detection_and_parsing() {
     assert_eq!(primary.id(), observations.primary());
     assert_eq!(primary.identity().value(), &source);
     assert_eq!(primary.byte_length(), input_length);
-    assert_eq!(primary.content_digest().as_bytes(), input_digest);
     for dimension in [
         ImportDimension::PrimaryBytes,
         ImportDimension::TotalAssetBytes,
@@ -2842,7 +2839,6 @@ fn successful_dependency_snapshot_is_shared_and_reused_without_reopening() {
             version: 1,
         }
     ));
-    assert_ne!(stable_dependency.content_digest().as_bytes(), [0; 32]);
     let graph_nodes = report
         .ledger()
         .dimension(ImportDimension::ResourceGraphNodes)

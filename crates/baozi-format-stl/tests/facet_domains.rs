@@ -182,15 +182,6 @@ fn omitted_empty_solids_do_not_renumber_later_source_solids() {
     assert_eq!(primary.kind(), ResourceKind::Primary);
     assert_eq!(primary.identity().value().as_str(), "solid-ordinals.stl");
     assert_eq!(primary.byte_length(), source.len() as u64);
-    // SHA-256 includes the omitted empty solids as well as both retained declarations.
-    assert_eq!(
-        primary.content_digest().as_bytes(),
-        [
-            0x75, 0x03, 0x33, 0xfe, 0x35, 0x50, 0x7c, 0x71, 0x17, 0x3b, 0xd2, 0x53, 0xa6, 0x9c,
-            0x92, 0x46, 0x65, 0xb0, 0x57, 0x49, 0x7a, 0x20, 0xb6, 0xe6, 0xb4, 0xac, 0xcd, 0x31,
-            0x4f, 0x0c, 0x6c, 0xa4,
-        ]
-    );
 }
 
 fn assert_draw_tuples(primitive: PrimitiveRef<'_>, generated: bool) {

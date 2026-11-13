@@ -276,7 +276,6 @@ fn utf8_paths_and_percent_encoded_paths_have_identical_canonical_resources() -> 
                 (
                     class.identity().value().as_str().to_owned(),
                     class.byte_length(),
-                    class.content_digest(),
                 )
             })
             .collect::<Vec<_>>();
