@@ -95,7 +95,7 @@ pub(in crate::canonical_scene::store) fn push<T, C: TypedStorageBuildControl>(
     value: T,
     unit: &mut C,
 ) -> BuildResult<(), C::Error> {
-    if values.len() >= plan.desired_capacity() || values.len() == values.capacity() {
+    if values.len() >= plan.desired_capacity() {
         return Err(TypedStorageBuildError::Invariant);
     }
     unit.run_unit(|| values.push(value))
@@ -143,10 +143,11 @@ pub(in crate::canonical_scene::store) fn finish<T, E>(
     if values.len() != plan.desired_capacity() {
         return Err(TypedStorageBuildError::Invariant);
     }
-    let bytes = plan
-        .finish(0, values.capacity())
-        .map_err(TypedStorageBuildError::Capacity)?;
-    Ok(bytes)
+    let bytes = values
+        .capacity()
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or(TypedStorageBuildError::Invariant)?;
+    u64::try_from(bytes).map_err(|_| TypedStorageBuildError::Invariant)
 }
 
 /// Sums qualified backing bytes; shared-owner overhead is admitted by Operation.

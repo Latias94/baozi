@@ -56,6 +56,12 @@ extraction has 18 repeated gains and no regression. Both complete 110-path round
 oracles, with 38/40 above 1.2x and 4/6 above 3x (four repeated identities). Five same-method RSS
 cases pass. Small-model fixed Import/Prepare costs remain open; the resource contract is complete.
 
+The subsequent [fixed-table capacity cleanup](../reviews/2026-11-15-fixed-table-capacity.md)
+removes duplicated private capacity qualification. Its two 24-path affected comparisons show
+zero repeated gains or regressions; 713 Core and 353 Postprocess tests pass. This shared cleanup
+does not close the remaining fixed-cost gap. Unique Scene-domain ownership is the next separate
+implementation and has no established runtime result yet.
+
 Earlier implemented-source evidence is the [glTF active-reader qualification](../reviews/2026-11-13-gltf-active-reader.md),
 following the complete [direct numerical source cut](../reviews/2026-11-13-direct-numeric-sources.md).
 It passes 2,871 workspace tests, 29 docs, consumer/fuzz checks, the stated both-compiler lint scopes,
