@@ -83,6 +83,7 @@ fn attribute(
     payload: StoredAttributePayload,
 ) {
     storage.attributes.push(StoredAttribute {
+        source_origin: None,
         tangent_conventions: if semantic == StoredAttributeSemantic::Tangent {
             Some(crate::canonical_scene::store::typed_storage::StoredTangentConventions::UNKNOWN)
         } else {
@@ -482,6 +483,7 @@ fn copy_fixture(
         storage.names = source.names().to_vec();
         for source in source.attributes() {
             storage.attributes.push(StoredAttribute {
+                source_origin: None,
                 semantic: source.semantic,
                 tangent_conventions: source.tangent_conventions,
                 domain: source.domain,

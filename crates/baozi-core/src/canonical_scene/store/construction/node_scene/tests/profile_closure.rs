@@ -1024,7 +1024,17 @@ fn missing_origins_are_valid_and_reordered_nodes_keep_their_actual_direct_source
             ),
         ];
         with_retained(input.with_source_origins(&origins), &[2, 1], |profile| {
-            let tables = crate::canonical_scene::store::construction::node_scene::semantic::profile::NodeSceneProfileTables::try_new(profile).unwrap();
+            use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+                GeometryFixtureData, GeometryFixtures,
+            };
+            let geometry = GeometryFixtures::new().finish(GeometryFixtureData {
+                logical_meshes: Vec::new(),
+                primitives: Vec::new().into(),
+                attributes: Vec::new(),
+                mesh_instances: Vec::new(),
+                names: Vec::new(),
+            });
+            let tables = crate::canonical_scene::store::construction::node_scene::semantic::profile::NodeSceneProfileTables::try_new(profile, &geometry).unwrap();
             assert_eq!(
                 tables.source_origin(CanonicalProfileOwner::SyntheticRoot),
                 None
@@ -1060,6 +1070,18 @@ fn missing_origins_are_valid_and_reordered_nodes_keep_their_actual_direct_source
 #[test]
 fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fallback() {
     with_input(|input| {
+        let retired_attribute = [SourceOriginAuthoring::new(
+            ProfileOwner::Attribute(0),
+            SourceIdentityLocalId::new(0),
+        )];
+        assert!(matches!(
+            rejection(
+                input.with_source_origins(&retired_attribute),
+                &[1],
+                SceneValidationLimits::default()
+            ),
+            ProfileAuthoringSemanticError::AttributeSourceOriginInProfile { attribute: 0 }
+        ));
         let duplicate =
             [SourceOriginAuthoring::new(ProfileOwner::Scene, SourceIdentityLocalId::new(0)); 2];
         assert!(matches!(

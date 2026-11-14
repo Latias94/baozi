@@ -30,6 +30,11 @@ pub(super) fn submit<'session>(
         animations: animation_storage,
         morphs: morph_storage,
     } = model;
+    let origin_resource_count = buffers
+        .external_resource_count()
+        .checked_add(external_images.values.len())
+        .and_then(|count| count.checked_add(1))
+        .ok_or_else(|| context.allocation_failure("gltf-profile-resource-count"))?;
     // Each descriptor layer borrows stable outer storage from the preceding layer.
     // Submission borrows the complete descriptor layers for one synchronous call.
     let (
@@ -224,6 +229,19 @@ pub(super) fn submit<'session>(
                                         )
                                     }
                                 };
+                                if let Some(source_origin) = attribute.source_origin {
+                                    authored = authored.with_source_origin(
+                                        SourceIdentityLocalId::new(selected_sources.source_index(
+                                            ctx,
+                                            origin_resource_count,
+                                            source_profile::entity(
+                                                crate::source_map::SourceEntityKind::Accessor,
+                                                None,
+                                                source_origin as usize,
+                                            ),
+                                        )?),
+                                    );
+                                }
                                 if attribute.semantic == AttributeSemantic::Tangent {
                                     // glTF defines bitangent reconstruction without identifying the
                                     // construction algorithm.

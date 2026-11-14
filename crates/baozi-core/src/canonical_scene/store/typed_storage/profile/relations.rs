@@ -60,11 +60,21 @@ impl ProfileStorage {
                 None => return Ok(Ok(false)),
             }
         }
+        self.validate_metadata_relations(control, actual_layout)
+    }
+
+    pub(in crate::canonical_scene::store) fn validate_metadata_relations<
+        C: TypedStorageValidationControl,
+    >(
+        &self,
+        control: &mut C,
+        actual_layout: ProfileOwnerLayout,
+    ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
         validate_metadata_owners(
             control,
-            &state.metadata_entries,
+            &self.state.as_ref().metadata_entries,
             actual_layout,
-            sources.sources.len(),
+            self.sources.as_ref().sources.len(),
         )
     }
 }

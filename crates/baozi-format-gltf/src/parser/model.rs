@@ -191,6 +191,8 @@ pub(super) struct AttributeStorage {
     pub(super) lanes: u8,
     pub(super) logical_count: u32,
     pub(super) source: usize,
+    /// Original accessor ordinal; resolved against the retained source inventory at submission.
+    pub(super) source_origin: Option<u32>,
 }
 
 pub(super) struct PrimitiveStorage<'scope> {

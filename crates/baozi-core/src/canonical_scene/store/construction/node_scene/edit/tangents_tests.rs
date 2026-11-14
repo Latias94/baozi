@@ -99,6 +99,17 @@ fn source_scene(account: PhysicalStorageAccount, had_tangent: bool) -> NodeScene
         ),
     ];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
+    let attributes: Vec<_> = attributes
+        .into_iter()
+        .enumerate()
+        .map(|(index, attribute)| {
+            if index == second as usize || had_tangent && index == 3 {
+                attribute.with_source_origin(SourceIdentityLocalId::new(0))
+            } else {
+                attribute
+            }
+        })
+        .collect();
     let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); 2];
@@ -129,19 +140,8 @@ fn source_scene(account: PhysicalStorageAccount, had_tangent: bool) -> NodeScene
             ExtensionValueRef::String("old tangent"),
         ));
     }
-    let mut origins = vec![SourceOriginAuthoring::new(
-        ProfileOwner::Attribute(second),
-        SourceIdentityLocalId::new(0),
-    )];
-    if had_tangent {
-        origins.push(SourceOriginAuthoring::new(
-            ProfileOwner::Attribute(3),
-            SourceIdentityLocalId::new(0),
-        ));
-    }
     let profile =
-        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata))
-            .with_source_origins(&origins);
+        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata));
     let input = SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         single_trs_batch(),
@@ -222,12 +222,13 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
                 .is_none()
         );
         let other = output.output().geometry.primitives()[1].attributes.start() as u32;
-        assert_eq!(profile.state.as_ref().source_origins.len(), 1);
+        assert!(profile.state.as_ref().source_origins.is_empty());
         assert_eq!(
-            profile.state.as_ref().source_origins[0].owner,
-            CanonicalProfileOwner::Attribute(other)
+            output.output().geometry.attributes()[other as usize]
+                .source_origin
+                .map(|source| source.get() - 1),
+            Some(0)
         );
-        assert_eq!(profile.state.as_ref().source_origins[0].source, 0);
         let crate::canonical_scene::store::typed_storage::StoredAttributePayload::DenseF32(values) =
             output.output().geometry.attributes()[3].payload.as_ref()
         else {
@@ -237,7 +238,7 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
         drop(input);
         drop(source.report);
         assert_eq!(output.scene.source_identity_count(), 1);
-        assert_eq!(profile.state.as_ref().source_origins.len(), 1);
+        assert!(profile.state.as_ref().source_origins.is_empty());
         drop(output);
         assert_eq!(factory.snapshot().live_accounts(), 0);
     }

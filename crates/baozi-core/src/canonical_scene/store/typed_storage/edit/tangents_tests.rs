@@ -81,6 +81,7 @@ fn attribute(
     payload: Payload,
 ) {
     source.attributes.push(StoredAttribute {
+        source_origin: None,
         semantic,
         tangent_conventions: (semantic == Semantic::Tangent)
             .then_some(StoredTangentConventions::UNKNOWN),
@@ -738,6 +739,7 @@ fn selection_rejects_duplicate_source_tangents() {
     data.attributes.insert(
         6,
         StoredAttribute {
+            source_origin: None,
             semantic: Semantic::Tangent,
             tangent_conventions: Some(StoredTangentConventions::UNKNOWN),
             domain: AttributeDomain::Corner,

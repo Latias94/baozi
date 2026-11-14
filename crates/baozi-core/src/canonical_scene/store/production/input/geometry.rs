@@ -4,6 +4,7 @@ use std::fmt;
 use crate::attribute::{AttributeDomain, AttributeSemantic, TangentConventions};
 
 use super::appearance::MaterialLocalId;
+use super::source::SourceIdentityLocalId;
 use super::{NodeLocalId, Presence};
 
 /// A borrowed numerical source read synchronously by the checked geometry writer.
@@ -204,6 +205,7 @@ pub struct GeometryAttributeAuthoring<'a, E = Infallible> {
     domain: AttributeDomain,
     payload: GeometryAttributePayloadAuthoring<'a, E>,
     tangent_conventions: Option<TangentConventions>,
+    source_origin: Option<SourceIdentityLocalId>,
 }
 
 impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
@@ -227,6 +229,7 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
                 source_values,
                 source_indices,
             },
+            source_origin: None,
         }
     }
 
@@ -249,6 +252,7 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
             semantic,
             domain,
             payload: GeometryAttributePayloadAuthoring::DenseF64 { lanes, values },
+            source_origin: None,
         }
     }
 
@@ -267,6 +271,7 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
             semantic,
             domain,
             payload: GeometryAttributePayloadAuthoring::DenseU32 { lanes, values },
+            source_origin: None,
         }
     }
 
@@ -285,6 +290,7 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
             semantic,
             domain,
             payload: GeometryAttributePayloadAuthoring::DenseI32 { lanes, values },
+            source_origin: None,
         }
     }
 
@@ -312,6 +318,7 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
                 values,
                 default,
             },
+            source_origin: None,
         }
     }
 
@@ -343,6 +350,7 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
                 values,
                 default,
             },
+            source_origin: None,
         }
     }
 
@@ -370,6 +378,7 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
                 values,
                 default,
             },
+            source_origin: None,
         }
     }
 
@@ -398,6 +407,7 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
                 values,
                 default,
             },
+            source_origin: None,
         }
     }
 }
@@ -424,6 +434,7 @@ impl<'a, E> GeometryAttributeAuthoring<'a, E> {
                 logical_count,
                 source: GeometrySource { reader: source },
             },
+            source_origin: None,
         }
     }
 
@@ -448,6 +459,7 @@ impl<'a, E> GeometryAttributeAuthoring<'a, E> {
                 logical_count,
                 source: GeometrySource { reader: source },
             },
+            source_origin: None,
         }
     }
 
@@ -472,6 +484,7 @@ impl<'a, E> GeometryAttributeAuthoring<'a, E> {
                 logical_count,
                 source: GeometrySource { reader: source },
             },
+            source_origin: None,
         }
     }
 
@@ -496,7 +509,18 @@ impl<'a, E> GeometryAttributeAuthoring<'a, E> {
                 logical_count,
                 source: GeometrySource { reader: source },
             },
+            source_origin: None,
         }
+    }
+
+    /// Attaches this declaration to one source identity in the same authoring batch.
+    pub fn with_source_origin(mut self, source: SourceIdentityLocalId) -> Self {
+        self.source_origin = Some(source);
+        self
+    }
+
+    pub const fn source_origin(&self) -> Option<SourceIdentityLocalId> {
+        self.source_origin
     }
 
     /// Declares construction and reconstruction conventions for this exact tangent attribute.

@@ -1,6 +1,7 @@
 use super::*;
 use crate::canonical_scene::store::construction::node_scene::semantic::profile::NodeSceneProfileTables;
 use crate::canonical_scene::store::construction::node_scene::tests::profile_fixture;
+use crate::canonical_scene::store::production::SourceOriginAuthoring;
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 use crate::space_conversion::{SpaceConversion, TargetSpace};
 
@@ -34,6 +35,7 @@ fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSucc
             &tangents,
             Presence::Absent,
         )
+        .with_source_origin(SourceIdentityLocalId::new(2))
         .with_tangent_conventions(crate::TangentConventions {
             basis: crate::TangentBasisConvention::Namespaced {
                 schema_id: crate::ExtensionSchemaId::new("test:metadata-basis", 2).unwrap(),
@@ -89,10 +91,10 @@ fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSucc
         MetadataAuthoringEntry::for_source(SourceIdentityLocalId::new(2), &key, value),
         MetadataAuthoringEntry::new(ProfileOwner::Attribute(2), &key, value),
     ];
-    let origins = [
-        SourceOriginAuthoring::new(ProfileOwner::Primitive(0), SourceIdentityLocalId::new(2)),
-        SourceOriginAuthoring::new(ProfileOwner::Attribute(2), SourceIdentityLocalId::new(2)),
-    ];
+    let origins = [SourceOriginAuthoring::new(
+        ProfileOwner::Primitive(0),
+        SourceIdentityLocalId::new(2),
+    )];
     let profile = ProfileAuthoringBatch::new(
         fixture.batch().resources(),
         &sources,
@@ -122,7 +124,8 @@ fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSucc
     )
 }
 
-fn assert_source_payload(profile: &ProfileStorage, expected_entries: usize) {
+fn assert_source_payload(scene_tables: &SceneTables, expected_entries: usize) {
+    let profile = &scene_tables.profile;
     let entries = &profile.state.as_ref().metadata_entries;
     assert_eq!(entries.len(), expected_entries);
     let entry = entries
@@ -145,7 +148,7 @@ fn assert_source_payload(profile: &ProfileStorage, expected_entries: usize) {
         Some("application/json")
     );
     assert_eq!(payload.get(&profile.metadata.as_ref().bytes), Some(JSON));
-    let tables = NodeSceneProfileTables::try_new(profile).unwrap();
+    let tables = NodeSceneProfileTables::try_new(profile, &scene_tables.geometry).unwrap();
     assert_eq!(tables.source_at(2).unwrap().index(), 2);
     assert_eq!(
         tables.source_at(2).unwrap().format(),
@@ -207,7 +210,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
             .all(|attribute| attribute.tangent_conventions.is_none())
     );
     assert_valid_profile(output.output(), plan);
-    assert_source_payload(&output.output().profile, 1);
+    assert_source_payload(output.output(), 1);
     assert!(std::ptr::eq(
         input.as_node_scene().tables.profile.sources.as_ref(),
         output.output().profile.sources.as_ref(),
@@ -243,7 +246,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     );
     drop(input);
     drop(source_report);
-    assert_source_payload(&output.output().profile, 1);
+    assert_source_payload(output.output(), 1);
     drop(output);
     assert_eq!(factory.snapshot().live_accounts(), 0);
 }
@@ -289,7 +292,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
     ));
     drop(input);
     drop(source_report);
-    assert_source_payload(&output.output().profile, 2);
+    assert_source_payload(output.output(), 2);
     let primitive = output
         .scene
         .meshes()
@@ -309,6 +312,21 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
     );
     assert_eq!(
         output.output().profile.state.as_ref().source_origins.len(),
+        1
+    );
+    let tangent = primitive
+        .attribute(
+            crate::AttributeSemanticRef::Tangent,
+            AttributeDomain::Vertex,
+        )
+        .unwrap();
+    assert_eq!(
+        output
+            .scene
+            .source_origin(tangent.metadata_owner())
+            .unwrap()
+            .unwrap()
+            .index(),
         2
     );
     drop(output);
@@ -359,7 +377,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     ));
     drop(input);
     drop(source_report);
-    assert_source_payload(&output.output().profile, 2);
+    assert_source_payload(output.output(), 2);
     let primitive = output
         .scene
         .meshes()
@@ -379,6 +397,21 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     );
     assert_eq!(
         output.output().profile.state.as_ref().source_origins.len(),
+        1
+    );
+    let tangent = primitive
+        .attribute(
+            crate::AttributeSemanticRef::Tangent,
+            AttributeDomain::Vertex,
+        )
+        .unwrap();
+    assert_eq!(
+        output
+            .scene
+            .source_origin(tangent.metadata_owner())
+            .unwrap()
+            .unwrap()
+            .index(),
         2
     );
     drop(output);

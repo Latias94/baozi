@@ -14,6 +14,7 @@ pub enum SourceOriginLookupError {
 
 impl ValidatedScene {
     /// Returns the directly declared source object, if this owner has one.
+    /// Attribute origins follow their current geometry declarations.
     /// Missing origins are valid; this does not enumerate contributors or history.
     pub fn source_origin(
         &self,

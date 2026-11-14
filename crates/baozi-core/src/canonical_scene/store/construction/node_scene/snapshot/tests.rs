@@ -286,42 +286,38 @@ fn inspect_single_node_profile(
     }
     {
         let geometry = cursor.geometry().expect("metadata geometry");
-        assert!(
-            geometry
-                .next_logical_mesh()
-                .expect("logical mesh end")
-                .is_none()
-        );
-        assert!(geometry.next_primitive().expect("primitive end").is_none());
-        assert!(geometry.next_attribute().expect("attribute end").is_none());
-        assert!(
-            geometry
-                .next_mesh_instance()
-                .expect("mesh instance end")
-                .is_none()
-        );
+        while geometry
+            .next_logical_mesh()
+            .expect("logical mesh")
+            .is_some()
+        {}
+        while geometry.next_primitive().expect("primitive").is_some() {}
+        while geometry.next_attribute().expect("attribute").is_some() {}
+        while geometry
+            .next_mesh_instance()
+            .expect("mesh instance")
+            .is_some()
+        {}
     }
     {
         let deformation = cursor.deformation().expect("metadata deformation");
         assert!(deformation.next_skin().expect("skin end").is_none());
-        assert!(
-            deformation
-                .next_logical_morph()
-                .expect("logical morph end")
-                .is_none()
-        );
+        while deformation
+            .next_logical_morph()
+            .expect("logical morph")
+            .is_some()
+        {}
         assert!(
             deformation
                 .next_morph_definition()
                 .expect("morph definition end")
                 .is_none()
         );
-        assert!(
-            deformation
-                .next_primitive()
-                .expect("deformation primitive end")
-                .is_none()
-        );
+        while deformation
+            .next_primitive()
+            .expect("deformation primitive")
+            .is_some()
+        {}
         assert!(
             deformation
                 .next_morph_target()
@@ -334,12 +330,11 @@ fn inspect_single_node_profile(
                 .expect("morph delta end")
                 .is_none()
         );
-        assert!(
-            deformation
-                .next_mesh_instance()
-                .expect("deformation mesh instance end")
-                .is_none()
-        );
+        while deformation
+            .next_mesh_instance()
+            .expect("deformation mesh instance")
+            .is_some()
+        {}
     }
     {
         let animation = cursor.animation().expect("metadata animation");
@@ -602,6 +597,15 @@ fn direct_source_scene(
     origins: &[SourceOriginAuthoring],
     digest: ContentDigest,
 ) -> NodeSceneSuccessParts {
+    direct_source_scene_with_geometry(account, origins, digest, GeometryAuthoringBatch::empty())
+}
+
+fn direct_source_scene_with_geometry(
+    account: PhysicalStorageAccount,
+    origins: &[SourceOriginAuthoring],
+    digest: ContentDigest,
+    geometry: GeometryAuthoringBatch<'_>,
+) -> NodeSceneSuccessParts {
     let resource =
         ResourceIdentity::new("fixtures/direct-sources.glb").expect("direct source resource");
     let resources = [ObservedResourceAuthoring::session_opaque(
@@ -633,14 +637,33 @@ fn direct_source_scene(
         Presence::Absent,
         Presence::Absent,
     )];
+    let logical_morphs = vec![
+        LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[]);
+        geometry.logical_meshes().len()
+    ];
+    let primitive_deformations = vec![
+        PrimitiveDeformationAuthoring::new(Presence::Absent, &[]);
+        geometry.primitives().len()
+    ];
+    let instance_deformations =
+        vec![
+            MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent);
+            geometry.mesh_instances().len()
+        ];
     publish_scene_input(
         account,
         SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             AppearanceAuthoringBatch::empty(),
-            GeometryAuthoringBatch::empty(),
-            DeformationAuthoringBatch::empty(),
+            geometry,
+            DeformationAuthoringBatch::new(
+                &[],
+                &[],
+                &logical_morphs,
+                &primitive_deformations,
+                &instance_deformations,
+            ),
             AnimationAuthoringBatch::empty(),
             ProfileAuthoringBatch::new(
                 &resources,
@@ -650,6 +673,105 @@ fn direct_source_scene(
             .with_source_origins(origins),
         ),
     )
+}
+
+#[test]
+fn attribute_origins_merge_between_primitive_and_instance_and_resume_after_rejected_read() {
+    let factory = factory();
+    let attributes = [
+        GeometryAttributeAuthoring::f32(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            &[0.0; 3],
+            Presence::Absent,
+        )
+        .with_source_origin(SourceIdentityLocalId::new(1)),
+        GeometryAttributeAuthoring::f32(
+            AttributeSemantic::Normal,
+            AttributeDomain::Vertex,
+            3,
+            &[0.0, 0.0, 1.0],
+            Presence::Absent,
+        ),
+        GeometryAttributeAuthoring::f32(
+            AttributeSemantic::Texcoord(0),
+            AttributeDomain::Vertex,
+            2,
+            &[0.0; 2],
+            Presence::Absent,
+        )
+        .with_source_origin(SourceIdentityLocalId::new(0)),
+        GeometryAttributeAuthoring::u32(
+            AttributeSemantic::Custom(CustomAttributeSemantic::new("test:absent-tail").unwrap()),
+            AttributeDomain::Vertex,
+            1,
+            &[7],
+        ),
+    ];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 4),
+    )];
+    let instances = [GeometryMeshInstanceAuthoring::new(
+        NodeLocalId::new(0),
+        LogicalMeshLocalId::new(0),
+    )];
+    let origins = [
+        SourceOriginAuthoring::new(ProfileOwner::MeshInstance(0), SourceIdentityLocalId::new(1)),
+        SourceOriginAuthoring::new(ProfileOwner::Primitive(0), SourceIdentityLocalId::new(0)),
+    ];
+    let parts = direct_source_scene_with_geometry(
+        account(&factory),
+        &origins,
+        ContentDigest::sha256([0x42; 32]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
+    );
+    inspect_single_node_profile(&parts.scene, |cursor| {
+        assert_eq!(cursor.count_origins_with(|| Ok::<_, ()>(())).unwrap(), 4);
+        let first = cursor.next_origin(|| Ok::<_, ()>(())).unwrap().unwrap();
+        assert_eq!(
+            (first.owner, first.source),
+            (CanonicalProfileOwner::Primitive(0), 0)
+        );
+        assert_eq!(
+            cursor.next_origin(|| Err("attribute read denied")),
+            Err("attribute read denied")
+        );
+        let mut reads = 0;
+        for (owner, source) in [
+            (CanonicalProfileOwner::Attribute(0), 1),
+            (CanonicalProfileOwner::Attribute(2), 0),
+            (CanonicalProfileOwner::MeshInstance(0), 1),
+        ] {
+            let row = cursor
+                .next_origin(|| {
+                    reads += 1;
+                    Ok::<_, ()>(())
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!((row.owner, row.source), (owner, source));
+        }
+        assert_eq!(reads, 4);
+        assert_eq!(
+            cursor.next_origin(|| Err("tail was already exhausted")),
+            Ok(None)
+        );
+        while matches!(
+            cursor.step_resource().unwrap(),
+            NodeSceneProfileStep::Item(_)
+        ) {}
+        while matches!(cursor.step_source().unwrap(), NodeSceneProfileStep::Item(_)) {}
+        while cursor.next_metadata_entry().unwrap().is_some() {}
+    });
+    let snapshot = capture_node_scene(&parts.scene, snapshot_limits(8192, 64), None).unwrap();
+    assert_eq!(snapshot.totals.profile_origin_count, 4);
+    drop(parts);
+    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -794,10 +916,18 @@ fn profile_cursor_allows_interleaved_direct_source_facts() {
         ContentDigest::sha256([0x42; 32]),
     );
     inspect_single_node_profile(&parts.scene, |profile| {
-        let origin = profile.next_origin().expect("origin before source rows");
+        let origin = profile
+            .next_origin(|| Ok::<(), std::convert::Infallible>(()))
+            .unwrap()
+            .expect("origin before source rows");
         assert_eq!(origin.owner, CanonicalProfileOwner::Node(1));
         assert_eq!(origin.source, 0);
-        assert_eq!(profile.next_origin(), None);
+        assert_eq!(
+            profile
+                .next_origin(|| Ok::<(), std::convert::Infallible>(()))
+                .unwrap(),
+            None
+        );
         let metadata = profile
             .next_metadata_entry()
             .expect("source metadata read")
@@ -893,7 +1023,12 @@ fn profile_cursor_finish_rejects_each_unconsumed_real_table() {
             ));
         }
         if incomplete_table != 2 {
-            assert!(profile.next_origin().is_some());
+            assert!(
+                profile
+                    .next_origin(|| Ok::<(), std::convert::Infallible>(()))
+                    .unwrap()
+                    .is_some()
+            );
         }
         if incomplete_table != 3 {
             assert!(
@@ -1824,7 +1959,12 @@ fn generic_metadata_round_trips_every_value_kind_without_source_origins() {
             profile.step_source().expect("source end"),
             NodeSceneProfileStep::End
         ));
-        assert_eq!(profile.next_origin(), None);
+        assert_eq!(
+            profile
+                .next_origin(|| Ok::<(), std::convert::Infallible>(()))
+                .unwrap(),
+            None
+        );
 
         for (index, key) in keys.iter().enumerate() {
             let entry = profile
@@ -2723,7 +2863,7 @@ fn point_geometry_known_vector_pins_complete_scene_framing() {
     assert_eq!(snapshot.totals.f32_scalar_count, 3);
     assert_eq!(snapshot.totals.u32_scalar_count, 0);
     assert_eq!(snapshot.totals.transcript_bytes, 1_230);
-    assert_eq!(snapshot.totals.work_units, 119);
+    assert_eq!(snapshot.totals.work_units, 121);
     assert!(snapshot.preview.text.contains("material[0]"));
     assert!(
         snapshot
@@ -3006,7 +3146,7 @@ fn geometry_tables_payload_kinds_and_totals_are_complete() {
     assert_eq!(snapshot.totals.f32_scalar_count, 33);
     assert_eq!(snapshot.totals.i32_scalar_count, 5);
     assert_eq!(snapshot.totals.u32_scalar_count, 3);
-    assert_eq!(snapshot.totals.work_units, 205);
+    assert_eq!(snapshot.totals.work_units, 221);
     assert!(snapshot.preview.text.contains("payload=dense"));
     assert!(snapshot.preview.text.contains("payload=sparse"));
     assert!(snapshot.preview.text.contains("semantic=ply:dense_signed"));

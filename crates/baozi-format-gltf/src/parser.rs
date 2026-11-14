@@ -2042,6 +2042,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
     let position = primitive
         .get(&Semantic::Positions)
         .ok_or_else(|| gltf_parse_error("glTF POSITION accessor disappeared after preflight"))?;
+    let position_origin = authoring_u32(ctx, position.index(), "gltf-source-accessor")?;
     let positions = bindings.float(
         ctx,
         position,
@@ -2057,6 +2058,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
             lanes: 3,
             logical_count,
             source: positions,
+            source_origin: Some(position_origin),
         },
     )?;
     for (semantic, authored_semantic, lanes) in [
@@ -2064,6 +2066,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
         (Semantic::Tangents, AttributeSemantic::Tangent, 4),
     ] {
         if let Some(source) = primitive.get(&semantic) {
+            let source_origin = authoring_u32(ctx, source.index(), "gltf-source-accessor")?;
             let source = bindings.float(ctx, source, buffers, semantic, contract.position_count)?;
             ctx.push(
                 &mut attributes,
@@ -2072,6 +2075,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
                     lanes,
                     logical_count,
                     source,
+                    source_origin: Some(source_origin),
                 },
             )?;
         }
@@ -2107,6 +2111,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
         );
     for (ordinal, (semantic, source)) in supplementary.enumerate() {
         poll_parser_loop(ctx, ordinal)?;
+        let source_origin = authoring_u32(ctx, source.index(), "gltf-source-accessor")?;
         let mut lanes = match source.row().type_ {
             json::accessor::Type::Scalar => 1,
             json::accessor::Type::Vec2 => 2,
@@ -2150,6 +2155,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
                 lanes,
                 logical_count,
                 source: binding,
+                source_origin: Some(source_origin),
             },
         )?;
     }

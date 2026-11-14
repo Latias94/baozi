@@ -5,12 +5,11 @@ use super::{
     ContentError, GltfFailure, PreparedDocument, Result, authoring_u32, extras::SourceExtras,
     gltf_parse_error, model::NormalizedGltf, poll_parser_loop, to_u64,
 };
-use crate::document::schema as json;
 use crate::source_map::{SourceEntity, SourceEntityId, SourceEntityKind, SourcePayloadKind};
 use baozi_import::ImportWorkClass;
 use baozi_import::MeteredVec;
 use baozi_import::authoring::{
-    AttributeSemantic, ProfileOwner, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
+    ProfileOwner, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
     SourceOriginAuthoring, StructuralSourceObjectLocator,
 };
 
@@ -357,7 +356,6 @@ pub(super) fn associate<'session>(
     }
     let mut mesh_index = 0;
     let mut primitive_index = 0;
-    let mut attribute_index = 0;
     let mut definition_index = 0;
     let mut delta_index = 0;
     for (source_index, id) in model
@@ -400,12 +398,7 @@ pub(super) fn associate<'session>(
         if mesh.primitives.len() != normalized.primitives.len() {
             return Err(gltf_parse_error("glTF primitive source map is incomplete"));
         }
-        for (index, (primitive, normalized)) in mesh
-            .primitives
-            .iter()
-            .zip(normalized.primitives.as_slice())
-            .enumerate()
-        {
+        for (index, primitive) in mesh.primitives.iter().enumerate() {
             poll_parser_loop(ctx, index)?;
             let source = entity(SourceEntityKind::Primitive, Some(source_index), index);
             let owner = ProfileOwner::Primitive(authoring_u32(
@@ -415,38 +408,6 @@ pub(super) fn associate<'session>(
             )?);
             profile.declare_origin(ctx, resource_count, owner, source)?;
             primitive_index += 1;
-            for (index, attribute) in normalized.attributes.as_slice().iter().enumerate() {
-                poll_parser_loop(ctx, index)?;
-                let semantic = match &attribute.semantic {
-                    AttributeSemantic::Position => json::mesh::Semantic::Positions,
-                    AttributeSemantic::Normal => json::mesh::Semantic::Normals,
-                    AttributeSemantic::Tangent => json::mesh::Semantic::Tangents,
-                    AttributeSemantic::Texcoord(set) => json::mesh::Semantic::TexCoords(*set),
-                    AttributeSemantic::Color(set) => json::mesh::Semantic::Colors(*set),
-                    AttributeSemantic::Custom(name) => json::mesh::Semantic::Custom(name.clone()),
-                    _ => {
-                        return Err(gltf_parse_error(
-                            "glTF attribute source semantic is missing",
-                        ));
-                    }
-                };
-                let accessor = lookup(ctx, primitive.attributes.len(), 1, || {
-                    primitive.attributes.get(&semantic)
-                })?
-                .ok_or_else(|| gltf_parse_error("glTF attribute source accessor is missing"))?;
-                let owner = ProfileOwner::Attribute(authoring_u32(
-                    ctx,
-                    attribute_index,
-                    "gltf-source-attribute",
-                )?);
-                profile.declare_origin(
-                    ctx,
-                    resource_count,
-                    owner,
-                    entity(SourceEntityKind::Accessor, None, accessor.value()),
-                )?;
-                attribute_index += 1;
-            }
             for (index, target) in primitive.targets.iter().flatten().enumerate() {
                 poll_parser_loop(ctx, index)?;
                 for accessor in [target.positions, target.normals, target.tangents]

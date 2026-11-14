@@ -260,6 +260,15 @@ pub(super) fn geometry_validation_error(
 ) -> Option<SceneValidationError> {
     use GeometryAuthoringSemanticError as Source;
     Some(match cause {
+        Source::SourceOriginOutOfRange {
+            attribute,
+            source_index,
+            source_count,
+        } => SceneValidationError::SourceOriginOutOfRange {
+            owner: SceneProfileOwner::Attribute(*attribute as u32),
+            source_index: *source_index,
+            source_count: *source_count,
+        },
         Source::InvalidLogicalMeshName {
             logical_mesh,
             source,
@@ -1381,6 +1390,11 @@ pub(super) fn profile_validation_error(
         Source::DuplicateSourceOrigin { owner } => SceneValidationError::DuplicateSourceOrigin {
             owner: profile_owner(*owner),
         },
+        Source::AttributeSourceOriginInProfile { attribute } => {
+            SceneValidationError::AttributeSourceOriginInProfile {
+                attribute: *attribute,
+            }
+        }
         Source::SourceOriginOutOfRange {
             owner,
             source_index,

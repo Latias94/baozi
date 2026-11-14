@@ -31,7 +31,7 @@ use crate::canonical_scene::store::production::{
     LogicalMorphAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry, NodeLocalId,
     ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
     ProfileOwner, ResourceIdentityLocalId, SceneAuthoringBatch, SessionOpaqueReason,
-    SourceIdentityAuthoring, SourceIdentityLocalId, SourceOriginAuthoring, SpatialAuthoringBatch,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SpatialAuthoringBatch,
 };
 
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
@@ -196,6 +196,23 @@ fn source_scene_with_reservation(
         ),
     ];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
+    let origin_attributes = [
+        Some(texcoord_index),
+        Some(second_start + 1),
+        normal_index,
+        tangent_index,
+    ];
+    let attributes: Vec<_> = attributes
+        .into_iter()
+        .enumerate()
+        .map(|(index, attribute)| {
+            if origin_attributes.contains(&Some(index as u32)) {
+                attribute.with_source_origin(SourceIdentityLocalId::new(0))
+            } else {
+                attribute
+            }
+        })
+        .collect();
     let geometry = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let logical_morphs = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[])];
     let primitive_deformations = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); 2];
@@ -251,31 +268,8 @@ fn source_scene_with_reservation(
         },
     ));
     metadata.reverse();
-    let mut origins = vec![
-        SourceOriginAuthoring::new(
-            ProfileOwner::Attribute(texcoord_index),
-            SourceIdentityLocalId::new(0),
-        ),
-        SourceOriginAuthoring::new(
-            ProfileOwner::Attribute(second_start + 1),
-            SourceIdentityLocalId::new(0),
-        ),
-    ];
-    if let Some(index) = normal_index {
-        origins.push(SourceOriginAuthoring::new(
-            ProfileOwner::Attribute(index),
-            SourceIdentityLocalId::new(0),
-        ));
-    }
-    if let Some(index) = tangent_index {
-        origins.push(SourceOriginAuthoring::new(
-            ProfileOwner::Attribute(index),
-            SourceIdentityLocalId::new(0),
-        ));
-    }
     let profile =
-        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata))
-            .with_source_origins(&origins);
+        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata));
     let input = SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         single_trs_batch(),
@@ -517,8 +511,14 @@ fn assert_valid_profile(tables: &SceneTables, plan: impl Into<ProfileValidationF
     );
 }
 
-fn origin(profile: &ProfileStorage, owner: CanonicalProfileOwner) -> Option<u32> {
-    profile
+fn origin(tables: &SceneTables, owner: CanonicalProfileOwner) -> Option<u32> {
+    if let CanonicalProfileOwner::Attribute(index) = owner {
+        return tables.geometry.attributes()[index as usize]
+            .source_origin
+            .map(|source| source.get() - 1);
+    }
+    tables
+        .profile
         .state
         .as_ref()
         .source_origins
@@ -633,13 +633,16 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
 
     assert_valid_profile(output.output(), plan);
     assert_metadata(profile, true, 2, 6);
-    assert_eq!(origin(profile, CanonicalProfileOwner::Attribute(1)), None);
     assert_eq!(
-        origin(profile, CanonicalProfileOwner::Attribute(2)),
+        origin(output.output(), CanonicalProfileOwner::Attribute(1)),
+        None
+    );
+    assert_eq!(
+        origin(output.output(), CanonicalProfileOwner::Attribute(2)),
         Some(0)
     );
     assert_eq!(
-        origin(profile, CanonicalProfileOwner::Attribute(6)),
+        origin(output.output(), CanonicalProfileOwner::Attribute(6)),
         Some(0)
     );
     assert_eq!(profile.metadata.as_ref().bytes, SECOND_PAYLOAD);
@@ -710,13 +713,16 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
 
     assert_valid_profile(output.output(), plan);
     assert_metadata(profile, false, 2, 6);
-    assert_eq!(origin(profile, CanonicalProfileOwner::Attribute(1)), None);
     assert_eq!(
-        origin(profile, CanonicalProfileOwner::Attribute(2)),
+        origin(output.output(), CanonicalProfileOwner::Attribute(1)),
+        None
+    );
+    assert_eq!(
+        origin(output.output(), CanonicalProfileOwner::Attribute(2)),
         Some(0)
     );
     assert_eq!(
-        origin(profile, CanonicalProfileOwner::Attribute(6)),
+        origin(output.output(), CanonicalProfileOwner::Attribute(6)),
         Some(0)
     );
     assert!(std::ptr::eq(
@@ -783,13 +789,16 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
 
     assert_valid_profile(output.output(), plan);
     assert_metadata(profile, true, 2, 6);
-    assert_eq!(origin(profile, CanonicalProfileOwner::Attribute(1)), None);
     assert_eq!(
-        origin(profile, CanonicalProfileOwner::Attribute(2)),
+        origin(output.output(), CanonicalProfileOwner::Attribute(1)),
+        None
+    );
+    assert_eq!(
+        origin(output.output(), CanonicalProfileOwner::Attribute(2)),
         Some(0)
     );
     assert_eq!(
-        origin(profile, CanonicalProfileOwner::Attribute(6)),
+        origin(output.output(), CanonicalProfileOwner::Attribute(6)),
         Some(0)
     );
 

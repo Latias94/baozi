@@ -79,6 +79,7 @@ fn attribute(
 ) -> u32 {
     let index = storage.attributes.len() as u32;
     storage.attributes.push(StoredAttribute {
+        source_origin: None,
         tangent_conventions: (semantic == Semantic::Tangent)
             .then_some(StoredTangentConventions::UNKNOWN),
         semantic,

@@ -225,9 +225,6 @@ impl<'a> GeometrySelectionPlan<'a> {
     ) -> &'a [SceneGeometryReplacement<'a>] {
         self.edits
     }
-    pub(in crate::canonical_scene::store) const fn mappings(self) -> &'a [LocalMapping] {
-        self.mappings
-    }
     pub(in crate::canonical_scene::store) fn mapping(self, index: usize) -> LocalMapping {
         self.mappings[index]
     }

@@ -30,6 +30,8 @@ enum FixtureFault {
     None,
     MissingNodeSource,
     MissingNodeOrigin,
+    MissingAttributeOrigin,
+    RetiredAttributeOrigin,
     InspectSourceMap,
     InspectGeometrySources,
     Light,
@@ -137,7 +139,6 @@ fn build_fixture<'scope, 'bytes>(
         (ProfileOwner::Node(NodeLocalId::new(0)), node_source),
         (ProfileOwner::LogicalMesh(0), mesh_source),
         (ProfileOwner::Primitive(0), primitive_source),
-        (ProfileOwner::Attribute(0), position_source),
         (ProfileOwner::MeshInstance(0), node_source),
         (ProfileOwner::MorphDefinition(0), mesh_source),
         (ProfileOwner::MorphDelta(0), delta_source),
@@ -151,6 +152,9 @@ fn build_fixture<'scope, 'bytes>(
     }
     if matches!(fault, FixtureFault::Light) {
         sources.declare_origin(scope, 1, ProfileOwner::Light(0), light_source)?;
+    }
+    if matches!(fault, FixtureFault::RetiredAttributeOrigin) {
+        sources.declare_origin(scope, 1, ProfileOwner::Attribute(0), position_source)?;
     }
     // Borrow exact nonzero byte windows; the surrounding guard values must never be read.
     let position_accessor = document.accessors().next().unwrap();
@@ -167,7 +171,6 @@ fn build_fixture<'scope, 'bytes>(
     let indices =
         super::super::accessor::IndexSource::from_bound(index_accessor, bound, 3, 3, active)?;
     if matches!(fault, FixtureFault::InspectGeometrySources) {
-        sources.declare_origin(scope, 1, ProfileOwner::Attribute(1), position_source)?;
         let mut decoded = [0.0_f32; 9];
         let mut decoded_indices = [0; 3];
         {
@@ -194,9 +197,23 @@ fn build_fixture<'scope, 'bytes>(
         lanes: 3,
         logical_count: 3,
         source: 0,
+        source_origin: if matches!(
+            fault,
+            FixtureFault::MissingAttributeOrigin | FixtureFault::RetiredAttributeOrigin
+        ) {
+            None
+        } else {
+            Some(authoring_u32(
+                scope,
+                position_source.source_index,
+                "gltf-source-accessor",
+            )?)
+        },
     };
     let mut attributes = one(scope, position_attribute)?;
     if matches!(fault, FixtureFault::InspectGeometrySources) {
+        let source_origin =
+            authoring_u32(scope, delta_source.source_index, "gltf-source-accessor")?;
         scope.push(
             &mut attributes,
             AttributeStorage {
@@ -206,6 +223,7 @@ fn build_fixture<'scope, 'bytes>(
                 lanes: 3,
                 logical_count: 3,
                 source: 0,
+                source_origin: Some(source_origin),
             },
         )?;
     }
@@ -515,14 +533,8 @@ fn canonical_authoring_accepts_a_hand_built_model_with_real_declaration_sources(
 fn borrowed_geometry_sources_cross_tuple_blocks_and_restart_for_actual_submission()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     let report = import_fixture(FIXTURE_PRIMARY, FixtureFault::InspectGeometrySources)??;
-    let primitive = report
-        .scene()
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap();
+    let scene = report.scene();
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_eq!(primitive.vertex_count(), 3);
     assert_eq!(primitive.indices(), Some([2, 0, 1].as_slice()));
     let Some(baozi_core::AttributeElement::F32(value)) = primitive.positions().unwrap().element(2)
@@ -542,6 +554,27 @@ fn borrowed_geometry_sources_cross_tuple_blocks_and_restart_for_actual_submissio
     };
     assert_eq!(shared, value);
     assert_ne!(shared.as_ptr(), value.as_ptr());
+    let position_source = scene
+        .source_origin(primitive.positions().unwrap().metadata_owner())?
+        .unwrap();
+    let shared_source = scene
+        .source_origin(
+            primitive
+                .attribute(
+                    baozi_core::AttributeSemanticRef::Custom("gltf:_SHARED"),
+                    AttributeDomain::Vertex,
+                )
+                .unwrap()
+                .metadata_owner(),
+        )?
+        .unwrap();
+    for (source, index) in [(position_source, 0), (shared_source, 1)] {
+        assert!(
+            matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+            if locator.kind() == SourceObjectKind::Accessor && locator.index() == index)
+        );
+    }
+    assert_ne!(position_source.index(), shared_source.index());
     Ok(())
 }
 
@@ -682,6 +715,23 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
             for attribute in primitive.attributes() {
                 assert_eq!(attribute.domain(), AttributeDomain::Vertex);
                 assert_eq!(attribute.element(COUNT), None);
+                let accessor = match attribute.semantic() {
+                    AttributeSemanticRef::Position => 0,
+                    AttributeSemanticRef::Texcoord(0) => 6,
+                    AttributeSemanticRef::Color(0 | 1)
+                    | AttributeSemanticRef::Custom("gltf:_COLOR_DATA") => 3,
+                    AttributeSemanticRef::Custom("gltf:_FLOAT" | "gltf:_FLOAT_COPY") => 1,
+                    AttributeSemanticRef::Custom("gltf:_ID" | "gltf:_ID_COPY") => 2,
+                    AttributeSemanticRef::Custom("gltf:_NORMALIZED") => 4,
+                    semantic => panic!("unexpected source attribute {semantic:?}"),
+                };
+                let source = scene.source_origin(attribute.metadata_owner())?.unwrap();
+                assert!(
+                    matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                    if locator.kind() == SourceObjectKind::Accessor
+                        && locator.parent_index().is_none() && locator.index() == accessor)
+                );
+                assert_eq!(source.resource().index(), 0);
             }
             let floats = primitive
                 .attribute(
@@ -781,6 +831,147 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
         }
     }
     assert_eq!(ordinal, 3);
+    Ok(())
+}
+
+#[test]
+fn direct_attribute_origins_keep_morph_skin_and_animation_domains_distinct()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use baozi_core::AttributeSemanticRef;
+    use serde_json::json;
+
+    let mut binary = [0.0_f32, 0.0, 1.0]
+        .repeat(3)
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    for tuple in [[1.0_f32, 0.0, 0.0, 1.0], [1.0, 0.0, 0.0, 0.0]] {
+        binary.extend(tuple.repeat(3).into_iter().flat_map(f32::to_le_bytes));
+    }
+    let document = serde_json::to_vec(&json!({
+        "asset": {"version": "2.0"}, "scene": 0,
+        "scenes": [{"nodes": [0, 1]}],
+        "nodes": [{"mesh": 0, "skin": 0}, {}],
+        "meshes": [{"primitives": [{
+            "mode": 0,
+            "attributes": {"POSITION": 0, "NORMAL": 1, "TANGENT": 2,
+                "JOINTS_0": 3, "WEIGHTS_0": 4, "_INTEGER": 5},
+            "targets": [{"POSITION": 6}]
+        }]}],
+        "skins": [{"joints": [1], "skeleton": 1}],
+        "animations": [{
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+            "samplers": [{"input": 7, "output": 8}]
+        }],
+        "buffers": [{"uri": "sources.bin", "byteLength": binary.len()}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 84, "byteLength": 48}
+        ],
+        "accessors": [
+            {"componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [0, 0, 0]},
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC4"},
+            {"componentType": 5121, "count": 3, "type": "VEC4"},
+            {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC4"},
+            {"componentType": 5123, "count": 3, "type": "SCALAR"},
+            {"componentType": 5126, "count": 3, "type": "VEC3",
+                "min": [0, 0, 0], "max": [0, 0, 0]},
+            {"componentType": 5126, "count": 1, "type": "SCALAR", "min": [0], "max": [0]},
+            {"componentType": 5126, "count": 1, "type": "VEC3"}
+        ]
+    }))?;
+    let report = import_geometry_sources(&document, &binary)??;
+    let (scene, evidence) = report.into_parts();
+    drop((evidence, document, binary));
+    let mesh = scene.meshes().next().unwrap();
+    let primitive = mesh.primitives().next().unwrap();
+    assert_eq!(primitive.attributes().len(), 4);
+    let position = primitive.positions().unwrap();
+    let normal = primitive.normals(AttributeDomain::Vertex).unwrap();
+    let tangent = primitive
+        .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Vertex)
+        .unwrap();
+    let integer = primitive
+        .attribute(
+            AttributeSemanticRef::Custom("gltf:_INTEGER"),
+            AttributeDomain::Vertex,
+        )
+        .unwrap();
+    let definition = mesh.morph_target_definitions().next().unwrap();
+    let delta = primitive
+        .morph_targets()
+        .next()
+        .unwrap()
+        .deltas()
+        .next()
+        .unwrap();
+    let skin = scene.skins().next().unwrap();
+    let clip = scene.animation_clips().next().unwrap();
+    let channel = clip.channels().next().unwrap();
+    for (owner, kind, parent, index) in [
+        (
+            position.metadata_owner(),
+            SourceObjectKind::Accessor,
+            None,
+            0,
+        ),
+        (normal.metadata_owner(), SourceObjectKind::Accessor, None, 1),
+        (
+            tangent.metadata_owner(),
+            SourceObjectKind::Accessor,
+            None,
+            2,
+        ),
+        (
+            integer.metadata_owner(),
+            SourceObjectKind::Accessor,
+            None,
+            5,
+        ),
+        (mesh.metadata_owner(), SourceObjectKind::Mesh, None, 0),
+        (
+            primitive.metadata_owner(),
+            SourceObjectKind::Primitive,
+            Some(0),
+            0,
+        ),
+        (definition.metadata_owner(), SourceObjectKind::Mesh, None, 0),
+        (delta.metadata_owner(), SourceObjectKind::Accessor, None, 6),
+        (skin.metadata_owner(), SourceObjectKind::Skin, None, 0),
+        (clip.metadata_owner(), SourceObjectKind::Animation, None, 0),
+        (
+            channel.metadata_owner(),
+            SourceObjectKind::AnimationChannel,
+            Some(0),
+            0,
+        ),
+    ] {
+        let source = scene.source_origin(owner)?.unwrap();
+        let SourceObjectLocatorRef::Structural(locator) = source.locator() else {
+            panic!("glTF origins must retain their structural declaration locator");
+        };
+        assert_eq!(
+            (locator.kind(), locator.parent_index(), locator.index()),
+            (kind, parent, index)
+        );
+        assert_eq!(source.resource().index(), 0);
+        assert!(
+            scene
+                .source_identities()
+                .any(|retained| retained.index() == source.index())
+        );
+    }
+    for index in [3, 4, 7, 8] {
+        assert!(scene.source_identities().any(|source| {
+            matches!(source.locator(), SourceObjectLocatorRef::Structural(locator)
+                if locator.kind() == SourceObjectKind::Accessor && locator.index() == index)
+        }));
+    }
+    let material = scene.materials().next().unwrap();
+    assert!(scene.source_origin(material.metadata_owner())?.is_none());
     Ok(())
 }
 
@@ -1161,7 +1352,7 @@ fn direct_origins_keep_external_inventory_sparse_base_extras_and_image_roles()
         ImportOperationControl::default(),
     )?;
     assert!(
-        matches!(other.scene().source_origin(primitive.metadata_owner()),
+        matches!(other.scene().source_origin(primitive.positions().unwrap().metadata_owner()),
         Err(baozi_core::SourceOriginLookupError::GenerationMismatch { expected, actual })
             if expected == other.scene().generation() && actual == scene.generation())
     );
@@ -1171,12 +1362,44 @@ fn direct_origins_keep_external_inventory_sparse_base_extras_and_image_roles()
 #[test]
 fn normalized_authoring_accepts_an_owner_without_a_declared_origin()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let report = import_fixture(FIXTURE_PRIMARY, FixtureFault::MissingNodeOrigin)??;
-    let scene = report.scene();
-    let node = scene
-        .nodes()
-        .find(|node| node.name() == Some("手工节点"))
-        .unwrap();
-    assert!(scene.source_origin(node.metadata_owner())?.is_none());
+    for fault in [
+        FixtureFault::MissingNodeOrigin,
+        FixtureFault::MissingAttributeOrigin,
+    ] {
+        let missing_attribute = matches!(fault, FixtureFault::MissingAttributeOrigin);
+        let report = import_fixture(FIXTURE_PRIMARY, fault)??;
+        let scene = report.scene();
+        let owner = if missing_attribute {
+            scene
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .positions()
+                .unwrap()
+                .metadata_owner()
+        } else {
+            scene
+                .nodes()
+                .find(|node| node.name() == Some("手工节点"))
+                .unwrap()
+                .metadata_owner()
+        };
+        assert!(scene.source_origin(owner)?.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn normalized_authoring_rejects_an_attribute_origin_only_in_the_retired_profile_route()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let failure = import_fixture(FIXTURE_PRIMARY, FixtureFault::RetiredAttributeOrigin)?
+        .expect_err("attribute origins must be authored on the actual attribute declaration")
+        .into_operation_failure()?;
+    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
+    assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
 }

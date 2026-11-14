@@ -65,6 +65,7 @@ fn geometry_with(change: impl FnOnce(&mut GeometryFixtureData)) -> GeometryStora
         .into(),
         attributes: vec![
             StoredAttribute {
+                source_origin: None,
                 tangent_conventions: None,
                 semantic: StoredAttributeSemantic::Position,
                 domain: AttributeDomain::Vertex,
@@ -75,6 +76,7 @@ fn geometry_with(change: impl FnOnce(&mut GeometryFixtureData)) -> GeometryStora
                 )),
             },
             StoredAttribute {
+                source_origin: None,
                 tangent_conventions: None,
                 semantic: StoredAttributeSemantic::Normal,
                 domain: AttributeDomain::Corner,
@@ -87,6 +89,7 @@ fn geometry_with(change: impl FnOnce(&mut GeometryFixtureData)) -> GeometryStora
                 }),
             },
             StoredAttribute {
+                source_origin: None,
                 tangent_conventions: None,
                 semantic: StoredAttributeSemantic::SmoothingGroup,
                 domain: AttributeDomain::Face,
@@ -95,6 +98,7 @@ fn geometry_with(change: impl FnOnce(&mut GeometryFixtureData)) -> GeometryStora
                 payload: fixtures.field(StoredAttributePayload::DenseU32(vec![7])),
             },
             StoredAttribute {
+                source_origin: None,
                 tangent_conventions: None,
                 semantic: StoredAttributeSemantic::Custom(TextRange(TableRange::new(0, 8))),
                 domain: AttributeDomain::Vertex,
@@ -140,6 +144,7 @@ fn f64_geometry() -> GeometryStorage {
         .into(),
         attributes: vec![
             StoredAttribute {
+                source_origin: None,
                 semantic: StoredAttributeSemantic::Position,
                 tangent_conventions: None,
                 domain: AttributeDomain::Vertex,
@@ -150,6 +155,7 @@ fn f64_geometry() -> GeometryStorage {
                 )),
             },
             StoredAttribute {
+                source_origin: None,
                 semantic: StoredAttributeSemantic::Normal,
                 tangent_conventions: None,
                 domain: AttributeDomain::Corner,
@@ -162,6 +168,7 @@ fn f64_geometry() -> GeometryStorage {
                 }),
             },
             StoredAttribute {
+                source_origin: None,
                 semantic: StoredAttributeSemantic::Tangent,
                 tangent_conventions: Some(StoredTangentConventions::UNKNOWN),
                 domain: AttributeDomain::Vertex,
@@ -174,6 +181,7 @@ fn f64_geometry() -> GeometryStorage {
                 }),
             },
             StoredAttribute {
+                source_origin: None,
                 semantic: StoredAttributeSemantic::Texcoord(0),
                 tangent_conventions: None,
                 domain: AttributeDomain::Corner,

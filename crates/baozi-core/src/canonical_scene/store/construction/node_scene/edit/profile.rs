@@ -21,9 +21,9 @@ use crate::canonical_scene::store::typed_storage::profile::build::ProfileStatePl
 use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
     MetadataEditCursor, MetadataEditPlan, MetadataOwnerEdit,
 };
-use crate::canonical_scene::store::typed_storage::profile::{
-    ProfileState, ProfileStorage, StoredSourceOrigin,
-};
+use crate::canonical_scene::store::typed_storage::profile::relations::ProfileRelationError;
+use crate::canonical_scene::store::typed_storage::profile::{ProfileState, ProfileStorage};
+use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
 };
@@ -45,24 +45,6 @@ pub(super) enum ProfileEditTargets<'scene> {
 }
 
 impl ProfileEditTargets<'_> {
-    fn origin_owner(self, source: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
-        if let (Self::Selection(plan), CanonicalProfileOwner::Attribute(index)) = (self, source) {
-            let next = plan
-                .mappings()
-                .partition_point(|mapping| mapping.source_start <= index as usize);
-            if let Some(selected) = next.checked_sub(1) {
-                let mapping = plan.mapping(selected);
-                let edit = &plan.edits()[selected];
-                if edit.normals.is_some() && mapping.normal == Some(index)
-                    || edit.tangents.is_some() && mapping.tangent == Some(index)
-                {
-                    return None;
-                }
-            }
-        }
-        self.output_owner(source)
-    }
-
     fn output_owner(self, source: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
         match (self, source) {
             (Self::Selection(plan), CanonicalProfileOwner::Attribute(index)) => plan
@@ -104,6 +86,27 @@ struct ProfileStateRewrite<'scene> {
 }
 
 impl<'scene> NodeSceneEditProfilePlan<'scene> {
+    pub(super) fn selected_relation_work(self, profile: &ProfileStorage) -> Option<u64> {
+        if self.rewrite.is_none() {
+            Some(0)
+        } else {
+            u64::try_from(profile.state.as_ref().metadata_entries.len()).ok()
+        }
+    }
+
+    pub(super) fn validate_selected_relations<C: TypedStorageValidationControl>(
+        self,
+        profile: &ProfileStorage,
+        layout: ProfileOwnerLayout,
+        control: &mut C,
+    ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
+        if self.rewrite.is_none() {
+            Ok(Ok(true))
+        } else {
+            profile.validate_metadata_relations(control, layout)
+        }
+    }
+
     pub(super) fn try_new<D>(
         input: &SceneStorage,
         targets: ProfileEditTargets<'scene>,
@@ -130,26 +133,14 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
             TypedStorageBuildError::Control(cause) => cause,
             _ => invalid(),
         })?;
-        let mut origins = 0_u64;
-        let mut changes_state = metadata.changes_owners();
-        for row in &source.source_origins {
-            poll()?;
-            let owner = targets.origin_owner(row.owner);
-            changes_state |= owner != Some(row.owner);
-            if let Some(owner) = owner {
-                if !output_layout.contains(owner) {
-                    return Err(invalid());
-                }
-                origins = origins.checked_add(1).ok_or(StorePlanError::SizeOverflow)?;
-            }
-        }
         Ok(Self {
             output_layout,
-            rewrite: if changes_state {
+            rewrite: if metadata.changes_owners() {
                 Some(ProfileStateRewrite {
                     targets,
                     state: ProfileStatePlan::for_output(
-                        origins,
+                        u64::try_from(source.source_origins.len())
+                            .map_err(|_| StorePlanError::SizeOverflow)?,
                         u64::from(metadata.output_entries()),
                     )?,
                     metadata,
@@ -171,24 +162,8 @@ impl ProfileStateRewrite<'_> {
         let source = input.tables.profile.state.as_ref();
         let p = self.state.capacities();
         let mut source_origins = allocate(p[0])?;
-        for row in &source.source_origins {
-            let owner = control
-                .run_unit(|| self.targets.origin_owner(row.owner))
-                .map_err(TypedStorageBuildError::Control)?;
-            if let Some(owner) = owner {
-                if !output_layout.contains(owner) {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-                push(
-                    &mut source_origins,
-                    p[0],
-                    StoredSourceOrigin {
-                        owner,
-                        source: row.source,
-                    },
-                    control,
-                )?;
-            }
+        for &row in &source.source_origins {
+            push(&mut source_origins, p[0], row, control)?;
         }
         let mut metadata_entries = allocate(p[1])?;
         let mut cursor = MetadataEditCursor::new();

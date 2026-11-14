@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-13
+updated: 2026-11-14
 authors:
   - Codex
 decision_type: architecture
@@ -67,8 +67,9 @@ tables, operation origin and complete concrete evidence; it borrows no source or
 on return. A candidate cannot complete through a foreign operation.
 
 Selected construction qualifies source coordinates, origin domains, shape, precision and generated
-field conventions at its closed writer boundary, then closes new profile owner/address/parent
-relations against the actual destination. Space conversion retains explicit source/result
+field conventions at its closed writer boundary. Attribute source references follow the actual
+declarations; unchanged source inventories and other origin domains share. Rewritten metadata
+owners close against the actual destination. Space conversion retains explicit source/result
 correspondence and full destination relation closure. Fresh construction also retains its full
 relation closure. No retained Scene proof, encoded evidence record, detached publication permit,
 bind/attach assembly or fallback publication product participates in this route.
@@ -129,7 +130,7 @@ without constructing a canonical operation.
 `committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
 `published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
 buffers, not an encoded record graph or terminal record count. Inline Space facts count zero.
-The current work contract is `typed-scene-preparation-actions/v27`, with semantic catalog revision 2.
+The current work contract is `typed-scene-preparation-actions/v28`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
 Version21 uses the Scene's actual immutable topology summary for whole-Scene discovery when
@@ -186,8 +187,8 @@ including sparse defaults and F64 bits; Vertex identities preserve influences an
 
 One admitted source-bound selection binds its `GeometrySelectionPlan` to the private
 `graph::construct_scene_edit` constructor. Primitive-local projected inputs feed the numeric kernels
-without intermediate Scenes. The constructor writes geometry and affected profile mappings once,
-shares immutable unchanged domains, and closes the new profile relations before returning the
+without intermediate Scenes. The constructor writes geometry and affected metadata mappings once,
+shares immutable unchanged domains, and closes rewritten metadata owners before returning the
 existing Scene candidate. All multi-target topology, Normal and Tangent changes use this constructor
 and publish at most one generation. A later target failure, exhausted work/storage or cancellation
 preserves the caller's original Scene. Single-target triangulation, Normal and Tangent functions
@@ -212,7 +213,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v27"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v28"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
@@ -231,9 +232,11 @@ Normal/Tangent dependencies and dependency widths. The writer preserves mesh own
 assignments and instance links; node/spatial, both appearance owners, deformation and animation
 are shared from the exact immutable source. Selected does not repeat placement, appearance,
 material/instance, deformation or animation relation loops, their sizing or scratch initialization.
-Direct source-origin and metadata rules remain mandatory. The rebuilt profile closes supplied
-origin owners, source/resource references and metadata owners against actual output, including
-shifted attributes. It creates no operation/options history or all-owner coverage requirement.
+Direct source-origin and metadata rules remain mandatory. Attribute references copy or project
+with their descriptors, while generated fields have no invented source. Unchanged inventories
+and other origin domains introduce no new references. Actual rewritten metadata owners close
+against output, including shifted attributes; entirely shared profile state has no relation
+traversal. It creates no operation/options history or all-owner coverage requirement.
 The direct operation checks source and operation bindings. This constructor does not accept a
 global validation switch, caller skip flag, inherited proof or transported count plan. Space keeps
 its separate correspondence contract and full relation closure; fresh construction keeps full

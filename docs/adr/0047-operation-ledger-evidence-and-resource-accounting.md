@@ -422,7 +422,7 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v27`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v28`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning an account or storage handle no longer introduces two numerical micro-actions.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
@@ -476,8 +476,11 @@ A narrowed invocation allowance also covers its subsequent real completion work 
 restored to a looser ceiling.
 
 Selected's private `graph::construct_scene_edit` constructor owns the source-bound
-`GeometrySelectionPlan` writes and unchanged-domain sharing, then charges the rebuilt profile's
-actual supplied origin/source/resource and metadata-owner closure against the destination. Its
+`GeometrySelectionPlan` writes and unchanged-domain sharing. Attribute declarations carry their
+own optional direct source reference; surviving descriptors retain it and generated fields have
+none. Source inventories and the other flat-origin domains remain unchanged. A profile-state
+rewrite is needed only for changed metadata owners, and final Selected profile work closes those
+actual output metadata references. An entirely shared profile has no new relations to traverse. Its
 preserved mesh/material/instance columns and shared node/spatial, appearance, deformation and
 animation owners require no repeated placement,
 appearance, material/instance, deformation or animation relation loops. Removed loops also remove

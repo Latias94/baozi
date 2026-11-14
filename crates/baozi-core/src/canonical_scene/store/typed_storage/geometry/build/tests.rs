@@ -48,6 +48,71 @@ impl TypedStorageBuildControl for Control {
 }
 
 #[test]
+fn attribute_source_reference_is_checked_before_reading_numeric_values() {
+    use crate::canonical_scene::store::production::SourceIdentityLocalId;
+
+    for source_index in [0, 1, u32::MAX] {
+        let reads = std::cell::Cell::new(0);
+        let reader = |offset: usize, destination: &mut [f64]| {
+            assert_eq!(offset, 0);
+            reads.set(reads.get() + 1);
+            destination.fill(-0.0);
+            Ok::<_, Infallible>(destination.len())
+        };
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 1),
+        )];
+        let attributes = [GeometryAttributeAuthoring::f64_source(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            1,
+            &reader,
+        )
+        .with_source_origin(SourceIdentityLocalId::new(source_index))];
+        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        let mut operation = fixture_operation();
+        let before = operation.account().snapshot();
+        let result = operation.with_output_execution(|execution| {
+            let construction = GeometryConstruction::measure_with_source_count(
+                input,
+                1,
+                SceneValidationLimits::default(),
+                &mut ScopedAuthoringControl::new(execution),
+            )
+            .unwrap();
+            construction.retain(execution, &[])
+        });
+        if source_index == 0 {
+            let geometry = result.unwrap();
+            assert_eq!(reads.get(), 1);
+            assert_eq!(geometry.attributes()[0].source_origin.unwrap().get(), 1);
+            let (geometry, lineage) = finish_output(operation, geometry);
+            drop(geometry);
+            assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
+            assert_eq!(lineage.account().snapshot().live_retained_allocations(), 0);
+        } else {
+            assert!(matches!(result, Err(StoreOutputStorageBuildError::Rejected(
+                GeometryConstructionRejection::Semantic(GeometryAuthoringSemanticError::SourceOriginOutOfRange {
+                    attribute: 0, source_index: actual, source_count: 1,
+                })
+            )) if actual == source_index));
+            assert_eq!(reads.get(), 0);
+            let after = operation.account().snapshot();
+            assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
+            assert_eq!(
+                after.live_retained_allocations(),
+                before.live_retained_allocations()
+            );
+        }
+    }
+}
+
+#[test]
 fn complete_finite_field_uses_bounded_native_copies_and_preserves_literal_bits() {
     let mut source = [1.0_f64; 132];
     source[0] = -0.0;

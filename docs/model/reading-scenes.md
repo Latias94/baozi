@@ -79,7 +79,7 @@ one finite request. `TriangleLowering::Lists` lowers polygons, strips and fans; 
 geometry reconstruction and its checked constructor publish at most one new generation. Work and
 storage caps come from `PostProcessBudgets::max_work_actions` and `storage_bytes`. Resource
 evidence exposes attempted/consumed work actions with its explicit `work_action_contract`;
-normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v27`, with delegated
+normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v28`, with delegated
 core/terminal units on the same ledger. Retained handle cloning adds no separate numerical actions.
 Generated normal/tangent qualification and writes
 process at most eight vectors per action.
@@ -468,8 +468,9 @@ Source-owned metadata can survive deletion of a derived entity, while that
 entity's metadata is removed. Original resource, locator and digest facts permit
 cross-generation correlation without making dense IDs persistent.
 
-Sparse origin lookup uses the supplied origin rows and does not allocate a
-bucket for every canonical owner. Returned strings and bytes borrow their
+Attribute origin lookup reads its actual descriptor; other domains use their
+supplied sparse origin rows. Neither allocates a bucket for every canonical
+owner. Returned strings and bytes borrow their
 existing retained owner. Actual target/Corner/Face correspondence and semantic
 losses remain in their edit/import reports. The
 [public facade tests](../../crates/baozi/tests/source_origins.rs) exercise direct

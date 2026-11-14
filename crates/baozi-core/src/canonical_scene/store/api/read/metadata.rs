@@ -19,6 +19,7 @@ pub use crate::provenance::SourceObjectLocatorRef;
 pub(super) fn tables(scene: &ValidatedScene) -> NodeSceneProfileTables<'_> {
     expect_validated(NodeSceneProfileTables::try_new(
         scene.as_node_scene().read_profile(),
+        scene.as_node_scene().read_geometry(),
     ))
 }
 

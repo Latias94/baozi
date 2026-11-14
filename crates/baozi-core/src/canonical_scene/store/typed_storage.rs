@@ -278,6 +278,8 @@ pub(super) enum StoredTangentEncoding {
 pub(super) struct StoredAttribute {
     pub(super) semantic: StoredAttributeSemantic,
     pub(super) tangent_conventions: Option<StoredTangentConventions>,
+    /// Direct source inventory index encoded as index + 1.
+    pub(super) source_origin: Option<NonZeroU32>,
     pub(super) domain: AttributeDomain,
     pub(super) lanes: u8,
     pub(super) element_count: u32,
@@ -289,6 +291,7 @@ impl std::fmt::Debug for StoredAttribute {
         f.debug_struct("StoredAttribute")
             .field("semantic", &self.semantic)
             .field("tangent_conventions", &self.tangent_conventions)
+            .field("source_origin", &self.source_origin)
             .field("domain", &self.domain)
             .field("lanes", &self.lanes)
             .field("element_count", &self.element_count)

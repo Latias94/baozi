@@ -2818,3 +2818,41 @@ architectural question is whether generated attribute insertion should force
 rewriting all canonical source-origin records, given the actual unchanged
 identities. Price the actual representation and reference duties before adding
 an alternative owner mapping or sharing mechanism. The active goal remains open.
+
+### Carry Attribute direct sources with their declarations (2026-11-14)
+
+The [complete domain migration](../reviews/2026-11-14-attribute-direct-origins.md)
+retains one optional source reference in each actual Attribute descriptor and
+removes its flat-origin attachment/remap route. glTF carries the original
+accessor ordinal at declaration creation. Source/projected descriptors preserve
+the reference, generated Normal/Tangent fields have none, and Space preserves
+it through existing correspondence. Source inventories and other origin domains
+remain shared; actual metadata-owner changes retain their output closure.
+
+All150 matched complete import/prepared snapshot pairs agree. Named256 Prepare
+254.458/261.000→198.3545/200.1875us is a repeated22.05/23.30% gain beyond both
+IQRs, while contemporary Assimp43.604/44.854us leaves4.549/4.463x. Actual work
+12815→6918, allocations782→780 and peak394596→383216B. Three other named paths
+and twelve original Import/Prepare/Pipeline controls have no repeated gain or
+regression. Actual descriptor stride144→152B raises small originless peaks
+16–32B; complete Import costs are included. Work contract is nowv28.
+
+Associated Core/glTF/Postprocess behavior, public source lookup and exact narrowed
+work rejection pass. Final frozen-source qualification completes on2026-11-15:
+workspace2909PASS/six skips,29 docs, strict workspace/assets lint, stable1.100
+library lint, assets145/one skip, independent Scene9, fuzz16/all bins, all fmts,
+12 feature consumers/eight independent-format consumers/eight glTF tests,
+and ten archives with446 exact Rust members. Both original110-path rounds pass
+all oracles but retain sixteen historical3x breaches;45/47 paths exceed1.2x.
+The report exports all220 rows and five actual Darwin process-RSS medians.
+The original complete goal remains open.
+
+The user requests renewed whole-chain root analysis before another speculative
+implementation. Two complementary read-only reviews confirm that STL already
+decodes into final checked fields and selected normal insertion already shares
+unchanged data. A repeated source-resolution/dependency/mapping seam remains,
+but its current first-use cost is unknown. Next run the same-source complete
+first/subsequent caller control and coarse responsibility split before selecting
+that refactor. Do not reopen closed micro-experiments. The separately audited
+fresh/Space Profile relation deletion remains an unapplied draft; it contributes
+no timing claim and is not automatically the next treatment.

@@ -61,6 +61,14 @@ impl ProfileStatePlan {
         let mut source_origins = allocate(p[0])?;
         for origin in construction.input.source_origins().iter().copied() {
             let row = semantic_unit(control, || {
+                if let crate::canonical_scene::store::production::ProfileOwner::Attribute(
+                    attribute,
+                ) = origin.owner()
+                {
+                    return Err(
+                        ProfileAuthoringSemanticError::AttributeSourceOriginInProfile { attribute },
+                    );
+                }
                 let owner = construction.owners.normalize(origin.owner())?;
                 let source_index = origin.source().index();
                 if source_index >= source_count {

@@ -180,6 +180,7 @@ where
                 StoredAttribute {
                     semantic,
                     tangent_conventions,
+                    source_origin: attribute.source_origin,
                     domain: attribute.domain,
                     lanes: attribute.lanes,
                     element_count,
@@ -189,6 +190,7 @@ where
             AttributeOutput::Normal(domain, values) => StoredAttribute {
                 semantic: Semantic::Normal,
                 tangent_conventions: None,
+                source_origin: None,
                 domain,
                 lanes: 3,
                 element_count: u32::try_from(values.len()).map_err(|_| overflow())?,
@@ -201,6 +203,7 @@ where
                     basis: StoredTangentBasis::TriangleUvDerivative,
                     encoding: StoredTangentEncoding::SignInW,
                 }),
+                source_origin: None,
                 domain: AttributeDomain::Corner,
                 lanes: 4,
                 element_count: u32::try_from(values.len()).map_err(|_| overflow())?,

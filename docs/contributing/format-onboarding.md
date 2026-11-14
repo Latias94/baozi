@@ -134,6 +134,14 @@ the public parser interface.
 
 ## Required Evidence by Stable Promotion
 
+Attach an Attribute's optional directly declared source with
+`GeometryAttributeAuthoring::with_source_origin(SourceIdentityLocalId)`. The ID
+addresses the same submitted profile's source inventory. Other entity origins
+use `ProfileAuthoringBatch::with_source_origins`; an Attribute in that array is
+rejected. Leave generated/default attributes without a direct origin. Source
+objects and exact source-owned metadata can remain in the inventory even when
+no canonical entity points to them.
+
 - Valid fixtures for declared supported capabilities.
 - Malformed fixtures for expected failure modes.
 - Golden scene snapshots.
@@ -167,7 +175,7 @@ the public parser interface.
   unchanged and returned errors preserve the original root and generation. Selected remaps use
   admitted typed target/Corner/Face buffers, while Space facts are inline. Resource evidence projects
   the original snapshot scalars and releases its backing; nonempty buffers alone count as evidence
-  members. Use the current `typed-scene-preparation-actions/v27` contract.
+  members. Use the current `typed-scene-preparation-actions/v28` contract.
   Invocation errors retain their typed vocabulary/limits/runtime/finalization source chain, original
   domain when created, available detailed control and any real preparation prefix.
   Record executed qualification and measurements separately;

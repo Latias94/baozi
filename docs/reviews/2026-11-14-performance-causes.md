@@ -19,6 +19,7 @@ the two rounds, in microseconds.
 | Common normal generation | Independent faces still allocated ordering/cross buffers, sorted identities and traversed singleton smoothing buckets | Nonindexed GLB1024 prepare: 625.354 / 616.4585 → 94.875 / 95.0415 | Supplemental real missing-normal workload, not a replacement for the original fourteen cases; contemporary Assimp: 40.896 / 41.2705 |
 | Common Scene editing | Canonical profile rows were sorted again after an order-preserving owner remap | Named-mesh GLB256 prepare: 339.271 / 336.3955 → 258.8125 / 267.208 | Ordinary matched supplementary workload; 23.715 / 20.567% repeated reduction beyond both IQRs, with zero repeated regressions across eight observed paths |
 | Common sparse normal scaling | A full-domain magnitude reduction did a binary lookup for every logical vertex, repeatedly observing the same implicit default | Public normal operation, 100003 logical / two explicit Position rows: 399.271 / 423.396 → 24.5205 / 23.708 | Matched fresh public caller, same complete imported/prepared snapshots and exact output bits; 14319 → 33 actual actions, unchanged 960-byte staging peak; not an ordinary Assimp comparison |
+| Common Attribute origin ownership | Inserting a generated attribute changed flat owner addresses and rebuilt every direct-origin row | Named-mesh GLB256 prepare: 254.458 / 261.000 → 198.3545 / 200.1875 | Ordinary matched supplementary workload; 22.05 / 23.30% repeated reduction, unchanged complete snapshots; contemporary Assimp: 43.604 / 44.854 |
 | glTF declaration reader | A generic structural tree was retained and replayed to build typed declarations despite having no remaining production consumer | Shared1024 import: 3506.792 / 3556.437 → 3380.083 / 3398.604 | Ordinary matched format-local experiment; six repeated gains across scaling/permuted paths, with no repeated regression |
 
 The source and qualification details are in the
@@ -30,7 +31,7 @@ The [edited-profile order cut](2026-11-14-edited-profile-order.md) records the
 subsequent common edit repair.
 The [sparse F64 magnitude query](2026-11-14-sparse-f64-magnitude.md) now removes
 the logical sparse traversal while retaining the identical full-domain maximum.
-All six remove real work; none justifies removing finite checks, source-domain
+All seven remove real work; none justifies removing finite checks, source-domain
 semantics or cancellation as a group.
 
 ## Causes located without an effective production repair
@@ -55,6 +56,25 @@ first-use contribution but does not isolate its pages, allocator state, data
 caches or branch state. It does not establish that all remaining Core construction
 is removable. The [same-caller report](2026-11-14-small-preparation-first-use.md)
 and [coarse phase study](2026-11-14-small-preparation-phases.md) keep those limits.
+
+The 2026-11-15 complete-chain source reassessment does not establish another
+priced cause. Binary STL already decodes into final checked fields, and the
+actual Scene tables move into publication. Selected normal insertion already
+shares unchanged numerical fields, topology and domain owners. Assimp's smooth
+normal path also uses provisional arrays and smoothing scratch; its useful
+precedent is local authority over the changed mesh field. Its exception path can
+delete the Scene, so it does not supply Baozi's retain-original failure contract.
+
+One common ownership seam remains worth measuring: Postprocess binds source
+targets and attributes, relays raw IDs and generated slices, then Core resolves
+targets and rediscovers dependencies to build the output mapping. That source
+duplication has no current cold-time price. The next diagnostic must reproduce
+first versus subsequent complete calls in the same current executable and split
+normal production, source planning, actual destination construction, evidence
+and completion. It must preserve the public clocks and calculate nested residuals
+per call. Historical warm samples or fewer actions cannot select the next
+refactor by themselves. Existing empty-header, batching, layout and prewarming
+experiments remain closed.
 
 ## Directory coupling removed without a stable latency gain
 
@@ -196,6 +216,28 @@ located repeated protocol and a proved first-use latency repair.
 The remaining profile question is the whole-record rewrite caused by changed
 attribute addresses, rather than another batch-size or empty-executor trial.
 
+The [Attribute declaration ownership cut](2026-11-14-attribute-direct-origins.md)
+now removes that trigger. A direct Attribute source belongs to its actual
+descriptor, so adding a generated Normal no longer rewrites all origins or
+rechecks the unchanged source inventory and remaining origin domains. Real
+metadata-address changes retain their output closure. All 150 matched complete
+import/prepared snapshots agree. Named256 preparation drops from
+254.458 / 261.000 to 198.3545 / 200.1875 us in two reversed rounds, beyond
+both endpoint IQRs; actual actions fall 12815 → 6918. The contemporary Assimp
+values remain 43.604 / 44.854 us, leaving a 4.549 / 4.463 ratio.
+The other three named paths and twelve original Import/Prepare/Pipeline
+controls have no repeated qualified gain or regression. The descriptor grows
+144 → 152 bytes; small originless preparation peaks increase 16–32 bytes.
+This is a priced common representation repair with an explicit cost, not a
+claim that all profile work or small first-use overhead is now explained.
+Final full qualification passes on the frozen source:2909 workspace tests,
+strict lint, docs, public consumers and actual archives. Two original110-path
+rounds retain the same sixteen historical3x breaches and45/47 paths above1.2x.
+The linked report includes all220 timing rows and five actual whole-process RSS
+medians. Current memory OBJ1 Prepare remains42.4585/43.396us versus
+Assimp5.313/5.416us; STL1 Import remains81.6045/92.875us versus
+16.3955/16.6455us. Neither residual is explained by the many-mesh origin repair.
+
 ## Development lessons
 
 - Fresh arbitrary input and a source-bound internal edit have different
@@ -211,6 +253,10 @@ attribute addresses, rather than another batch-size or empty-executor trial.
 - Unchanged directories and changed fields need independent ownership only
   where actual edits benefit. Price new import headers alongside saved edit
   copies; allocation reduction alone does not establish lower latency.
+- A zero-or-one declaration reference should follow the declaration that owns
+  it. A parallel table keyed by mutable flattened addresses can turn a local
+  field insertion into a full rewrite. Keep independent source inventories and
+  real metadata remapping rather than introducing persistent ID machinery.
 - Distinguish repeated source qualification from checks on newly computed
   values. Exact-product arithmetic, degeneracy errors and rounded-output
   qualification cannot be removed merely because the input Scene is valid.

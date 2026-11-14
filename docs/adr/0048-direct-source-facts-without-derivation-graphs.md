@@ -55,11 +55,27 @@ origin-relative dependency outcomes and immutable snapshots remain with the
 existing session/report mechanism.
 
 `ProfileAuthoringBatch` directly borrows resources, source identities, metadata,
-optional `SourceOriginAuthoring` rows and transient resource snapshots. Each
-supplied origin names one real declaration for one owner. Reject duplicate
-owners and invalid owner/source IDs. Store only supplied origins; do not
-enumerate all canonical owners to manufacture empty buckets or attachments.
+optional non-Attribute `SourceOriginAuthoring` rows and transient resource snapshots.
+An Attribute supplies its optional direct declaration through
+`GeometryAttributeAuthoring::with_source_origin`. Each supplied origin names one
+real declaration for one owner. Reject duplicate flat owners and invalid
+owner/source IDs. Supplying an Attribute through the retired profile-origin
+array is an explicit authoring error; there is no choice between two authorities.
 Generated owners have no invented source.
+
+The actual immutable attribute descriptor stores its optional source-table row
+as one `Option<NonZeroU32>`; numerical payload ownership is independent. The
+checked geometry writer qualifies that reference against the same complete
+authoring batch's source count before retaining values. Actual profile
+construction then validates the source inventory and source-to-resource
+references. A row that inherits the same immutable inventory needs no second
+source-membership scan solely because it was copied. Source identities and
+source-owned metadata remain independently enumerable after an attribute is
+removed.
+
+This is a complete Attribute-domain cut. Other entity domains keep their real
+flat origins; they do not move merely for representation uniformity. It
+introduces neither an owner registry nor retained empty origin buckets.
 
 Metadata can belong to an actual canonical owner or a retained source object.
 Preserve exact selected extras JSON bytes, names, typed values, key uniqueness,
@@ -85,6 +101,26 @@ origins, source-domain mappings, metadata remapping and failure atomicity.
 Unchanged source inventories and payload bytes can share their existing physical
 owners. New generated fields need no fictitious origin. Editing values does not
 append a permanent derivation history to every affected owner.
+
+Selection preserves the source reference while copying or projecting a retained
+attribute declaration. Generated Normal/Tangent descriptors have no direct
+origin, and deleting a descriptor removes its attachment. Space conversion
+preserves the reference and compares it in its existing correspondence check.
+The remaining flat-origin owner domains do not change under a geometry selection,
+so origin-only edits do not scan or rewrite those rows. Attribute entity metadata
+still follows actual owner remapping and may require a profile-state rewrite.
+Selected completion closes only that actual rewritten metadata's owners against
+the destination. An entirely shared profile introduces no new source/resource,
+origin or metadata reference to validate. Actual consumed construction work still
+passes its total limit check. Fresh construction and Space retain their complete
+relation closure; this change introduces no generic validation inheritance mode.
+
+Public source lookup retains its generation check and reads an Attribute's
+current descriptor directly. Semantic snapshots merge its present reference
+with the other origin domains in the same canonical owner order and encoding.
+Counting and emitting inline Attribute references visits actual descriptors
+under snapshot work limits, including descriptors without an origin. There is
+no retained presence-count mirror or reconstructed attachment vector.
 
 The import report retains selected format, actual resources/digests, selection
 request/outcome, typed selected/omitted counts, real semantic losses, diagnostics,

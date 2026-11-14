@@ -929,7 +929,7 @@ fn an_empty_lowered_target_keeps_the_real_face_endpoint_without_a_corner_buffer(
 }
 
 #[test]
-fn selected_construction_and_new_profile_share_the_exact_core_work_ceiling() {
+fn selected_construction_keeps_the_exact_core_work_ceiling() {
     let factory = test_factory();
     let original = source(test_account(&factory, 2048), false, false);
     let input = ValidatedScene::from_node_scene(original.scene);
@@ -961,6 +961,7 @@ fn selected_construction_and_new_profile_share_the_exact_core_work_ceiling() {
             ..SceneGeometryReplacement::new(targets[1])
         },
     ];
+    let work_started = std::cell::Cell::new(0);
     let execute = |maximum| {
         let (mut operation, policy, _) =
             direct_scene_edit_operation(&input, OperationControl::default());
@@ -972,6 +973,7 @@ fn selected_construction_and_new_profile_share_the_exact_core_work_ceiling() {
         let result =
             operation.with_output_execution_from(input.as_node_scene().lineage(), |execution| {
                 let before = execution.consumed_work()?;
+                work_started.set(before);
                 let built = SceneEditTransaction::geometry(
                     &input,
                     &edits,
@@ -1002,9 +1004,18 @@ fn selected_construction_and_new_profile_share_the_exact_core_work_ceiling() {
     assert!(work > 0);
     assert_eq!(execute(work).unwrap(), work);
     let rejected = execute(work - 1).unwrap_err();
-    assert!(matches!(rejected, SceneEditRejection::Limit {
-        resource: "Scene work", unit: super::super::SceneEditLimitUnit::WorkActions, actual, maximum,
-    } if actual == work && maximum == work - 1));
+    assert!(
+        matches!(rejected, SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+            baozi_operation::LedgerCause::LimitExceeded {
+                class: baozi_operation::CounterClass::Attempted,
+                dimension: TestDimension::Work,
+                value,
+                limit,
+            }
+        )) if value == work_started.get() + work && limit == work_started.get() + work - 1),
+        "rejected={rejected:?}, work={work}, start={}",
+        work_started.get(),
+    );
     drop(input);
     drop(original.report);
     assert_eq!(factory.snapshot().live_accounts(), 0);

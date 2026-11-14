@@ -309,8 +309,9 @@ impl<'input, E: Copy> NodeSceneConstruction<'input, E> {
             head.faults = self.faults;
             head
         };
-        let geometry = GeometryConstruction::measure(
+        let geometry = GeometryConstruction::measure_with_source_count(
             self.input.geometry(),
+            self.input.profile().source_identities().len(),
             head.remaining,
             &mut ScopedAuthoringControl::new(execution),
         )

@@ -218,9 +218,11 @@ writes for every multi-target Selected topology, Normal and Tangent edit. It pre
 ownership, material assignments and instance links, and shares the immutable node/spatial,
 appearance, deformation and animation owners. Its target checks and writer retain geometry
 shape/numeric checks, source projection, precision, generated conventions and morph/base dependencies.
-Profile writes retain supplied direct origins and metadata. Their owner/source/resource references
-close against actual output, including shifted attributes, before the constructor returns the
-existing candidate. Generated fields receive no invented source or operation-history node.
+Attribute descriptors retain their own optional direct source reference while copying or projecting
+the declaration. Generated fields receive no invented source or operation-history node. Source
+inventories and other flat-origin domains share unchanged. Metadata owners still follow changed
+attribute addresses; if they require a profile-state rewrite, its actual metadata references close
+against the output before the constructor returns the existing candidate.
 Selected does not replay relations over those preserved columns or shared domains, or allocate
 and initialize their relation scratch. Space retains explicit
 source/result correspondence and full relation closure; fresh construction retains full closure.
@@ -475,7 +477,7 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v27` contract describes the concrete
+`typed-scene-preparation-actions/v28` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 Generated Smooth normals may use V Vertex rows instead of C Corner rows when their actual
 vertex accumulators establish full vertex coverage and smoothing groups are absent or uniformly
@@ -567,16 +569,18 @@ share the exact payload owner and preserve its ranges. When all supplied origin 
 descriptors also retain their owners and ranges, the edit shares the actual state owner instead of
 allocating, copying and sorting those same rows. Space conversion preserves these addresses by
 construction; selected geometry determines descriptor changes during its existing planning passes.
-Removed generated origins, deleted metadata owners and shifted attribute addresses still rebuild
-the state. Final profile relations close real
+Attribute origins live in their actual descriptors, so their removal or shifted addresses do not
+rebuild profile state. Deleted or shifted entity metadata still requires a state rewrite. Fresh
+and Space final profile relations close real
 source-to-resource links, supplied origin owner/source references and entity/source metadata owners
 against the actual destination. They perform no absent-origin coverage pass, graph-address check,
-text/scalar replay or writer-layout proof. Relation work derives from actual retained rows on every
-import and edit. A remaining relation failure after complete tables retains DraftBuilt; a malformed
+text/scalar replay or writer-layout proof. Selected closes only actual rewritten metadata owners;
+its unchanged source/resource inventory and flat-origin domains introduce no new references. An
+entirely shared profile has no relation traversal. A remaining relation failure after complete tables retains DraftBuilt; a malformed
 local input rejected before complete tables cannot claim that boundary.
 
-An edit derives its owner layout from concrete final domain tables. It remaps supplied direct
-origins and metadata when owner coordinates change, shares unchanged source inventories and
+An edit derives its owner layout from concrete final domain tables. It carries Attribute origins
+with their descriptors, remaps metadata when owner coordinates change, shares unchanged source inventories and
 payloads, and gives generated fields no fabricated origin. Target/Corner/Face correspondence and
 source precision remain actual edit obligations. No independent owner-count plan, semantic history
 or inherited validation proof authorizes the destination. ADR 0048 owns the source-fact contract.

@@ -106,6 +106,7 @@ fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixtu
     for (index, vertices) in [3, 0, 1].into_iter().enumerate() {
         let attribute_start = geometry.attributes.len();
         geometry.attributes.push(StoredAttribute {
+            source_origin: None,
             semantic: StoredAttributeSemantic::Position,
             tangent_conventions: None,
             domain: AttributeDomain::Vertex,
@@ -118,6 +119,7 @@ fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixtu
         if index == 0 {
             geometry.attributes.extend([
                 StoredAttribute {
+                    source_origin: None,
                     semantic: StoredAttributeSemantic::Normal,
                     tangent_conventions: None,
                     domain: AttributeDomain::Vertex,
@@ -128,6 +130,7 @@ fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixtu
                     )),
                 },
                 StoredAttribute {
+                    source_origin: None,
                     semantic: StoredAttributeSemantic::Tangent,
                     tangent_conventions: Some(StoredTangentConventions::UNKNOWN),
                     domain: AttributeDomain::Vertex,

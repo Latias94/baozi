@@ -205,6 +205,7 @@ mod tests {
             .into(),
             attributes: vec![
                 StoredAttribute {
+                    source_origin: None,
                     tangent_conventions: None,
                     semantic: StoredAttributeSemantic::Position,
                     domain: AttributeDomain::Vertex,
@@ -218,6 +219,7 @@ mod tests {
                     )),
                 },
                 StoredAttribute {
+                    source_origin: None,
                     tangent_conventions: None,
                     semantic: StoredAttributeSemantic::Normal,
                     domain: AttributeDomain::Corner,
@@ -228,6 +230,7 @@ mod tests {
                     )),
                 },
                 StoredAttribute {
+                    source_origin: None,
                     tangent_conventions: None,
                     semantic: StoredAttributeSemantic::SmoothingGroup,
                     domain: AttributeDomain::Face,
@@ -240,6 +243,7 @@ mod tests {
                     }),
                 },
                 StoredAttribute {
+                    source_origin: None,
                     tangent_conventions: None,
                     semantic: StoredAttributeSemantic::Custom(corner_f64),
                     domain: AttributeDomain::Corner,
@@ -253,6 +257,7 @@ mod tests {
                     )),
                 },
                 StoredAttribute {
+                    source_origin: None,
                     tangent_conventions: None,
                     semantic: StoredAttributeSemantic::Custom(corner_sparse),
                     domain: AttributeDomain::Corner,
@@ -265,6 +270,7 @@ mod tests {
                     }),
                 },
                 StoredAttribute {
+                    source_origin: None,
                     tangent_conventions: None,
                     semantic: StoredAttributeSemantic::Custom(face_dense),
                     domain: AttributeDomain::Face,
@@ -273,6 +279,7 @@ mod tests {
                     payload: fixtures.field(StoredAttributePayload::DenseU32(vec![41, 42])),
                 },
                 StoredAttribute {
+                    source_origin: None,
                     tangent_conventions: None,
                     semantic: StoredAttributeSemantic::Position,
                     domain: AttributeDomain::Vertex,
@@ -678,6 +685,7 @@ mod tests {
             .into(),
             attributes: vec![
                 StoredAttribute {
+                    source_origin: None,
                     semantic: StoredAttributeSemantic::Position,
                     tangent_conventions: None,
                     domain: AttributeDomain::Vertex,
@@ -688,6 +696,7 @@ mod tests {
                     )),
                 },
                 StoredAttribute {
+                    source_origin: None,
                     semantic: StoredAttributeSemantic::Tangent,
                     tangent_conventions: declarations,
                     domain: AttributeDomain::Corner,

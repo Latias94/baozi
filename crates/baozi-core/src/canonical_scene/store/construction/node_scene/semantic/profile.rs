@@ -1,10 +1,10 @@
 use super::{NodeSceneSemanticResult, invariant};
 use crate::canonical_scene::store::production::{CanonicalProfileOwner, SessionOpaqueReason};
-use crate::canonical_scene::store::typed_storage::TextRange;
 use crate::canonical_scene::store::typed_storage::profile::{
     MetadataPayloads, ProfileState, ProfileStorage, SourcePayloads, StoredResource,
     StoredResourceStability, StoredSource, StoredSourceLocator,
 };
+use crate::canonical_scene::store::typed_storage::{GeometryStorage, TextRange};
 use crate::provenance::{DigestAlgorithm, SourceObjectLocatorRef};
 mod metadata;
 use metadata::MetadataCursor;
@@ -15,6 +15,7 @@ pub(in crate::canonical_scene::store) use metadata::{
 
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct NodeSceneProfileTables<'scene> {
+    geometry: &'scene GeometryStorage,
     sources: &'scene SourcePayloads,
     state: &'scene ProfileState,
     metadata: &'scene MetadataPayloads,
@@ -23,8 +24,10 @@ pub(in crate::canonical_scene::store) struct NodeSceneProfileTables<'scene> {
 impl<'scene> NodeSceneProfileTables<'scene> {
     pub(in crate::canonical_scene::store) fn try_new(
         profile: &'scene ProfileStorage,
+        geometry: &'scene GeometryStorage,
     ) -> NodeSceneSemanticResult<Self> {
         Ok(Self {
+            geometry,
             sources: profile.sources.as_ref(),
             state: profile.state.as_ref(),
             metadata: profile.metadata.as_ref(),
@@ -61,11 +64,20 @@ impl<'scene> NodeSceneProfileTables<'scene> {
         self,
         owner: CanonicalProfileOwner,
     ) -> Option<usize> {
-        self.state
-            .source_origins
-            .binary_search_by_key(&owner, |row| row.owner)
-            .ok()
-            .map(|index| self.state.source_origins[index].source as usize)
+        match owner {
+            CanonicalProfileOwner::Attribute(index) => self
+                .geometry
+                .attributes()
+                .get(index as usize)?
+                .source_origin
+                .map(|source| (source.get() - 1) as usize),
+            owner => self
+                .state
+                .source_origins
+                .binary_search_by_key(&owner, |row| row.owner)
+                .ok()
+                .map(|index| self.state.source_origins[index].source as usize),
+        }
     }
     pub(super) fn into_cursor(self) -> NodeSceneProfileCursor<'scene> {
         NodeSceneProfileCursor {
@@ -73,6 +85,7 @@ impl<'scene> NodeSceneProfileTables<'scene> {
             next_resource: 0,
             next_source: 0,
             next_origin: 0,
+            next_attribute_origin: 0,
             metadata: MetadataCursor::default(),
         }
     }
@@ -89,6 +102,7 @@ pub(in crate::canonical_scene::store) struct NodeSceneProfileCursor<'scene> {
     next_resource: usize,
     next_source: usize,
     next_origin: usize,
+    next_attribute_origin: usize,
     metadata: MetadataCursor<'scene>,
 }
 
@@ -140,8 +154,17 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
     pub(in crate::canonical_scene::store) fn source_count(&self) -> usize {
         self.tables.sources.sources.len()
     }
-    pub(in crate::canonical_scene::store) fn origin_count(&self) -> usize {
-        self.tables.state.source_origins.len()
+    /// Counts logical origins, admitting each actual attribute read before testing presence.
+    pub(in crate::canonical_scene::store) fn count_origins_with<E>(
+        &self,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<usize, E> {
+        let mut count = self.tables.state.source_origins.len();
+        for attribute in self.tables.geometry.attributes() {
+            observe()?;
+            count += usize::from(attribute.source_origin.is_some());
+        }
+        Ok(count)
     }
     pub(in crate::canonical_scene::store) fn source_text_bytes(&self) -> usize {
         self.tables.sources.text.len()
@@ -185,15 +208,43 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
         self.next_source += 1;
         Ok(NodeSceneProfileStep::Item(row))
     }
-    pub(in crate::canonical_scene::store) fn next_origin(
+    /// Merges flat and inline origins in canonical owner order.
+    /// Every visited attribute requires admission, including those without an origin.
+    pub(in crate::canonical_scene::store) fn next_origin<E>(
         &mut self,
-    ) -> Option<NodeSceneProfileOrigin> {
-        let row = self.tables.state.source_origins.get(self.next_origin)?;
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<NodeSceneProfileOrigin>, E> {
+        let origins = &self.tables.state.source_origins;
+        // The flat table has no Attribute owners; this domain lies between its two parts.
+        if let Some(row) = origins.get(self.next_origin)
+            && row.owner < CanonicalProfileOwner::Attribute(0)
+        {
+            self.next_origin += 1;
+            return Ok(Some(NodeSceneProfileOrigin {
+                owner: row.owner,
+                source: row.source as usize,
+            }));
+        }
+        let attributes = self.tables.geometry.attributes();
+        while let Some(attribute) = attributes.get(self.next_attribute_origin) {
+            observe()?;
+            let index = self.next_attribute_origin;
+            self.next_attribute_origin += 1;
+            if let Some(source) = attribute.source_origin {
+                return Ok(Some(NodeSceneProfileOrigin {
+                    owner: CanonicalProfileOwner::Attribute(index as u32),
+                    source: (source.get() - 1) as usize,
+                }));
+            }
+        }
+        let Some(row) = origins.get(self.next_origin) else {
+            return Ok(None);
+        };
         self.next_origin += 1;
-        Some(NodeSceneProfileOrigin {
+        Ok(Some(NodeSceneProfileOrigin {
             owner: row.owner,
             source: row.source as usize,
-        })
+        }))
     }
     pub(in crate::canonical_scene::store) fn next_metadata_entry(
         &mut self,
@@ -203,7 +254,8 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
     pub(in crate::canonical_scene::store) fn finish(self) -> NodeSceneSemanticResult<()> {
         if self.next_resource != self.resource_count()
             || self.next_source != self.source_count()
-            || self.next_origin != self.origin_count()
+            || self.next_origin != self.tables.state.source_origins.len()
+            || self.next_attribute_origin != self.tables.geometry.attributes().len()
         {
             return Err(invariant(
                 "profile cursor ended before real source rows were exhausted",

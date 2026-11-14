@@ -96,6 +96,7 @@ impl Format for SourceFixture {
                 values,
                 Presence::Absent,
             )
+            .with_source_origin(SourceIdentityLocalId::new([1, 1, 0, 1, 1, 3][index]))
         });
         let indices = [0, 1, 2, 3];
         let faces = [4];
@@ -146,12 +147,6 @@ impl Format for SourceFixture {
             ),
             SourceOriginAuthoring::new(ProfileOwner::Primitive(0), SourceIdentityLocalId::new(1)),
             SourceOriginAuthoring::new(ProfileOwner::Primitive(1), SourceIdentityLocalId::new(0)),
-            SourceOriginAuthoring::new(ProfileOwner::Attribute(0), SourceIdentityLocalId::new(1)),
-            SourceOriginAuthoring::new(ProfileOwner::Attribute(1), SourceIdentityLocalId::new(1)),
-            SourceOriginAuthoring::new(ProfileOwner::Attribute(2), SourceIdentityLocalId::new(0)),
-            SourceOriginAuthoring::new(ProfileOwner::Attribute(3), SourceIdentityLocalId::new(1)),
-            SourceOriginAuthoring::new(ProfileOwner::Attribute(4), SourceIdentityLocalId::new(1)),
-            SourceOriginAuthoring::new(ProfileOwner::Attribute(5), SourceIdentityLocalId::new(3)),
         ];
         let key = NamespacedName::new("test:extras").unwrap();
         let media_type = ExtensionMediaType::new("application/json").unwrap();

@@ -278,6 +278,20 @@ Retain the independently useful bit-contract test, which passes on the original
 algorithm before the treatment. No new full-matrix/RSS run is attributed to this
 rejected implementation. The overall goal remains active.
 
+**Attribute declaration ownership repair, 2026-11-14:** The
+[complete Attribute-domain cut](../reviews/2026-11-14-attribute-direct-origins.md)
+moves the optional direct source reference into actual Attribute declarations.
+Selected edits share unchanged source inventories and other origin domains;
+only actual metadata-owner changes rewrite profile state. Generated fields have
+no fabricated source. All150 matched complete import/prepared snapshot pairs
+agree. Two ordinary named-mesh rounds establish one repeated gain and zero
+regressions: GLB256 Prepare254.458/261.000→198.3545/200.1875us, with actual work
+12815→6918 and peak394596→383216B. Contemporary Assimp remains43.604/44.854us.
+Twelve original Import/Prepare/Pipeline control paths have zero repeated gain
+or regression. Descriptor stride grows144→152B, with real16–32B peak increases
+in small originless cases. Full workspace/consumer/package/110/RSS qualification
+is in progress on the frozen source; the complete goal remains active.
+
 ---
 
 ## Product Contract

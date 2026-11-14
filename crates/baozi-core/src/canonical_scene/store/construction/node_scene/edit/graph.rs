@@ -13,7 +13,6 @@ use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditProgram};
 use super::profile::retain_edited_profile;
 use super::transaction::{SceneEditLimitUnit, SceneEditRejection};
 use crate::SceneValidationLimits;
-use crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work;
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, SceneTables};
 use crate::canonical_scene::store::validation::validate_scene_relations;
 
@@ -34,8 +33,8 @@ where
     match &pending.program {
         NodeSceneEditProgram::SelectedGeometry(_) => {
             // The closed writer preserves mesh/material/instance columns and shares the other
-            // domains. Its target checks own morph/base dependencies; new profile addresses and
-            // owners must still close against the actual destination, including shifted attributes.
+            // domains and the source inventory. Attribute origins live on their actual declarations;
+            // only rewritten metadata owners introduce profile relations against the destination.
             let layout = SceneEvidenceCounts::from_tables(&tables)
                 .and_then(SceneEvidenceCounts::profile_owner_layout)
                 .ok_or_else(SceneEditRejection::construction_invariant)?;
@@ -44,14 +43,16 @@ where
                 .checked_sub(work_started)
                 .ok_or_else(SceneEditRejection::construction_invariant)?
                 .checked_add(
-                    profile_relation_work(&tables.profile, layout)
+                    pending
+                        .profile
+                        .selected_relation_work(&tables.profile)
                         .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?,
                 )
                 .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
             require_work::<D>(work, limits)?;
-            let valid = tables
+            let valid = pending
                 .profile
-                .validate_relations(execution, layout)
+                .validate_selected_relations(&tables.profile, layout, execution)
                 .map_err(StoreRuntimeError::from)?
                 .map_err(|_| SceneEditRejection::construction_invariant())?;
             if !valid {

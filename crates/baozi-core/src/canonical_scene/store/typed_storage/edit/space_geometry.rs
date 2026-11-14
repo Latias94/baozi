@@ -242,6 +242,7 @@ impl<'a> GeometrySpacePlan<'a> {
                     StoredAttribute {
                         semantic: attribute.semantic,
                         tangent_conventions: attribute.tangent_conventions,
+                        source_origin: attribute.source_origin,
                         domain: attribute.domain,
                         lanes: attribute.lanes,
                         element_count: attribute.element_count,
@@ -562,6 +563,7 @@ impl<'a> GeometrySpacePlan<'a> {
                 if control.run_unit(|| {
                     row.semantic == attribute.semantic
                         && row.tangent_conventions == attribute.tangent_conventions
+                        && row.source_origin == attribute.source_origin
                         && row.domain == attribute.domain
                         && row.lanes == attribute.lanes
                         && row.element_count == attribute.element_count

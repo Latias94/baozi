@@ -2,6 +2,7 @@
 
 use std::convert::Infallible;
 use std::fmt::Debug;
+use std::num::NonZeroU32;
 
 use baozi_operation::__retained_store_integration::authority::{
     SharedRetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
@@ -115,6 +116,7 @@ type GeometryConstructionResult<T, C, E> = Result<T, GeometryConstructionError<C
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) struct GeometryConstruction<'input, E = Infallible> {
     input: GeometryAuthoringBatch<'input, E>,
+    source_count: usize,
     lengths: [u64; 9],
     relations: u64,
     canonical_bytes: u64,
@@ -123,8 +125,20 @@ pub(in crate::canonical_scene::store) struct GeometryConstruction<'input, E = In
 }
 
 impl<'input, E: Copy> GeometryConstruction<'input, E> {
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) fn measure<C: CanonicalAuthoringControl>(
         input: GeometryAuthoringBatch<'input, E>,
+        limits: SceneValidationLimits,
+        control: &mut C,
+    ) -> Result<Self, GeometryAuthoringFailure<C::Error>> {
+        Self::measure_with_source_count(input, 0, limits, control)
+    }
+
+    pub(in crate::canonical_scene::store) fn measure_with_source_count<
+        C: CanonicalAuthoringControl,
+    >(
+        input: GeometryAuthoringBatch<'input, E>,
+        source_count: usize,
         limits: SceneValidationLimits,
         control: &mut C,
     ) -> Result<Self, GeometryAuthoringFailure<C::Error>> {
@@ -230,11 +244,12 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             measure_checkpoint(control, &mut measured)?;
         }
         for (index, attribute) in input.attributes().iter().enumerate() {
-            let (shape, name_bytes) = control
+            let (shape, name_bytes, source_origin) = control
                 .run_copy_unit(SceneValidationWork::Entity, || {
                     Ok::<_, GeometryAuthoringSemanticError>((
                         attribute_shape(index, attribute.payload())?,
                         attribute_name_bytes(attribute)?,
+                        u64::from(attribute.source_origin().is_some()),
                     ))
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
@@ -243,6 +258,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             }
             lengths[NAMES] = checked_add(lengths[NAMES], name_bytes, "geometry name bytes")?;
             payload_work = checked_add(payload_work, shape.payload_work, "geometry payload work")?;
+            relations = checked_add(relations, source_origin, "geometry relations")?;
             check_limits(lengths, topology_count, payload_work, relations, limits)?;
             measure_checkpoint(control, &mut measured)?;
         }
@@ -254,6 +270,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         }
         Ok(Self {
             input,
+            source_count,
             lengths,
             relations,
             canonical_bytes,
@@ -435,7 +452,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             let mut inferred_vertices = 0;
             for attribute_index in range {
                 let attribute = &self.input.attributes()[attribute_index];
-                let attribute_shape = control
+                let (attribute_shape, source_origin) = control
                     .run_unit(|| {
                         let key = (attribute.semantic(), attribute.domain());
                         if let Some(previous) = previous_key {
@@ -467,7 +484,23 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                                 shape,
                             )?;
                         }
-                        Ok::<_, GeometryAuthoringSemanticError>(measured)
+                        let source_origin = if let Some(source) = attribute.source_origin() {
+                            let source_index = source.index();
+                            if source_index as usize >= self.source_count {
+                                return Err(
+                                    GeometryAuthoringSemanticError::SourceOriginOutOfRange {
+                                        attribute: attribute_index,
+                                        source_index,
+                                        source_count: self.source_count as u32,
+                                    },
+                                );
+                            }
+                            // The input envelope bounds source_count to u32::MAX.
+                            NonZeroU32::new(source_index + 1)
+                        } else {
+                            None
+                        };
+                        Ok::<_, GeometryAuthoringSemanticError>((measured, source_origin))
                     })
                     .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
@@ -506,6 +539,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                             custom,
                         ),
                         tangent_conventions,
+                        source_origin,
                         domain: attribute.domain(),
                         lanes: attribute_shape.lanes,
                         element_count: attribute_shape.element_count,

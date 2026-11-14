@@ -117,7 +117,7 @@ pub(super) fn write_profile(
     let counts = ProfileCollectionCounts {
         resources: cursor.resource_count(),
         sources: cursor.source_count(),
-        origins: cursor.origin_count(),
+        origins: cursor.count_origins_with(|| work.observe())?,
         metadata_entries: cursor.metadata_entry_count(),
     };
     let lanes = cursor.metadata_lanes();
@@ -455,11 +455,11 @@ fn write_origins(
     )?;
     for ordinal in 0..count {
         work.observe()?;
-        let origin = cursor
-            .next_origin()
-            .ok_or(NodeSceneSnapshotError::InconsistentView {
+        let origin = cursor.next_origin(|| work.observe())?.ok_or(
+            NodeSceneSnapshotError::InconsistentView {
                 reason: "profile origin collection ended before declared total",
-            })?;
+            },
+        )?;
         begin_row(transcript, ROW_ORIGIN, ordinal)?;
         let (kind, index) = encode_owner(origin.owner);
         write_u8_field(transcript, work, OWNER_KIND, kind)?;
@@ -470,6 +470,11 @@ fn write_origins(
         preview.geometry_field_u32(render, "index", index);
         preview.geometry_field_usize(render, "source", origin.source);
         preview.end_geometry_item(render);
+    }
+    if cursor.next_origin(|| work.observe())?.is_some() {
+        return Err(NodeSceneSnapshotError::InconsistentView {
+            reason: "profile origin collection exceeds its declared total",
+        });
     }
     Ok(())
 }

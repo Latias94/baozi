@@ -910,8 +910,8 @@ fn normalized_obj_corner_fixture_closes_the_canonical_scene_path() {
     assert_eq!(full.totals.profile_origin_count, 0);
     assert_eq!(full.totals.profile_metadata_entry_count, 0);
     assert_eq!(full.totals.transcript_bytes, 1_419);
-    // The 63-unit single-TRS v2 vector plus 68 geometry and three deformation visits.
-    assert_eq!(full.totals.work_units, 134);
+    // The original 134 visits plus two presence scans over four attribute descriptors.
+    assert_eq!(full.totals.work_units, 142);
     assert!(
         full.preview
             .text

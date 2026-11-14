@@ -58,7 +58,11 @@ fn exhaust_profile_for_test(profile: &mut NodeSceneProfileCursor<'_>) {
         profile.step_source().expect("profile source step"),
         NodeSceneProfileStep::End
     ) {}
-    while profile.next_origin().is_some() {}
+    while profile
+        .next_origin(|| Ok::<(), std::convert::Infallible>(()))
+        .unwrap()
+        .is_some()
+    {}
     while profile
         .next_metadata_entry()
         .expect("profile metadata read")

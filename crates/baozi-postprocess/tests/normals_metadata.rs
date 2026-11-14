@@ -210,16 +210,17 @@ impl Format for MetadataImporter {
                     .with_content_digest(ContentDigest::sha256(SOURCE_DIGEST))
             })
             .collect();
-        let mut origins = vec![SourceOriginAuthoring::new(
+        let origins = [SourceOriginAuthoring::new(
             ProfileOwner::Scene,
             SourceIdentityLocalId::new(0),
         )];
-        origins.extend((0..attributes.len() as u32).map(|index| {
-            SourceOriginAuthoring::new(
-                ProfileOwner::Attribute(index),
-                SourceIdentityLocalId::new(index + 1),
-            )
-        }));
+        let attributes: Vec<_> = attributes
+            .into_iter()
+            .enumerate()
+            .map(|(index, attribute)| {
+                attribute.with_source_origin(SourceIdentityLocalId::new(index as u32 + 1))
+            })
+            .collect();
         let keys = [
             "test:scene",
             "test:normal-label",

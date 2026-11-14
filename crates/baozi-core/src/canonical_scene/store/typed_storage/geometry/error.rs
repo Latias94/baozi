@@ -77,6 +77,14 @@ pub(in crate::canonical_scene::store) enum GeometryAuthoringSemanticError {
     AttributeOrder { primitive: usize, attribute: usize },
     #[error("attribute {attribute} has zero lanes")]
     ZeroAttributeLanes { attribute: usize },
+    #[error(
+        "attribute {attribute} source origin {source_index} exceeds source identity count {source_count}"
+    )]
+    SourceOriginOutOfRange {
+        attribute: usize,
+        source_index: u32,
+        source_count: u32,
+    },
     #[error("attribute {attribute} scalar count is not divisible by lane count {lanes}")]
     AttributeScalarShape { attribute: usize, lanes: u8 },
     #[error(

@@ -58,6 +58,7 @@ fn source_data(
     };
     for _ in 0..count {
         geometry.attributes.push(StoredAttribute {
+            source_origin: None,
             semantic: Semantic::Position,
             tangent_conventions: None,
             domain: AttributeDomain::Vertex,
@@ -221,6 +222,7 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
         default: FiniteScalarPool::fixture(&[1.0, 0.0, 0.0]),
     });
     data.attributes.push(StoredAttribute {
+        source_origin: None,
         semantic: Semantic::Normal,
         tangent_conventions: None,
         domain: AttributeDomain::Corner,
@@ -934,6 +936,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
             3
         };
         data.attributes.push(StoredAttribute {
+            source_origin: None,
             semantic: Semantic::Normal,
             tangent_conventions: None,
             domain,
@@ -945,6 +948,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         });
     }
     data.attributes.push(StoredAttribute {
+        source_origin: None,
         semantic: Semantic::Texcoord(0),
         tangent_conventions: None,
         domain: AttributeDomain::Vertex,
@@ -1010,6 +1014,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         (AttributeDomain::Corner, 4, Semantic::Texcoord(1)),
     ] {
         data.attributes.push(StoredAttribute {
+            source_origin: None,
             semantic,
             tangent_conventions: None,
             domain,
@@ -1026,6 +1031,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
     let face_name = TextRange(TableRange::new(6, 4));
     data.names = b"cornerface".to_vec();
     data.attributes.push(StoredAttribute {
+        source_origin: None,
         semantic: Semantic::Custom(corner_name),
         tangent_conventions: None,
         domain: AttributeDomain::Corner,
@@ -1034,6 +1040,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         payload: fixtures.field(Payload::DenseU32(vec![7, 8, 9, 10])),
     });
     data.attributes.push(StoredAttribute {
+        source_origin: None,
         semantic: Semantic::Custom(face_name),
         tangent_conventions: None,
         domain: AttributeDomain::Face,
@@ -1128,6 +1135,7 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
     data.attributes.push(StoredAttribute {
+        source_origin: None,
         semantic: Semantic::Normal,
         tangent_conventions: None,
         domain: AttributeDomain::Corner,

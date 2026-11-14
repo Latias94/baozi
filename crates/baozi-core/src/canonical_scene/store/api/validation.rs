@@ -1071,6 +1071,8 @@ pub enum SceneValidationError {
     OwnerOutOfRange { owner: SceneAuthoredProfileOwner },
     #[error("profile owner {owner:?} has more than one direct source declaration")]
     DuplicateSourceOrigin { owner: SceneProfileOwner },
+    #[error("attribute {attribute} must declare its source on the attribute descriptor")]
+    AttributeSourceOriginInProfile { attribute: u32 },
     #[error(
         "profile owner {owner:?} references source {source_index} outside source count {source_count}"
     )]
@@ -1196,6 +1198,7 @@ impl SceneValidationError {
             | Self::OrphanLight { .. } => SceneValidationDomain::Spatial,
             Self::ResourceOutOfRange { .. }
             | Self::DuplicateSourceOrigin { .. }
+            | Self::AttributeSourceOriginInProfile { .. }
             | Self::SourceOriginOutOfRange { .. }
             | Self::OwnerOutOfRange { .. }
             | Self::MetadataNonFinite { .. }
@@ -1382,6 +1385,9 @@ impl SceneValidationError {
             Self::ResourceOutOfRange { .. } => "profile.resource-out-of-range",
             Self::OwnerOutOfRange { .. } => "profile.owner-out-of-range",
             Self::DuplicateSourceOrigin { .. } => "profile.duplicate-source-origin",
+            Self::AttributeSourceOriginInProfile { .. } => {
+                "profile.attribute-source-origin-in-profile"
+            }
             Self::SourceOriginOutOfRange { .. } => "profile.source-origin-out-of-range",
             Self::MetadataNonFinite { .. } => "profile.metadata-non-finite",
             Self::DuplicateMetadataKey { .. } => "profile.duplicate-metadata-key",

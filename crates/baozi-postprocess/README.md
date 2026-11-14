@@ -64,11 +64,13 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
 evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
 backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
-count zero. The current work contract is `typed-scene-preparation-actions/v27`.
+count zero. The current work contract is `typed-scene-preparation-actions/v28`.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares
-unchanged immutable domains and closes actual source-origin and metadata references
+unchanged immutable domains and carries direct Attribute origins with their descriptors.
+Generated fields have no origin. Other origin domains and source inventories remain unchanged;
+if metadata owners require a profile-state rewrite, only its actual metadata references close
 against the destination. Geometry checks, morph/base dependencies, source precision,
 metadata remapping and real Corner/Face correspondence remain mandatory. Direct
 origins identify declarations; generated fields have no invented source or permanent

@@ -161,7 +161,10 @@ impl<'scene> NodeSceneSemanticView<'scene> {
             nodes.authored_node_count(),
             scene.read_geometry().mesh_instances().len(),
         );
-        let profile = profile::NodeSceneProfileTables::try_new(&scene.tables.profile)?;
+        let profile = profile::NodeSceneProfileTables::try_new(
+            &scene.tables.profile,
+            &scene.tables.geometry,
+        )?;
         Ok(Self {
             nodes,
             spatial,
