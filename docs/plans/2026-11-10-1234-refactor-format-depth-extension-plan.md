@@ -249,6 +249,26 @@ one concrete dense-F32 triplet binding for nonindexed normals, where linked
 instructions confirm repeated layout/width/lane dispatch. Keep arithmetic,
 safe row bounds, both output widths, control and all existing fallbacks.
 
+**Concrete normal-reader qualification, 2026-11-14:** The
+[dense triplet binding](../reviews/2026-11-14-dense-normal-triplets.md) removes
+per-position layout/width/lane dispatch from the actual nonindexed F32 loop.
+The same kernel, safe bounds, both output widths and existing fallbacks remain.
+Primary GLB1024 Prepare is95.417/98.9375→81.042/77.229us, but round one's delta
+is below its IQR; zero repeated qualified wins are claimed. Twelve independent
+shape-control lanes have zero repeated regressions. Retain the concrete binding
+as a design improvement; the original measurement rule stays.
+
+Full qualification passes2902workspace/six skips,29docs, all strict
+workspace/assets/stable1.100library lint, consumers145/9/16, twelve offline
+feature consumers, independent8 and glTF8/one skip. Ten archives match446Rust
+members. Both original110 rounds pass all oracles; the same16historical paths
+remain above3x and40above1.2 in both. Current OBJ16384 Import is
+2488.542/2506.271us versus2406.8335/2409.3125; OBJ1 Prepare41.2705/41.5835
+versus4.6245/4.854. Five whole-child RSS cases pass3x. The full goal remains open.
+The next bounded mathematical experiment may change only the existing zero-term
+determinant guard after a bit-equivalence audit, including an explicit
+all-six-nonzero fallback control. It is not implemented in this checkpoint.
+
 ---
 
 ## Product Contract

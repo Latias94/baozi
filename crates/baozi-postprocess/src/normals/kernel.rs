@@ -196,8 +196,8 @@ impl<P: PositionSource> Input<'_, P> {
 /// not satisfy the narrow determinant contract. Reads are pure with respect to the source,
 /// bounded by the validated u32 sparse domain, and never emit work events.
 ///
-/// BoundPositions is the only production implementation. Its immutable Scene payload retains
-/// Core's FiniteScalarPool qualification for dense, sparse explicit and default scalars.
+/// Production bindings borrow immutable Scene payloads retaining Core's FiniteScalarPool
+/// qualification for dense, sparse explicit and default scalars.
 /// Private test slices and instrumented wrappers must obey the same finite and width contract.
 pub(crate) trait PositionSource: Copy {
     fn len(&self) -> usize;
@@ -206,7 +206,6 @@ pub(crate) trait PositionSource: Copy {
     fn read<E>(&self, vertex: usize) -> Result<[f64; 3], Error<E>>;
 }
 
-#[cfg(test)]
 impl PositionSource for &[[f32; 3]] {
     fn len(&self) -> usize {
         <[[f32; 3]]>::len(self)
@@ -257,6 +256,14 @@ impl<'scene> BoundPositions<'scene> {
             count: attribute.len(),
             data: attribute.data(),
         }
+    }
+
+    pub(crate) fn dense_f32_rows(self) -> Option<&'scene [[f32; 3]]> {
+        let AttributeData::DenseF32 { lanes: 3, values } = self.data else {
+            return None;
+        };
+        let (rows, remainder) = values.as_chunks::<3>();
+        (remainder.is_empty() && rows.len() == self.count).then_some(rows)
     }
 }
 

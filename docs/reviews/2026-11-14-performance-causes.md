@@ -115,7 +115,13 @@ such reads. Attribute-domain selection is already outside the loop. Assimp fixes
 typed vertex triplets before its loop. The next common-reader experiment is to
 bind dense-F32 triplets once for nonindexed input while retaining safe row
 bounds, the same kernel, both output widths, control and existing fallbacks.
-No timing benefit from that proposed reader change has been measured.
+The [concrete triplet binding](2026-11-14-dense-normal-triplets.md) now removes
+that dispatch in the actual linked eligible path while keeping safe row bounds.
+Its GLB1024 Prepare medians fall95.417/98.9375→81.042/77.229us; round one's
+14.375us delta is below the candidate14.926us IQR, so the maintained rule records
+zero repeated qualified wins. Twelve independent shape-control lanes have no
+repeated regressions. Keep the bounded representation improvement without
+claiming a stable speedup or changing the measurement rule.
 
 Recent ordinary directory-candidate prices, in microseconds, are:
 
@@ -136,6 +142,32 @@ five whole-child RSS cases. Current full-checkpoint OBJ16384 memory import is
 2446.7915/2413.8545us versus2417.333/2383.938 for Assimp; OBJ1 Prepare remains
 41.938/42.771 versus4.9165/4.5835. The same16 historical timing identities still
 exceed3x in both rounds; directory separation has not repaired them.
+
+The subsequent fully qualified triplet-reader checkpoint passes2902workspace
+tests,29docs, all strict lint/consumers/packages, two original110-path rounds and
+five whole-child RSS cases. Current OBJ16384 memory Import is
+2488.542/2506.271us versus2406.8335/2409.3125; its Pipeline is3224.729/3208.937
+versus3354.0835/3270.0835. OBJ1 Prepare remains41.2705/41.5835 versus4.6245/4.854,
+and STL1 Import72.9375/79.854 versus15.5/13.979. Exactly the same16 historical
+timing identities remain above3x. The report preserves all220 current rows.
+
+## Development lessons
+
+- Fresh arbitrary input and a source-bound internal edit have different
+  responsibilities. Do not replay fresh sorting after a proved monotone,
+  injective remap. Preserve the real destination checks instead.
+- Borrowing a descriptor once does not necessarily bind its representation.
+  A general payload enum can still rediscover layout and width per value.
+  Carry the concrete row representation into the numeric loop when useful.
+- Unchanged directories and changed fields need independent ownership only
+  where actual edits benefit. Price new import headers alongside saved edit
+  copies; allocation reduction alone does not establish lower latency.
+- Distinguish repeated source qualification from checks on newly computed
+  values. Exact-product arithmetic, degeneracy errors and rounded-output
+  qualification cannot be removed merely because the input Scene is valid.
+- Put shared representation, ordering and numerical changes in their common
+  owners; keep JSON/token/source-dialect work with each format. Use complete
+  workflows and independent shape controls to reject benchmark-specific claims.
 
 ## Scope decisions
 

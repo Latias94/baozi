@@ -748,6 +748,11 @@ fn f32_positions_replacing_f64_normals_publish_actual_dense_f64_values() {
             // The F64 specialization would reject these poorly conditioned edge differences.
             // Declared F32 operands retain the exact-product specialization even for F64 output.
             assert_normals(&generate(&fixture, mode).0, Width::F64, &[expected; 3]);
+            if matches!(storage, Storage::Dense) {
+                let mut nonindexed = fixture.clone();
+                nonindexed.indices.clear();
+                assert_normals(&generate(&nonindexed, mode).0, Width::F64, &[expected; 3]);
+            }
         }
     }
 }

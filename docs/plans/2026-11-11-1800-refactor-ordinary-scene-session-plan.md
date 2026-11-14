@@ -2686,3 +2686,32 @@ concrete dense-F32 triplet source once for nonindexed normal generation, retaini
 safe bounds, both output widths, unchanged arithmetic/control and current
 indexed/sparse/F64 fallbacks. That experiment is not implemented or measured here.
 The overall goal remains active.
+
+### Bind nonindexed F32 Position triplets once (2026-11-14)
+
+The [concrete reader cut](../reviews/2026-11-14-dense-normal-triplets.md) reuses
+the existing borrowed F32 triplet `PositionSource` in production. It removes
+layout, width, lane and scalar-triplet reconstruction from the actual eligible
+row loads. Safe logical/row bounds, canonical identity ordering, determinants,
+both output widths, rounded checks, control, ownership and real fallback remain.
+No new public API, owner or numerical/work policy is introduced; contract staysv26.
+
+Primary GLB1024 Prepare95.417/98.9375→81.042/77.229us has a borderline
+unseparated first round and separated second round. Strict repeated-win count
+is0. Twelve independent original/many-mesh control lanes have no repeated
+regression. Keep the bounded representation cut, disclose the528-byte binary
+increase and do not retry the primary measurement until green.
+
+The complete source passes2902workspace tests/six skips,29docs, strict
+workspace/assets/stable1.100library lint, actual consumers145/9/16, twelve package
+feature configurations, independent8 and glTF8/one skip. Ten actual archives
+match446Rust members. Both original110 rounds pass every oracle; the same16
+historical identities exceed3x and40repeat above1.2. Current OBJ16384 memory
+Import2488.542/2506.271us versus2406.8335/2409.3125; OBJ1 Prepare41.2705/41.5835
+versus4.6245/4.854. All five whole-child RSS cases pass3x. The goal remains active.
+
+A separate read-only mathematical audit proves a possible zero/one/two-nonzero
+product guard bit-equivalent under the existing narrow-source contract, including
+signed zeros and midpoint rounding. Any later guard-only experiment must keep
+the general expansion and price an analytic all-six-nonzero oblique fallback;
+no such algorithm change is implemented in this qualified reader checkpoint.

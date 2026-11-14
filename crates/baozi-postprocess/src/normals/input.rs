@@ -311,19 +311,34 @@ pub(crate) fn generate(
         }
         None => (&mut [][..], None),
     };
-    kernel::generate_into(
-        input,
-        mode,
-        normals.output(),
-        kernel::Workspace {
-            corner_order,
-            vertex_cursors,
-            face_crosses: crosses
-                .as_mut()
-                .map_or(&mut [][..], |crosses| crosses.values_mut().as_mut_slice()),
-        },
-        |event| observe(operation, event),
-    )
+    let workspace = kernel::Workspace {
+        corner_order,
+        vertex_cursors,
+        face_crosses: crosses
+            .as_mut()
+            .map_or(&mut [][..], |crosses| crosses.values_mut().as_mut_slice()),
+    };
+    let rows = if source.indices.is_none() {
+        input.positions.dense_f32_rows()
+    } else {
+        None
+    };
+    let output = normals.output();
+    let observer = |event| observe(operation, event);
+    match rows {
+        Some(positions) => kernel::generate_into(
+            kernel::Input {
+                positions,
+                vertex_ids: input.vertex_ids,
+                smoothing_groups: input.smoothing_groups,
+            },
+            mode,
+            output,
+            workspace,
+            observer,
+        ),
+        None => kernel::generate_into(input, mode, output, workspace, observer),
+    }
     .map_err(InputError::Kernel)?;
     drop(crosses);
     drop(order);
