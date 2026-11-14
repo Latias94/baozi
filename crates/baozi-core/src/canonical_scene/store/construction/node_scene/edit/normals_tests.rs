@@ -13,16 +13,15 @@ use std::sync::atomic::AtomicU64;
 use baozi_operation::{OperationControl, StoreRuntimeError};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
-use crate::canonical_scene::store::construction::node_scene::edit::graph::construct_scene_edit;
 use crate::canonical_scene::store::construction::node_scene::edit::plan::BoundPendingNodeSceneEdit;
 use crate::canonical_scene::store::construction::node_scene::tests::{
     single_trs_batch, successful_parts, test_limits,
 };
 use crate::canonical_scene::store::construction::node_scene::{
-    NodeSceneSuccessParts, NodeSceneTestTransaction, SceneDirectCompletion, SceneStorage,
+    NodeSceneSuccessParts, NodeSceneTestTransaction, SceneStorage,
 };
 use crate::canonical_scene::store::construction::{
-    SceneConstructionPhase, SceneConstructionUnit, SceneDirectOperation, TestDimension,
+    SceneConstructionPhase, SceneConstructionUnit, TestDimension,
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, CanonicalProfileOwner,
@@ -48,8 +47,11 @@ use crate::provenance::{ResourceIdentity, SourceObjectKind, SourceObjectLocator}
 use crate::scene_space::SceneSpace;
 use crate::{FormatId, SceneValidationLimits};
 
-use super::super::tests::{publish_selected_edit, publish_space_edit};
-use super::super::transaction::{SceneGeometryPlanScratch, SceneGeometryReplacement};
+use super::super::tests::{direct_scene_edit_operation, publish_selected_edit, publish_space_edit};
+use super::super::transaction::{
+    SceneEditDirectCompletion, SceneEditRejection, SceneGeometryPlanScratch,
+    SceneGeometryReplacement, SceneSpaceConversionEvidence,
+};
 use super::NodeSceneEditProfilePlan;
 use crate::ValidatedScene;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
@@ -83,12 +85,6 @@ impl TypedStorageValidationControl for Control {
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
         TypedStorageBuildControl::run_unit(self, action).map(Some)
     }
-}
-
-fn source_scene(generation: &AtomicU64, normal: bool, tangent: bool) -> NodeSceneSuccessParts {
-    source_scene_with_reservation(normal, tangent, || {
-        SceneGenerationId::reserve_from(generation)
-    })
 }
 
 fn source_scene_with_reservation(
@@ -288,7 +284,7 @@ fn selected_profile_plan<'a>(
     input: &'a SceneStorage,
     edits: &'a [SceneGeometryReplacement<'a>],
     mappings: &'a mut Vec<LocalMapping>,
-) -> NodeSceneEditProfilePlan<'a> {
+) -> ProfileValidationFacts {
     let geometry = GeometrySelectionPlan::try_new(
         input.read_geometry(),
         edits,
@@ -296,119 +292,52 @@ fn selected_profile_plan<'a>(
         &mut Control::default(),
     )
     .unwrap();
-    BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(input, geometry, &mut || {
-        Ok(())
-    })
-    .unwrap()
-    .profile
+    ProfileValidationFacts::from(
+        BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
+            input,
+            geometry,
+            &mut || Ok(()),
+        )
+        .unwrap()
+        .profile,
+    )
 }
 
-/// Owns the actual direct completion and its original construction rejection, if any.
+/// Owns terminal facts from the exact mutable Scene transaction, never a replacement Scene.
 struct RetainedEdit {
-    completed: SceneDirectCompletion,
-    rejection: Option<StoreRuntimeError<TestDimension>>,
-}
-impl RetainedEdit {
-    fn output(&self) -> &SceneTables {
-        &self
-            .completed
-            .scene
-            .as_ref()
-            .expect("accepted direct edit")
-            .as_node_scene()
-            .tables
-    }
+    completed: SceneEditDirectCompletion<SceneSpaceConversionEvidence>,
+    rejection: Option<SceneEditRejection<TestDimension>>,
 }
 
-/// Exercises the production graph/profile builders and actual-table validator on one source.
-fn retain_edit(pending: BoundPendingNodeSceneEdit<'_>) -> RetainedEdit {
-    let result = retain_controlled_edit(
-        pending,
-        OperationControl::default(),
-        || {},
-        SceneGenerationId::reserve,
-    );
-    assert!(
-        result.completed.scene.is_some(),
-        "valid direct edit: {:?}",
-        result.rejection
-    );
-    result
-}
-
-fn retain_controlled_edit(
-    pending: BoundPendingNodeSceneEdit<'_>,
+fn retain_controlled_space(
+    input: &mut ValidatedScene,
+    conversion: crate::space_conversion::SpaceConversion,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
-    before_retention: impl Fn(),
-    reserve: impl FnOnce() -> Result<
-        crate::identity::ReservedSceneGeneration,
-        crate::identity::SceneGenerationError,
-    >,
+    before_build: impl FnOnce(),
 ) -> RetainedEdit {
     use crate::canonical_scene::store::construction::final_progress;
-    use crate::canonical_scene::store::construction::node_scene::SceneCandidate;
-    use crate::canonical_scene::store::construction::node_scene::edit::transaction::SceneEditRejection;
-    use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
-    use baozi_operation::{DimensionPolicy, LedgerLimits};
-
-    let dimension: usize = 0;
-    let limits = test_limits();
-    let ledger = LedgerLimits::new(
-        limits.operation_live_bytes,
-        [(
-            TestDimension::SceneOutput,
-            DimensionPolicy::reservable_bytes(
-                limits.attempted_work,
-                limits.consumed_work,
-                limits.dimension_live_bytes,
-            ),
-        )]
-        .into_iter(),
-    )
-    .unwrap();
-    let policy = StoreExecutionPolicy {
-        work_dimension: dimension,
-        scratch_dimension: dimension,
-        retained_dimension: dimension,
-        semantic_bytes_dimension: None,
-    };
-    let mut operation = SceneDirectOperation::try_new(control, ledger, policy)
-        .expect("source-bound direct edit startup");
-    let built = operation.with_output_execution(|execution| {
-        before_retention();
-        let work_started = execution.consumed_work()?;
-        let candidate = construct_scene_edit(
-            execution,
-            &pending,
-            SceneValidationLimits::default(),
-            work_started,
-        )
-        .map_err(|cause| match cause {
-            SceneEditRejection::Runtime(cause) => cause,
-            _ => StoreRuntimeError::ConstructionInvariantUnverified,
-        })?;
-        Ok::<_, StoreRuntimeError<TestDimension>>(SceneCandidate {
-            candidate,
-            origin: execution.origin(),
-        })
-    });
+    let (mut operation, _, _) = direct_scene_edit_operation(input, control);
+    before_build();
+    let built = operation.build_space(
+        conversion.target(),
+        Some(conversion.source()),
+        SceneValidationLimits::default(),
+    );
     match built {
-        Ok(candidate) => {
-            let completed = candidate
-                .complete_direct_with_generation_source(operation, final_progress(), reserve)
-                .expect("direct edit terminal capture");
-            RetainedEdit {
-                completed,
-                rejection: None,
-            }
-        }
+        Ok(Some(candidate)) => RetainedEdit {
+            completed: operation
+                .complete_space(candidate, final_progress())
+                .unwrap(),
+            rejection: None,
+        },
+        Ok(None) => panic!("the controlled fixture must request a changed Scene"),
         Err(cause) => {
             let completed = operation
-                .finish_without_output(Some(0x4e4f_5201), final_progress())
-                .expect("rejected direct edit terminal capture");
+                .finish_without_output(Some(cause.stable_code()), final_progress())
+                .unwrap();
             RetainedEdit {
-                completed: SceneDirectCompletion {
-                    scene: None,
+                completed: SceneEditDirectCompletion {
+                    evidence: None,
                     snapshot: completed.snapshot,
                     terminal_cause: completed.terminal_cause,
                     control_cause: completed.control_cause,
@@ -423,7 +352,7 @@ fn assert_cancelled_edit(result: &RetainedEdit) {
     use baozi_operation::{
         CancellationOrigin, ControlCause, StorePreparationFailureClass, StoreTerminalCause,
     };
-    assert!(result.completed.scene.is_none());
+    assert!(result.completed.evidence.is_none());
     assert!(
         matches!(result.completed.terminal_cause, StoreTerminalCause::Failure(cause)
         if cause.class() == StorePreparationFailureClass::Control)
@@ -437,33 +366,161 @@ fn assert_cancelled_edit(result: &RetainedEdit) {
     if let Some(cause) = &result.rejection {
         assert!(matches!(
             cause,
-            StoreRuntimeError::Control(ControlCause::Cancelled {
-                origin: CancellationOrigin::Signal,
-            })
+            SceneEditRejection::Runtime(StoreRuntimeError::Control(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal
+            }))
         ));
     }
-    assert!(
-        result
-            .completed
-            .snapshot
-            .as_ref()
-            .dimension(0)
-            .is_some_and(|dimension| {
-                // Entry cancellation can precede the first semantic action; owner cloning
-                // contributes no synthetic work to that genuine zero-length prefix.
-                dimension.attempted() >= dimension.consumed()
-            })
-    );
+    let work = result
+        .completed
+        .snapshot
+        .as_ref()
+        .dimension(TestDimension::Work as usize)
+        .unwrap();
+    assert!(work.attempted() >= work.consumed());
+}
+
+fn space_profile_facts(
+    input: &SceneStorage,
+    conversion: crate::space_conversion::SpaceConversion,
+) -> ProfileValidationFacts {
+    let space = crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan::try_new(
+        &input.tables,
+        conversion,
+        &mut Control::default(),
+    )
+    .unwrap();
+    ProfileValidationFacts::from(
+        BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(input, space, &mut || {
+            Ok(())
+        })
+        .unwrap()
+        .profile,
+    )
+}
+
+fn scene_tables(input: &ValidatedScene) -> &SceneTables {
+    &input.as_node_scene().tables
+}
+
+fn numeric_payload_bits(input: &ValidatedScene) -> Vec<u64> {
+    let tables = scene_tables(input);
+    let mut bits = Vec::new();
+    for attribute in tables.geometry.attributes() {
+        match attribute.payload.as_ref() {
+            StoredAttributePayload::DenseF32(values) => {
+                bits.extend(values.iter().map(|v| u64::from(v.to_bits())))
+            }
+            StoredAttributePayload::DenseF64(values) => {
+                bits.extend(values.iter().map(|v| v.to_bits()))
+            }
+            StoredAttributePayload::DenseU32(values) => {
+                bits.extend(values.iter().copied().map(u64::from))
+            }
+            StoredAttributePayload::DenseI32(values) => {
+                bits.extend(values.iter().map(|v| u64::from(*v as u32)))
+            }
+            StoredAttributePayload::SparseF32 {
+                indices,
+                values,
+                default,
+            } => {
+                bits.extend(indices.iter().copied().map(u64::from));
+                bits.extend(
+                    values
+                        .iter()
+                        .chain(default.iter())
+                        .map(|v| u64::from(v.to_bits())),
+                );
+            }
+            StoredAttributePayload::SparseF64 {
+                indices,
+                values,
+                default,
+            } => {
+                bits.extend(indices.iter().copied().map(u64::from));
+                bits.extend(values.iter().chain(default.iter()).map(|v| v.to_bits()));
+            }
+            StoredAttributePayload::SparseU32 {
+                indices,
+                values,
+                default,
+            } => {
+                bits.extend(
+                    indices
+                        .iter()
+                        .chain(values)
+                        .chain(default)
+                        .copied()
+                        .map(u64::from),
+                );
+            }
+            StoredAttributePayload::SparseI32 {
+                indices,
+                values,
+                default,
+            } => {
+                bits.extend(indices.iter().copied().map(u64::from));
+                bits.extend(values.iter().chain(default).map(|v| u64::from(*v as u32)));
+            }
+        }
+    }
+    for primitive in tables.geometry.primitives() {
+        if let Some(indices) = primitive.indices() {
+            bits.extend(indices.iter().copied().map(u64::from));
+        }
+    }
+    bits.extend(deformation_animation_bits(input));
+    bits
+}
+
+fn deformation_animation_bits(input: &ValidatedScene) -> Vec<u64> {
+    let tables = scene_tables(input);
+    let mut bits = Vec::new();
+    let deformation = tables.deformation.as_ref();
+    for matrix in &deformation.inverse_bind_matrices {
+        bits.extend(matrix.cols.iter().flatten().map(|v| u64::from(v.to_bits())));
+    }
+    for values in [
+        &deformation.influence_weights,
+        &deformation.morph_weights,
+        &deformation.morph_values,
+    ] {
+        bits.extend(values.iter().map(|v| u64::from(v.to_bits())));
+    }
+    let animation = tables.animation.as_ref();
+    bits.extend(animation.times.iter().map(|v| v.to_bits()));
+    for values in [
+        &animation.values,
+        &animation.in_tangents,
+        &animation.out_tangents,
+    ] {
+        bits.extend(values.iter().map(|v| u64::from(v.to_bits())));
+    }
+    bits
+}
+
+fn metadata_backing(profile: &ProfileStorage) -> [usize; 3] {
+    let payload = profile.metadata.as_ref();
+    [
+        payload.text.as_ptr() as usize,
+        payload.bytes.as_ptr() as usize,
+        payload.f64s.as_ptr() as usize,
+    ]
 }
 
 #[derive(Clone, Copy)]
 struct ProfileValidationFacts {
     output_layout: crate::canonical_scene::store::production::ProfileOwnerLayout,
+    rewrites_payloads: bool,
 }
 impl From<NodeSceneEditProfilePlan<'_>> for ProfileValidationFacts {
     fn from(plan: NodeSceneEditProfilePlan<'_>) -> Self {
         Self {
             output_layout: plan.output_layout,
+            rewrites_payloads: plan
+                .rewrite
+                .is_some_and(|rewrite| rewrite.metadata.rewrites_payloads()),
         }
     }
 }
@@ -475,9 +532,11 @@ fn assert_valid_profile(tables: &SceneTables, plan: impl Into<ProfileValidationF
     assert_eq!(layout, plan.into().output_layout);
     let mut control = Control::default();
     assert_eq!(
-        tables
-            .profile
-            .validate_metadata_relations(&mut control, layout),
+        tables.profile.state.as_ref().validate_metadata_relations(
+            &mut control,
+            layout,
+            tables.profile.sources.as_ref().sources.len(),
+        ),
         Ok(Ok(true))
     );
     assert_eq!(
@@ -575,7 +634,7 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
         scene,
         report: source_report,
     } = source_scene_with_reservation(true, true, SceneGenerationId::reserve);
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
         input
@@ -594,37 +653,49 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
 
-    assert!(plan.rewrite.unwrap().metadata.rewrites_payloads());
-    let output = publish_selected_edit(&input, &edits);
-    let profile = &output.output().profile;
+    assert!(plan.rewrites_payloads);
+    let entries_before = scene_tables(&input)
+        .profile
+        .state
+        .as_ref()
+        .metadata_entries
+        .as_ptr();
+    let metadata_before = metadata_backing(&scene_tables(&input).profile);
+    let output = publish_selected_edit(&mut input, &edits);
+    let profile = &scene_tables(&input).profile;
 
-    assert!(!std::ptr::eq(
-        input.as_node_scene().tables.profile.state.as_ref(),
-        profile.state.as_ref()
-    ));
+    assert_ne!(
+        scene_tables(&input)
+            .profile
+            .state
+            .as_ref()
+            .metadata_entries
+            .as_ptr(),
+        entries_before
+    );
     assert_eq!(profile.state.as_ref().metadata_entries.len(), 3);
 
-    assert_valid_profile(output.output(), plan);
+    assert_valid_profile(scene_tables(&input), plan);
     assert_metadata(profile, true, 2, 6);
     assert_eq!(
-        origin(output.output(), CanonicalProfileOwner::Attribute(1)),
+        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(1)),
         None
     );
     assert_eq!(
-        origin(output.output(), CanonicalProfileOwner::Attribute(2)),
+        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(2)),
         Some(0)
     );
     assert_eq!(
-        origin(output.output(), CanonicalProfileOwner::Attribute(6)),
+        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(6)),
         Some(0)
     );
     assert_eq!(profile.metadata.as_ref().bytes, SECOND_PAYLOAD);
-    assert!(!std::ptr::eq(
-        input.as_node_scene().tables.profile.metadata.as_ref(),
-        profile.metadata.as_ref()
-    ));
+    assert_ne!(
+        metadata_backing(&scene_tables(&input).profile),
+        metadata_before
+    );
 
-    let output_geometry = &output.output().geometry;
+    let output_geometry = &scene_tables(&input).geometry;
     let StoredAttributePayload::DenseF32(values) = output_geometry.attributes()[1].payload.as_ref()
     else {
         panic!("generated normals retain F32 width")
@@ -638,11 +709,10 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
             .collect::<Vec<_>>()
     );
 
-    let validation_facts = ProfileValidationFacts::from(plan);
-    drop(input);
+    let validation_facts = plan;
     drop(source_report);
-    assert_valid_profile(output.output(), validation_facts);
-    assert_metadata(&output.output().profile, true, 2, 6);
+    assert_valid_profile(scene_tables(&input), validation_facts);
+    assert_metadata(&scene_tables(&input).profile, true, 2, 6);
     drop(output);
 }
 
@@ -652,7 +722,7 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
         scene,
         report: source_report,
     } = source_scene_with_reservation(false, false, SceneGenerationId::reserve);
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
         input
@@ -671,40 +741,54 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
 
-    assert!(!plan.rewrite.unwrap().metadata.rewrites_payloads());
-    let output = publish_selected_edit(&input, &edits);
-    let profile = &output.output().profile;
+    assert!(!plan.rewrites_payloads);
+    let entries_before = scene_tables(&input)
+        .profile
+        .state
+        .as_ref()
+        .metadata_entries
+        .as_ptr();
+    let metadata_before = metadata_backing(&scene_tables(&input).profile);
+    let output = publish_selected_edit(&mut input, &edits);
+    let profile = &scene_tables(&input).profile;
 
-    assert!(!std::ptr::eq(
-        input.as_node_scene().tables.profile.state.as_ref(),
-        profile.state.as_ref()
-    ));
+    assert_ne!(
+        scene_tables(&input)
+            .profile
+            .state
+            .as_ref()
+            .metadata_entries
+            .as_ptr(),
+        entries_before
+    );
     assert_eq!(profile.state.as_ref().metadata_entries.len(), 2);
 
-    assert_valid_profile(output.output(), plan);
+    assert_valid_profile(scene_tables(&input), plan);
     assert_metadata(profile, false, 2, 6);
     assert_eq!(
-        origin(output.output(), CanonicalProfileOwner::Attribute(1)),
+        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(1)),
         None
     );
     assert_eq!(
-        origin(output.output(), CanonicalProfileOwner::Attribute(2)),
+        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(2)),
         Some(0)
     );
     assert_eq!(
-        origin(output.output(), CanonicalProfileOwner::Attribute(6)),
+        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(6)),
         Some(0)
     );
-    assert!(std::ptr::eq(
-        input.as_node_scene().tables.profile.metadata.as_ref(),
-        profile.metadata.as_ref()
-    ));
+    assert_eq!(
+        metadata_backing(&scene_tables(&input).profile),
+        metadata_before
+    );
 
     assert_eq!(
-        output.output().geometry.primitives()[1].attributes.start(),
+        scene_tables(&input).geometry.primitives()[1]
+            .attributes
+            .start(),
         5
     );
-    let output_geometry = &output.output().geometry;
+    let output_geometry = &scene_tables(&input).geometry;
     let StoredAttributePayload::DenseF32(values) = output_geometry.attributes()[1].payload.as_ref()
     else {
         panic!("generated normals retain F32 width")
@@ -718,11 +802,10 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
             .collect::<Vec<_>>()
     );
 
-    let validation_facts = ProfileValidationFacts::from(plan);
-    drop(input);
+    let validation_facts = plan;
     drop(source_report);
-    assert_valid_profile(output.output(), validation_facts);
-    assert_metadata(&output.output().profile, false, 2, 6);
+    assert_valid_profile(scene_tables(&input), validation_facts);
+    assert_metadata(&scene_tables(&input).profile, false, 2, 6);
     drop(output);
 }
 
@@ -732,7 +815,7 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
         scene,
         report: source_report,
     } = source_scene_with_reservation(true, false, SceneGenerationId::reserve);
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
         input
@@ -751,29 +834,30 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
 
-    let output = publish_selected_edit(&input, &edits);
-    let profile = &output.output().profile;
+    let metadata_before = metadata_backing(&scene_tables(&input).profile);
+    let output = publish_selected_edit(&mut input, &edits);
+    let profile = &scene_tables(&input).profile;
 
-    assert_valid_profile(output.output(), plan);
+    assert_valid_profile(scene_tables(&input), plan);
     assert_metadata(profile, true, 2, 6);
     assert_eq!(
-        origin(output.output(), CanonicalProfileOwner::Attribute(1)),
+        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(1)),
         None
     );
     assert_eq!(
-        origin(output.output(), CanonicalProfileOwner::Attribute(2)),
+        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(2)),
         Some(0)
     );
     assert_eq!(
-        origin(output.output(), CanonicalProfileOwner::Attribute(6)),
+        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(6)),
         Some(0)
     );
 
-    assert!(std::ptr::eq(
-        input.as_node_scene().tables.profile.metadata.as_ref(),
-        profile.metadata.as_ref()
-    ));
-    let output_geometry = &output.output().geometry;
+    assert_eq!(
+        metadata_backing(&scene_tables(&input).profile),
+        metadata_before
+    );
+    let output_geometry = &scene_tables(&input).geometry;
     let StoredAttributePayload::DenseF32(values) = output_geometry.attributes()[1].payload.as_ref()
     else {
         panic!("generated normals retain F32 width")
@@ -787,11 +871,10 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
             .collect::<Vec<_>>()
     );
 
-    let validation_facts = ProfileValidationFacts::from(plan);
-    drop(input);
+    let validation_facts = plan;
     drop(source_report);
-    assert_valid_profile(output.output(), validation_facts);
-    assert_metadata(&output.output().profile, true, 2, 6);
+    assert_valid_profile(scene_tables(&input), validation_facts);
+    assert_metadata(&scene_tables(&input).profile, true, 2, 6);
     drop(output);
 }
 
@@ -804,7 +887,7 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
         scene,
         report: source_report,
     } = source_scene_with_reservation(false, false, SceneGenerationId::reserve);
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         Handedness::Right,
         Axis::PositiveY,
@@ -829,55 +912,81 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
         &mut || Ok(()),
     )
     .unwrap();
-    let plan = pending.profile;
-    let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
-    let profile = &output.output().profile;
-    assert!(std::ptr::eq(
-        output.output().nodes.as_ref(),
-        input.as_node_scene().tables.nodes.as_ref()
-    ));
+    let plan = ProfileValidationFacts::from(pending.profile);
+    let entries_before = scene_tables(&input)
+        .profile
+        .state
+        .as_ref()
+        .metadata_entries
+        .as_ptr();
+    let metadata_before = metadata_backing(&scene_tables(&input).profile);
+    let nodes_before = scene_tables(&input).nodes.as_ref().nodes.as_ptr();
+    let declarations_before: Vec<_> = input
+        .as_node_scene()
+        .read_geometry()
+        .attributes()
+        .iter()
+        .map(|attribute| {
+            (
+                attribute.semantic,
+                attribute.domain,
+                attribute.source_origin,
+            )
+        })
+        .collect();
+    let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+    let profile = &scene_tables(&input).profile;
+    assert_eq!(
+        scene_tables(&input).nodes.as_ref().nodes.as_ptr(),
+        nodes_before
+    );
 
-    assert!(std::ptr::eq(
-        profile.metadata.as_ref(),
-        input.as_node_scene().tables.profile.metadata.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        profile.state.as_ref(),
-        input.as_node_scene().tables.profile.state.as_ref()
-    ));
+    assert_eq!(
+        metadata_backing(&scene_tables(&input).profile),
+        metadata_before
+    );
+    assert_eq!(
+        scene_tables(&input)
+            .profile
+            .state
+            .as_ref()
+            .metadata_entries
+            .as_ptr(),
+        entries_before
+    );
     assert_metadata(profile, false, 1, 5);
-    assert_valid_profile(output.output(), plan);
-    let geometry = &output.output().geometry;
+    assert_valid_profile(scene_tables(&input), plan);
+    let geometry = &scene_tables(&input).geometry;
     assert_eq!(
         geometry.primitives()[0].indices(),
         Some(&[0, 2, 1, 0, 3, 2][..])
     );
     assert_eq!(geometry.primitives()[1].indices(), Some(&[0, 2, 1][..]));
-    for (source, actual) in input
-        .as_node_scene()
-        .read_geometry()
+    let declarations_after: Vec<_> = geometry
         .attributes()
         .iter()
-        .zip(geometry.attributes())
-    {
-        assert_eq!(source.semantic, actual.semantic);
-        assert_eq!(source.domain, actual.domain);
-        assert_eq!(source.source_origin, actual.source_origin);
-    }
+        .map(|attribute| {
+            (
+                attribute.semantic,
+                attribute.domain,
+                attribute.source_origin,
+            )
+        })
+        .collect();
+    assert_eq!(declarations_after, declarations_before);
     drop(output);
-    drop(input);
     drop(source_report);
 }
 
 #[test]
-fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
+fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::space_conversion::{SpaceConversion, TargetSpace};
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
     } = source_scene_with_reservation(false, false, SceneGenerationId::reserve);
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
         TargetSpace::STANDARD,
@@ -896,42 +1005,54 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
         &mut || Ok(()),
     )
     .unwrap();
-    let plan = pending.profile;
+    let plan = ProfileValidationFacts::from(pending.profile);
 
-    let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
-    let tables = output.output();
-    assert!(std::ptr::eq(
-        tables.nodes.as_ref(),
-        input.as_node_scene().tables.nodes.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        tables.geometry.directory.as_ref(),
-        input.as_node_scene().tables.geometry.directory.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        tables.geometry.fields.as_ref(),
-        input.as_node_scene().tables.geometry.fields.as_ref()
-    ));
-    assert!(!std::ptr::eq(
-        tables.spatial.as_ref(),
-        input.as_node_scene().tables.spatial.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        tables.profile.metadata.as_ref(),
-        input.as_node_scene().tables.profile.metadata.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        tables.profile.state.as_ref(),
-        input.as_node_scene().tables.profile.state.as_ref()
-    ));
+    let directory_before = scene_tables(&input).geometry.logical_meshes().as_ptr();
+    let entries_before = scene_tables(&input)
+        .profile
+        .state
+        .as_ref()
+        .metadata_entries
+        .as_ptr();
+    let fields_before = scene_tables(&input).geometry.attributes().as_ptr();
+    let generation_before = input.generation();
+    let metadata_before = metadata_backing(&scene_tables(&input).profile);
+    let nodes_before = scene_tables(&input).nodes.as_ref().nodes.as_ptr();
+    let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+    let tables = scene_tables(&input);
+    assert_eq!(
+        scene_tables(&input).nodes.as_ref().nodes.as_ptr(),
+        nodes_before
+    );
+    assert_eq!(
+        scene_tables(&input).geometry.logical_meshes().as_ptr(),
+        directory_before
+    );
+    assert_eq!(
+        scene_tables(&input).geometry.attributes().as_ptr(),
+        fields_before
+    );
+    assert_ne!(input.generation(), generation_before);
+    assert_eq!(
+        metadata_backing(&scene_tables(&input).profile),
+        metadata_before
+    );
+    assert_eq!(
+        scene_tables(&input)
+            .profile
+            .state
+            .as_ref()
+            .metadata_entries
+            .as_ptr(),
+        entries_before
+    );
     assert_eq!(tables.spatial.as_ref().space, SceneSpace::STANDARD_TARGET);
     assert_valid_profile(tables, plan);
     assert_eq!(
-        input.as_node_scene().tables.spatial.as_ref().space,
-        SceneSpace::UNKNOWN
+        scene_tables(&input).spatial.as_ref().space,
+        SceneSpace::STANDARD_TARGET
     );
     drop(output);
-    drop(input);
     drop(source_report);
 }
 
@@ -946,7 +1067,7 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
         scene,
         report: source_report,
     } = build_gltf_capability_scene_for_probe(&AtomicU64::new(1_000));
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
         TargetSpace::try_new(
@@ -975,21 +1096,43 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
         &mut || Ok(()),
     )
     .unwrap();
-    let plan = pending.profile;
+    let plan = ProfileValidationFacts::from(pending.profile);
     // 1 skin + 2 bind matrices + 4 deltas + 8 xyz tuples;
     // 3 channels + 18 values + 4 in derivatives + 4 out derivatives.
 
-    let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
-    let tables = output.output();
-    assert!(!std::ptr::eq(
-        tables.deformation.as_ref(),
-        input.as_node_scene().read_deformation()
-    ));
-    assert!(!std::ptr::eq(
-        tables.animation.as_ref(),
-        input.as_node_scene().read_animation()
-    ));
-    assert_valid_profile(output.output(), plan);
+    let animation_before = scene_tables(&input).animation.as_ref().values.as_ptr();
+    let appearance_payloads_before = scene_tables(&input)
+        .appearance
+        .payloads
+        .as_ref()
+        .image_bytes
+        .as_ptr();
+    let appearance_rows_before = scene_tables(&input)
+        .appearance
+        .rows
+        .as_ref()
+        .materials
+        .as_ptr();
+    let deformation_before = scene_tables(&input)
+        .deformation
+        .as_ref()
+        .morph_values
+        .as_ptr();
+    let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+    let tables = scene_tables(&input);
+    assert_ne!(
+        scene_tables(&input)
+            .deformation
+            .as_ref()
+            .morph_values
+            .as_ptr(),
+        deformation_before
+    );
+    assert_ne!(
+        scene_tables(&input).animation.as_ref().values.as_ptr(),
+        animation_before
+    );
+    assert_valid_profile(scene_tables(&input), plan);
     let deformation = tables.deformation.as_ref();
     assert_eq!(deformation.inverse_bind_matrices[1].cols[3][1], -2.0);
     assert_eq!(
@@ -1001,23 +1144,32 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
         &tables.animation.as_ref().values[..6],
         &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0]
     );
-    assert!(std::ptr::eq(
-        tables.appearance.rows.as_ref(),
-        input.as_node_scene().tables.appearance.rows.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        tables.appearance.payloads.as_ref(),
-        input.as_node_scene().tables.appearance.payloads.as_ref()
-    ));
-    let validation_facts = ProfileValidationFacts::from(plan);
-    drop(input);
+    assert_eq!(
+        scene_tables(&input)
+            .appearance
+            .rows
+            .as_ref()
+            .materials
+            .as_ptr(),
+        appearance_rows_before
+    );
+    assert_eq!(
+        scene_tables(&input)
+            .appearance
+            .payloads
+            .as_ref()
+            .image_bytes
+            .as_ptr(),
+        appearance_payloads_before
+    );
+    let validation_facts = plan;
     drop(source_report);
-    assert_valid_profile(output.output(), validation_facts);
+    assert_valid_profile(scene_tables(&input), validation_facts);
     drop(output);
 }
 
 #[test]
-fn winding_and_declaration_edits_share_populated_deformation_and_animation_without_selection() {
+fn winding_and_declaration_edits_preserve_populated_deformation_and_animation_without_selection() {
     use crate::canonical_scene::store::construction::node_scene::tests::build_gltf_capability_scene_for_probe;
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
@@ -1031,7 +1183,7 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
             scene,
             report: source_report,
         } = build_gltf_capability_scene_for_probe(&AtomicU64::new(1_000));
-        let input = ValidatedScene::from_node_scene(scene);
+        let mut input = ValidatedScene::from_node_scene(scene);
         let conversion = SpaceConversion::try_new(
             &SceneSpace::UNKNOWN,
             TargetSpace::try_new(
@@ -1059,86 +1211,51 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
             &mut || Ok(()),
         )
         .unwrap();
-        let plan = pending.profile;
+        let plan = ProfileValidationFacts::from(pending.profile);
 
-        let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
-        let tables = output.output();
-        assert!(std::ptr::eq(
-            tables.deformation.as_ref(),
-            input.as_node_scene().read_deformation()
-        ));
-        assert!(std::ptr::eq(
-            tables.animation.as_ref(),
-            input.as_node_scene().read_animation()
-        ));
-        assert!(std::ptr::eq(
-            tables.nodes.as_ref(),
-            input.as_node_scene().read_nodes()
-        ));
+        let numeric_before = numeric_payload_bits(&input);
+        let deformation_animation_before = deformation_animation_bits(&input);
+        let animation_before = scene_tables(&input).animation.as_ref().values.as_ptr();
+        let deformation_before = scene_tables(&input)
+            .deformation
+            .as_ref()
+            .morph_values
+            .as_ptr();
+        let nodes_before = scene_tables(&input).nodes.as_ref().nodes.as_ptr();
+        let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+        let tables = scene_tables(&input);
+        assert_eq!(
+            scene_tables(&input)
+                .deformation
+                .as_ref()
+                .morph_values
+                .as_ptr(),
+            deformation_before
+        );
+        assert_eq!(
+            scene_tables(&input).animation.as_ref().values.as_ptr(),
+            animation_before
+        );
+        assert_eq!(
+            scene_tables(&input).nodes.as_ref().nodes.as_ptr(),
+            nodes_before
+        );
+        assert_eq!(
+            deformation_animation_bits(&input),
+            deformation_animation_before
+        );
+        if winding == FrontFaceWinding::CounterClockwise {
+            assert_eq!(numeric_payload_bits(&input), numeric_before);
+        }
         assert_valid_profile(tables, plan);
         drop(output);
-        drop(input);
         drop(source_report);
     }
 }
 
 #[test]
-fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
-    use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
-    use crate::space_conversion::{SpaceConversion, TargetSpace};
-
-    let source = source_scene(&AtomicU64::new(1), false, false);
-    let conversion = SpaceConversion::try_new(
-        &SceneSpace::UNKNOWN,
-        TargetSpace::STANDARD,
-        Some(TargetSpace::STANDARD),
-    )
-    .unwrap();
-    let sibling_plan =
-        SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default()).unwrap();
-    let sibling_pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-        &source.scene,
-        sibling_plan,
-        &mut || Ok(()),
-    )
-    .unwrap();
-    let sibling = retain_controlled_edit(
-        sibling_pending,
-        OperationControl::default(),
-        || {},
-        || SceneGenerationId::reserve_from(&AtomicU64::new(1)),
-    );
-    let sibling_scene = sibling
-        .completed
-        .scene
-        .as_ref()
-        .expect("actual derived sibling");
-    assert_eq!(source.scene.generation(), sibling_scene.generation());
-
-    let space =
-        SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default()).unwrap();
-    let mut polls = 0;
-    let result = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-        sibling_scene.as_node_scene(),
-        space,
-        &mut || {
-            polls += 1;
-            Ok(())
-        },
-    );
-    assert!(matches!(
-        result,
-        Err(super::super::plan::NodeSceneEditPlanError::InvalidSource { .. })
-    ));
-    assert_eq!(polls, 0);
-    drop(source);
-    drop(sibling);
-}
-
-#[test]
 fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_account() {
     use crate::canonical_scene::store::construction::node_scene::tests::build_gltf_capability_scene_for_probe;
-    use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
     use crate::space_conversion::{SpaceConversion, TargetSpace};
     use std::sync::{
@@ -1155,8 +1272,6 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
             self.polls.fetch_add(1, Ordering::Relaxed) >= self.at
         }
     }
-
-    let source = build_gltf_capability_scene_for_probe(&AtomicU64::new(1));
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
         TargetSpace::try_new(
@@ -1170,64 +1285,94 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         Some(TargetSpace::STANDARD),
     )
     .unwrap();
-
-    let source_generation = source.scene.generation();
-    let source_space = source.scene.tables.spatial.as_ref().space.clone();
     let run = |at| {
-        let plan =
-            SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default())
-                .unwrap();
-        let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-            &source.scene,
-            plan,
-            &mut || Ok(()),
-        )
-        .unwrap();
+        let source = build_gltf_capability_scene_for_probe(&AtomicU64::new(1));
+        let mut input = ValidatedScene::from_node_scene(source.scene);
+        let generation = input.generation();
+        let space = scene_tables(&input).spatial.as_ref().space.clone();
+        let bits = numeric_payload_bits(&input);
+        let authored: Vec<_> = input
+            .as_node_scene()
+            .read_nodes()
+            .nodes
+            .iter()
+            .map(|node| node.transform.authored())
+            .collect();
+        let backing = [
+            scene_tables(&input)
+                .deformation
+                .as_ref()
+                .morph_values
+                .as_ptr() as usize,
+            scene_tables(&input).animation.as_ref().values.as_ptr() as usize,
+        ];
+        let metadata = metadata_backing(&scene_tables(&input).profile);
         let polls = Arc::new(AtomicUsize::new(0));
-        let result = retain_controlled_edit(
-            pending,
+        let result = retain_controlled_space(
+            &mut input,
+            conversion,
             OperationControl::default().with_cancellation(Stop {
-                polls: polls.clone(),
+                polls: Arc::clone(&polls),
                 at,
             }),
             || {},
-            SceneGenerationId::reserve,
         );
         if at == usize::MAX {
-            let output = result;
-            assert!(
-                output.completed.scene.is_some(),
-                "the complete direct graph must fit its work"
+            assert!(result.completed.evidence.is_some());
+            assert_ne!(input.generation(), generation);
+            assert_ne!(numeric_payload_bits(&input), bits);
+            assert_ne!(
+                scene_tables(&input)
+                    .deformation
+                    .as_ref()
+                    .morph_values
+                    .as_ptr() as usize,
+                backing[0]
             );
-            assert!(!std::ptr::eq(
-                output.output().deformation.as_ref(),
-                source.scene.read_deformation()
-            ));
-            assert!(!std::ptr::eq(
-                output.output().animation.as_ref(),
-                source.scene.read_animation()
-            ));
-            drop(output);
+            assert_ne!(
+                scene_tables(&input).animation.as_ref().values.as_ptr() as usize,
+                backing[1]
+            );
         } else {
             assert_cancelled_edit(&result);
-            drop(result);
+            assert_eq!(input.generation(), generation);
+            assert_eq!(scene_tables(&input).spatial.as_ref().space, space);
+            assert_eq!(numeric_payload_bits(&input), bits);
+            assert_eq!(
+                scene_tables(&input)
+                    .deformation
+                    .as_ref()
+                    .morph_values
+                    .as_ptr() as usize,
+                backing[0]
+            );
+            assert_eq!(
+                scene_tables(&input).animation.as_ref().values.as_ptr() as usize,
+                backing[1]
+            );
+            assert_eq!(metadata_backing(&scene_tables(&input).profile), metadata);
+            for (before, after) in authored
+                .iter()
+                .zip(&input.as_node_scene().read_nodes().nodes)
+            {
+                match (*before, after.transform.authored()) {
+                    (Some(before), Some(after)) => assert!(after.has_same_authored_bits(before)),
+                    (None, None) => {}
+                    _ => panic!("cancellation changed authored node presence"),
+                }
+            }
         }
-        assert_eq!(source.scene.generation(), source_generation);
-        assert_eq!(source.scene.tables.spatial.as_ref().space, source_space);
-
+        drop(result);
         polls.load(Ordering::Relaxed)
     };
     let polls = run(usize::MAX);
-    // Cancellation polls occur at retention checkpoints and bounded work intervals;
-    // they are not one poll per charged scalar. Four distinct late checkpoints suffice here.
     assert!(
         polls > 8,
-        "expected distinct retained checkpoints, got {polls}"
+        "expected bounded construction checkpoints, got {polls}"
     );
     for at in [polls / 2, polls * 3 / 4, polls * 7 / 8, polls - 1] {
         run(at);
     }
-    drop(source);
 }
 
 #[test]
@@ -1241,7 +1386,7 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
         scene,
         report: source_report,
     } = build_populated_spatial_scene(&AtomicU64::new(1_000));
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::STANDARD_TARGET,
         TargetSpace::try_new(
@@ -1267,25 +1412,30 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
         &mut || Ok(()),
     )
     .unwrap();
-    let plan = pending.profile;
+    let plan = ProfileValidationFacts::from(pending.profile);
 
-    let output = publish_space_edit(&input, conversion.target(), Some(conversion.source()));
-    let tables = output.output();
-    assert_eq!(
-        tables.nodes.as_ref().nodes.len(),
-        input.as_node_scene().read_nodes().nodes.len()
-    );
-    for (before, after) in input
+    let node_correspondence: Vec<_> = input
         .as_node_scene()
         .read_nodes()
         .nodes
         .iter()
-        .zip(&tables.nodes.as_ref().nodes)
-    {
-        assert_eq!(before.children, after.children);
-        assert_eq!(before.camera, after.camera);
-        assert_eq!(before.light, after.light);
-    }
+        .map(|node| (node.children, node.camera, node.light))
+        .collect();
+    let light_intensity = scene_tables(&input).spatial.as_ref().lights[0]
+        .intensity()
+        .to_bits();
+    let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+    let tables = scene_tables(&input);
+    assert_eq!(
+        tables
+            .nodes
+            .as_ref()
+            .nodes
+            .iter()
+            .map(|node| (node.children, node.camera, node.light))
+            .collect::<Vec<_>>(),
+        node_correspondence
+    );
     let axes = LocalAxes::try_new(Axis::NegativeX, Axis::PositiveZ, Axis::PositiveY).unwrap();
     assert_eq!(tables.spatial.as_ref().cameras[0].axes(), axes);
     assert_eq!(tables.spatial.as_ref().lights[0].axes(), axes);
@@ -1295,9 +1445,7 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
     );
     assert_eq!(
         tables.spatial.as_ref().lights[0].intensity().to_bits(),
-        input.as_node_scene().tables.spatial.as_ref().lights[0]
-            .intensity()
-            .to_bits()
+        light_intensity
     );
     let expected = crate::AuthoredTransform::try_trs(
         crate::Vec3::new(-0.0, -0.0, 0.0),
@@ -1312,10 +1460,9 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
             .unwrap()
             .has_same_authored_bits(expected)
     );
-    assert_valid_profile(output.output(), plan);
-    let validation_facts = ProfileValidationFacts::from(plan);
-    drop(input);
+    assert_valid_profile(scene_tables(&input), plan);
+    let validation_facts = plan;
     drop(source_report);
-    assert_valid_profile(output.output(), validation_facts);
+    assert_valid_profile(scene_tables(&input), validation_facts);
     drop(output);
 }

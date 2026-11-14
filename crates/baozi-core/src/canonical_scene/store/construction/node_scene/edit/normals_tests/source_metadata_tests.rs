@@ -2,7 +2,6 @@ use super::*;
 use crate::canonical_scene::store::construction::node_scene::semantic::profile::NodeSceneProfileTables;
 use crate::canonical_scene::store::construction::node_scene::tests::profile_fixture;
 use crate::canonical_scene::store::production::SourceOriginAuthoring;
-use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 use crate::space_conversion::{SpaceConversion, TargetSpace};
 
 const JSON: &[u8] = br#" { "array": [1e+02, null, {"escaped":"\u0061"}] } "#;
@@ -162,12 +161,12 @@ fn assert_source_payload(scene_tables: &SceneTables, expected_entries: usize) {
 }
 
 #[test]
-fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_drop() {
+fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
     } = source_scene(false);
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
     let source_handle = input
         .meshes()
         .next()
@@ -196,8 +195,14 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     let edits = [replacement];
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
-    let output = publish_selected_edit(&input, &edits);
-    let output_geometry = &output.output().geometry;
+    let sources_before = scene_tables(&input)
+        .profile
+        .sources
+        .as_ref()
+        .sources
+        .as_ptr();
+    let output = publish_selected_edit(&mut input, &edits);
+    let output_geometry = &scene_tables(&input).geometry;
     assert!(output_geometry.names().is_empty());
     assert_eq!(output_geometry.attributes().len(), 2);
     assert!(
@@ -206,13 +211,18 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
             .iter()
             .all(|attribute| attribute.tangent_conventions.is_none())
     );
-    assert_valid_profile(output.output(), plan);
-    assert_source_payload(output.output(), 1);
-    assert!(std::ptr::eq(
-        input.as_node_scene().tables.profile.sources.as_ref(),
-        output.output().profile.sources.as_ref(),
-    ));
-    let edited = &output.scene;
+    assert_valid_profile(scene_tables(&input), plan);
+    assert_source_payload(scene_tables(&input), 1);
+    assert_eq!(
+        scene_tables(&input)
+            .profile
+            .sources
+            .as_ref()
+            .sources
+            .as_ptr(),
+        sources_before
+    );
+    let edited = &input;
     assert!(matches!(
         edited.source_origin(source_handle),
         Err(crate::SourceOriginLookupError::GenerationMismatch { .. })
@@ -227,12 +237,16 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
         2
     );
     assert_eq!(
-        output.output().profile.state.as_ref().source_origins.len(),
+        scene_tables(&input)
+            .profile
+            .state
+            .as_ref()
+            .source_origins
+            .len(),
         1
     );
     assert!(
-        !output
-            .output()
+        !scene_tables(&input)
             .profile
             .state
             .as_ref()
@@ -241,9 +255,8 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
             .any(|entry| entry.owner
                 == CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute(2)))
     );
-    drop(input);
     drop(source_report);
-    assert_source_payload(output.output(), 1);
+    assert_source_payload(scene_tables(&input), 1);
     drop(output);
 }
 
@@ -253,7 +266,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         scene,
         report: source_report,
     } = source_scene(true);
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
     let triangles = [[0, 1, 2], [0, 2, 3]];
 
     let mut replacement = SceneGeometryReplacement::new(
@@ -273,31 +286,37 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
     let edits = [replacement];
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
-    let output = publish_selected_edit(&input, &edits);
-    assert_eq!(output.output().geometry.primitives()[0].corner_count, 6);
-    assert_valid_profile(output.output(), plan);
-    assert!(std::ptr::eq(
-        input.as_node_scene().tables.profile.metadata.as_ref(),
-        output.output().profile.metadata.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        input.as_node_scene().tables.profile.state.as_ref(),
-        output.output().profile.state.as_ref()
-    ));
-    drop(input);
-    drop(source_report);
-    assert_source_payload(output.output(), 2);
-    let primitive = output
-        .scene
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap();
+    let entries_before = scene_tables(&input)
+        .profile
+        .state
+        .as_ref()
+        .metadata_entries
+        .as_ptr();
+    let metadata_before = metadata_backing(&scene_tables(&input).profile);
+    let output = publish_selected_edit(&mut input, &edits);
     assert_eq!(
-        output
-            .scene
+        scene_tables(&input).geometry.primitives()[0].corner_count,
+        6
+    );
+    assert_valid_profile(scene_tables(&input), plan);
+    assert_eq!(
+        metadata_backing(&scene_tables(&input).profile),
+        metadata_before
+    );
+    assert_eq!(
+        scene_tables(&input)
+            .profile
+            .state
+            .as_ref()
+            .metadata_entries
+            .as_ptr(),
+        entries_before
+    );
+    drop(source_report);
+    assert_source_payload(scene_tables(&input), 2);
+    let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
+    assert_eq!(
+        input
             .source_origin(primitive.metadata_owner())
             .unwrap()
             .unwrap()
@@ -305,7 +324,12 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         2
     );
     assert_eq!(
-        output.output().profile.state.as_ref().source_origins.len(),
+        scene_tables(&input)
+            .profile
+            .state
+            .as_ref()
+            .source_origins
+            .len(),
         1
     );
     let tangent = primitive
@@ -315,8 +339,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         )
         .unwrap();
     assert_eq!(
-        output
-            .scene
+        input
             .source_origin(tangent.metadata_owner())
             .unwrap()
             .unwrap()
@@ -332,7 +355,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         scene,
         report: source_report,
     } = source_scene(false);
-    let input = ValidatedScene::from_node_scene(scene);
+    let mut input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         crate::Handedness::Right,
         crate::Axis::PositiveY,
@@ -342,44 +365,34 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     )
     .unwrap();
     let conversion = SpaceConversion::try_new(&SceneSpace::STANDARD_TARGET, target, None).unwrap();
-    let space = SceneSpacePlan::try_new(
-        &input.as_node_scene().tables,
-        conversion,
-        &mut Control::default(),
-    )
-    .unwrap();
-
-    let plan = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-        input.as_node_scene(),
-        space,
-        &mut || Ok(()),
-    )
-    .unwrap()
-    .profile;
-    let output = publish_space_edit(&input, target, None);
-    assert_valid_profile(output.output(), plan);
-    assert!(std::ptr::eq(
-        input.as_node_scene().tables.profile.metadata.as_ref(),
-        output.output().profile.metadata.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        input.as_node_scene().tables.profile.state.as_ref(),
-        output.output().profile.state.as_ref()
-    ));
-    drop(input);
-    drop(source_report);
-    assert_source_payload(output.output(), 2);
-    let primitive = output
-        .scene
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap();
+    let plan = space_profile_facts(input.as_node_scene(), conversion);
+    let entries_before = scene_tables(&input)
+        .profile
+        .state
+        .as_ref()
+        .metadata_entries
+        .as_ptr();
+    let metadata_before = metadata_backing(&scene_tables(&input).profile);
+    let output = publish_space_edit(&mut input, target, None);
+    assert_valid_profile(scene_tables(&input), plan);
     assert_eq!(
-        output
-            .scene
+        metadata_backing(&scene_tables(&input).profile),
+        metadata_before
+    );
+    assert_eq!(
+        scene_tables(&input)
+            .profile
+            .state
+            .as_ref()
+            .metadata_entries
+            .as_ptr(),
+        entries_before
+    );
+    drop(source_report);
+    assert_source_payload(scene_tables(&input), 2);
+    let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
+    assert_eq!(
+        input
             .source_origin(primitive.metadata_owner())
             .unwrap()
             .unwrap()
@@ -387,7 +400,12 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         2
     );
     assert_eq!(
-        output.output().profile.state.as_ref().source_origins.len(),
+        scene_tables(&input)
+            .profile
+            .state
+            .as_ref()
+            .source_origins
+            .len(),
         1
     );
     let tangent = primitive
@@ -397,8 +415,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         )
         .unwrap();
     assert_eq!(
-        output
-            .scene
+        input
             .source_origin(tangent.metadata_owner())
             .unwrap()
             .unwrap()

@@ -22,10 +22,46 @@ pub(super) fn build_single_trs_scene(generation_source: &AtomicU64) -> NodeScene
 pub(super) fn try_build_single_trs_scene(
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
 ) -> Option<NodeSceneSuccessParts> {
+    try_build_scene(reserve_generation, false)
+}
+
+pub(super) fn try_build_geometry_scene(
+    reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+) -> Option<NodeSceneSuccessParts> {
+    try_build_scene(reserve_generation, true)
+}
+
+fn try_build_scene(
+    reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+    with_geometry: bool,
+) -> Option<NodeSceneSuccessParts> {
+    use crate::attribute::{AttributeDomain, AttributeSemantic};
+    use crate::canonical_scene::store::production::{
+        AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
+        GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+    };
+
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let nodes = single_trs_batch();
     let appearance = AppearanceAuthoringBatch::empty();
-    let geometry = GeometryAuthoringBatch::empty();
+    let attributes = [GeometryAttributeAuthoring::f64(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        &[-0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+    )];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::TriangleList,
+        Presence::Present(&[0, 1, 2]),
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    )];
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let geometry = if with_geometry {
+        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[])
+    } else {
+        GeometryAuthoringBatch::empty()
+    };
     let deformation = DeformationAuthoringBatch::empty();
     let animations = AnimationAuthoringBatch::empty();
     let profile = profile_fixture(
@@ -158,7 +194,7 @@ pub(super) type EditOperation<'scene> = super::transaction::SceneEditTransaction
 >;
 
 pub(super) fn direct_scene_edit_operation<'scene>(
-    input: &'scene crate::ValidatedScene,
+    input: &'scene mut crate::ValidatedScene,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> (EditOperation<'scene>, StoreExecutionPolicy, usize) {
     let dimensions = [
@@ -187,29 +223,25 @@ pub(super) fn direct_scene_edit_operation<'scene>(
     (operation, policy, dimensions[3] as usize)
 }
 
-pub(super) struct PublishedEdit {
-    pub(super) scene: crate::ValidatedScene,
-    pub(super) evidence: super::transaction::SceneEditEvidence,
+pub(super) struct PublishedEdit<E> {
+    pub(super) evidence: E,
     pub(super) snapshot: RetainedStorage<LedgerSnapshot>,
 }
 
-impl PublishedEdit {
-    pub(super) fn output(&self) -> &crate::canonical_scene::store::typed_storage::SceneTables {
-        &self.scene.as_node_scene().tables
-    }
-}
-
 pub(super) fn publish_selected_edit(
-    input: &crate::ValidatedScene,
+    input: &mut crate::ValidatedScene,
     replacements: &[super::transaction::SceneGeometryReplacement<'_>],
-) -> PublishedEdit {
+) -> PublishedEdit<super::transaction::SceneGeometrySelectionEvidence> {
     try_publish_selected_edit(input, replacements).unwrap()
 }
 
 pub(super) fn try_publish_selected_edit(
-    input: &crate::ValidatedScene,
+    input: &mut crate::ValidatedScene,
     replacements: &[super::transaction::SceneGeometryReplacement<'_>],
-) -> Result<PublishedEdit, super::transaction::SceneEditRejection<TestDimension>> {
+) -> Result<
+    PublishedEdit<super::transaction::SceneGeometrySelectionEvidence>,
+    super::transaction::SceneEditRejection<TestDimension>,
+> {
     use super::transaction::SceneGeometryPlanStorage;
 
     let (mut operation, policy, evidence_dimension) =
@@ -231,7 +263,11 @@ pub(super) fn try_publish_selected_edit(
     );
     drop(mappings);
     match result {
-        Ok(candidate) => Ok(finish_edit(candidate, operation)),
+        Ok(candidate) => Ok(finish_edit(
+            operation
+                .complete_geometry(candidate, final_progress())
+                .unwrap(),
+        )),
         Err(cause) => {
             drop(
                 operation
@@ -244,38 +280,30 @@ pub(super) fn try_publish_selected_edit(
 }
 
 pub(super) fn publish_space_edit(
-    input: &crate::ValidatedScene,
+    input: &mut crate::ValidatedScene,
     target: crate::space_conversion::TargetSpace,
     assumptions: Option<crate::space_conversion::TargetSpace>,
-) -> PublishedEdit {
-    use super::transaction::resolve_scene_space_conversion;
-
-    let resolved = resolve_scene_space_conversion(input, target, assumptions).unwrap();
-    let (mut operation, _, evidence_dimension) =
-        direct_scene_edit_operation(input, OperationControl::default());
+) -> PublishedEdit<super::transaction::SceneSpaceConversionEvidence> {
+    let (mut operation, _, _) = direct_scene_edit_operation(input, OperationControl::default());
     let candidate = operation
-        .build_space(
-            resolved,
-            SceneValidationLimits::default(),
-            evidence_dimension,
-        )
-        .unwrap();
-    finish_edit(candidate, operation)
+        .build_space(target, assumptions, SceneValidationLimits::default())
+        .unwrap()
+        .expect("the fixture requests a changed space declaration or conversion");
+    finish_edit(
+        operation
+            .complete_space(candidate, final_progress())
+            .unwrap(),
+    )
 }
 
-fn finish_edit(
-    candidate: super::transaction::SceneEditCandidate,
-    operation: EditOperation<'_>,
-) -> PublishedEdit {
-    let completion = operation
-        .complete_direct(candidate, final_progress())
-        .unwrap();
+fn finish_edit<E>(
+    completion: super::transaction::SceneEditDirectCompletion<E>,
+) -> PublishedEdit<E> {
     assert_eq!(completion.terminal_cause, StoreTerminalCause::Success);
-    let (scene, evidence) = completion
-        .output
-        .expect("the changed edit returns one Scene");
+    let evidence = completion
+        .evidence
+        .expect("the accepted edit returns evidence");
     PublishedEdit {
-        scene,
         evidence,
         snapshot: completion.snapshot,
     }

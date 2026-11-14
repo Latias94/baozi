@@ -71,6 +71,11 @@ pub enum TangentCause {
         #[source]
         issue: crate::SpaceConversionIssue,
     },
+    #[error("source conventions cannot define the conversion: {source}")]
+    SourceSpace {
+        #[source]
+        source: baozi_core::SourceSpaceError,
+    },
     #[error("tangent generation would narrow its {semantic:?} precision dependency")]
     PrecisionLoss {
         semantic: baozi_core::AttributeSemanticKind,
@@ -185,6 +190,7 @@ impl From<crate::scene_edit::EditSemanticFailure> for TangentFailure {
             EditCause::PrecisionLoss { semantic } => TangentCause::PrecisionLoss { semantic },
             EditCause::MorphDependency { semantic } => TangentCause::MorphDeltas { semantic },
             EditCause::SpaceIssue { issue } => TangentCause::Space { issue },
+            EditCause::SourceSpace { source } => TangentCause::SourceSpace { source },
             EditCause::Publication => TangentCause::Publication,
             EditCause::PublicationRejected { class, code } => {
                 TangentCause::PublicationRejected { class, code }

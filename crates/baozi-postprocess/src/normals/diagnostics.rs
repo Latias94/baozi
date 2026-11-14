@@ -110,11 +110,12 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
 
     // Fixed historical pre-P3 control-site workload, not the new semantic normal-action count.
     const ACTIONS: u64 = 982_943;
-    let (scene, source_evidence) = crate::test_fixtures::canonical_triangle_import().into_parts();
+    let (mut scene, source_evidence) =
+        crate::test_fixtures::canonical_triangle_import().into_parts();
     let mut samples = Vec::with_capacity(20);
     for iteration in 0..23 {
         let (finished, (state, elapsed)) = runtime::with_test_operation(
-            &scene,
+            &mut scene,
             crate::PostProcessControl::default(),
             |operation| {
                 operation
@@ -143,7 +144,7 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
                     .expect("every actual empty-action prefix resolves")
             },
         );
-        assert!(finished.output.is_none());
+        assert!(finished.evidence.is_none());
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         assert_eq!(finished.control_cause, None);
         let facts = finished.snapshot.as_ref();
@@ -159,6 +160,6 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
     drop(source_evidence);
     drop(scene);
     println!(
-        "{{\"schema\":\"baozi-observed-unit-diagnostic/v4\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"work_action_contract\":\"typed-scene-preparation-actions/v30\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual direct action executor with empty actions; startup, entry, final checkpoint and no-output completion outside timer; not geometric work or a replacement benchmark\"}}"
+        "{{\"schema\":\"baozi-observed-unit-diagnostic/v4\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"work_action_contract\":\"typed-scene-preparation-actions/v31\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual direct action executor with empty actions; startup, entry, final checkpoint and no-output completion outside timer; not geometric work or a replacement benchmark\"}}"
     );
 }

@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-13
-updated: 2026-10-31
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -65,13 +65,22 @@ flowchart LR
     Entity --> Convert
 ```
 
-Camera and light definitions live in one private retained typed spatial owner alongside the inline
-`SceneSpace`. Projections and light kinds use their closed domain types; incompatible tag/payload
-combinations have no stored representation. Central validation borrows the actual rows, checks
+Camera and light definitions live in one private inline `RetainedStorage<SpatialStorage>` owner
+alongside the inline `SceneSpace`. The actual Scene uniquely owns that domain header and its Vec
+backing; it has no independently shared spatial header. Projections and light kinds use their
+closed domain types; incompatible tag/payload combinations have no stored representation.
+Central validation borrows the actual rows, checks
 emission and spatial declarations, and verifies node attachments and orphan coverage using mutable
-placement counts. Node and geometry edits share unchanged spatial storage through the existing
-retained owner. There is no parallel spatial record schema or scalar decoder. Public views borrow
-the Scene, and no private table layout becomes a public ABI.
+placement counts. Node and geometry edits leave unchanged spatial storage in the actual Scene.
+Space conversion resolves source facts inside the transaction that owns that `&mut ValidatedScene`
+and the original operation. It stages spatial storage only when declarations or definition values
+change, together with any other affected domains. All checked writes, relations, budget and control
+gates, extension disposal, generation admission, ledger completion and terminal snapshot extraction
+precede Core's fixed owner replacements and generation update. Retired owners drop only after the
+new root is coherent; failure preserves the original Scene. Typed Space completion returns owned
+conversion facts for that updated Scene, and PP does not swap a root. There is no parallel spatial
+record schema or scalar decoder. Public views borrow the Scene, and no private table layout becomes
+a public ABI.
 
 ### Camera Projection
 

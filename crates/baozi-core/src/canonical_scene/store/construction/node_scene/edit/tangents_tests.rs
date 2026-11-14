@@ -166,7 +166,7 @@ fn source_scene(had_tangent: bool) -> NodeSceneSuccessParts {
 fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
     for had_tangent in [false, true] {
         let source = source_scene(had_tangent);
-        let input = ValidatedScene::from_node_scene(source.scene);
+        let mut input = ValidatedScene::from_node_scene(source.scene);
         let mut replacement = SceneGeometryReplacement::new(
             input
                 .meshes()
@@ -182,23 +182,19 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
         replacement.uv_set = 7;
         replacement.uv_domain = AttributeDomain::Corner;
         let edits = [replacement];
-        let output = publish_selected_edit(&input, &edits);
-        let profile = &output.output().profile;
         let original = &input.as_node_scene().tables.profile;
+        let metadata_count = original.state.as_ref().metadata_entries.len();
+        let sources_before = original.sources.as_ref().sources.as_ptr();
+        let metadata_before = original.metadata.as_ref().bytes.as_ptr();
+        let output = publish_selected_edit(&mut input, &edits);
+        let profile = &input.as_node_scene().tables.profile;
         assert_eq!(
             profile.state.as_ref().metadata_entries.len(),
-            original.state.as_ref().metadata_entries.len()
+            metadata_count
         );
-        assert!(std::ptr::eq(
-            profile.sources.as_ref(),
-            original.sources.as_ref()
-        ));
-        assert!(std::ptr::eq(
-            profile.metadata.as_ref(),
-            original.metadata.as_ref()
-        ));
-        let tangent = output
-            .scene
+        assert_eq!(profile.sources.as_ref().sources.as_ptr(), sources_before);
+        assert_eq!(profile.metadata.as_ref().bytes.as_ptr(), metadata_before);
+        let tangent = input
             .meshes()
             .next()
             .unwrap()
@@ -209,30 +205,35 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
             .nth(3)
             .unwrap();
         assert!(
-            output
-                .scene
+            input
                 .source_origin(tangent.metadata_owner())
                 .unwrap()
                 .is_none()
         );
-        let other = output.output().geometry.primitives()[1].attributes.start() as u32;
+        let other = input.as_node_scene().tables.geometry.primitives()[1]
+            .attributes
+            .start() as u32;
         assert!(profile.state.as_ref().source_origins.is_empty());
         assert_eq!(
-            output.output().geometry.attributes()[other as usize]
+            input.as_node_scene().tables.geometry.attributes()[other as usize]
                 .source_origin
                 .map(|source| source.get() - 1),
             Some(0)
         );
         let crate::canonical_scene::store::typed_storage::StoredAttributePayload::DenseF32(values) =
-            output.output().geometry.attributes()[3].payload.as_ref()
+            input.as_node_scene().tables.geometry.attributes()[3]
+                .payload
+                .as_ref()
         else {
             panic!("tangent width")
         };
         assert_eq!(&values[..], TANGENTS.as_flattened());
-        drop(input);
         drop(source.report);
-        assert_eq!(output.scene.source_identity_count(), 1);
+        assert_eq!(input.source_identity_count(), 1);
         assert!(profile.state.as_ref().source_origins.is_empty());
+        let generation = input.generation();
+        drop(input);
+        assert_eq!(output.evidence.output_generation(), generation);
         drop(output);
     }
 }

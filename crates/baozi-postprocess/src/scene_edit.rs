@@ -8,29 +8,22 @@ use crate::operation::{PostProcessDimension, PostProcessOwner};
 use crate::prepare::cleanup_tests::{self, Branch, Event};
 use crate::{PostProcessControlCause, PostProcessResourceEvidence};
 use baozi_core::__scene_integration::integration::{
-    ResolvedSceneSpaceConversion, SceneEditCandidate, SceneEditCompileError, SceneEditEvidence,
-    SceneEditGenerationRejection, SceneEditRejection, SceneSpaceConversionIssue,
+    SceneEditCompileError, SceneEditDirectCompletion, SceneEditGenerationRejection,
+    SceneEditRejection, SceneGeometryEditCandidate, SceneSpaceConversionIssue,
 };
-use baozi_core::{SceneValidationLimits, ValidatedScene};
-use baozi_operation::{StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause};
+use baozi_core::SceneValidationLimits;
+use baozi_operation::{
+    StoreCompletionError, StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause,
+};
 
-#[allow(
-    clippy::large_enum_variant,
-    reason = "the selection owns its metered scratch inline and releases it before terminal preparation"
-)]
-pub(crate) enum PreparedEdit<'a> {
-    Selection {
-        replacements:
-            &'a [baozi_core::__scene_integration::integration::SceneGeometryReplacement<'a>],
-        mappings: baozi_core::__scene_integration::integration::SceneGeometryPlanStorage<
-            PostProcessOwner,
-            PostProcessDimension,
-        >,
-        limits: SceneValidationLimits,
-    },
-    Space {
-        resolved: ResolvedSceneSpaceConversion<'a>,
-    },
+pub(crate) struct PreparedEdit<'a> {
+    pub(crate) replacements:
+        &'a [baozi_core::__scene_integration::integration::SceneGeometryReplacement<'a>],
+    pub(crate) mappings: baozi_core::__scene_integration::integration::SceneGeometryPlanStorage<
+        PostProcessOwner,
+        PostProcessDimension,
+    >,
+    pub(crate) limits: SceneValidationLimits,
 }
 
 #[derive(Debug)]
@@ -61,6 +54,9 @@ pub(crate) enum EditCause {
     },
     SpaceIssue {
         issue: SceneSpaceConversionIssue,
+    },
+    SourceSpace {
+        source: baozi_core::SourceSpaceError,
     },
     Publication,
     PublicationRejected {
@@ -125,20 +121,19 @@ impl EditFailure {
 
 #[allow(
     clippy::large_enum_variant,
-    reason = "changed completion moves the staged Scene and evidence without another physical allocation"
+    reason = "changed completion moves its concrete evidence without another physical allocation"
 )]
-pub(crate) enum EditTerminal {
+pub(crate) enum EditTerminal<E> {
     Unchanged {
         resources: PostProcessResourceEvidence,
     },
     Changed {
-        scene: ValidatedScene,
-        evidence: SceneEditEvidence,
+        evidence: E,
         resources: PostProcessResourceEvidence,
     },
 }
 
-type EditResult = Result<EditTerminal, EditFailure>;
+type EditResult<E> = Result<EditTerminal<E>, EditFailure>;
 
 #[allow(
     clippy::result_large_err,
@@ -147,20 +142,16 @@ type EditResult = Result<EditTerminal, EditFailure>;
 pub(crate) fn build_changed(
     transaction: &mut DirectEditTransaction<'_>,
     mut data: PreparedEdit<'_>,
-) -> Result<SceneEditCandidate, SceneEditRejection<PostProcessDimension>> {
+) -> Result<SceneGeometryEditCandidate, SceneEditRejection<PostProcessDimension>> {
     #[cfg(test)]
     cleanup_tests::record(Event::BuildStarted);
     let dimension = PostProcessDimension::OutcomeEvidence as usize;
-    let candidate = match &mut data {
-        PreparedEdit::Selection {
-            replacements,
-            mappings,
-            limits,
-        } => transaction.build_geometry(replacements, mappings.scratch(), *limits, dimension),
-        PreparedEdit::Space { resolved } => {
-            transaction.build_space(*resolved, SceneValidationLimits::default(), dimension)
-        }
-    };
+    let candidate = transaction.build_geometry(
+        data.replacements,
+        data.mappings.scratch(),
+        data.limits,
+        dimension,
+    );
     drop(data);
     #[cfg(test)]
     cleanup_tests::record(Event::PreparedEditDropped);
@@ -171,11 +162,18 @@ pub(crate) fn build_changed(
     clippy::result_large_err,
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
-pub(crate) fn finish_changed(
-    candidate: Result<SceneEditCandidate, SceneEditRejection<PostProcessDimension>>,
-    transaction: DirectEditTransaction<'_>,
+pub(crate) fn finish_changed<'scene, C, E>(
+    candidate: Result<C, SceneEditRejection<PostProcessDimension>>,
+    transaction: DirectEditTransaction<'scene>,
     invocation_error: &mut Option<EditInvocationError>,
-) -> EditResult {
+    complete: impl FnOnce(
+        DirectEditTransaction<'scene>,
+        C,
+    ) -> Result<
+        SceneEditDirectCompletion<E>,
+        StoreCompletionError<PostProcessDimension>,
+    >,
+) -> EditResult<E> {
     let candidate = match candidate {
         Ok(candidate) => candidate,
         Err(rejection) => {
@@ -188,7 +186,7 @@ pub(crate) fn finish_changed(
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Preparing(Branch::Candidate));
-    let completed = match transaction.complete_direct(candidate, final_progress()) {
+    let completed = match complete(transaction, candidate) {
         Ok(completed) => completed,
         Err(cause) => {
             return Err(EditFailure::invocation(
@@ -199,7 +197,10 @@ pub(crate) fn finish_changed(
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Frozen(completed.terminal_cause));
-    let resources = PostProcessResourceEvidence::from_snapshot(completed.snapshot);
+    let resources = PostProcessResourceEvidence::from_snapshot(
+        completed.snapshot,
+        completed.control_cause.clone(),
+    );
     if let StoreTerminalCause::Failure(failure) = completed.terminal_cause {
         let cause = if failure.code() == SceneEditGenerationRejection.stable_code() {
             EditCause::GenerationExhausted {
@@ -213,25 +214,24 @@ pub(crate) fn finish_changed(
             resources,
         ));
     }
-    match completed.output {
-        Some((scene, evidence)) => Ok(EditTerminal::Changed {
-            scene,
-            evidence,
-            resources,
-        }),
-        None => Err(EditFailure::terminal(EditCause::Publication, resources)),
-    }
+    let evidence = completed
+        .evidence
+        .expect("successful changed completion owns its concrete evidence");
+    Ok(EditTerminal::Changed {
+        evidence,
+        resources,
+    })
 }
 
 #[allow(
     clippy::result_large_err,
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
-pub(crate) fn finish_read_only(
+pub(crate) fn finish_read_only<E>(
     transaction: DirectEditTransaction<'_>,
     requested: Option<u32>,
     invocation_error: &mut Option<EditInvocationError>,
-) -> EditResult {
+) -> EditResult<E> {
     finish_no_output(transaction, requested, None, invocation_error)
 }
 
@@ -239,12 +239,12 @@ pub(crate) fn finish_read_only(
     clippy::result_large_err,
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
-fn finish_no_output(
+fn finish_no_output<E>(
     transaction: DirectEditTransaction<'_>,
     requested: Option<u32>,
     original: Option<EditCause>,
     invocation_error: &mut Option<EditInvocationError>,
-) -> EditResult {
+) -> EditResult<E> {
     let finished = match transaction.finish_without_output(requested, final_progress()) {
         Ok(finished) => finished,
         Err(cause) => {
@@ -256,7 +256,10 @@ fn finish_no_output(
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Frozen(finished.terminal_cause));
-    let resources = PostProcessResourceEvidence::from_snapshot(finished.snapshot);
+    let resources = PostProcessResourceEvidence::from_snapshot(
+        finished.snapshot,
+        finished.control_cause.clone(),
+    );
     match finished.terminal_cause {
         StoreTerminalCause::Success => Ok(EditTerminal::Unchanged { resources }),
         cause @ StoreTerminalCause::Failure(_) => Err(EditFailure::terminal(
@@ -274,10 +277,10 @@ fn finish_no_output(
     clippy::result_large_err,
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
-pub(crate) fn reject_operation(
+pub(crate) fn reject_operation<E>(
     transaction: DirectEditTransaction<'_>,
     invocation_error: &mut Option<EditInvocationError>,
-) -> EditResult {
+) -> EditResult<E> {
     finish_no_output(transaction, Some(REJECTION_CODE), None, invocation_error)
 }
 
@@ -306,6 +309,7 @@ fn core_requested(cause: &SceneEditRejection<PostProcessDimension>) -> EditCause
             semantic: *semantic,
         },
         SceneEditRejection::Space(issue) => EditCause::SpaceIssue { issue: *issue },
+        SceneEditRejection::SourceSpace(source) => EditCause::SourceSpace { source: *source },
         SceneEditRejection::MorphDependency { semantic } => EditCause::MorphDependency {
             semantic: *semantic,
         },
@@ -421,6 +425,94 @@ mod error_tests {
             let failure = crate::PreparationFailure::from(semantic(&rejection));
             assert_eq!(failure.to_string(), source.to_string());
         }
+    }
+
+    #[test]
+    fn source_space_rejection_keeps_its_owned_detailed_reason() {
+        let (mut scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
+        let generation = scene.generation();
+        let result = crate::convert_scene_space(
+            &mut scene,
+            crate::SpaceConversionOptions::default(),
+            crate::PostProcessControl::default(),
+        );
+        let failure = match result {
+            Err(crate::PostProcessRunError::SpaceConversion { failure }) => failure,
+            _ => panic!("the source rejection must keep terminal evidence"),
+        };
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        drop(scene);
+        drop(import);
+        let expected = baozi_core::SourceSpaceError::MissingSourceConvention {
+            field: baozi_core::SceneSpaceField::Handedness,
+        };
+        assert!(matches!(
+            failure.cause(),
+            crate::SpaceConversionCause::Source { source } if *source == expected
+        ));
+        assert_eq!(
+            std::error::Error::source(failure.cause())
+                .unwrap()
+                .downcast_ref::<baozi_core::SourceSpaceError>(),
+            Some(&expected)
+        );
+        assert!(failure.resources().is_some());
+    }
+
+    #[test]
+    fn rejected_work_keeps_the_first_ledger_cause_and_late_terminal_control() {
+        let (mut scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
+        let generation = scene.generation();
+        let cancellation = crate::PostProcessCancellationToken::new();
+        let plan = crate::operation::runtime::plan_selected_runtime(crate::PostProcessBudgets {
+            max_work_actions: 0,
+            ..Default::default()
+        })
+        .unwrap();
+        let mut transaction = plan
+            .start(
+                &mut scene,
+                crate::PostProcessControl::default()
+                    .with_cancellation(cancellation.clone())
+                    .into_runtime(),
+            )
+            .unwrap();
+        let cause = transaction
+            .with_action_execution(|_, runtime| crate::operation::runtime::run_unit(runtime, || ()))
+            .unwrap_err();
+        cancellation.cancel();
+        let mut invocation_error = None;
+        let result = finish_changed(
+            Err::<SceneGeometryEditCandidate, _>(SceneEditRejection::Runtime(cause)),
+            transaction,
+            &mut invocation_error,
+            |transaction, candidate| transaction.complete_geometry(candidate, final_progress()),
+        );
+        let failure = match result {
+            Err(EditFailure::Semantic(failure)) => crate::PreparationFailure::from(failure),
+            _ => panic!("work rejection must retain its first cause and terminal facts"),
+        };
+        assert!(invocation_error.is_none());
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        drop(scene);
+        drop(import);
+        assert!(matches!(
+            failure.cause(),
+            crate::PreparationCause::Runtime(StoreRuntimeError::Ledger(
+                baozi_operation::LedgerCause::LimitExceeded { .. }
+            ))
+        ));
+        let resources = failure.resources().unwrap();
+        assert_eq!(resources.attempted_work_actions(), 1);
+        assert_eq!(resources.consumed_work_actions(), 0);
+        assert_eq!(
+            resources.terminal_control_cause(),
+            Some(&baozi_operation::ControlCause::Cancelled {
+                origin: baozi_operation::CancellationOrigin::Signal,
+            })
+        );
     }
 
     #[test]

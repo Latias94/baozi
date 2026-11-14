@@ -25,17 +25,17 @@ use crate::{
     PostProcessRunError,
 };
 use baozi_core::__scene_integration::integration::{
-    SceneEditEvidence, SceneGeometryReplacement, SceneTriangleOrigins,
+    SceneGeometryReplacement, SceneGeometrySelectionEvidence, SceneTriangleOrigins,
 };
 use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
 
 /// Prepare a generation-qualified selection atomically with explicit policies and limits.
-/// Source positions and all retained attributes remain borrowed until the one final transaction.
+/// Source positions and retained attributes are borrowed only during bounded preparation.
 /// Requested handles are resolved in caller order; the first failed lookup is reported before
 /// duplicate-target or topology checks. Successfully resolved targets are processed in canonical
 /// Scene mesh/primitive order, independently of the caller's order.
-/// A changed success replaces the root once; unchanged success and every returned error preserve
-/// the caller's original Scene. The report owns the final-generation target IDs and evidence.
+/// A changed success commits the changed domains once; unchanged success and every returned error
+/// preserve the caller's original Scene. The report owns final-generation target IDs and evidence.
 #[allow(clippy::result_large_err)]
 #[inline(always)]
 pub fn prepare_triangles(
@@ -176,6 +176,8 @@ pub enum PreparationCause {
     GenerationExhausted { code: u32 },
     #[error("scene conversion cannot preserve a present semantic: {0}")]
     Space(#[source] crate::SpaceConversionIssue),
+    #[error("source conventions cannot define the conversion: {0}")]
+    SourceSpace(#[source] baozi_core::SourceSpaceError),
     #[error("preparation would invalidate authored {0:?} morph deltas")]
     MorphDependency(baozi_core::MorphDeltaSemantic),
     #[error("preparation would narrow the {0:?} dependency")]
@@ -196,12 +198,6 @@ impl PreparationFailure {
     }
     pub const fn resources(&self) -> Option<&PostProcessResourceEvidence> {
         self.resources.as_ref()
-    }
-    fn new(cause: PreparationCause) -> Self {
-        Self {
-            cause,
-            resources: None,
-        }
     }
 }
 impl std::fmt::Debug for PreparationFailure {
@@ -257,6 +253,7 @@ impl From<crate::scene_edit::EditSemanticFailure> for PreparationFailure {
             EditCause::MorphDependency { semantic } => PreparationCause::MorphDependency(semantic),
             EditCause::PrecisionLoss { semantic } => PreparationCause::PrecisionLoss(semantic),
             EditCause::SpaceIssue { issue } => PreparationCause::Space(issue),
+            EditCause::SourceSpace { source } => PreparationCause::SourceSpace(source),
             EditCause::Publication => PreparationCause::Publication,
             EditCause::PublicationRejected { class, code } => {
                 PreparationCause::PublicationRejected { class, code }
@@ -401,14 +398,14 @@ fn run_canonical(
 
 #[allow(clippy::too_many_arguments, clippy::result_large_err)]
 fn execute_selected(
-    source: &ValidatedScene,
+    source: &mut ValidatedScene,
     selection: Selection<'_>,
     options: TrianglePreparationOptions,
     control: crate::operation::RuntimePostProcessControl,
     plan: crate::operation::runtime::RuntimePlan,
     invocation_error: &mut Option<crate::operation::runtime::EditInvocationError>,
     body_cause: &mut Option<PreparationCause>,
-) -> Result<EditTerminal, EditFailure> {
+) -> Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure> {
     let mut transaction = match plan.start(source, control) {
         Ok(transaction) => transaction,
         Err(cause) => return Err(EditFailure::invocation(cause, invocation_error)),
@@ -488,7 +485,7 @@ fn execute_selected(
     cleanup_tests::selection_ready(&prepared, replacements.values());
     let candidate = build_changed(
         &mut transaction,
-        PreparedEdit::Selection {
+        PreparedEdit {
             replacements: replacements.values(),
             mappings,
             limits: baozi_core::SceneValidationLimits::default()
@@ -499,7 +496,14 @@ fn execute_selected(
     );
     drop(replacements);
     drop(prepared);
-    finish_changed(candidate, transaction, invocation_error)
+    finish_changed(
+        candidate,
+        transaction,
+        invocation_error,
+        |transaction, candidate| {
+            transaction.complete_geometry(candidate, crate::operation::runtime::final_progress())
+        },
+    )
 }
 
 // Build the public result after materialization releases its nested stack frames.
@@ -512,7 +516,7 @@ fn finish_preparation(
     invocation: Invocation,
     options: TrianglePreparationOptions,
     source_generation: baozi_core::SceneGenerationId,
-    result: Result<EditTerminal, EditFailure>,
+    result: Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure>,
     invocation_failure: &mut Option<crate::PostProcessInvocationFailure>,
     body_cause: Option<PreparationCause>,
 ) -> Result<PostProcessReport, PostProcessRunError> {
@@ -529,26 +533,19 @@ fn finish_preparation(
             Ok(report)
         }
         Ok(EditTerminal::Changed {
-            mut scene,
-            evidence: SceneEditEvidence::Selection(evidence),
+            evidence,
             resources,
         }) => {
             let report = report_for(
                 invocation,
                 options,
                 source_generation,
-                scene.generation(),
+                input.generation(),
                 resources,
                 Some(evidence),
             );
-            std::mem::swap(input, &mut scene);
-            drop(scene);
             Ok(report)
         }
-        Ok(_) => Err(failure(
-            PreparationFailure::new(PreparationCause::Transaction),
-            invocation,
-        )),
         Err(EditFailure::Invocation) => Err(PostProcessRunError::Invocation {
             failure: invocation_failure
                 .take()
@@ -672,6 +669,7 @@ fn failure(e: PreparationFailure, invocation: Invocation) -> PostProcessRunError
                 }
                 PreparationCause::GenerationExhausted { code } => N::GenerationExhausted { code },
                 PreparationCause::Space(issue) => N::Space { issue },
+                PreparationCause::SourceSpace(source) => N::SourceSpace { source },
                 _ => N::CoreRejected,
             };
             PostProcessRunError::Normals {
@@ -713,6 +711,7 @@ fn failure(e: PreparationFailure, invocation: Invocation) -> PostProcessRunError
                 }
                 PreparationCause::GenerationExhausted { code } => T::GenerationExhausted { code },
                 PreparationCause::Space(issue) => T::Space { issue },
+                PreparationCause::SourceSpace(source) => T::SourceSpace { source },
                 _ => T::CoreRejected,
             };
             PostProcessRunError::Tangents {
@@ -756,6 +755,7 @@ fn failure(e: PreparationFailure, invocation: Invocation) -> PostProcessRunError
                 }
                 PreparationCause::GenerationExhausted { code } => P::GenerationExhausted { code },
                 PreparationCause::Space(issue) => P::Space { issue },
+                PreparationCause::SourceSpace(source) => P::SourceSpace { source },
                 _ => P::CoreRejected,
             };
             PostProcessRunError::Triangulation {

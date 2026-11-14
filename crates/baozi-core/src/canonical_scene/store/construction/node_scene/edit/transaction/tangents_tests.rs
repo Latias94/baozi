@@ -322,7 +322,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
             (true, K::Tangent),
         ] {
             let source = precision_source(Some(wide), sparse);
-            let scene = ValidatedScene::from_node_scene(source.scene);
+            let mut scene = ValidatedScene::from_node_scene(source.scene);
             let target = scene
                 .meshes()
                 .next()
@@ -354,12 +354,12 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                     });
                     replacement.remove_tangents = true;
                 }
-                let result = try_publish_selected_edit(&scene, &[replacement]);
+                let result = try_publish_selected_edit(&mut scene, &[replacement]);
                 if is_f64 {
                     let output = result.unwrap_or_else(|cause| {
                         panic!("the F64 candidate must retain {wide:?} precision: {cause:?}")
                     });
-                    let geometry = &output.output().geometry;
+                    let geometry = scene.as_node_scene().read_geometry();
                     let semantic = if tangent {
                         StoredAttributeSemantic::Tangent
                     } else {
@@ -385,23 +385,26 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                         .map(|v| v.to_bits())
                         .collect::<Vec<_>>(),
                     );
-                    let SceneEditEvidence::Selection(evidence) = &output.evidence else {
-                        panic!("real selected evidence")
-                    };
+                    let evidence = &output.evidence;
                     assert_eq!(evidence.target(0).unwrap().input_target(), target);
-                    assert_eq!(evidence.output_generation(), output.scene.generation());
+                    assert_eq!(evidence.output_generation(), scene.generation());
                     drop(output);
+                    assert_ne!(scene.generation(), generation);
+                    assert!(matches!(
+                        scene.primitive(target),
+                        Err(crate::SceneLookupError::GenerationMismatch { .. })
+                    ));
                 } else {
                     assert!(
                         matches!(result, Err(SceneEditRejection::PrecisionLoss { semantic }) if semantic == wide)
                     );
+                    assert_eq!(scene.generation(), generation);
+                    assert_eq!(
+                        scene.primitive(target).unwrap().topology(),
+                        crate::geometry::TopologyKind::TriangleList
+                    );
+                    assert_eq!(f64_bits(scene.as_node_scene().read_geometry()), bits);
                 }
-                assert_eq!(scene.generation(), generation);
-                assert_eq!(
-                    scene.primitive(target).unwrap().topology(),
-                    crate::geometry::TopologyKind::TriangleList
-                );
-                assert_eq!(f64_bits(geometry), bits);
             }
             drop(scene);
             drop(source.report);
@@ -417,19 +420,19 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
         StoredAttributePayload, StoredAttributeSemantic,
     };
 
-    let source = precision_source(None, false);
-    let scene = ValidatedScene::from_node_scene(source.scene);
-    let target = scene
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap()
-        .id();
-    let normals = [[0.0_f32, 0.0, 1.0]; 3];
-    let tangents = [[1.0_f32, 0.0, 0.0, 1.0]; 3];
     for tangent in [false, true] {
+        let source = precision_source(None, false);
+        let mut scene = ValidatedScene::from_node_scene(source.scene);
+        let target = scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let normals = [[0.0_f32, 0.0, 1.0]; 3];
+        let tangents = [[1.0_f32, 0.0, 0.0, 1.0]; 3];
         let mut replacement = SceneGeometryReplacement::new(target);
         if tangent {
             replacement.tangents = Some(VectorValues::F32(&tangents));
@@ -440,8 +443,8 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
             replacement.normals = Some(VectorValues::F32(&normals));
             replacement.remove_tangents = true;
         }
-        let output = publish_selected_edit(&scene, &[replacement]);
-        let geometry = &output.output().geometry;
+        let output = publish_selected_edit(&mut scene, &[replacement]);
+        let geometry = scene.as_node_scene().read_geometry();
         let semantic = if tangent {
             StoredAttributeSemantic::Tangent
         } else {
@@ -466,7 +469,7 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
             StoredAttributePayload::DenseF64(_)
         ));
         drop(output);
+        drop(scene);
+        drop(source.report);
     }
-    drop(scene);
-    drop(source.report);
 }

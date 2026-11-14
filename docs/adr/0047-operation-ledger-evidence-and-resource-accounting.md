@@ -186,7 +186,7 @@ flowchart TB
     Reserve[Live reservation] --> Live[Current live]
     Live --> Peak[Monotonic peak]
     Live -->|verified release| Released[Decrease current live]
-    Finish[Consuming direct completion] --> Output[Actual accepted Scene: zero or one]
+    Finish[Consuming direct completion] --> Output[Fresh Scene or changed-domain commit: zero or one]
     Finish --> Evidence[Owned typed result observations]
 ```
 
@@ -198,7 +198,7 @@ The planes are non-interchangeable:
 | Consumed | host-observed action units that completed, including a completed semantic rejection | never decreases |
 | Live (private) | currently owned temporary or attributable new storage in this invocation | decreases only after actual destruction or completion retirement |
 | Peak | greatest invocation live amount observed | never decreases |
-| Scene output | actual accepted replacement: zero or one | derived from the consuming completion's owned output |
+| Scene output | fresh construction accepts one Scene; an edit accepts one changed-domain commit | derived from actual accepted owners, not a Scene-count mirror |
 | Domain evidence | actual owned report/remap buffers and semantic lengths | no resource-count mirror substitutes for the payload |
 
 Attempted and consumed are not reservations. Live storage is not work. A Scene count is not a
@@ -290,8 +290,16 @@ reservation array grows with the resource-relation count.
 The private attribution capability erases producer labels only. Arc/Weak coercion adds no Box,
 ledger, shared header or alternate accounting state. Classification retains typed owner-mismatch
 and overflow reasons. Actual `CapacityPlan` envelopes, returned-capacity checks, fallible shared
-headers and byte-only reservations remain; binding valid inline storage is infallible. Removed
-physical allocation-count quotas are not replaced by ignored parameters or compatibility accounts.
+headers for shared payloads and byte-only reservations remain; binding valid inline storage is
+infallible. Removed physical allocation-count quotas are not replaced by ignored parameters or
+compatibility accounts.
+
+The eleven Scene domain headers use uniquely owned inline `RetainedStorage<T>`. Their existing
+typed output factory admits actual backing with the same source preparation, work, sticky causes,
+caught-panic ineligibility and capacity reconciliation as shared storage, but adds no shared
+domain-header allocation. Numeric/topology payloads still use actual shared headers and final-alias
+attribution when prepared/source descriptors share them. Unchanged domain owners stay in the Scene;
+they are neither cloned into a complete edit Scene nor newly charged to the edit.
 
 Import's retained admission registers output attribution before allocating its evidence storage.
 The containing owners keep the same reservations through terminal preparation, so this path does
@@ -321,19 +329,33 @@ callbacks. Ordinary import has no synthetic `LedgerStorage` or `ScenePublication
 the actual result owns zero or one Scene. Canonical output bytes retain their real storage attribution.
 
 Edits use that same direct completion implementation under their own limits. Core's transaction owns
-the real source borrow and one `DirectStoreOperation` from startup through consuming completion.
-Preparation receives the stored source; private build methods use short request loans and actual
-source/table checks rather than independently pairable source and operation inputs. The candidate's
+the actual `&mut ValidatedScene` and one `DirectStoreOperation` from startup through consuming
+completion. Preparation and construction use short source/request/execution loans that cannot
+escape into candidates or completion. Source and operation cannot be independently paired; Space
+resolution occurs in that same transaction before preflight and construction. Private duplicate
+pointer checks, `BoundSourceSeal` and a separate `SceneSpacePlan.source` proof are removed.
+Generation-qualified targets and actual domain relationships remain checked. The candidate's
 private original `LedgerIdentity` rejects a foreign invocation before generation reservation. No-output
 success still checks quiescent work, handled failures, final control and control-owner disposal,
 without reserving a generation. Missing required import output still fails.
 
-The closed edit candidate owns actual tables and complete evidence before terminal completion.
+Typed geometry and Space candidates own only changed tables and complete evidence before terminal
+completion.
 Selected evidence owns typed target rows, corner origins and face offsets in one allocation-bound
 storage owner. Remap lengths come from those buffers; Space report facts are inline.
-The final generation binds these facts by ownership moves only; no
-post-completion remap allocation is allowed. The caller constructs its report before swapping its
-Scene root. Every returned failure and unchanged success leaves the original root in place.
+Their fixed `SceneTableChanges` has nine optional owner slots; appearance payloads and profile
+sources stay in the Scene and have no edit slots. All construction, actual relations, budget and
+cancellation checks, terminal progress and final polling, extension/control-owner disposal,
+generation reservation, ledger completion and snapshot extraction precede mutation of the source.
+Core then replaces staged owners, updates generation and drops retired owners only after the root
+is coherent. Input-sized work never moves into those fixed owner replacements.
+
+The final generation binds evidence by ownership moves only. `SceneEditDirectCompletion<E>` returns
+typed `completion.evidence` for the already updated Scene and no new Scene. PP wraps it without a
+root swap, post-completion remap allocation or fallible wrong-kind check. Every returned failure,
+including terminal snapshot failure, and unchanged success leaves the original contents and
+generation in place. Retired storage releases under its actual owner, without reopening the
+completed ledger or revising the snapshot.
 
 Postprocess copies attempted/completed work, invocation peak and `ScratchBytes` peak from the
 original admitted snapshot, then destroys its backing before releasing attribution. Import retains
@@ -418,13 +440,14 @@ keeping physical allocation ownership separate. Chosen.
 
 ### Ordinary Handle Work
 
-Ordinary retained-handle cloning has no independent numerical work protocol. Actual domain loops,
-nonrefundable work/count admissions and control checkpoints bound traversal, acquisition and
+Ordinary numeric/topology payload-handle cloning has no independent numerical work protocol.
+Actual domain loops, nonrefundable work/count admissions and control checkpoints bound traversal, acquisition and
 construction. Core's stored source borrow and private fields govern semantic sharing; Operation
 checkpoints and clones the actual immutable owner. One attribution follows that allocation through
 its last alias. There is no reference-clone/typed-handle plan, completion frame or post-clone numeric
-failure. An accepted import or changed edit yields one actual Scene. A read-only operation yields no
-Scene output. Domain readers expose actual report/remap facts without a resource member-count mirror. Logical
+failure. An accepted import yields one actual Scene; a changed edit updates the actual borrowed
+Scene and yields typed evidence. A read-only operation yields no Scene output. Domain readers expose
+actual report/remap facts without a resource member-count mirror. Logical
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
 
 Direct geometry sources use the same retained field factory as borrowed slices. Each 32-scalar
@@ -440,7 +463,7 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v30`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v31`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning a storage handle introduces no numerical micro-actions.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
@@ -449,8 +472,12 @@ Eligible indexed Smooth normals publish one row per fully covered vertex instead
 that row at every Corner. Actual Output and retained-write actions shrink with the generated
 field; scratch still accounts for its actual physical capacity. No compatibility work is added.
 Geometry's unchanged mesh/instance/text directory and current primitive/attribute fields have
-separate existing retained owners. Fresh construction admits both actual headers and each
-backing once, before numerical source reads. Sharing the directory adds no numerical action.
+separate unique inline retained owners. Fresh construction admits each actual backing once before
+numerical source reads, without shared domain headers. An unchanged directory stays in the Scene
+and adds no numerical action. Version31 removes complete edit-Scene construction and unchanged-domain
+reconstruction charges; it introduces no synthetic replacement work. Actual planning, changed-domain
+writes, metadata closure and evidence copying remain admitted. This is an action-vocabulary change,
+not a performance result.
 Actual named-field deletion still plans, admits and writes its compacted directory; other
 selected edits remove those static planning/copy/text actions and their semantic-byte charges.
 The direct uniform route now admits V arithmetic/provenance states and V output rows instead of
@@ -480,7 +507,7 @@ ranges, each owned binding and final coverage; local scalar/text/image checks be
 writes. It retains no resolved-slice scratch, full central scan or inherited appearance counts.
 Profile charges actual source/resource rows, supplied direct origins and metadata. Local values
 qualify at writes against the completed actual owner layout. Selected new metadata owners retain
-their actual destination closure; Fresh and exact shared Space Profile owners have no repeated scan. Actual
+their actual destination closure; Fresh and exact unchanged Space Profile owners have no repeated scan. Actual
 normalization scratch has one physical lifetime. There is no semantic DAG, all-owner coverage,
 profile depth state, count mirror, scalar/grammar replay or inherited work rebind. Geometry layout
 and animation scalar/name replay are also absent. Real construction and publication
@@ -495,12 +522,12 @@ A narrowed invocation allowance also covers its subsequent real completion work 
 restored to a looser ceiling.
 
 Selected's private `graph::construct_scene_edit` constructor owns the source-bound
-`GeometrySelectionPlan` writes and unchanged-domain sharing. Attribute declarations carry their
+`GeometrySelectionPlan` writes and changed-domain staging. Attribute declarations carry their
 own optional direct source reference; surviving descriptors retain it and generated fields have
 none. Source inventories and the other flat-origin domains remain unchanged. A profile-state
 rewrite is needed only for changed metadata owners, and final Selected profile work closes those
-actual output metadata references. An entirely shared profile has no new relations to traverse. Its
-preserved mesh/material/instance columns and shared node/spatial, appearance, deformation and
+actual output metadata references. An entirely unchanged profile has no new relations to traverse. Its
+preserved mesh/material/instance columns and unchanged node/spatial, appearance, deformation and
 animation owners require no repeated placement,
 appearance, material/instance, deformation or animation relation loops. Removed loops also remove
 their real sizing, scratch initialization and charged actions; no consumed work is fabricated for
@@ -520,7 +547,7 @@ keeps its control checkpoint without a numerical clone unit; concrete evidence c
 real work units. A successful exact work budget
 covers all actual actions without a hidden terminal-record reserve. Changed construction and any
 remaining relation sizing, initialization and actual relations remain cumulative on the
-original ledger. Structural output count remains at most one per consuming completion.
+original ledger. There is at most one accepted changed-domain commit per consuming edit completion.
 
 ## Consequences
 

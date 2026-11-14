@@ -2,6 +2,7 @@
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
+use crate::entity::AuthoredTransform;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
@@ -30,6 +31,7 @@ pub(in crate::canonical_scene::store) struct NodeSpacePlan<'a> {
     conversion: SpaceConversion,
     shape: NodeStorageShape,
     work: u64,
+    changes_storage: bool,
 }
 
 impl<'a> NodeSpacePlan<'a> {
@@ -40,12 +42,13 @@ impl<'a> NodeSpacePlan<'a> {
     ) -> Result<Self, NodeSpacePlanError<C::Error>> {
         let shape = NodeStorageShape::for_storage(source).map_err(NodeSpacePlanError::Plan)?;
         let work = shape.work().map_err(NodeSpacePlanError::Plan)?;
+        let mut changes_storage = false;
         for (row, node) in source.nodes.iter().enumerate() {
-            let valid = control
+            let changed = control
                 .run_unit(|| {
                     if row == 0 {
                         return matches!(node.transform, StoredTransform::Synthetic)
-                            .then_some(())
+                            .then_some(false)
                             .ok_or(NodeSpacePlanError::Invariant);
                     }
                     let authored = node
@@ -54,20 +57,21 @@ impl<'a> NodeSpacePlan<'a> {
                         .ok_or(NodeSpacePlanError::Invariant)?;
                     conversion
                         .authored_transform(authored)
-                        .map(|_| ())
+                        .map(|converted| !same_transform(authored, converted))
                         .map_err(|source| NodeSpacePlanError::Numeric {
                             node: row - 1,
                             source,
                         })
                 })
                 .map_err(NodeSpacePlanError::Control)?;
-            valid?;
+            changes_storage |= changed?;
         }
         Ok(Self {
             source,
             conversion,
             shape,
             work,
+            changes_storage,
         })
     }
 
@@ -77,6 +81,10 @@ impl<'a> NodeSpacePlan<'a> {
 
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.work
+    }
+
+    pub(in crate::canonical_scene::store) const fn changes_storage(self) -> bool {
+        self.changes_storage
     }
 
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
@@ -145,5 +153,51 @@ impl<'a> NodeSpacePlan<'a> {
             },
             bytes,
         ))
+    }
+}
+
+fn same_transform(source: AuthoredTransform, actual: AuthoredTransform) -> bool {
+    match (source.authored_matrix(), actual.authored_matrix()) {
+        (Some(source), Some(actual)) => source
+            .cols
+            .iter()
+            .flatten()
+            .zip(actual.cols.iter().flatten())
+            .all(|(source, actual)| source.to_bits() == actual.to_bits()),
+        (None, None) => {
+            let Some(source) = source.authored_trs() else {
+                return false;
+            };
+            let Some(actual) = actual.authored_trs() else {
+                return false;
+            };
+            [
+                source.translation().x,
+                source.translation().y,
+                source.translation().z,
+                source.rotation().x,
+                source.rotation().y,
+                source.rotation().z,
+                source.rotation().w,
+                source.scale().x,
+                source.scale().y,
+                source.scale().z,
+            ]
+            .map(f32::to_bits)
+                == [
+                    actual.translation().x,
+                    actual.translation().y,
+                    actual.translation().z,
+                    actual.rotation().x,
+                    actual.rotation().y,
+                    actual.rotation().z,
+                    actual.rotation().w,
+                    actual.scale().x,
+                    actual.scale().y,
+                    actual.scale().z,
+                ]
+                .map(f32::to_bits)
+        }
+        _ => false,
     }
 }

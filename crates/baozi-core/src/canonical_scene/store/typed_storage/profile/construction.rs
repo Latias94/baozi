@@ -142,7 +142,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         let metadata_plan = MetadataStoragePlan::new(pools, entries).map_err(plan_error)?;
         let state = ProfileStatePlan::for_output(origins, entries).map_err(plan_error)?;
         let bytes = sum([
-            length(size_of::<ProfileStorage>())?,
             length(size_of::<ProfileState>())?,
             length(size_of::<SourcePayloads>())?,
             length(size_of::<MetadataPayloads>())?,

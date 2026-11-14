@@ -6,8 +6,10 @@ use crate::concrete_store::StoreWorkError;
 use crate::concrete_store::output::{
     StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError,
 };
-use crate::ledger::ReservedProducerRow;
-use crate::retained::{ExecutionOrdinaryStorage, SharedRetainedStorage};
+use crate::ledger::{ReservedProducerRow, RetainedStorageAttribution};
+use crate::retained::{
+    ExecutionOrdinaryStorage, RetainedAllocationError, RetainedStorage, SharedRetainedStorage,
+};
 
 fn reject_output_work<D: Clone>(
     failure: &Cell<Option<PreparationFailureCode>>,
@@ -311,6 +313,28 @@ impl<
         )
     }
 
+    /// Binds inline storage and its actual backing without allocating a shared owner header.
+    pub fn try_retain_inline_storage<T, R: Copy, const N: usize>(
+        &mut self,
+        capacities: [CapacityPlan; N],
+        work: u64,
+        semantic_bytes: u64,
+        build: impl FnOnce(
+            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
+        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
+    ) -> Result<RetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
+    where
+        T: Send + Sync + 'static,
+    {
+        self.try_retain_inline_storage_prepared(
+            capacities,
+            work,
+            semantic_bytes,
+            |_| Ok(()),
+            |(), control| build(control),
+        )
+    }
+
     /// After preparation, admits the planned factory envelope upfront, consumes only returned
     /// actions, and releases unused pending work on exit.
     /// Actual backing totals are reconciled before binding the shared owner header.
@@ -330,12 +354,63 @@ impl<
     where
         T: Send + Sync + 'static,
     {
+        let (value, attribution) = self.try_retain_storage_common(
+            capacities,
+            work,
+            semantic_bytes,
+            SharedRetainedStorage::<T>::header_bytes(),
+            prepare,
+            build,
+        )?;
+        SharedRetainedStorage::try_new(value, attribution)
+            .map_err(|cause| map_allocation_error(&cause).into())
+    }
+
+    /// Uses the same admitted preparation and build protocol with an inline owner.
+    /// The containing allocation covers the inline header; only actual backing is charged here.
+    pub fn try_retain_inline_storage_prepared<Prepared, T, R: Copy, const N: usize>(
+        &mut self,
+        capacities: [CapacityPlan; N],
+        work: u64,
+        semantic_bytes: u64,
+        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
+        build: impl FnOnce(
+            Prepared,
+            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
+        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
+    ) -> Result<RetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
+    where
+        T: Send + Sync + 'static,
+    {
+        let (value, attribution) = self.try_retain_storage_common(
+            capacities,
+            work,
+            semantic_bytes,
+            Ok(0),
+            prepare,
+            build,
+        )?;
+        Ok(RetainedStorage::new(value, attribution))
+    }
+
+    fn try_retain_storage_common<Prepared, T, R: Copy, const N: usize>(
+        &mut self,
+        capacities: [CapacityPlan; N],
+        work: u64,
+        semantic_bytes: u64,
+        header_bytes: Result<u64, RetainedAllocationError>,
+        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
+        build: impl FnOnce(
+            Prepared,
+            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
+        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
+    ) -> Result<(T, RetainedStorageAttribution), StoreOutputStorageBuildError<R, D>> {
         self.checkpoint().map_err(StoreRuntimeError::from)?;
         if semantic_bytes > work {
             return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
         }
-        let header_bytes = SharedRetainedStorage::<T>::header_bytes()
-            .map_err(|cause| map_allocation_error(&cause))?;
+        // Preserve checkpoint and work-invariant precedence over a shared-header layout error.
+        let header_bytes = header_bytes.map_err(|cause| map_allocation_error(&cause))?;
         let mut bytes = header_bytes;
         for capacity in capacities {
             if capacity.original_len() != 0 || capacity.original_capacity() != 0 {
@@ -476,9 +551,7 @@ impl<
             reservation.release_storage(value);
             return Err(StoreRuntimeError::Ledger(cause).into());
         }
-        let attribution = reservation.raw.take_storage_owner();
-        SharedRetainedStorage::try_new(value, attribution)
-            .map_err(|cause| map_allocation_error(&cause).into())
+        Ok((value, reservation.raw.take_storage_owner()))
     }
 }
 

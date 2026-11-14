@@ -3,6 +3,7 @@
     reason = "tests retain the exact inline callback and accounting errors"
 )]
 
+use std::convert::Infallible;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -43,7 +44,7 @@ impl From<StoreRuntimeError<PostProcessDimension>> for TestError {
 fn with_operation<T>(
     polls: &Arc<AtomicUsize>,
     body: impl FnOnce(&mut DirectEditTransaction<'_>, u64) -> T,
-) -> (SceneEditDirectCompletion, T) {
+) -> (SceneEditDirectCompletion<Infallible>, T) {
     with_operation_and_cancel_at(polls, &Arc::new(AtomicUsize::new(usize::MAX)), body)
 }
 
@@ -51,13 +52,13 @@ fn with_operation_and_cancel_at<T>(
     polls: &Arc<AtomicUsize>,
     cancel_at: &Arc<AtomicUsize>,
     body: impl FnOnce(&mut DirectEditTransaction<'_>, u64) -> T,
-) -> (SceneEditDirectCompletion, T) {
-    let scene = test_fixtures::canonical_triangle_scene();
+) -> (SceneEditDirectCompletion<Infallible>, T) {
+    let mut scene = test_fixtures::canonical_triangle_scene();
     let control = PostProcessControl::default().with_cancellation_signal(CountPolls {
         polls: Arc::clone(polls),
         cancel_at: Arc::clone(cancel_at),
     });
-    with_test_operation(&scene, control, move |operation| {
+    with_test_operation(&mut scene, control, move |operation| {
         let (attempted, completed, pending) = operation
             .with_action_execution(|_, active| {
                 active.work_counters(PostProcessDimension::Work as usize)
@@ -69,12 +70,12 @@ fn with_operation_and_cancel_at<T>(
 }
 
 fn assert_failed_prefix(
-    operation: SceneEditDirectCompletion,
+    operation: SceneEditDirectCompletion<Infallible>,
     class: StorePreparationFailureClass,
     attempted: u64,
     consumed: u64,
 ) {
-    assert!(operation.output.is_none());
+    assert!(operation.evidence.is_none());
     let StoreTerminalCause::Failure(cause) = operation.terminal_cause else {
         panic!("the terminal owner must retain its failure");
     };
@@ -258,14 +259,14 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
     for (known_error, requested) in [(false, None), (true, Some(41)), (true, None)] {
         let polls = Arc::new(AtomicUsize::new(0));
         let resources = {
-            let scene = test_fixtures::canonical_triangle_scene();
+            let mut scene = test_fixtures::canonical_triangle_scene();
             let control = PostProcessControl::default().with_cancellation_signal(CountPolls {
                 polls: Arc::clone(&polls),
                 cancel_at: Arc::new(AtomicUsize::new(usize::MAX)),
             });
             let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
             let generation = scene.generation();
-            let mut operation = plan.start(&scene, control.into_runtime()).unwrap();
+            let mut operation = plan.start(&mut scene, control.into_runtime()).unwrap();
             let (attempted, initial, pending) = operation
                 .with_action_execution(|_, active| {
                     active.work_counters(PostProcessDimension::Work as usize)
@@ -311,7 +312,7 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
             let finished = operation
                 .finish_without_output(requested, final_progress())
                 .unwrap();
-            assert!(finished.output.is_none());
+            assert!(finished.evidence.is_none());
             assert_eq!(finished.control_cause, None);
             if known_error {
                 let StoreTerminalCause::Failure(cause) = finished.terminal_cause else {
@@ -335,13 +336,16 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
                 (initial + 3, initial + 3)
             );
             let expected = facts.peak_live_bytes();
-            let resources = PostProcessResourceEvidence::from_snapshot(finished.snapshot);
+            let resources = PostProcessResourceEvidence::from_snapshot(
+                finished.snapshot,
+                finished.control_cause,
+            );
             assert_eq!(resources.peak_live_bytes(), expected);
             assert_eq!(resources.attempted_work_actions(), initial + 3);
             assert_eq!(resources.consumed_work_actions(), initial + 3);
             assert_eq!(
                 resources.work_action_contract(),
-                "typed-scene-preparation-actions/v30"
+                "typed-scene-preparation-actions/v31"
             );
             assert_eq!(scene.generation(), generation);
             resources
@@ -553,8 +557,8 @@ fn runtime_refill_denial_keeps_the_literal_write_prefix_and_original_ledger_caus
 #[test]
 fn scratch_allocation_between_leaves_reuses_the_same_invocation_budget_after_drop() {
     let polls = Arc::new(AtomicUsize::new(0));
-    let scene = test_fixtures::canonical_triangle_scene();
-    let scratch_limit = test_startup_scratch_bytes(&scene)
+    let mut scene = test_fixtures::canonical_triangle_scene();
+    let scratch_limit = test_startup_scratch_bytes(&mut scene)
         + CapacityPlan::for_type::<u8>(0, 0, 3)
             .unwrap()
             .envelope_delta_bytes()
@@ -592,7 +596,7 @@ fn scratch_allocation_between_leaves_reuses_the_same_invocation_budget_after_dro
         assert_eq!(physical, [1, 2]);
         initial
     });
-    assert!(operation.output.is_none());
+    assert!(operation.evidence.is_none());
     assert_eq!(operation.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(operation.control_cause, None);
     let facts = operation.snapshot.as_ref();
@@ -803,7 +807,7 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
 
     // The ordinary allocation boundary intentionally checks entry, reservation and exit.
     for (count, cancel_poll) in [(0, usize::MAX), (0, 1), (usize::MAX, 1), (0, 2), (1, 3)] {
-        let scene = test_fixtures::canonical_triangle_scene();
+        let mut scene = test_fixtures::canonical_triangle_scene();
         let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
         let polls = Arc::new(AtomicUsize::new(0));
         let cancel_at = Arc::new(AtomicUsize::new(usize::MAX));
@@ -811,7 +815,7 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
             polls: Arc::clone(&polls),
             cancel_at: Arc::clone(&cancel_at),
         });
-        let mut operation = plan.start(&scene, control.into_runtime()).unwrap();
+        let mut operation = plan.start(&mut scene, control.into_runtime()).unwrap();
         polls.store(0, Ordering::Relaxed);
         cancel_at.store(cancel_poll, Ordering::Relaxed);
         let entered = std::cell::Cell::new(false);
@@ -839,7 +843,7 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
         let finished = operation
             .finish_without_output(None, final_progress())
             .unwrap();
-        assert!(finished.output.is_none());
+        assert!(finished.evidence.is_none());
         if cancel_poll == usize::MAX {
             assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
             assert_eq!(finished.control_cause, None);
@@ -861,7 +865,7 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
 #[test]
 fn invocation_classification_leaves_the_original_error_owned_after_host_and_source_exit() {
     let error = {
-        let scene = test_fixtures::canonical_triangle_scene();
+        let mut scene = test_fixtures::canonical_triangle_scene();
         let plan = RuntimePlan {
             limits: LedgerLimits::new(
                 0,
@@ -883,7 +887,7 @@ fn invocation_classification_leaves_the_original_error_owned_after_host_and_sour
             )
             .unwrap(),
         };
-        match plan.start(&scene, PostProcessControl::default().into_runtime()) {
+        match plan.start(&mut scene, PostProcessControl::default().into_runtime()) {
             Err(error) => error,
             Ok(_) => panic!("the terminal snapshot must obey its real live storage budget"),
         }

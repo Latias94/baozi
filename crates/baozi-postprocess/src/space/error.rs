@@ -91,21 +91,6 @@ pub struct SpaceConversionFailure {
 }
 
 impl SpaceConversionFailure {
-    pub(crate) const fn new(cause: SpaceConversionCause) -> Self {
-        Self {
-            cause,
-            resources: None,
-        }
-    }
-    pub(crate) fn terminal(
-        cause: SpaceConversionCause,
-        resources: PostProcessResourceEvidence,
-    ) -> Self {
-        Self {
-            cause,
-            resources: Some(resources),
-        }
-    }
     pub const fn cause(&self) -> &SpaceConversionCause {
         &self.cause
     }
@@ -144,6 +129,7 @@ impl From<crate::scene_edit::EditSemanticFailure> for SpaceConversionFailure {
                 SpaceConversionCause::MorphDependency { semantic }
             }
             EditCause::SpaceIssue { issue } => SpaceConversionCause::Issue { issue },
+            EditCause::SourceSpace { source } => SpaceConversionCause::Source { source },
             EditCause::Publication => SpaceConversionCause::Publication,
             EditCause::PublicationRejected { class, code } => {
                 SpaceConversionCause::PublicationRejected { class, code }

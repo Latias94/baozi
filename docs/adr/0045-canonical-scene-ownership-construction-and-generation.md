@@ -144,10 +144,12 @@ actual Scene owner without allocation, control callback or semantic validation. 
 zero Scenes and the original work and peak facts without constructing a retained fallback product. The former
 candidate/assembly `publish` API and its publication-result wrappers are removed.
 
-`SceneDirectCompletion` and `SceneEditDirectCompletion` are nongeneric. Each carries its actual
-optional output, terminal/control causes and `RetainedStorage<LedgerSnapshot>` containing the
-original admitted dense dimension staging. Numerical phase removal changes none of the source,
-generation, precision or physical-lifetime obligations above; actual metadata and exact-limit
+`SceneDirectCompletion` carries its optional newly constructed Scene, terminal/control causes and
+`RetainedStorage<LedgerSnapshot>` containing the original admitted dense dimension staging.
+`SceneEditDirectCompletion<E>` instead carries optional typed evidence for the already updated
+Scene, the same terminal facts and the original snapshot; it carries no new Scene. Its default
+evidence type is `Infallible` for no-output completion. Numerical phase removal changes none of the
+source, generation, precision or physical-lifetime obligations above; actual metadata and exact-limit
 boundaries follow ADR 0047.
 
 Construction must work on the caller's normal platform stack in debug and release builds. Necessary
@@ -208,51 +210,67 @@ members, or raw allocation/accounting authority.
 
 ### Immutability and Edits
 
-A published Scene is immutable. `SceneEditTransaction<'scene, O, PP, U, D>` owns the exact source
-borrow and one original `DirectStoreOperation` from startup through completion. Its private fields
+A published Scene exposes immutable reads. Canonical changes require exclusive access through
+`SceneEditTransaction<'scene, O, PP, U, D>`, which owns the actual `&mut ValidatedScene` and one
+original `DirectStoreOperation` from startup through completion. Its private fields
 cannot be replaced or extracted. `try_new(input, control, limits, policy)` starts that operation
 under independent invocation limits. `with_action_execution` lends the stored source and a short
-action execution capability; it exposes no raw operation or mutable transaction.
+action execution capability; neither short borrow escapes that callback. It exposes no raw
+operation or mutable transaction.
 
-`build_geometry` and `build_space` construct actual tables and complete evidence through short
-request, mapping and execution loans. They accept no separate Scene or operation. A resolved Space
-request must name the actual stored `SceneStorage` before traversal or construction; mismatch returns
-`Compile(InvalidSource)` and stops the output region. Generation-qualified targets and actual
-geometry/plan/table checks remain. Equal generation values or counts cannot replace those checks.
+`build_geometry` and `build_space` stage actual changed tables and complete evidence through short
+source, request, mapping and execution loans. They accept no separate Scene or operation.
+`build_space(target, source_assumptions, limits)` resolves from that same stored source inside its
+output region before collection traversal, preflight and construction. Its resolved value remains
+private to that short source borrow. No detached public `ResolvedSceneSpaceConversion`, duplicate
+pointer source check, `BoundSourceSeal` or separate `SceneSpacePlan.source` proof participates.
+Generation-qualified targets and actual geometry/domain relationships remain checked.
 
-The private `SceneEditCandidate` owns its tables, original operation origin and typed evidence,
-without source, request or scratch borrows. Transaction methods `complete_direct(candidate, progress)`
-and `finish_without_output(requested, progress)` consume the owner. The private original
-`LedgerIdentity` comparison rejects a foreign candidate before generation reservation, including
-two transactions borrowing the same source. No freely pairable build function, raw-operation
+`SceneGeometryEditCandidate` and `SceneSpaceEditCandidate` own only changed domain storage,
+original operation origin and complete evidence without source, request or scratch borrows.
+`complete_geometry(candidate, progress)` and `complete_space(candidate, progress)` accept their
+respective candidate types and return `SceneEditDirectCompletion<SceneGeometrySelectionEvidence>`
+and `SceneEditDirectCompletion<SceneSpaceConversionEvidence>`. `finish_without_output(requested,
+progress)` consumes the transaction with no evidence or generation. The private original
+`LedgerIdentity` comparison rejects a foreign candidate before generation reservation, even for
+the same source generation. No freely pairable build function, raw-operation
 accessor, replacement source token or retained lineage receipt participates in this interface.
 
 The private `graph::construct_scene_edit` constructor owns the actual `GeometrySelectionPlan`
 writes for every multi-target Selected topology, Normal and Tangent edit. It preserves mesh
-ownership, material assignments and instance links, and shares the immutable node/spatial,
-appearance, deformation and animation owners. Its target checks and writer retain geometry
+ownership, material assignments and instance links, leaving node/spatial, appearance, deformation
+and animation owners in the actual Scene. Its target checks and writer retain geometry
 shape/numeric checks, source projection, precision, generated conventions and morph/base dependencies.
 Attribute descriptors retain their own optional direct source reference while copying or projecting
 the declaration. Generated fields receive no invented source or operation-history node. Source
-inventories and other flat-origin domains share unchanged. Metadata owners still follow changed
+inventories and other flat-origin domains remain unchanged. Metadata owners still follow changed
 attribute addresses; if they require a profile-state rewrite, its actual metadata references close
-against the output before the constructor returns the existing candidate.
-Selected does not replay relations over those preserved columns or shared domains, or allocate
+against the destination before the constructor returns the typed geometry candidate.
+Selected does not replay relations over those preserved columns or unchanged domains, or allocate
 and initialize their relation scratch. Space binds all six private checked writers to the exact
 immutable source; they preserve reference columns and qualify actual new values without a second
 full output conversion/comparison or Fresh relation replay. Fresh Profile
-construction qualifies references against complete final tables; Space shares its exact owners.
+construction qualifies references against complete final tables; Space leaves its exact owners in place.
 Those routes do not repeat Profile writer checks at the final relation boundary.
 No global validation switch, caller skip flag, inherited proof or transported count plan selects
 these obligations.
 
-Final control and control-owner disposal precede generation reservation and local numerical
-completion. Mapping storage, replacement descriptors and prepared scratch end before the transaction
-is consumed. Changed success binds one accepted generation by moving actual owners. Consuming
-completion releases the stored source borrow and returns only owned results. Postprocess forms its
-complete owning report before swapping the caller's Scene once. Returned errors, cancellation,
-generation exhaustion and unwind preserve the original root and generation. Canonical execution
-that discovers no change uses `finish_without_output`, still checking work, cleanup and control
+Mapping storage, replacement descriptors and prepared scratch end before the transaction is consumed.
+Every input-sized write, descriptor shift, metadata remap and required relation check is complete
+under bounded work/control before terminal completion. Terminal progress and final polling,
+extension/control-owner disposal, generation reservation, local ledger completion and original
+snapshot extraction all succeed before any source owner changes. Core then replaces the fixed
+set of staged domain owners, assigns the accepted generation, and only afterward destroys retired
+owners. It performs no allocation, callback, semantic revalidation or fallible kind check in those
+owner replacements. Unchanged owners never leave the Scene.
+
+Consuming completion releases the mutable Scene borrow and returns only typed owned evidence and
+terminal facts for that already updated Scene. Postprocess forms its complete report without swapping
+a root. Geometry and Space cannot return a wrong-kind error after terminal success because their
+candidate and evidence types are distinct. Returned errors, cancellation, generation exhaustion,
+ledger or terminal snapshot failure and pre-commit unwind preserve the original contents and
+generation. Canonical execution that discovers no change uses `finish_without_output`, still
+checking work, cleanup and control
 without issuing a generation. The earlier lean selection path consumes read-only control without
 starting a canonical operation.
 
@@ -267,9 +285,21 @@ owns invocation attribution, immutable sharing and final-owner release.
 
 ### Private Typed Storage
 
-The private `SceneStorage` root owns `SceneTables`, containing the actual node, geometry, profile,
-spatial, deformation, animation, and appearance owners. Node rows retain an explicit synthetic/Matrix/TRS
-transform, ordered child ranges, optional name ranges, and optional spatial attachments.
+The private `SceneStorage` root owns `SceneTables`. Its eleven domain headers are inline
+`RetainedStorage<T>` values: nodes, spatial, deformation, animation, geometry directory, geometry
+fields, appearance rows, appearance payloads, profile sources, profile state and profile metadata.
+These headers uniquely own their admitted Vec backing without separate shared heap headers. Fresh
+construction builds all actual domains. Numeric and topology payloads beneath descriptors retain
+`SharedRetainedStorage<T>` and their existing final-alias release where sharing is required.
+
+An edit candidate owns `SceneTableChanges`, whose nine optional owner slots cover those domains
+except appearance payloads and profile sources. Current edits never replace those two domains;
+they stay in the Scene and need no delta slot. Only actually changed owners are staged. Commit
+returns retired owners in the same fixed shape, then Core assigns generation before dropping
+them. A complete replacement Scene, unchanged-header clone or hidden immutable-source fork is absent.
+
+Node rows retain an explicit synthetic/Matrix/TRS transform, ordered child ranges, optional name
+ranges, and optional spatial attachments.
 Geometry owns a compact logical-mesh, primitive, attribute, instance and name directory. Each
 attribute directly retains its complete immutable numeric payload, and each primitive retains
 its present index/polygon streams together. It has no root-wide scalar-kind pools and no edge to
@@ -322,8 +352,8 @@ time/interpolation/extrapolation types are shared by authoring, storage, and bor
 Finite negative pre-roll remains a canonical source value; format-specific time restrictions stay
 at the format boundary.
 
-Appearance has an inline `AppearanceStorage` root in `SceneTables`, containing two independently
-retained `SharedRetainedStorage` handles. `AppearanceRows` owns exactly five Vec tables: images,
+Appearance has an inline `AppearanceStorage` root in `SceneTables`, containing two uniquely owned
+inline `RetainedStorage` values. `AppearanceRows` owns exactly five Vec tables: images,
 samplers, textures, bindings, and materials. `AppearancePayloads` owns two byte pools: encoded images
 and combined UTF-8 text. The inline root has no separate retained allocation. Rows refer to these
 pools through checked logical ranges; they do not own nested byte buffers. Actual shared domain
@@ -338,10 +368,10 @@ rewrite, or immutable validation descriptors. Its closed behavior types do not r
 Initial appearance construction admits the row owner with five capacities and the payload owner
 with two capacities independently. Row construction performs one action per row; payload
 construction performs one descriptor action per image, binding, and material, plus the copied image
-and text bytes. A material length conversion rebuilds only the rows and shares the original payload
-owner. If the converted row bits are unchanged, both owners are shared. The appearance replacement
-has zero payload-copy work and zero rebuilt name-byte charge; actual destination relations and an
-explicit semantic snapshot retain their own metered observation work.
+and text bytes. A material length conversion stages only changed rows and leaves the original payload
+owner in the Scene. If the converted row bits are unchanged, neither owner is staged. The appearance
+replacement has zero payload-copy work and zero rebuilt name-byte charge; actual destination
+relations and an explicit semantic snapshot retain their own metered observation work.
 
 Core defines the row layout and exact `CapacityPlan` values. Operation owns invocation byte admission,
 allocation-bound attribution, shared ownership and final-owner release. A core builder runs only inside
@@ -355,44 +385,46 @@ extension names and digests are included once. There is no Scene record director
 count mirror to add to these contributions. Retired record/reference/transform leaf formulas and an
 empty-geometry-directory placeholder have no role in typed domain limits.
 Unused backing capacity and actual shared-header infrastructure remain in the creating operation's
-live-byte admission. Inline retained handles included in a domain's header formula retain
-their full target-ABI size in canonical bytes.
+live-byte admission. Each domain counts its data headers once; the surrounding retained-owner
+container is infrastructure rather than another data header. Handles stored inside actual rows
+retain their full target-ABI row width.
 These canonical-byte counters do not describe allocator overhead or process RSS.
 
-For appearance, the initialized canonical contribution is exactly the checked target-ABI sum:
+The current appearance planner uses this checked target-ABI expression for its canonical-byte limit:
 
 ```text
-size_of::<AppearanceStorage>()
-+ size_of::<AppearanceRows>()
+size_of::<AppearanceRows>()
 + size_of::<AppearancePayloads>()
 + image_count * size_of::<StoredImage>()
-+ sampler_count * size_of::<SamplerState>()
++ sampler_count * size_of::<StoredSampler>()
 + texture_count * size_of::<StoredTexture>()
 + binding_count * size_of::<StoredBinding>()
 + material_count * size_of::<StoredMaterial>()
 + used_image_bytes + used_text_bytes
 ```
 
-The first term counts the two complete inline handles; the next two count the five and two Vec descriptors.
-Even an empty appearance domain includes these three data headers. A candidate still counts the
-used pools in its canonical footprint when it shares them with an ancestor. This is a logical
-initialized-data limit, not the incremental physical allocation cost of that edit.
+`AppearanceStorage` contains those inline data headers and their retained attribution; adding its
+size again would count both data and infrastructure twice. Profile likewise counts its actual
+`SourcePayloads`, `ProfileState` and `MetadataPayloads` headers once, without adding the containing
+`ProfileStorage`. Used image/text pools remain part of the destination's logical data even when an
+edit leaves their owner in place. Canonical-byte limits and invocation live-byte admission remain
+distinct and enforced; neither counter describes a process footprint.
 
-Invocation storage admission instead covers two independent owners, each with one shared-header allocation
-and its qualified Vec backing allocations. Each shared header contains the corresponding data
-header and private ownership/attribution infrastructure. The inline root belongs to the containing
-Scene allocation and does not create a third shared-header allocation. The physical owner headers
-already contain `AppearanceRows` or `AppearancePayloads`; their sizes must not be added a second
-time. Spare capacity and the ownership infrastructure count toward invocation live-byte admission.
-One attribution follows each new allocation through its final alias while the creating invocation
-is active. Sharing an existing payload owner creates neither a duplicate allocation charge nor a
-new name-byte charge. After completion, actual ownership persists without a quota inherited by later
-edits. These byte observations do not measure allocator-private overhead or RSS. ADR 0044 owns
-admission, weak attribution and final-owner release.
+Invocation storage admission covers the two owners' actual Vec backing capacities, with no separate
+shared-header allocation for either inline domain owner. Each inline value contains its data header
+and attribution inside the Scene or staged candidate. Any necessary containing heap allocation
+must itself be admitted and fallible before terminal success; this design requires no speculative
+heap shell. Spare Vec capacity remains in invocation live-byte admission. Keeping an existing
+payload owner in the Scene creates neither a duplicate allocation charge nor a new name-byte charge.
+After completion, actual ownership persists without a quota inherited by later edits. These byte
+observations do not measure allocator-private overhead or RSS. ADR 0044 owns admission, weak
+attribution and final-owner release.
 
-Typed table owners use operation's final-owner-backed `SharedRetainedStorage<T>`, with one centrally
-admitted and charged shared header per table owner; inline evidence and path storage retain their
-existing `RetainedStorage<T>` owner without a separate header per path.
+Typed domain headers and inline evidence/path storage use `RetainedStorage<T>`. The original output
+executor's inline factory keeps preparation, work admission, sticky causes, caught-panic ineligibility
+and actual-capacity reconciliation; binding adds no shared header. Complete numeric/topology payloads
+continue using the existing final-owner-backed `SharedRetainedStorage<T>` and its actual admitted
+shared header. This does not introduce another allocator or storage abstraction.
 
 Final relation validation borrows the actual immutable tables and scalar pools. It allocates only
 mutable marks, traversal state, and caches required by an algorithm; immutable node, geometry, spatial,
@@ -408,7 +440,7 @@ slices escape that pool; neither a mutable slice nor an unchecked Vec conversion
 The geometry writer also owns source ranges, coverage, attribute shape/schema, topology,
 sparse index order and primitive index bounds. Fresh geometry relation validation closes
 material and instance mesh/node targets against actual destination owners. Selected preserves those
-columns at its writer and shares their immutable targets. Space also preserves those columns,
+columns at its writer and leaves their target owners in the Scene. Space also preserves those columns,
 while checked writers qualify actual converted tuples and remapped indices. Other domains likewise qualify local
 values at their actual writers. Generated unit normals, tangent signs, exact
 bit correspondence and spatial overflow/underflow remain separate obligations.
@@ -447,8 +479,8 @@ prepass, then writes the two real row/payload owners. Image lengths, material fa
 semantics and names qualify at those writes. Final appearance relations check only texture
 targets, complete material binding ownership and material-local role authority against the actual
 destination. Source identity, encoded bytes, digest ownership and all present closed material
-values remain unchanged. Fresh construction uses that final relation closure; Selected shares
-both unchanged appearance owners. Space preserves references while writing converted lengths
+values remain unchanged. Fresh construction uses that final relation closure; Selected leaves
+both unchanged appearance owners in the Scene. Space preserves references while writing converted lengths
 under its complete numeric preflight. No post-write full scalar or layout comparison remains.
 
 One source-bound geometry construction measures descriptor lengths and checked capacity totals,
@@ -466,10 +498,10 @@ has not been observed. Once a cause is observed, existing first-cause and cleanu
 rules apply. Unpublished historical prevalidation ordering does not require another float pass.
 
 Geometry retains its logical-mesh, mesh-instance and text directory independently from its
-current primitive and attribute fields. Each uses the existing shared retained owner; their
-backing capacities and actual headers are admitted separately. Fresh construction admits both
-directories before the first numerical source callback. Selected geometry and space edits share
-the unchanged directory while building their real current fields. Builtin Normal/Tangent
+current primitive and attribute fields. Each uses a unique inline retained owner; their
+backing capacities are admitted separately without shared domain headers. Fresh construction admits
+both directories before the first numerical source callback. Selected geometry and space edits leave
+an unchanged directory in the Scene while staging their real changed fields. Builtin Normal/Tangent
 additions preserve existing text offsets. Removing a named declaration triggers real text
 compaction and rebases all surviving attribute and mesh names. No directory retains an ancestor
 geometry owner or an obsolete numeric field. Removed static-directory planning, copying and
@@ -499,7 +531,7 @@ their historical counts. Fresh geometry, appearance and animation final relation
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v30` contract describes the concrete
+`typed-scene-preparation-actions/v31` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 Generated Smooth normals may use V Vertex rows instead of C Corner rows when their actual
 vertex accumulators establish full vertex coverage and smoothing groups are absent or uniformly
@@ -522,12 +554,12 @@ request on TriangleList/point/line rows. It returns unchanged with zero discover
 storage, retaining initial/final control. Complex surface kinds, normal/tangent changes and
 explicit selections keep their actual discovery and policy checks.
 
-A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
-deformation, and animation owners and both appearance children.
-Geometry tables and their payload pools retain their original addresses and actual shared owners
-across source and destination generations. No generic geometry-record rebuild or dynamic payload-slot scan is part
-of that edit. Spatial declarations and camera/light definitions retain their original owner while
-node placement references remain centrally checked. A Matrix/TRS width change does not change the
+When an edit changes node transforms, it stages the node table and leaves unchanged geometry,
+spatial, deformation, animation and both appearance owners in the Scene. Geometry Vec backing
+and its actual numeric/topology payload owners remain unchanged. No generic geometry-record rebuild
+or dynamic payload-slot scan is part of that change. Spatial declarations and camera/light
+definitions retain their original owner while node placement references remain centrally checked.
+A Matrix/TRS width change does not change the
 node table layout. Deformation validation borrows its real rows and payloads, retaining only
 per-logical-mesh palette maxima and bounded uniqueness marks. Animation target-width checks borrow
 the same deformation and geometry owners rather than constructing cross-domain descriptors.
@@ -536,8 +568,8 @@ They keep checked range/UTF-8 reads and traversal exhaustion, without numeric/gr
 private pool-layout re-proving.
 Fresh animation relation validation allocates only per-target duplicate marks when
 channels exist. Its work and mark capacity come from the actual destination tables, without
-inheriting a source animation schedule. Selected shares the unchanged animation owner and preserves
-its target domains without repeating this validation or allocating these marks. Space's actual
+inheriting a source animation schedule. Selected leaves the unchanged animation owner in place and
+preserves its target domains without repeating this validation or allocating these marks. Space's actual
 writer preserves target/clip ranges and writes checked converted samples, without rebuilding
 duplicate marks for unchanged targets. A failed Fresh relation
 retains original clip-local channel and producer target coordinates from the still-borrowed input
@@ -550,12 +582,14 @@ actual row writer; encoded contents remain opaque and are copied unchanged. Byte
 the entire payload; actual copying and semantic hashing meter the bytes they process.
 
 Typed owners follow the same rejection, publication, and ordinary host-unwind lifecycle as the
-other domains. Dropping either generation first leaves shared geometry, spatial, appearance,
-deformation, and animation data available to the survivor. Each appearance child has its own final
-handle and releases its storage before its charge; an old row owner can end while its payload owner
-remains shared by another generation. A refused build action drops partially initialized vectors
-before the central admission is released. Each retained owner keeps its buffers and allocation-bound
-attribution inseparable; public code cannot detach rows, pools or accounting authority. Final shared
+other domains. Unchanged domain owners remain in the actual Scene across a successful edit; a
+rejected candidate owns no aliases to those domain headers. Shared numeric/topology payloads
+remain readable while any real descriptor retains them. After successful owner replacement and
+generation update, an old appearance row owner can end while the unchanged payload owner remains
+in the Scene. Each inline owner releases its storage before its charge. A refused build action
+drops partially initialized vectors before the central admission is released. Each retained owner
+keeps its buffers and allocation-bound attribution inseparable; public code cannot detach rows,
+pools or accounting authority. Final shared
 release frees the header, destroys payload/backing, then releases attribution; inline owners destroy
 payload before attribution.
 
@@ -566,7 +600,8 @@ sealed source borrow and actual closed table fields. Published storage retains n
 control edge. Completed Scenes and reports may together exceed any one invocation's budget; Baozi
 provides no aggregate retained-memory ceiling across operations.
 
-Successful construction yields one actual Scene output. Edit evidence owns its real target rows and
+Successful fresh construction yields one actual Scene output. Edit completion updates the already
+borrowed Scene and returns typed evidence without another Scene. Edit evidence owns its real target rows and
 Corner/Face origin buffers, or inline Space facts; fresh import creates no evidence record repeating
 Scene counts. Changed and no-output completion use the same direct operation and original numerical
 ledger. Requested semantic rejection remains provisional under the first trusted runtime cause.
@@ -593,26 +628,27 @@ operation digest, parent history or depth state.
 
 Payload pools may follow producer order while descriptors use canonical owner/key ordering.
 Readers and metadata compaction use their actual checked ranges. With no metadata deletion, edits
-share the exact payload owner and preserve its ranges. When all supplied origin and metadata
-descriptors also retain their owners and ranges, the edit shares the actual state owner instead of
-allocating, copying and sorting those same rows. Space conversion preserves these addresses by
-construction; selected geometry determines descriptor changes during its existing planning passes.
+leave the exact payload owner in the Scene and preserve its ranges. When all supplied origin and
+metadata descriptors also retain their owners and ranges, the edit leaves the actual state owner
+in place instead of allocating, copying and sorting those same rows. Space conversion preserves
+these addresses by construction; selected geometry determines descriptor changes during its existing planning passes.
 Attribute origins live in their actual descriptors, so their removal or shifted addresses do not
 rebuild profile state. Deleted or shifted entity metadata still requires a state rewrite.
 The fresh writer checks real source-to-resource links, supplied origin owner/source references
 and entity/source metadata owners against the complete actual destination-domain layout, while
-the node map still belongs to construction. Space shares those three exact Profile owners and
-its private writers preserve their addresses. A final replay of those same checks and
+the node map still belongs to construction. Space leaves those three exact Profile owners in the
+Scene and its private writers preserve their addresses. A final replay of those same checks and
 its source/origin/metadata work quote are removed. Selected closes actual rewritten metadata owners;
 its unchanged source/resource inventory and flat-origin domains introduce no new references. An
-entirely shared profile has no relation traversal. A remaining relation failure after complete tables retains DraftBuilt; a malformed
-local input rejected before complete tables cannot claim that boundary.
+entirely unchanged profile has no relation traversal. A remaining relation failure after complete
+tables retains DraftBuilt; a malformed local input rejected before complete tables cannot claim that boundary.
 
 An edit derives its owner layout from concrete final domain tables. It carries Attribute origins
-with their descriptors, remaps metadata when owner coordinates change, shares unchanged source inventories and
-payloads, and gives generated fields no fabricated origin. Target/Corner/Face correspondence and
-source precision remain actual edit obligations. No independent owner-count plan, semantic history
-or inherited validation proof authorizes the destination. ADR 0048 owns the source-fact contract.
+with their descriptors, remaps metadata when owner coordinates change, leaves unchanged source
+inventories and payload owners in place, and gives generated fields no fabricated origin.
+Target/Corner/Face correspondence and source precision remain actual edit obligations. No independent
+owner-count plan, semantic history or inherited validation proof authorizes the destination.
+ADR 0048 owns the source-fact contract.
 
 The D1 behavior gates cover borrowed Vertex/Corner/Face data, dense F64 values, sparse defaults and
 ordered indices, malformed ranges and references, interruption before a validation or copy action,
@@ -621,6 +657,12 @@ plan's ignored scale fixtures record deterministic work and allocator-request ob
 from process memory. These gates and the combined build must execute on the integrated source before
 the cutover is reported as accepted; the storage design and this ADR alone are not runtime evidence.
 
+The [unique Scene domains qualification](../reviews/2026-11-15-unique-scene-domains.md) executes
+these integrated behavior and release checks, including the one-MiB-stack cases, independent
+consumers and actual archives. Scene is 1,928 inline bytes on the qualified target. Paired timing
+shows no repeated improvement or regression; the complete rounds retain four repeated timing
+breaches, so this ownership acceptance does not close the parent performance goal.
+
 ### Interface Ownership
 
 | Interface | Owner | Guarantee |
@@ -628,7 +670,7 @@ the cutover is reported as accepted; the storage design and this ADR alone are n
 | Typed authoring values | `baozi-core` semantic domains | Describe canonical meaning without storage or publication authority |
 | Construction description and continuation | `baozi-core` | Binds one complete authoring input to its sealed construction and consumes it once |
 | Pending canonical candidate | `baozi-import` session with actual accepted tables | Keeps unpublished ownership private and separate from parser acceptance |
-| Validated Scene | `baozi-core` | Owns one immutable, centrally validated generation |
+| Validated Scene | `baozi-core` | Uniquely owns one centrally validated generation, with immutable views and exclusive transactional edits |
 | Import orchestration | ADR 0046 | Holds the sole outcome owner and reconciles `ParseResult<()>` before consuming direct completion |
 | Ledger accounting | ADR 0047 | Admits invocation work and storage; records completed work and peaks |
 | Retained storage | ADR 0044 | Couples invocation attribution to actual allocation lifetime and final-owner release |
@@ -658,7 +700,7 @@ Positive:
 - one description owns work, shape, validation, and execution facts;
 - storage layout can evolve without changing the public Scene contract;
 - failure cannot expose a partial Scene or a published generation; and
-- edit transactions preserve immutable source generations.
+- edit transactions preserve original contents until successful terminal completion, then replace only changed owners and generation.
 
 Negative:
 
@@ -696,9 +738,11 @@ Negative:
   and retains the candidate privately without a public `SceneDraft` descriptor.
 - Central validation and session acceptance are mandatory and precede generation reservation.
 - The private candidate, original-operation identity, and generation admission cannot be bypassed by parser success.
-- `ValidatedScene` is immutable, owns one generation, and exposes no raw retained storage.
+- `ValidatedScene` owns one generation, exposes immutable views and no raw retained storage, and
+  admits canonical changes only through its exclusive Core transaction.
 - Failure or containment exposes no partial Scene and cannot be relabeled as success.
-- Edits publish a new generation transactionally and never mutate the source generation.
+- Edits stage only changed domains, preserve original contents on failure, and update owners and
+  generation before destroying retired owners on success; completion contains evidence, not a new Scene.
 - The edit transaction owns source and operation together; build and completion cannot substitute
   another source or raw operation. Completed results inherit no persistent quota.
 - Format, import, facade, snapshot, fuzz, and postprocess consumers use this same Scene model.

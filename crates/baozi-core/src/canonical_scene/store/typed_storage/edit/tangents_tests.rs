@@ -8,7 +8,7 @@ use crate::canonical_scene::store::typed_storage::edit::selected::{
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixtureData, GeometryFixtures, finish_output, fixture_operation,
+    GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, geometry_facts,
 };
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
@@ -342,16 +342,32 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         let output = operation
             .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let output = finish_output(operation, output);
+        let planned_name_bytes = plan.name_bytes();
+        let output_sources: Vec<_> = (0..plan.output_attribute_count())
+            .map(|row| super::source_attribute_for_output(plan, row))
+            .collect();
+        let output_rows: Vec<_> = (0..source.attributes().len() as u32)
+            .map(|row| plan.output_attribute(row))
+            .collect();
+        let source_facts = geometry_facts(&source);
+        let output = finish_geometry_edit(operation, source.data, output);
+        let source = source_facts;
         let output = &output;
         assert_eq!(
-            std::ptr::eq(output.directory.as_ref(), source.directory.as_ref()),
+            ([
+                output.logical_meshes().as_ptr() as usize,
+                output.mesh_instances().as_ptr() as usize,
+                output.names().as_ptr() as usize
+            ] == source.directory_backing),
             !had_tangent
         );
-        assert!(!std::ptr::eq(
-            output.fields.as_ref(),
-            source.fields.as_ref()
-        ));
+        assert_ne!(
+            [
+                output.primitives().as_ptr() as usize,
+                output.attributes().as_ptr() as usize
+            ],
+            source.fields_backing
+        );
         let mut validation = Control::default();
         assert_eq!(
             output.validate_relations(&mut validation, &relation_nodes(2), &relation_appearance(0)),
@@ -374,11 +390,8 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             source.primitives()[2].attributes.start() + usize::from(!had_tangent)
         );
         for source_row in 0..source.attributes().len() as u32 {
-            let destination = plan.output_attribute(source_row).unwrap();
-            assert_eq!(
-                super::source_attribute_for_output(plan, destination),
-                Some(source_row)
-            );
+            let destination = output_rows[(source_row) as usize].unwrap();
+            assert_eq!(output_sources[(destination) as usize], Some(source_row));
             if destination == 5 {
                 continue;
             }
@@ -483,7 +496,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             0
         };
         assert_eq!(
-            plan.name_bytes(),
+            planned_name_bytes,
             if removed == 0 {
                 0
             } else {
@@ -535,7 +548,9 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
         let output = operation
             .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let output = finish_output(operation, output);
+        let source_facts = geometry_facts(&source);
+        let output = finish_geometry_edit(operation, source.data, output);
+        let source = source_facts;
         let output = &output;
         assert_eq!(
             output.validate_relations(
@@ -633,7 +648,7 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let _output = finish_output(operation, output);
+    let _output = finish_geometry_edit(operation, source.data, output);
 }
 
 #[test]
@@ -690,7 +705,9 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
         let output = operation
             .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let output = finish_output(operation, output);
+        let source_facts = geometry_facts(&source);
+        let output = finish_geometry_edit(operation, source.data, output);
+        let source = source_facts;
         let output = &output;
         assert!(std::ptr::eq(
             output.attributes()[output_row].payload.as_ref(),

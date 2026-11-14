@@ -1,14 +1,15 @@
-//! Private typed Scene tables with independently replaceable geometry fields.
+//! Private typed Scene domains owned inline and replaced only when changed.
 //!
-//! The containing Scene owns these tables through operation's retained-storage owner. In
-//! particular, no row contains a publication-local concrete-store slot: an unchanged geometry
-//! owner can therefore be shared by a new generation without rewriting its rows or payloads.
+//! Unchanged domain owners stay in the Scene. Numeric and topology payloads retain their
+//! independently shared physical storage when new field descriptors need the same values.
 
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::ops::Range;
 
-use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage as RetainedStorage;
+use baozi_operation::__retained_store_integration::authority::{
+    RetainedStorage, SharedRetainedStorage,
+};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::entity::AuthoredTransform;
@@ -38,6 +39,69 @@ pub(super) struct SceneTables {
     pub(super) animation: RetainedStorage<animation::AnimationStorage>,
     pub(super) appearance: appearance::AppearanceStorage,
     pub(super) profile: profile::ProfileStorage,
+}
+
+/// A fixed set of replacement owners, or the retired owners returned by commit.
+#[derive(Default)]
+pub(in crate::canonical_scene::store) struct SceneTableChanges {
+    pub(in crate::canonical_scene::store) nodes: Option<RetainedStorage<NodeStorage>>,
+    pub(in crate::canonical_scene::store) spatial: Option<RetainedStorage<spatial::SpatialStorage>>,
+    pub(in crate::canonical_scene::store) deformation:
+        Option<RetainedStorage<deformation::DeformationStorage>>,
+    pub(in crate::canonical_scene::store) animation:
+        Option<RetainedStorage<animation::AnimationStorage>>,
+    pub(in crate::canonical_scene::store) geometry_directory:
+        Option<RetainedStorage<GeometryDirectory>>,
+    pub(in crate::canonical_scene::store) geometry_fields: Option<RetainedStorage<GeometryFields>>,
+    pub(in crate::canonical_scene::store) appearance_rows:
+        Option<RetainedStorage<appearance::AppearanceRows>>,
+    pub(in crate::canonical_scene::store) profile_state:
+        Option<RetainedStorage<profile::ProfileState>>,
+    pub(in crate::canonical_scene::store) profile_metadata:
+        Option<RetainedStorage<profile::MetadataPayloads>>,
+}
+
+impl SceneTableChanges {
+    /// Replaces only staged domains. The caller keeps retired owners until generation advances.
+    #[must_use]
+    pub(in crate::canonical_scene::store) fn commit(self, tables: &mut SceneTables) -> Self {
+        Self {
+            nodes: self
+                .nodes
+                .map(|owner| std::mem::replace(&mut tables.nodes, owner)),
+            spatial: self
+                .spatial
+                .map(|owner| std::mem::replace(&mut tables.spatial, owner)),
+            deformation: self
+                .deformation
+                .map(|owner| std::mem::replace(&mut tables.deformation, owner)),
+            animation: self
+                .animation
+                .map(|owner| std::mem::replace(&mut tables.animation, owner)),
+            geometry_directory: self
+                .geometry_directory
+                .map(|owner| std::mem::replace(&mut tables.geometry.directory, owner)),
+            geometry_fields: self
+                .geometry_fields
+                .map(|owner| std::mem::replace(&mut tables.geometry.fields, owner)),
+            appearance_rows: self
+                .appearance_rows
+                .map(|owner| std::mem::replace(&mut tables.appearance.rows, owner)),
+            profile_state: self
+                .profile_state
+                .map(|owner| std::mem::replace(&mut tables.profile.state, owner)),
+            profile_metadata: self
+                .profile_metadata
+                .map(|owner| std::mem::replace(&mut tables.profile.metadata, owner)),
+        }
+    }
+}
+
+/// Selected geometry can replace fields and, when compacting names, its directory.
+#[derive(Default)]
+pub(in crate::canonical_scene::store) struct GeometryChanges {
+    pub(in crate::canonical_scene::store) directory: Option<RetainedStorage<GeometryDirectory>>,
+    pub(in crate::canonical_scene::store) fields: Option<RetainedStorage<GeometryFields>>,
 }
 
 /// A half-open range in exactly one private typed table or scalar pool.
@@ -283,7 +347,7 @@ pub(super) struct StoredAttribute {
     pub(super) domain: AttributeDomain,
     pub(super) lanes: u8,
     pub(super) element_count: u32,
-    pub(super) payload: RetainedStorage<StoredAttributePayload>,
+    pub(super) payload: SharedRetainedStorage<StoredAttributePayload>,
 }
 
 impl std::fmt::Debug for StoredAttribute {

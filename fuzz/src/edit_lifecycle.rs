@@ -259,7 +259,7 @@ fn finish_edit(
             assert!(report.matches_scene(scene));
             assert_eq!(
                 report.resources().work_action_contract(),
-                "typed-scene-preparation-actions/v30"
+                "typed-scene-preparation-actions/v31"
             );
             match report.disposition() {
                 PostProcessRunDisposition::Changed => {

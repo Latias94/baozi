@@ -157,163 +157,9 @@ fn double_lengths() -> SpaceConversion {
     SpaceConversion::try_new(&SceneSpace::STANDARD_TARGET, target, None).unwrap()
 }
 
-#[test]
-fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_parents() {
-    let source = source_appearance(true);
-    let space = SceneSpacePlan::try_new(
-        &source.scene.tables,
-        double_lengths(),
-        &mut Control::default(),
-    )
-    .unwrap();
-    assert!(space.appearance().changes_storage());
-    assert_eq!(space.appearance().name_bytes(), 0);
-    assert_eq!(space.appearance().work(), 9);
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-        &source.scene,
-        space,
-        &mut || Ok(()),
-    )
-    .unwrap();
-    let plan = pending.profile;
-    let output = retain_edit(pending);
-    let tables = output.output();
-    let before = &source.scene.tables.appearance;
-    let after = &tables.appearance;
-    assert!(!std::ptr::eq(before.rows.as_ref(), after.rows.as_ref()));
-    assert!(std::ptr::eq(
-        before.payloads.as_ref(),
-        after.payloads.as_ref()
-    ));
-    assert_eq!(
-        after.rows.as_ref().materials[0]
-            .factors
-            .thickness()
-            .unwrap()
-            .thickness(),
-        8.0
-    );
-    assert_eq!(after.rows.as_ref().bindings[0].strength.get(), -4.0);
-    assert_eq!(appearance_relation_work(after.rows.as_ref()), Some(8));
-    let mut relations = Control::default();
-    assert!(
-        after
-            .rows
-            .as_ref()
-            .validate_relations(&mut relations)
-            .unwrap()
-            .unwrap()
-    );
-    assert_eq!(relations.0, 8);
-
-    assert_valid_profile(tables, plan);
-    drop(source);
-    assert_eq!(
-        output.output().appearance.payloads.as_ref().image_bytes,
-        [0xde, 0xad, 0xbe, 0xef]
-    );
-    drop(output);
-}
-
-#[test]
-fn unchanged_lengths_share_both_actual_owners() {
-    let source = source_appearance(false);
-    let sibling = source_appearance(false);
-    let space = SceneSpacePlan::try_new(
-        &source.scene.tables,
-        double_lengths(),
-        &mut Control::default(),
-    )
-    .unwrap();
-    let appearance = space.appearance();
-    assert!(!appearance.changes_storage());
-    assert!(!std::ptr::eq(
-        source.scene.tables.appearance.payloads.as_ref(),
-        sibling.scene.tables.appearance.payloads.as_ref()
-    ));
-    assert_eq!(
-        source.scene.tables.appearance.payloads.as_ref().image_bytes,
-        sibling
-            .scene
-            .tables
-            .appearance
-            .payloads
-            .as_ref()
-            .image_bytes
-    );
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-        &source.scene,
-        space,
-        &mut || Ok(()),
-    )
-    .unwrap();
-    let output = retain_edit(pending);
-    assert!(std::ptr::eq(
-        source.scene.tables.appearance.rows.as_ref(),
-        output.output().appearance.rows.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        source.scene.tables.appearance.payloads.as_ref(),
-        output.output().appearance.payloads.as_ref()
-    ));
-    let mut relations = Control::default();
-    assert!(
-        output
-            .output()
-            .appearance
-            .rows
-            .as_ref()
-            .validate_relations(&mut relations)
-            .unwrap()
-            .unwrap()
-    );
-    assert_eq!(relations.0, 8);
-    drop(source);
-    drop(sibling);
-    drop(output);
-}
-
-#[test]
-fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source_drop() {
-    let source = source_appearance_geometry(true, true);
-    let mut mappings = Vec::with_capacity(1);
-    let normals = [[0.0, 0.0, 1.0]; 3];
-    let mut replacement = SceneGeometryReplacement::new(crate::identity::PrimitiveId::new(
-        crate::identity::LogicalMeshId::new(source.scene.generation, 0),
-        0,
-    ));
-    replacement.normals = Some(VectorValues::F32(&normals));
-    replacement.normal_domain = crate::attribute::AttributeDomain::Vertex;
-    let edits = [replacement];
-    let geometry = GeometrySelectionPlan::try_new(
-        source.scene.read_geometry(),
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
-        &mut Control::default(),
-    )
-    .unwrap();
-    let pending = BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
-        &source.scene,
-        geometry,
-        &mut || Ok(()),
-    )
-    .unwrap();
-    let output = retain_edit(pending);
-    assert!(std::ptr::eq(
-        source.scene.tables.appearance.rows.as_ref(),
-        output.output().appearance.rows.as_ref()
-    ));
-    assert!(std::ptr::eq(
-        source.scene.tables.appearance.payloads.as_ref(),
-        output.output().appearance.payloads.as_ref()
-    ));
-    drop(source);
-    let appearance = &output.output().appearance;
-    assert_eq!(
-        appearance.payloads.as_ref().image_bytes,
-        [0xde, 0xad, 0xbe, 0xef]
-    );
-    assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -2.0);
+fn assert_appearance_relations(
+    appearance: &crate::canonical_scene::store::typed_storage::appearance::AppearanceStorage,
+) {
     assert_eq!(appearance_relation_work(appearance.rows.as_ref()), Some(8));
     let mut relations = Control::default();
     assert!(
@@ -325,7 +171,179 @@ fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source
             .unwrap()
     );
     assert_eq!(relations.0, 8);
-    drop(output);
+}
+
+#[test]
+fn changed_lengths_replace_rows_and_preserve_exact_payload_backing_and_relations() {
+    let source = source_appearance(true);
+    let mut input = ValidatedScene::from_node_scene(source.scene);
+    let space = SceneSpacePlan::try_new(
+        scene_tables(&input),
+        double_lengths(),
+        &mut Control::default(),
+    )
+    .unwrap();
+    assert!(space.appearance().changes_storage());
+    assert_eq!(space.appearance().name_bytes(), 0);
+    assert_eq!(space.appearance().work(), 9);
+    let plan = space_profile_facts(input.as_node_scene(), double_lengths());
+    let rows = scene_tables(&input)
+        .appearance
+        .rows
+        .as_ref()
+        .materials
+        .as_ptr();
+    let payload = scene_tables(&input)
+        .appearance
+        .payloads
+        .as_ref()
+        .image_bytes
+        .as_ptr();
+    let report = publish_space_edit(&mut input, double_lengths().target(), None);
+    let appearance = &scene_tables(&input).appearance;
+    assert_ne!(appearance.rows.as_ref().materials.as_ptr(), rows);
+    assert_eq!(appearance.payloads.as_ref().image_bytes.as_ptr(), payload);
+    assert_eq!(
+        appearance.rows.as_ref().materials[0]
+            .factors
+            .thickness()
+            .unwrap()
+            .thickness(),
+        8.0
+    );
+    assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -4.0);
+    assert_appearance_relations(appearance);
+    assert_valid_profile(scene_tables(&input), plan);
+    drop(source.report);
+    assert_eq!(
+        scene_tables(&input)
+            .appearance
+            .payloads
+            .as_ref()
+            .image_bytes,
+        [0xde, 0xad, 0xbe, 0xef]
+    );
+    drop(input);
+    assert_eq!(report.evidence.target(), double_lengths().target());
+}
+
+#[test]
+fn unchanged_lengths_preserve_rows_and_payload_backing_with_exact_signed_zero() {
+    let source = source_appearance(false);
+    let sibling = source_appearance(false);
+    let mut input = ValidatedScene::from_node_scene(source.scene);
+    let space = SceneSpacePlan::try_new(
+        scene_tables(&input),
+        double_lengths(),
+        &mut Control::default(),
+    )
+    .unwrap();
+    assert!(!space.appearance().changes_storage());
+    let before = &scene_tables(&input).appearance;
+    assert_ne!(
+        before.payloads.as_ref().image_bytes.as_ptr(),
+        sibling
+            .scene
+            .tables
+            .appearance
+            .payloads
+            .as_ref()
+            .image_bytes
+            .as_ptr()
+    );
+    assert_eq!(
+        before.payloads.as_ref().image_bytes,
+        sibling
+            .scene
+            .tables
+            .appearance
+            .payloads
+            .as_ref()
+            .image_bytes
+    );
+    let rows = before.rows.as_ref().materials.as_ptr();
+    let payload = before.payloads.as_ref().image_bytes.as_ptr();
+    let strengths: Vec<_> = before
+        .rows
+        .as_ref()
+        .bindings
+        .iter()
+        .map(|binding| binding.strength.get().to_bits())
+        .collect();
+    let report = publish_space_edit(&mut input, double_lengths().target(), None);
+    let appearance = &scene_tables(&input).appearance;
+    assert_eq!(appearance.rows.as_ref().materials.as_ptr(), rows);
+    assert_eq!(appearance.payloads.as_ref().image_bytes.as_ptr(), payload);
+    assert_eq!(
+        appearance
+            .rows
+            .as_ref()
+            .bindings
+            .iter()
+            .map(|binding| binding.strength.get().to_bits())
+            .collect::<Vec<_>>(),
+        strengths
+    );
+    assert_appearance_relations(appearance);
+    drop(sibling);
+    drop(source.report);
+    drop(report);
+    assert_eq!(
+        scene_tables(&input)
+            .appearance
+            .payloads
+            .as_ref()
+            .image_bytes,
+        [0xde, 0xad, 0xbe, 0xef]
+    );
+}
+
+#[test]
+fn selected_edit_preserves_actual_appearance_owners_and_their_relations() {
+    let source = source_appearance_geometry(true, true);
+    let mut input = ValidatedScene::from_node_scene(source.scene);
+    let target = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let rows = scene_tables(&input)
+        .appearance
+        .rows
+        .as_ref()
+        .materials
+        .as_ptr();
+    let payload = scene_tables(&input)
+        .appearance
+        .payloads
+        .as_ref()
+        .image_bytes
+        .as_ptr();
+    let normals = [[0.0, 0.0, 1.0]; 3];
+    let mut replacement = SceneGeometryReplacement::new(target);
+    replacement.normals = Some(VectorValues::F32(&normals));
+    replacement.normal_domain = crate::attribute::AttributeDomain::Vertex;
+    let report = publish_selected_edit(&mut input, &[replacement]);
+    let appearance = &scene_tables(&input).appearance;
+    assert_eq!(appearance.rows.as_ref().materials.as_ptr(), rows);
+    assert_eq!(appearance.payloads.as_ref().image_bytes.as_ptr(), payload);
+    assert_eq!(
+        appearance.payloads.as_ref().image_bytes,
+        [0xde, 0xad, 0xbe, 0xef]
+    );
+    assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -2.0);
+    assert_appearance_relations(appearance);
+    drop(source.report);
+    drop(report);
+    assert_eq!(
+        scene_tables(&input).appearance.rows.as_ref().bindings[0]
+            .strength
+            .get(),
+        -2.0
+    );
 }
 
 #[test]
@@ -334,7 +352,6 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
-
     struct Stop {
         armed: Arc<AtomicBool>,
         polls: Arc<AtomicUsize>,
@@ -346,70 +363,68 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
                 && self.polls.fetch_add(1, Ordering::Relaxed) >= self.at
         }
     }
-    let source = source_appearance(true);
-
-    let source_generation = source.scene.generation();
-    let source_space = source.scene.tables.spatial.as_ref().space.clone();
     let run = |at| {
-        let space = SceneSpacePlan::try_new(
-            &source.scene.tables,
-            double_lengths(),
-            &mut Control::default(),
-        )
-        .unwrap();
-        let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-            &source.scene,
-            space,
-            &mut || Ok(()),
-        )
-        .unwrap();
+        let source = source_appearance(true);
+        let mut input = ValidatedScene::from_node_scene(source.scene);
+        let generation = input.generation();
+        let source_space = scene_tables(&input).spatial.as_ref().space.clone();
+        let rows = scene_tables(&input)
+            .appearance
+            .rows
+            .as_ref()
+            .materials
+            .as_ptr();
+        let payload = scene_tables(&input)
+            .appearance
+            .payloads
+            .as_ref()
+            .image_bytes
+            .as_ptr();
         let polls = Arc::new(AtomicUsize::new(0));
         let armed = Arc::new(AtomicBool::new(false));
-        let result = retain_controlled_edit(
-            pending,
+        let result = retain_controlled_space(
+            &mut input,
+            double_lengths(),
             OperationControl::default().with_cancellation(Stop {
-                armed: armed.clone(),
-                polls: polls.clone(),
+                armed: Arc::clone(&armed),
+                polls: Arc::clone(&polls),
                 at,
             }),
             || armed.store(true, Ordering::Relaxed),
-            SceneGenerationId::reserve,
+        );
+        let appearance = &scene_tables(&input).appearance;
+        assert_eq!(appearance.payloads.as_ref().image_bytes.as_ptr(), payload);
+        assert_eq!(
+            appearance.payloads.as_ref().image_bytes,
+            [0xde, 0xad, 0xbe, 0xef]
         );
         if at == usize::MAX {
-            let output = result;
-            assert!(
-                output.completed.scene.is_some(),
-                "appearance rows must fit their direct admission"
-            );
-            assert!(!std::ptr::eq(
-                output.output().appearance.rows.as_ref(),
-                source.scene.tables.appearance.rows.as_ref()
-            ));
-            assert!(std::ptr::eq(
-                output.output().appearance.payloads.as_ref(),
-                source.scene.tables.appearance.payloads.as_ref()
-            ));
-            drop(output);
+            assert!(result.completed.evidence.is_some());
+            assert_ne!(appearance.rows.as_ref().materials.as_ptr(), rows);
+            assert_ne!(input.generation(), generation);
+            assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -4.0);
         } else {
             assert_cancelled_edit(&result);
-            drop(result);
+            assert_eq!(input.generation(), generation);
+            assert_eq!(scene_tables(&input).spatial.as_ref().space, source_space);
+            assert_eq!(appearance.rows.as_ref().materials.as_ptr(), rows);
+            assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -2.0);
+            assert_eq!(
+                appearance.rows.as_ref().materials[0]
+                    .factors
+                    .thickness()
+                    .unwrap()
+                    .thickness(),
+                4.0
+            );
         }
-
-        assert_eq!(source.scene.generation(), source_generation);
-        assert_eq!(source.scene.tables.spatial.as_ref().space, source_space);
-
-        assert_eq!(
-            source.scene.tables.appearance.rows.as_ref().bindings[0]
-                .strength
-                .get(),
-            -2.0
-        );
+        assert_appearance_relations(appearance);
+        drop(result);
         polls.load(Ordering::Relaxed)
     };
     let polls = run(usize::MAX);
-    assert!(polls > 8, "expected separate retained-owner checkpoints");
+    assert!(polls > 0, "expected cancellable retained-row work");
     for at in 0..polls {
         run(at);
     }
-    drop(source);
 }

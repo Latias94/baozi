@@ -1,4 +1,4 @@
-//! Share real source facts and remap only actual origin and metadata records.
+//! Preserve source facts in place and stage only changed origin and metadata records.
 
 #[cfg(test)]
 #[path = "normals_tests.rs"]
@@ -22,7 +22,7 @@ use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
     MetadataEditCursor, MetadataEditPlan, MetadataOwnerEdit,
 };
 use crate::canonical_scene::store::typed_storage::profile::relations::ProfileRelationError;
-use crate::canonical_scene::store::typed_storage::profile::{ProfileState, ProfileStorage};
+use crate::canonical_scene::store::typed_storage::profile::{ProfileChanges, ProfileState};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
@@ -86,24 +86,25 @@ struct ProfileStateRewrite<'scene> {
 }
 
 impl<'scene> NodeSceneEditProfilePlan<'scene> {
-    pub(super) fn selected_relation_work(self, profile: &ProfileStorage) -> Option<u64> {
+    pub(super) fn selected_relation_work(self, state: &ProfileState) -> Option<u64> {
         if self.rewrite.is_none() {
             Some(0)
         } else {
-            u64::try_from(profile.state.as_ref().metadata_entries.len()).ok()
+            u64::try_from(state.metadata_entries.len()).ok()
         }
     }
 
     pub(super) fn validate_selected_relations<C: TypedStorageValidationControl>(
         self,
-        profile: &ProfileStorage,
+        state: &ProfileState,
         layout: ProfileOwnerLayout,
+        source_count: usize,
         control: &mut C,
     ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
         if self.rewrite.is_none() {
             Ok(Ok(true))
         } else {
-            profile.validate_metadata_relations(control, layout)
+            state.validate_metadata_relations(control, layout, source_count)
         }
     }
 
@@ -221,40 +222,37 @@ pub(super) fn retain_edited_profile<O, PP, U, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     input: &SceneStorage,
     plan: NodeSceneEditProfilePlan<'_>,
-) -> Result<ProfileStorage, StoreRuntimeError<D>>
+) -> Result<ProfileChanges, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let sources = execution.try_share_storage(&input.tables.profile.sources)?;
     let output_layout = plan.output_layout;
     let Some(plan) = plan.rewrite else {
-        return Ok(ProfileStorage {
-            sources,
-            state: execution.try_share_storage(&input.tables.profile.state)?,
-            metadata: execution.try_share_storage(&input.tables.profile.metadata)?,
-        });
+        return Ok(ProfileChanges::default());
     };
     let metadata = if plan.metadata.rewrites_payloads() {
-        execution
-            .try_retain_storage(
-                plan.metadata.capacities(),
-                plan.metadata.work().map_err(StoreRuntimeError::Plan)?,
-                plan.metadata.text_bytes() as u64,
-                |control| {
-                    plan.metadata
-                        .build_payloads(&input.tables.profile, control)
-                        .map_err(map_storage_build)
-                },
-            )
-            .map_err(StoreOutputStorageBuildError::into_runtime)?
+        Some(
+            execution
+                .try_retain_inline_storage(
+                    plan.metadata.capacities(),
+                    plan.metadata.work().map_err(StoreRuntimeError::Plan)?,
+                    plan.metadata.text_bytes() as u64,
+                    |control| {
+                        plan.metadata
+                            .build_payloads(&input.tables.profile, control)
+                            .map_err(map_storage_build)
+                    },
+                )
+                .map_err(StoreOutputStorageBuildError::into_runtime)?,
+        )
     } else {
-        execution.try_share_storage(&input.tables.profile.metadata)?
+        None
     };
     let state = execution
-        .try_retain_storage_prepared(
+        .try_retain_inline_storage_prepared(
             plan.state.capacities(),
             0,
             0,
@@ -262,9 +260,8 @@ where
             |prepared, _control| prepared.map_err(map_storage_build),
         )
         .map_err(StoreOutputStorageBuildError::into_runtime)?;
-    Ok(ProfileStorage {
-        sources,
-        state,
+    Ok(ProfileChanges {
+        state: Some(state),
         metadata,
     })
 }

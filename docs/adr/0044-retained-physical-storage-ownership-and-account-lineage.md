@@ -32,8 +32,9 @@ work and byte accounting to ADR0047; edits and invalidation to ADR0032.
 
 ## Context
 
-A source Scene and derived generations may reach the same immutable allocation. During the creating
-invocation, dropping one alias must not refund bytes while another alias keeps that allocation live.
+A source descriptor and a prepared replacement may reach the same immutable numeric or topology
+allocation. During the creating invocation, dropping one alias must not refund bytes while another
+alias keeps that allocation live. Scene domain headers themselves are uniquely owned inline.
 After completion, keeping a Scene or report must not retain the invocation's ledger or control, or
 constrain later operations through the original import's budget. Allocation ownership and invocation
 evidence therefore have different lifetimes.
@@ -86,17 +87,26 @@ Private ledger synchronization does not cross allocator calls, extension callbac
 destruction. Counter contradictions use ordinary internal invariant failure semantics, not an
 application quarantine or physical fault-evidence product.
 
-Core uses `SharedRetainedStorage<T>` for private immutable tables and complete attribute/topology
-fields. Import/report evidence can use inline `RetainedStorage<T>` without another shared header
-per path or row. An inline owner's containing allocation covers its header; its attribution covers
-the admitted backing. Shared aliases retain one allocation-bound attribution rather than one token
-per handle. A clone performs its existing control checkpoint and shares the real immutable owner;
-it neither allocates duplicate backing nor starts a numerical sharing transaction.
+Core uses inline `RetainedStorage<T>` for all eleven Scene domain headers: nodes, spatial,
+deformation, animation, geometry directory, geometry fields, appearance rows, appearance payloads,
+profile sources, profile state and profile metadata. Each header and its admitted Vec backing move
+with the unique owning Scene or staged change; no separate shared domain-header allocation exists.
+The inline typed-storage factory uses the original output executor's preparation, admitted work,
+sticky causes, caught-panic ineligibility and actual-capacity reconciliation. Binding a valid
+inline owner introduces no header allocation or later fallible admission.
+
+Complete immutable attribute and topology payloads retain `SharedRetainedStorage<T>` when source
+and prepared descriptors need the same backing. Import/report evidence also uses its real inline
+`RetainedStorage<T>` owners. An inline header belongs to its containing owner, while attribution
+covers the admitted backing. Shared aliases retain one allocation-bound attribution rather than one
+token per handle. A payload clone performs its existing control checkpoint and shares the real
+immutable owner; it neither allocates duplicate backing nor starts a numerical sharing transaction.
 
 Geometry keeps its mesh/instance/text directory and current primitive/attribute directory in
 independent owners. Each complete attribute has one owner, including its sparse selectors, values
-and defaults; each primitive topology has one owner. A derived directory shares actual unchanged
-fields and constructs changed fields. It retains no ancestor geometry directory. Replaced fields
+and defaults; each primitive topology has one owner. A staged field directory shares actual unchanged
+payloads and constructs changed payloads; an unchanged geometry directory stays in the Scene.
+Neither retains an ancestor geometry directory. Replaced fields
 release their old backing independently when their last actual owner ends.
 
 Storage ownership and attribution are inseparable. Borrowed semantic views expose no
@@ -142,9 +152,11 @@ Either Scene/report drop order preserves readable surviving owners and the same 
 
 `DirectStoreOperation::try_new(control, limits, policy)` creates one invocation without a source
 account. Import retains its separate session and candidate flow. Core's edit transaction owns the
-exact source borrow and one original direct operation together from startup through consuming
-completion. Preparation receives that stored source; build does not accept an independently pairable
-Scene or raw operation. Actual source/table checks and generation-qualified targets remain mandatory.
+actual `&mut ValidatedScene` and one original direct operation together from startup through consuming
+completion. Preparation and construction receive short read loans of that stored source; neither
+source nor execution borrows escape into candidates or completion. Build does not accept an
+independently pairable Scene or raw operation. Generation-qualified targets and actual domain
+relationships remain checked without duplicate pointer certificates or `BoundSourceSeal`.
 
 The private candidate origin retains the original `LedgerIdentity`; another invocation cannot finish
 it, even for the same source. Its checked identity sequence never wraps. Core separately owns sealed
@@ -154,19 +166,32 @@ generation. Requested remains provisional under the first trusted Control, Ledge
 cause; later causes remain supplemental. `StoreCompletionError<D>` preserves the original local
 `LedgerCause<D>`, not a removed publication-ID error.
 
-The final successful handoff moves owners without allocation, callback, semantic revalidation or
-another accounting mutation. Consuming the edit transaction releases its source borrow. Postprocess
-constructs the complete owning report before swapping the Scene root once. Unchanged, rejection,
-cancellation, exhaustion and unwind leave the original Scene readable and unchanged. Unexpected
-generation-source panic cleans up the private candidate and resumes unwind.
+Candidates own only actually changed domain storage and complete typed evidence. The nine optional
+`SceneTableChanges` slots exclude appearance payloads and profile sources, which current edits leave
+in the Scene. All construction, relations, real budget checks, terminal progress and final poll,
+extension/control disposal, generation reservation, ledger completion and snapshot extraction
+finish before Core replaces those staged owners and updates generation. It destroys retired owners
+only after the new root is coherent. These fixed owner replacements require no allocation,
+callback, semantic revalidation or accounting mutation; input-sized construction, remapping and
+validation stay before completion. Retired-owner destruction is separate from the fixed number of
+owner replacements and carries no constant-time or latency guarantee.
+
+Consuming typed geometry/space completion releases its mutable Scene borrow and returns
+`completion.evidence` for the already updated Scene, without a replacement Scene. PP forms its
+report without a root swap or a fallible evidence-kind conversion. Unchanged, rejection,
+cancellation, exhaustion, terminal failure and pre-commit unwind leave the original Scene readable
+and unchanged. Unexpected generation-source panic cleans up the private candidate and resumes unwind.
 
 ### Source-Bound Sharing and Semantic Exclusion
 
-Core shares actual immutable fields from its stored source through sealed constructors. A resolved
-Space request from another Scene fails the actual source check before traversal or construction;
-equal counts or generation values cannot replace the source borrow. Operation shares the real storage
-owner without account membership or lineage lookup. Destination-local references are rebuilt and
-validated rather than reusing source generation-local handles as target identities.
+Core shares actual immutable payloads from its stored source through sealed constructors. Space
+resolution occurs inside `build_space` under the same short source borrow used for planning and
+construction. No detached public resolved request or separate `SceneSpacePlan.source` proof exists;
+equal counts or generation values cannot substitute another Scene. Private plan pairing needs no
+duplicate pointer check. The real foreign-operation candidate-origin check remains mandatory.
+Operation shares the actual payload owner without account membership or lineage lookup.
+Destination-local references are rebuilt and validated rather than reusing source generation-local
+handles as target identities.
 
 Only immutable field kinds whose reference semantics permit sharing are shared. New fields/types
 must establish those ordinary ownership and destination relationships at construction. This adds

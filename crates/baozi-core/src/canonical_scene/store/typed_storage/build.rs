@@ -150,7 +150,7 @@ pub(in crate::canonical_scene::store) fn finish<T, E>(
     u64::try_from(bytes).map_err(|_| TypedStorageBuildError::Invariant)
 }
 
-/// Sums qualified backing bytes; shared-owner overhead is admitted by Operation.
+/// Sums qualified backing bytes; Operation admits any separately allocated owner header.
 pub(in crate::canonical_scene::store) fn backing_bytes<E, const N: usize>(
     capacities: [u64; N],
 ) -> BuildResult<u64, E> {

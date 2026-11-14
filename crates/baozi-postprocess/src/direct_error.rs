@@ -73,6 +73,11 @@ pub enum TriangulationCause {
         #[source]
         issue: crate::SpaceConversionIssue,
     },
+    #[error("source conventions cannot define the conversion: {source}")]
+    SourceSpace {
+        #[source]
+        source: baozi_core::SourceSpaceError,
+    },
     #[error("the geometry edit could not publish its final generation; detail unavailable")]
     Publication,
     #[error("geometry edit publication failed: {class:?}, code {code}; further detail unavailable")]
@@ -189,6 +194,7 @@ impl From<crate::scene_edit::EditSemanticFailure> for TriangulationFailure {
                 TriangulationCause::MorphDependency { semantic }
             }
             EditCause::SpaceIssue { issue } => TriangulationCause::Space { issue },
+            EditCause::SourceSpace { source } => TriangulationCause::SourceSpace { source },
             EditCause::Publication => TriangulationCause::Publication,
             EditCause::PublicationRejected { class, code } => {
                 TriangulationCause::PublicationRejected { class, code }

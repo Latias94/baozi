@@ -284,25 +284,21 @@ impl NodeSceneConstructionTerminal {
     }
 }
 
-pub(in crate::canonical_scene::store) struct SceneSpaceEditTestParts {
-    pub(in crate::canonical_scene::store) scene: crate::ValidatedScene,
-    pub(in crate::canonical_scene::store) report: SceneSpaceEditTestReport,
-}
-
 pub(in crate::canonical_scene::store) struct SceneSpaceEditTestReport {
     pub(in crate::canonical_scene::store) snapshot: RetainedStorage<LedgerSnapshot>,
     pub(in crate::canonical_scene::store) terminal_cause: StoreTerminalCause,
     pub(in crate::canonical_scene::store) work_dimension: usize,
-    pub(in crate::canonical_scene::store) evidence: super::edit::transaction::SceneEditEvidence,
+    pub(in crate::canonical_scene::store) evidence:
+        super::edit::transaction::SceneSpaceConversionEvidence,
 }
 
 /// Completes the actual direct space transaction and retains its real independent owners.
 pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
-    input: &crate::ValidatedScene,
+    input: &mut crate::ValidatedScene,
     target: crate::space_conversion::TargetSpace,
     assumptions: Option<crate::space_conversion::TargetSpace>,
-) -> SceneSpaceEditTestParts {
-    use super::edit::transaction::{SceneEditTransaction, resolve_scene_space_conversion};
+) -> SceneSpaceEditTestReport {
+    use super::edit::transaction::SceneEditTransaction;
 
     let limits = SceneConstructionLimits {
         operation_live_bytes: u64::MAX,
@@ -319,32 +315,20 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
             policy,
         )
         .expect("direct space edit startup");
-    let resolved = resolve_scene_space_conversion(input, target, assumptions)
-        .expect("direct space source resolution");
-    assert!(
-        !resolved.is_unchanged(),
-        "the fixture must request a real space edit"
-    );
     let candidate = operation
-        .build_space(
-            resolved,
-            SceneValidationLimits::default(),
-            policy.retained_dimension,
-        )
-        .expect("direct space materialization and central validation");
+        .build_space(target, assumptions, SceneValidationLimits::default())
+        .expect("direct space materialization and central validation")
+        .expect("the fixture must request a real space edit");
     let completed = operation
-        .complete_direct(candidate, final_progress())
+        .complete_space(candidate, final_progress())
         .expect("direct space completion");
-    let (scene, evidence) = completed
-        .output
-        .expect("the changed space fixture must return its Scene");
-    SceneSpaceEditTestParts {
-        scene,
-        report: SceneSpaceEditTestReport {
-            snapshot: completed.snapshot,
-            terminal_cause: completed.terminal_cause,
-            work_dimension: policy.work_dimension,
-            evidence,
-        },
+    let evidence = completed
+        .evidence
+        .expect("the accepted space fixture must return its evidence");
+    SceneSpaceEditTestReport {
+        snapshot: completed.snapshot,
+        terminal_cause: completed.terminal_cause,
+        work_dimension: policy.work_dimension,
+        evidence,
     }
 }

@@ -8,7 +8,7 @@ use crate::canonical_scene::store::typed_storage::edit::selected::{
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixtureData, GeometryFixtures, finish_output, fixture_operation,
+    GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, geometry_facts,
 };
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
@@ -387,16 +387,28 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let output = finish_output(operation, output);
+    let output_sources: Vec<_> = (0..plan.output_attribute_count())
+        .map(|row| super::source_attribute_for_output(plan, row))
+        .collect();
+    let source_facts = geometry_facts(&source);
+    let output = finish_geometry_edit(operation, source.data, output);
+    let source = source_facts;
     let output = &output;
-    assert!(!std::ptr::eq(
-        output.directory.as_ref(),
-        source.directory.as_ref()
-    ));
-    assert!(!std::ptr::eq(
-        output.fields.as_ref(),
-        source.fields.as_ref()
-    ));
+    assert_ne!(
+        [
+            output.logical_meshes().as_ptr() as usize,
+            output.mesh_instances().as_ptr() as usize,
+            output.names().as_ptr() as usize
+        ],
+        source.directory_backing
+    );
+    assert_ne!(
+        [
+            output.primitives().as_ptr() as usize,
+            output.attributes().as_ptr() as usize
+        ],
+        source.fields_backing
+    );
     assert_eq!(output.names(), original_names);
     assert!(
         output
@@ -406,8 +418,7 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
     );
     for (output_row, attribute) in output.attributes().iter().enumerate() {
         if let Semantic::Custom(name) = attribute.semantic {
-            let source_row =
-                super::source_attribute_for_output(plan, output_row as u32).unwrap() as usize;
+            let source_row = output_sources[(output_row as u32) as usize].unwrap() as usize;
             let Semantic::Custom(source_name) = source.attributes()[source_row].semantic else {
                 unreachable!()
             };
@@ -548,7 +559,9 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let output = finish_output(operation, output);
+    let source_facts = geometry_facts(&source);
+    let output = finish_geometry_edit(operation, source.data, output);
+    let source = source_facts;
     let output = &output;
     assert_eq!(output.names(), expected_names);
     assert!(
@@ -660,12 +673,19 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             let output = operation
                 .with_output_execution(|execution| plan.retain(execution))
                 .unwrap();
-            let output = finish_output(operation, output);
+            let output_attribute_count = plan.output_attribute_count();
+            let planned_name_bytes = plan.name_bytes();
+            let output_sources: Vec<_> = (0..plan.output_attribute_count())
+                .map(|row| super::source_attribute_for_output(plan, row))
+                .collect();
+            let output_rows: Vec<_> = (0..source.attributes().len() as u32)
+                .map(|row| plan.output_attribute(row))
+                .collect();
+            let source_facts = geometry_facts(&source);
+            let output = finish_geometry_edit(operation, source.data, output);
+            let source = source_facts;
             let output = &output;
-            assert_eq!(
-                plan.output_attribute_count(),
-                output.attributes().len() as u32
-            );
+            assert_eq!(output_attribute_count, output.attributes().len() as u32);
             let mut validation = Control::default();
             assert_eq!(
                 output.validate_relations(
@@ -680,16 +700,26 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 geometry_relation_work(output).unwrap()
             );
             assert_eq!(output.names(), source.names());
-            assert_eq!(plan.name_bytes(), 0);
-            assert!(std::ptr::eq(
-                output.directory.as_ref(),
-                source.directory.as_ref()
-            ));
-            assert!(!std::ptr::eq(
-                output.fields.as_ref(),
-                source.fields.as_ref()
-            ));
-            assert_eq!(output.names().as_ptr(), source.names().as_ptr());
+            assert_eq!(planned_name_bytes, 0);
+            assert_eq!(
+                [
+                    output.logical_meshes().as_ptr() as usize,
+                    output.mesh_instances().as_ptr() as usize,
+                    output.names().as_ptr() as usize
+                ],
+                source.directory_backing
+            );
+            assert_ne!(
+                [
+                    output.primitives().as_ptr() as usize,
+                    output.attributes().as_ptr() as usize
+                ],
+                source.fields_backing
+            );
+            assert_eq!(
+                output.names().as_ptr() as usize,
+                source.directory_backing[2]
+            );
             assert_eq!(
                 output.logical_meshes()[0].name,
                 source.logical_meshes()[0].name
@@ -740,10 +770,9 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 if output_row == 2 {
                     continue;
                 }
-                let source_row =
-                    super::source_attribute_for_output(plan, output_row as u32).unwrap() as usize;
+                let source_row = output_sources[(output_row as u32) as usize].unwrap() as usize;
                 assert_eq!(
-                    plan.output_attribute(source_row as u32),
+                    output_rows[(source_row as u32) as usize],
                     Some(output_row as u32)
                 );
                 assert!(std::ptr::eq(
@@ -927,7 +956,9 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
         let output = operation
             .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let output = finish_output(operation, output);
+        let source_facts = geometry_facts(&source);
+        let output = finish_geometry_edit(operation, source.data, output);
+        let source = source_facts;
         let output = &output;
         assert_eq!(
             output.validate_relations(
@@ -1009,6 +1040,9 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         [1.0 / 3.0_f64.sqrt(); 3],
         [1.0 + 3.0 * f64::EPSILON, 0.0, 0.0],
     ] {
+        let mut fixtures = GeometryFixtures::new();
+        let data = geometry(&mut fixtures, true, false);
+        let source = fixtures.finish(data);
         let normals = [normal; 6];
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(VectorValues::F64(&normals));
@@ -1025,7 +1059,7 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         let output = operation
             .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let _output = finish_output(operation, output);
+        let _output = finish_geometry_edit(operation, source.data, output);
     }
 }
 
@@ -1080,7 +1114,9 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
         let output = operation
             .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let output = finish_output(operation, output);
+        let source_facts = geometry_facts(&source);
+        let output = finish_geometry_edit(operation, source.data, output);
+        let source = source_facts;
         let output = &output;
         assert!(std::ptr::eq(
             output.attributes()[output_row].payload.as_ref(),
@@ -1146,7 +1182,9 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let output = finish_output(operation, output);
+    let source_facts = geometry_facts(&source);
+    let output = finish_geometry_edit(operation, source.data, output);
+    let source = source_facts;
     let output = &output;
     assert!(output.primitives()[0].indices().is_none());
     assert_eq!(output.primitives()[1].attributes.start(), 2);
@@ -1278,5 +1316,5 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let _output = finish_output(operation, output);
+    let _output = finish_geometry_edit(operation, source.data, output);
 }

@@ -59,8 +59,12 @@ cases pass. Small-model fixed Import/Prepare costs remain open; the resource con
 The subsequent [fixed-table capacity cleanup](../reviews/2026-11-15-fixed-table-capacity.md)
 removes duplicated private capacity qualification. Its two 24-path affected comparisons show
 zero repeated gains or regressions; 713 Core and 353 Postprocess tests pass. This shared cleanup
-does not close the remaining fixed-cost gap. Unique Scene-domain ownership is the next separate
-implementation and has no established runtime result yet.
+does not close the remaining fixed-cost gap. The
+[unique Scene-domain replacement](../reviews/2026-11-15-unique-scene-domains.md) now completes that
+separate ownership/API change with 2,880 workspace passes, strict checks and actual archives.
+Its affected paired comparison also has zero repeated gains or regressions. Current complete
+rounds retain four repeated timing breaches; same-method RSS cases pass. Common small-model
+first use and format-local Grid128 remain the next attribution questions; the parent goal stays open.
 
 Earlier implemented-source evidence is the [glTF active-reader qualification](../reviews/2026-11-13-gltf-active-reader.md),
 following the complete [direct numerical source cut](../reviews/2026-11-13-direct-numeric-sources.md).

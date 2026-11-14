@@ -1,6 +1,6 @@
 use std::fmt;
 
-use baozi_operation::LedgerSnapshot;
+use baozi_operation::{ControlCause, LedgerSnapshot};
 
 use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 
@@ -15,6 +15,7 @@ pub struct PostProcessResourceEvidence {
     peak_staging_bytes: u64,
     attempted_work_actions: u64,
     consumed_work_actions: u64,
+    terminal_control_cause: Option<ControlCause>,
 }
 
 impl PostProcessResourceEvidence {
@@ -23,7 +24,10 @@ impl PostProcessResourceEvidence {
         super::runtime::WORK_ACTION_CONTRACT
     }
 
-    pub(crate) fn from_snapshot(snapshot: RetainedStorage<LedgerSnapshot>) -> Self {
+    pub(crate) fn from_snapshot(
+        snapshot: RetainedStorage<LedgerSnapshot>,
+        terminal_control_cause: Option<ControlCause>,
+    ) -> Self {
         let facts = snapshot.as_ref();
         let work = facts
             .dimension(PostProcessDimension::Work as usize)
@@ -36,6 +40,7 @@ impl PostProcessResourceEvidence {
             peak_staging_bytes: scratch.peak_live_bytes(),
             attempted_work_actions: work.attempted(),
             consumed_work_actions: work.consumed(),
+            terminal_control_cause,
         };
         // Release the snapshot backing after copying the invocation's work and peak facts.
         drop(snapshot);
@@ -48,6 +53,7 @@ impl PostProcessResourceEvidence {
             peak_staging_bytes: peak_staging,
             attempted_work_actions: attempted,
             consumed_work_actions: consumed,
+            terminal_control_cause: None,
         }
     }
 
@@ -85,6 +91,12 @@ impl PostProcessResourceEvidence {
     pub fn peak_staging_bytes(&self) -> u64 {
         self.peak_staging_bytes
     }
+
+    /// Returns control observed during terminal completion, including a late supplemental cause.
+    /// An earlier trusted runtime failure remains the operation's primary rejection.
+    pub const fn terminal_control_cause(&self) -> Option<&ControlCause> {
+        self.terminal_control_cause.as_ref()
+    }
 }
 
 impl fmt::Debug for PostProcessResourceEvidence {
@@ -96,6 +108,7 @@ impl fmt::Debug for PostProcessResourceEvidence {
             .field("peak_staging_bytes", &self.peak_staging_bytes)
             .field("attempted_work_actions", &self.attempted_work_actions)
             .field("consumed_work_actions", &self.consumed_work_actions)
+            .field("terminal_control_cause", &self.terminal_control_cause)
             .finish_non_exhaustive()
     }
 }

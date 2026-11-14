@@ -9,20 +9,16 @@ pub(in crate::canonical_scene::store) enum ProfileRelationError {
     Invariant,
 }
 
-impl ProfileStorage {
+impl ProfileState {
     pub(in crate::canonical_scene::store) fn validate_metadata_relations<
         C: TypedStorageValidationControl,
     >(
         &self,
         control: &mut C,
         actual_layout: ProfileOwnerLayout,
+        source_count: usize,
     ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
-        validate_metadata_owners(
-            control,
-            &self.state.as_ref().metadata_entries,
-            actual_layout,
-            self.sources.as_ref().sources.len(),
-        )
+        validate_metadata_owners(control, &self.metadata_entries, actual_layout, source_count)
     }
 }
 

@@ -167,8 +167,8 @@ impl AppearanceStoragePlan {
         Self::canonical_bytes_for_shape(self.row_counts(), self.payload_counts())
     }
 
-    /// Actual target-ABI inline root and both owner headers, plus initialized rows
-    /// and pools. Retained-owner infrastructure and spare capacity are excluded.
+    /// Actual target-ABI data headers, initialized rows and pools, each counted once.
+    /// The containing retained owners and spare capacity are excluded.
     pub(in crate::canonical_scene::store) fn canonical_bytes_for_shape(
         rows: [u64; 5],
         payloads: [u64; 2],
@@ -183,7 +183,6 @@ impl AppearanceStoragePlan {
             (payloads[1], std::mem::size_of::<u8>()),
         ];
         let header = [
-            std::mem::size_of::<AppearanceStorage>(),
             std::mem::size_of::<AppearanceRows>(),
             std::mem::size_of::<AppearancePayloads>(),
         ]

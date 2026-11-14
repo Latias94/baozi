@@ -3,7 +3,7 @@
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    SharedRetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
+    RetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
@@ -19,7 +19,7 @@ use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 pub(in crate::canonical_scene::store) fn retain_deformation<O, PP, U, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     construction: DeformationConstruction<'_, '_>,
-) -> Result<SharedRetainedStorage<DeformationStorage>, SceneConstructionRejection<D>>
+) -> Result<RetainedStorage<DeformationStorage>, SceneConstructionRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -27,7 +27,7 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     execution
-        .try_retain_storage(
+        .try_retain_inline_storage(
             construction.capacities().map_err(StoreRuntimeError::Plan)?,
             construction.work().map_err(StoreRuntimeError::Plan)?,
             construction.name_bytes() as u64,

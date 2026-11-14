@@ -11,10 +11,143 @@ use crate::{
 use std::convert::Infallible;
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU64, AtomicUsize, Ordering},
 };
 
 type Execution<'a> = StoreOutputExecution<'a, TestOwner, TestProgress, TestUnit, TestDimension>;
+
+#[test]
+fn inline_storage_has_no_shared_header_allocation_or_size_ceiling() {
+    let (mut operation, _) = direct_operation(OperationControl::default(), 8);
+    let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+    let before = probe.current_live_bytes();
+    let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
+    crate::retained::fail_next_final_owner_allocation();
+    let storage = operation
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            execution
+                .try_retain_inline_storage::<_, Infallible, 1>([capacity], 1, 0, |control| {
+                    let mut bytes = Vec::<u8>::new();
+                    bytes
+                        .try_reserve_exact(capacity.allocator_additional())
+                        .map_err(|_| StoreRuntimeError::AllocationFailed)?;
+                    let actual = capacity.finish(bytes.len(), bytes.capacity()).unwrap();
+                    control.run_unit(|| bytes.push(7))?;
+                    Ok(((bytes, [11_u8; 4096]), actual))
+                })
+                .map_err(StoreOutputStorageBuildError::into_runtime)
+        })
+        .unwrap();
+    let actual = storage.as_ref().0.capacity() as u64;
+    assert_eq!(storage.as_ref().0.as_slice(), &[7]);
+    assert_eq!(storage.as_ref().1, [11; 4096]);
+    assert_eq!(probe.current_live_bytes(), before + actual);
+    // Inline construction must leave the next real shared-header allocation failure armed.
+    let shared =
+        operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            execution
+                .try_retain_storage::<(), Infallible, 0>([], 0, 0, |_| Ok(((), 0)))
+                .map_err(StoreOutputStorageBuildError::into_runtime)
+        });
+    assert!(matches!(shared, Err(StoreRuntimeError::AllocationFailed)));
+    assert_eq!(probe.current_live_bytes(), before + actual);
+    drop(storage);
+    assert_eq!(probe.current_live_bytes(), before);
+}
+
+#[test]
+fn inline_storage_destroys_payload_before_refund_and_outlives_the_completed_ledger() {
+    struct Payload {
+        values: Vec<u8>,
+        ledger: LedgerTestProbe<TestDimension>,
+        observed: Arc<AtomicU64>,
+        drops: Arc<AtomicUsize>,
+    }
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.observed
+                .store(self.ledger.current_live_bytes(), Ordering::SeqCst);
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    for complete_first in [false, true] {
+        let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
+        let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        let before = probe.current_live_bytes();
+        let observed = Arc::new(AtomicU64::new(u64::MAX));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let payload_probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
+        let (storage, origin) = operation
+            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                let storage = execution
+                    .try_retain_inline_storage_prepared::<(), _, Infallible, 1>(
+                        [capacity],
+                        1,
+                        0,
+                        |execution| execution.run_unit(|| ()).map_err(Into::into),
+                        |(), control| {
+                            let mut values = Vec::new();
+                            values
+                                .try_reserve_exact(capacity.allocator_additional())
+                                .map_err(|_| StoreRuntimeError::AllocationFailed)?;
+                            let actual = capacity.finish(values.len(), values.capacity()).unwrap();
+                            control.run_unit(|| values.push(7))?;
+                            Ok((
+                                Payload {
+                                    values,
+                                    ledger: payload_probe,
+                                    observed: Arc::clone(&observed),
+                                    drops: Arc::clone(&drops),
+                                },
+                                actual,
+                            ))
+                        },
+                    )
+                    .map_err(StoreOutputStorageBuildError::into_runtime)?;
+                Ok((storage, execution.origin()))
+            })
+            .unwrap();
+        let actual = storage.as_ref().values.capacity() as u64;
+        assert_eq!(storage.as_ref().values, [7]);
+        assert_eq!(probe.current_live_bytes(), before + actual);
+        if complete_first {
+            let finished = operation
+                .finish_output(Some((origin, storage)), None, test_final_progress(), || {
+                    Ok(7)
+                })
+                .unwrap();
+            assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+            assert!(!probe.is_available());
+            let retained = finished
+                .snapshot
+                .as_ref()
+                .dimension(keys.retained_dimension)
+                .unwrap();
+            assert_eq!(
+                retained.peak_live_bytes(),
+                capacity.envelope_delta_bytes().unwrap()
+            );
+            let (storage, generation) = finished.output.unwrap();
+            assert_eq!(generation, 7);
+            assert_eq!(storage.as_ref().values, [7]);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            drop(storage);
+            assert_eq!(observed.load(Ordering::SeqCst), 0);
+        } else {
+            drop(storage);
+            assert_eq!(observed.load(Ordering::SeqCst), before + actual);
+            assert_eq!(probe.current_live_bytes(), before);
+            let finished = operation
+                .finish_without_output(None, test_final_progress())
+                .unwrap();
+            assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+            assert!(!probe.is_available());
+        }
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+}
 
 #[test]
 fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
@@ -251,6 +384,47 @@ fn run_builder_case(
     drop(operation);
     assert!(!probe.is_available());
     (result, counters)
+}
+
+#[test]
+fn inline_capacity_budget_rejection_does_not_enter_preparation_or_the_builder() {
+    let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
+    let envelope = capacity.envelope_delta_bytes().unwrap();
+    let mut prepared = false;
+    let mut built = false;
+    let (result, counters) = run_builder_case(8, OperationControl::default(), |execution, _| {
+        execution.actions.context.tighten_dimension_policy(
+            execution.policy.retained_dimension,
+            crate::DimensionPolicy::reservable_bytes(0, 0, envelope - 1),
+        )?;
+        execution
+            .try_retain_inline_storage_prepared::<(), (), Infallible, 1>(
+                [capacity],
+                1,
+                0,
+                |_| {
+                    prepared = true;
+                    Ok(())
+                },
+                |(), _| {
+                    built = true;
+                    Ok(((), 0))
+                },
+            )
+            .map(drop)
+            .map_err(StoreOutputStorageBuildError::into_runtime)
+    });
+    assert!(!prepared);
+    assert!(!built);
+    assert!(matches!(result, Err(StoreRuntimeError::Ledger(
+        crate::LedgerCause::LimitExceeded {
+            dimension: TestDimension::RetainedBytes,
+            class: crate::CounterClass::Live,
+            value,
+            limit,
+        }
+    )) if value == envelope && limit == envelope - 1));
+    assert_eq!(counters, (0, 0, 0));
 }
 
 #[test]

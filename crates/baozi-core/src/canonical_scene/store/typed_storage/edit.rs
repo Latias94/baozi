@@ -98,7 +98,8 @@ mod tests {
     use super::*;
     use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
     use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-        GeometryFixtureData, GeometryFixtures, finish_output, fixture_operation,
+        GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation,
+        geometry_facts,
     };
     use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
     use crate::canonical_scene::store::typed_storage::tests::{
@@ -326,7 +327,9 @@ mod tests {
         let output = operation
             .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let output = finish_output(operation, output);
+        let source_facts = geometry_facts(&source);
+        let output = finish_geometry_edit(operation, source.data, output);
+        let source = source_facts;
         let output = &output;
         let mut validation = Control::default();
         assert_eq!(
@@ -511,7 +514,9 @@ mod tests {
             let output = operation
                 .with_output_execution(|execution| plan.retain(execution))
                 .unwrap();
-            let output = finish_output(operation, output);
+            let source_facts = geometry_facts(&source);
+            let output = finish_geometry_edit(operation, source.data, output);
+            let source = source_facts;
             let output = &output;
             let mut validation = Control::default();
             assert_eq!(
@@ -739,7 +744,9 @@ mod tests {
         let output = operation
             .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let output = finish_output(operation, output);
+        let source_facts = geometry_facts(&source);
+        let output = finish_geometry_edit(operation, source.data, output);
+        let source = source_facts;
         let output = &output;
         assert_eq!(output.attributes()[1].element_count, 6);
         assert_eq!(output.attributes()[1].tangent_conventions, declarations);

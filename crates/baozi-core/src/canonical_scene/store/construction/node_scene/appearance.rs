@@ -29,7 +29,7 @@ where
     let shape = construction.storage_plan();
     let plan_error = StoreRuntimeError::<D>::Plan;
     let rows = execution
-        .try_retain_storage(
+        .try_retain_inline_storage(
             shape.rows_capacities().map_err(plan_error)?,
             shape.rows_work().map_err(plan_error)?,
             0,
@@ -44,7 +44,7 @@ where
     // or unwind drops completed rows as well as the payload factory's local buffers.
     // Neither local writer issues complete-table or DraftBuilt evidence.
     let payloads = execution
-        .try_retain_storage(
+        .try_retain_inline_storage(
             shape.payload_capacities().map_err(plan_error)?,
             shape.payload_work().map_err(plan_error)?,
             u64::try_from(shape.name_bytes())

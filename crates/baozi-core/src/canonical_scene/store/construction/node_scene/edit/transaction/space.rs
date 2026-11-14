@@ -15,7 +15,7 @@ use crate::space_conversion::{
 /// A resolved conversion borrowing the exact input publication used to resolve source facts.
 /// Resolution does not allocate or traverse scene collections.
 #[derive(Clone, Copy)]
-pub struct ResolvedSceneSpaceConversion<'a> {
+pub(super) struct ResolvedSceneSpaceConversion<'a> {
     pub(super) input: &'a ValidatedScene,
     pub(super) conversion: SpaceConversion,
 }
@@ -31,14 +31,8 @@ impl ResolvedSceneSpaceConversion<'_> {
     pub const fn target(self) -> TargetSpace {
         self.conversion.target()
     }
-    pub fn changes_coordinates(self) -> bool {
-        self.conversion.changes_coordinates()
-    }
     pub fn reverses_winding(self) -> bool {
         self.conversion.reverse_winding()
-    }
-    pub const fn assumed_source_field(self, field: SceneSpaceField) -> bool {
-        self.conversion.assumed_fields().contains(field)
     }
     pub fn assumed_fields_mask(self) -> u8 {
         assumed_mask(self.conversion)
@@ -46,7 +40,7 @@ impl ResolvedSceneSpaceConversion<'_> {
 }
 
 /// Call inside the already-started operation's bounded semantic action.
-pub fn resolve_scene_space_conversion(
+pub(super) fn resolve_scene_space_conversion(
     input: &ValidatedScene,
     target: TargetSpace,
     source_assumptions: Option<TargetSpace>,

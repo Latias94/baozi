@@ -12,10 +12,13 @@ mod tests;
 
 use std::fmt::Debug;
 
-use super::evidence::{SceneEditEvidenceDraft, SelectionEvidenceBuffers};
+use super::evidence::{
+    SelectionEvidenceBuffers, SelectionEvidenceDraft, SpaceConversionEvidenceDraft,
+};
 use super::selected::SceneGeometryTargetRow;
-use super::{SceneEditCandidate, SceneEditTransaction};
-use crate::ValidatedScene;
+use super::{
+    SceneEditTransaction, SceneGeometryEditCandidate, SceneSpaceEditCandidate, StagedSceneEdit,
+};
 use crate::identity::{
     PrimitiveId, ReservedSceneGeneration, SceneGenerationError, SceneGenerationId,
 };
@@ -35,38 +38,71 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    pub fn complete_direct(
+    pub fn complete_geometry(
         self,
-        candidate: SceneEditCandidate,
+        candidate: SceneGeometryEditCandidate,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>> {
-        self.complete_direct_with_generation_source(candidate, progress, SceneGenerationId::reserve)
+    ) -> Result<SceneEditDirectCompletion<SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
+    {
+        self.complete_geometry_with_generation_source(
+            candidate,
+            progress,
+            SceneGenerationId::reserve,
+        )
     }
 
-    fn complete_direct_with_generation_source(
+    fn complete_geometry_with_generation_source(
         self,
-        candidate: SceneEditCandidate,
+        candidate: SceneGeometryEditCandidate,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>> {
-        let SceneEditCandidate {
-            scene,
+    ) -> Result<SceneEditDirectCompletion<SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
+    {
+        self.complete_staged(candidate.0, progress, reserve, handoff_selection_evidence)
+    }
+
+    pub fn complete_space(
+        self,
+        candidate: SceneSpaceEditCandidate,
+        progress: FinalProgress<PP, U>,
+    ) -> Result<SceneEditDirectCompletion<SceneSpaceConversionEvidence>, StoreCompletionError<D>>
+    {
+        self.complete_staged(
+            candidate.0,
+            progress,
+            SceneGenerationId::reserve,
+            handoff_space_evidence,
+        )
+    }
+
+    fn complete_staged<E, Published>(
+        self,
+        candidate: StagedSceneEdit<E>,
+        progress: FinalProgress<PP, U>,
+        reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+        handoff: impl FnOnce(E, SceneGenerationId) -> Published,
+    ) -> Result<SceneEditDirectCompletion<Published>, StoreCompletionError<D>> {
+        let StagedSceneEdit {
+            changes,
             origin,
             evidence,
         } = candidate;
-        let finished = self.operation.finish_output(
-            Some((origin, (scene, evidence))),
-            None,
-            progress,
-            || reserve().map_err(|_| SceneEditGenerationRejection.stable_code()),
-        )?;
-        let output = finished.output.map(|((scene, evidence), generation)| {
-            let evidence = handoff_evidence(evidence, generation.id());
-            let scene = ValidatedScene::from_node_scene(scene.into_scene(generation.into_id()));
-            (scene, evidence)
+        let Self { input, operation } = self;
+        let finished =
+            operation.finish_output(Some((origin, (changes, evidence))), None, progress, || {
+                reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
+            })?;
+        let evidence = finished.output.map(|((changes, evidence), generation)| {
+            let generation = generation.into_id();
+            let evidence = handoff(evidence, generation);
+            let input = input.as_node_scene_mut();
+            let retired = changes.commit(&mut input.tables);
+            input.generation = generation;
+            drop(retired);
+            evidence
         });
         Ok(SceneEditDirectCompletion {
-            output,
+            evidence,
             snapshot: finished.snapshot,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
@@ -80,7 +116,7 @@ where
     ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>> {
         let finished = self.operation.finish_without_output(requested, progress)?;
         Ok(SceneEditDirectCompletion {
-            output: None,
+            evidence: None,
             snapshot: finished.snapshot,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
@@ -88,10 +124,10 @@ where
     }
 }
 
-/// The accepted Scene/evidence pair and the same operation's admitted terminal snapshot.
+/// Accepted evidence for the already updated Scene and the original operation's terminal snapshot.
 #[must_use = "the direct completion owns its actual output and terminal storage"]
-pub struct SceneEditDirectCompletion {
-    pub output: Option<(ValidatedScene, SceneEditEvidence)>,
+pub struct SceneEditDirectCompletion<E = std::convert::Infallible> {
+    pub evidence: Option<E>,
     pub snapshot: RetainedStorage<LedgerSnapshot>,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
@@ -104,13 +140,6 @@ impl SceneEditGenerationRejection {
     pub const fn stable_code(self) -> u32 {
         0x5343_0003
     }
-}
-
-/// Published effects for exactly one concrete Scene operation.
-#[must_use = "published Scene edit evidence owns its retained buffers"]
-pub enum SceneEditEvidence {
-    SpaceConversion(SceneSpaceConversionEvidence),
-    Selection(SceneGeometrySelectionEvidence),
 }
 
 /// Inline facts from the checked whole-scene conversion.
@@ -160,34 +189,31 @@ impl SceneSpaceConversionEvidence {
     }
 }
 
-fn handoff_evidence(
-    evidence: SceneEditEvidenceDraft,
+fn handoff_selection_evidence(
+    evidence: SelectionEvidenceDraft,
     generation: SceneGenerationId,
-) -> SceneEditEvidence {
-    match evidence {
-        SceneEditEvidenceDraft::Selection {
-            input_generation,
-            facts,
-            buffers,
-        } => SceneEditEvidence::Selection(SceneGeometrySelectionEvidence {
-            buffers,
-            input_generation,
-            output_generation: generation,
-            reconstruction_work_items: facts.reconstruction_work_items,
-            reconstructed_primitive_count: facts.reconstructed_primitive_count,
-            removed_metadata: facts.removed_metadata,
-        }),
-        SceneEditEvidenceDraft::SpaceConversion {
-            input_generation,
-            facts,
-        } => SceneEditEvidence::SpaceConversion(SceneSpaceConversionEvidence {
-            input_generation,
-            output_generation: generation,
-            source: facts.source,
-            target: facts.target,
-            assumed_mask: facts.assumed_mask,
-            reverse_winding: facts.reverse_winding,
-        }),
+) -> SceneGeometrySelectionEvidence {
+    SceneGeometrySelectionEvidence {
+        buffers: evidence.buffers,
+        input_generation: evidence.input_generation,
+        output_generation: generation,
+        reconstruction_work_items: evidence.facts.reconstruction_work_items,
+        reconstructed_primitive_count: evidence.facts.reconstructed_primitive_count,
+        removed_metadata: evidence.facts.removed_metadata,
+    }
+}
+
+fn handoff_space_evidence(
+    evidence: SpaceConversionEvidenceDraft,
+    generation: SceneGenerationId,
+) -> SceneSpaceConversionEvidence {
+    SceneSpaceConversionEvidence {
+        input_generation: evidence.input_generation,
+        output_generation: generation,
+        source: evidence.facts.source,
+        target: evidence.facts.target,
+        assumed_mask: evidence.facts.assumed_mask,
+        reverse_winding: evidence.facts.reverse_winding,
     }
 }
 

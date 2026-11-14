@@ -25,8 +25,9 @@ use crate::geometry::TopologyKind;
 use crate::identity::PrimitiveId;
 
 use super::super::{
-    GeometryDirectory, GeometryFields, StoredAttributeSemantic as Semantic, StoredPrimitiveView,
-    StoredTangentBasis, StoredTangentConventions, StoredTangentEncoding, TextRange,
+    GeometryChanges, GeometryDirectory, GeometryFields, StoredAttributeSemantic as Semantic,
+    StoredPrimitiveView, StoredTangentBasis, StoredTangentConventions, StoredTangentEncoding,
+    TextRange,
 };
 use super::{
     EditResult, GeometryStorage, StoredAttribute, StoredAttributePayload as Payload,
@@ -205,7 +206,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         self.capacities
     }
     /// Actual new directory, payload-planning and changed-field write actions.
-    /// Sharing retained owners adds no numerical work.
+    /// Sharing retained payloads adds no numerical work.
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.work
     }
@@ -239,7 +240,7 @@ impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    ) -> Result<GeometryStorage, StoreRuntimeError<D>>
+    ) -> Result<GeometryChanges, StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -248,7 +249,7 @@ impl<'a> GeometrySelectionPlan<'a> {
     {
         let mut directory = None;
         let fields = execution
-            .try_retain_storage_prepared::<_, _, std::convert::Infallible, 2>(
+            .try_retain_inline_storage_prepared::<_, _, std::convert::Infallible, 2>(
                 self.capacities,
                 0,
                 0,
@@ -256,7 +257,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                     if let Some(capacities) = self.directory_capacities {
                         let mut fields = None;
                         let retained = execution
-                            .try_retain_storage_prepared::<_, _, std::convert::Infallible, 3>(
+                            .try_retain_inline_storage_prepared::<_, _, std::convert::Infallible, 3>(
                                 capacities,
                                 0,
                                 0,
@@ -277,7 +278,6 @@ impl<'a> GeometrySelectionPlan<'a> {
                         directory = Some(retained);
                         fields.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)
                     } else {
-                        directory = Some(execution.try_share_storage(&self.source.directory)?);
                         Writer::new(self, execution)
                             .and_then(|writer| writer.build(self))
                             .map(|built| built.fields)
@@ -287,9 +287,9 @@ impl<'a> GeometrySelectionPlan<'a> {
                 |prepared, _| Ok(prepared),
             )
             .map_err(StoreOutputStorageBuildError::into_runtime)?;
-        Ok(GeometryStorage {
-            directory: directory.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
-            fields,
+        Ok(GeometryChanges {
+            directory,
+            fields: Some(fields),
         })
     }
 

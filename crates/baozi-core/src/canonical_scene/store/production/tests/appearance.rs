@@ -323,8 +323,7 @@ fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
         assert_eq!(control.reserves, 0);
         assert_eq!(control.resizes, 0);
         assert_eq!(control.current_bytes.get(), 0);
-        let expected = (std::mem::size_of::<AppearanceStorage>()
-            + std::mem::size_of::<AppearanceRows>()
+        let expected = (std::mem::size_of::<AppearanceRows>()
             + std::mem::size_of::<AppearancePayloads>()
             + 2 * std::mem::size_of::<StoredImage>()
             + std::mem::size_of::<
@@ -542,8 +541,7 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
         .with_transmission(Some(transmission))
         .with_thickness(Some(thickness))
         .with_sheen(Some(sheen));
-    let expected_bytes = (std::mem::size_of::<AppearanceStorage>()
-        + std::mem::size_of::<AppearanceRows>()
+    let expected_bytes = (std::mem::size_of::<AppearanceRows>()
         + std::mem::size_of::<AppearancePayloads>()
         + std::mem::size_of::<StoredMaterial>()) as u64;
     for (factors, cells) in [
@@ -663,9 +661,8 @@ fn unselected_present_numeric_groups_are_checked_in_the_actual_material_action()
 
 #[test]
 fn empty_appearance_has_zero_construction_work_and_one_actual_relation_action() {
-    let bytes = (std::mem::size_of::<AppearanceStorage>()
-        + std::mem::size_of::<AppearanceRows>()
-        + std::mem::size_of::<AppearancePayloads>()) as u64;
+    let bytes =
+        (std::mem::size_of::<AppearanceRows>() + std::mem::size_of::<AppearancePayloads>()) as u64;
     let limits = SceneValidationLimits::default()
         .with_max_canonical_bytes(bytes)
         .with_max_scratch_bytes(0)

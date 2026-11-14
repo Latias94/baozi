@@ -72,7 +72,9 @@ provenance or diagnostics.
 ### Direct Typed Operations Before General Composition
 
 A direct typed operation may validate its parameters and inspect the input `ValidatedScene`
-read-only, derive a concrete bounded plan, and execute through `SceneEdit`. A single operation does
+read-only, derive a concrete bounded plan, and execute through `SceneEdit`. Canonical execution
+owns the actual mutable Scene and original operation together; short source read borrows cannot
+escape its callbacks or builders. A single operation does
 not require a dependency DAG, generic descriptor registry, replay engine, or plugin system. Its
 concrete plan still declares reads, writes, remaps, preservation/invalidation, losses, and checked
 resource bounds before replacement storage is constructed.
@@ -169,8 +171,9 @@ flowchart LR
 
 ### Execution Orchestration and Reports
 
-Postprocess never mutates canonical scene storage directly. It executes read-only/unchanged steps
-without opening an edit, and executes any operation with a canonical write only through the
+Postprocess never mutates canonical scene storage directly. Read-only discovery may finish unchanged
+without opening an edit; an already started canonical invocation finishes without output when
+unchanged. Any operation with a canonical write executes only through the
 `SceneEdit` transaction owned by ADR 0032. A direct operation owns its runtime and report assembly;
 a composed executor coordinates those operations when composition exists. ADR 0032 exclusively
 defines staging, commit, rollback, remap publication, derived-data validity, and preservation of the
@@ -189,10 +192,12 @@ its own concrete report requirements alongside its implementation.
 `convert_scene_space` is a direct whole-Scene operation. Its descriptor contains the exact input
 generation and `SpaceConversionOptions`; it does not manufacture a single-primitive target. Known
 source declarations and explicit assumptions resolve before collection traversal. The same closed
-Scene-edit transaction then prepares one exact-source plan for nodes, geometry, deformation,
-animation and spatial declarations, preserving direct source and metadata references.
+Scene-edit transaction resolves those facts from its stored source and prepares one exact-source
+plan for nodes, geometry, deformation, animation, spatial declarations and appearance, preserving
+direct source and metadata references. Resolution is private to the transaction; no detached
+resolved request or pointer-based source certificate is accepted.
 The changed report owns centrally validated source/target facts, actual assumption fields, and
-triangle-lane reversal evidence independently of either Scene. An already satisfied target with no
+triangle-lane reversal evidence independently of Scene lifetime and later edits. An already satisfied target with no
 assumed source fields is `Unchanged`; filling unknown declarations is a canonical change even when
 numeric coordinates already match. A source conflict, numeric failure, unsupported present
 semantic, resource failure, or cancellation returns the original Scene and available terminal
@@ -248,10 +253,12 @@ exact generation and logical-mesh owner. It lowers Polygons, TriangleStrip or Tr
 TriangleList; an existing TriangleList is an exact no-op. ADR 0032 owns the supported source domains,
 origin relation and selected-engine behavior.
 
-Canonical execution starts Core's transaction with the actual source borrow and one original
+Canonical execution starts Core's transaction with the actual `&mut ValidatedScene` and one original
 `DirectStoreOperation` under the edit's own limits. Preparation receives that stored source; build
 and consuming completion accept no independent Scene/operation pair. Generation-qualified targets,
-actual source/table checks and the candidate's private original-ledger identity prevent substitution.
+actual source-domain relationships and the candidate's private original-ledger identity prevent
+substitution. Private plans use the stored source without duplicate pointer checks or a
+`BoundSourceSeal`.
 The selected writer qualifies actual replacements and retained origins through the same sealed
 construction boundary. Read-only discovery may finish unchanged before canonical startup, retaining
 its real bounded work and final control checks under ADR 0032.
@@ -264,11 +271,16 @@ operations is outside Baozi's resource guarantee. ADRs 0044 and 0047 own these r
 
 A changed report owns the actual origin relation:
 one source-corner ordinal per output corner and source-face output-triangle prefix offsets.
-ADR 0032 defines its ownership, endpoint qualification and independent lifetime. Accepted changed
-completion reserves one generation after final control and control-owner disposal. Consuming completion
-releases the source borrow; the caller constructs the complete owning report before swapping its root once. Startup
-rejection, cancellation, resource/generation failure, unchanged completion and unwind preserve the
-original Scene and generation. Failure exposes no candidate Scene or successful remap, and an
+ADR 0032 defines its ownership, endpoint qualification and independent lifetime. Typed geometry and
+space candidates contain changed domain owners and complete evidence, without a new Scene. All
+construction, relation, cancellation and budget checks precede terminal control, extension disposal,
+generation admission, original-ledger completion and snapshot extraction. After those succeed,
+Core replaces only staged owners, updates generation, then drops retired owners. Consuming typed
+completion releases the mutable borrow and returns `completion.evidence` for the already updated
+Scene. PP builds its report without swapping a root or rejecting a wrong evidence kind after success.
+Startup rejection, cancellation, resource/generation or terminal snapshot failure, unchanged
+completion and pre-commit unwind preserve the original Scene and generation. Failure exposes no
+candidate Scene or successful remap, and an
 invocation error without a qualified snapshot fabricates no resource evidence. Requested remains
 provisional under the first trusted Control, Ledger or ProductGraph cause.
 
@@ -500,7 +512,7 @@ Negative:
 | Concave geometry | Clockwise and counter-clockwise fixtures match source area and winding after triangulation. |
 | Domain preservation | Material, Face, Corner, and Vertex data plus source-face remaps survive triangulation deterministically. |
 | Source normals | Authored normals/tangents retain their values through domain origins; no normal/tangent generation or recomputation is implied. |
-| Retained origins | A changed report owns the actual rooted relation and remains queryable after both Scenes are dropped; foreign owners/generations are rejected. |
+| Retained origins | A changed report owns the actual relation and remains queryable after Scene drop and later edits; foreign owners/generations are rejected. |
 | Failure input | Rejection, cancellation, budget exhaustion, startup failure, and containment return the original immutable Scene without successful candidate remaps. |
 | Explicit rejection | Self-intersecting, overlapping, materially non-planar, non-finite, and degenerate rings fail before publication. |
 | Bounded work | Zero/exact/excess corner, output, scratch, peak-live, and tessellation-work limits are exercised without unchecked allocation. |
@@ -516,7 +528,7 @@ any future dependency backend must satisfy the admission rules above.
 
 The empty-only `PostProcessRequests` compile/execute API, `CompiledPostProcessRun`,
 `CompiledPostProcessPlan`, and `CompiledPostProcessStep` are removed. The direct operation uses one
-same-account retained runtime, without a separate coordinator ledger or legacy compile/execution
+invocation-local retained runtime, without a separate coordinator ledger or legacy compile/execution
 failure hierarchy. Reports expose no empty diagnostic/loss collections or synthetic step outcomes.
 Cancellation, deadlines, original-input failure ownership, generation binding, retained-evidence
 lifetime, thread transfer, and tracing equivalence are tested through actual direct operations.

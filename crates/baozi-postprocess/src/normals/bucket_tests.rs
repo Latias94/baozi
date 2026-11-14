@@ -852,7 +852,7 @@ fn direct_scene(
 }
 
 fn projected_bits(
-    scene: &baozi_core::ValidatedScene,
+    scene: &mut baozi_core::ValidatedScene,
     groups: Option<&[u32]>,
     wide_output: bool,
     reverse: bool,
@@ -861,11 +861,11 @@ fn projected_bits(
     use crate::operation::runtime;
     use baozi_core::__scene_integration::integration::SceneVectorValues;
 
-    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let (finished, result) =
         runtime::with_test_operation(scene, crate::PostProcessControl::default(), |operation| {
             operation
-                .with_action_execution(|_, active| {
+                .with_action_execution(|source, active| {
+                    let primitive = source.meshes().next().unwrap().primitives().next().unwrap();
                     let mut generated = generate(
                         NormalInput::projected(
                             primitive.positions().unwrap(),
@@ -927,14 +927,14 @@ fn production_direct_weighted_bits_cover_source_and_output_widths_independently(
             values: WEIGHTED_F64,
         },
     ] {
-        let (scene, evidence) = direct_scene(data, &ids).into_parts();
+        let (mut scene, evidence) = direct_scene(data, &ids).into_parts();
         let generation = scene.generation();
         let groups = [7; 66];
         for (groups, group_actions) in [(None, 0), (Some(groups.as_slice()), 3)] {
             for wide_output in [false, true] {
                 for reverse in [false, true] {
                     let (domain, bits, actions) =
-                        projected_bits(&scene, groups, wide_output, reverse);
+                        projected_bits(&mut scene, groups, wide_output, reverse);
                     let mut expected = if wide_output {
                         [
                             [0, 0x3fe3_3333_3333_3333, 0x3fe9_9999_9999_999a],
@@ -1005,9 +1005,9 @@ fn production_sparse_unused_vertices_expand_the_same_completed_state() {
             default: &[0.0; 3],
         },
     ] {
-        let (scene, evidence) = direct_scene(data, &ids).into_parts();
+        let (mut scene, evidence) = direct_scene(data, &ids).into_parts();
         for wide_output in [false, true] {
-            let (domain, bits, actions) = projected_bits(&scene, None, wide_output, false);
+            let (domain, bits, actions) = projected_bits(&mut scene, None, wide_output, false);
             let expected = if wide_output {
                 [
                     [0, 0, 0x3ff0_0000_0000_0000],
@@ -1056,9 +1056,9 @@ fn production_zero_and_mixed_groups_keep_corner_face_directions() {
             values: WEIGHTED_F64,
         },
     ] {
-        let (scene, evidence) = direct_scene(data, &ids).into_parts();
+        let (mut scene, evidence) = direct_scene(data, &ids).into_parts();
         for groups in [[0, 0], [0, 7], [7, 0], [7, 9], [9, 7]] {
-            let (domain, bits, _) = projected_bits(&scene, Some(&groups), false, false);
+            let (domain, bits, _) = projected_bits(&mut scene, Some(&groups), false, false);
             assert_eq!(domain, AttributeDomain::Corner);
             assert_eq!(
                 bits,
@@ -1081,7 +1081,7 @@ fn production_sparse_scale_includes_unused_defaults_before_any_face_error() {
     use crate::normals::input::{InputError, NormalInput, generate};
     use crate::operation::runtime;
     use baozi_core::AttributeData;
-    let (scene, evidence) = direct_scene(
+    let (mut scene, evidence) = direct_scene(
         AttributeData::SparseF64 {
             lanes: 3,
             logical_count: 4,
@@ -1092,14 +1092,15 @@ fn production_sparse_scale_includes_unused_defaults_before_any_face_error() {
         &[0, 1, 2, 0, 1, 2],
     )
     .into_parts();
-    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     for wide_output in [false, true] {
         let (finished, ()) = runtime::with_test_operation(
-            &scene,
+            &mut scene,
             crate::PostProcessControl::default(),
             |operation| {
                 operation
-                    .with_action_execution(|_, active| {
+                    .with_action_execution(|source, active| {
+                        let primitive =
+                            source.meshes().next().unwrap().primitives().next().unwrap();
                         let result = generate(
                             NormalInput::projected(
                                 primitive.positions().unwrap(),
@@ -1124,7 +1125,7 @@ fn production_sparse_scale_includes_unused_defaults_before_any_face_error() {
                     .unwrap()
             },
         );
-        assert!(finished.output.is_none());
+        assert!(finished.evidence.is_none());
         assert_eq!(
             finished.terminal_cause,
             baozi_operation::StoreTerminalCause::Success
@@ -1161,7 +1162,7 @@ fn production_narrow_compensation_survives_tiny_opposing_areas_with_wide_output(
     let mut ids = [0, 1, 2].repeat(32);
     ids.extend([0, 3, 4]);
     ids.extend([0, 5, 6].repeat(32));
-    let (scene, evidence) = direct_scene(
+    let (mut scene, evidence) = direct_scene(
         baozi_core::AttributeData::DenseF32 {
             lanes: 3,
             values: POSITIONS,
@@ -1170,7 +1171,7 @@ fn production_narrow_compensation_survives_tiny_opposing_areas_with_wide_output(
     )
     .into_parts();
     for wide_output in [false, true] {
-        let (domain, bits, actions) = projected_bits(&scene, None, wide_output, false);
+        let (domain, bits, actions) = projected_bits(&mut scene, None, wide_output, false);
         let (positive, negative) = if wide_output {
             (0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000)
         } else {

@@ -307,18 +307,22 @@ impl CancellationSignal for SelectionCancellation {
 
 #[test]
 fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
-    let (scene, _import) = crate::test_fixtures::import_obj(
+    let (mut scene, _import) = crate::test_fixtures::import_obj(
         b"v 0 0 0\nv 1 0 0\nv 0 1 0\no first\nf 1 2 3\no second\nf 1 3 2\n",
     )
     .into_parts();
-    let primitives: Vec<_> = scene.meshes().flat_map(|mesh| mesh.primitives()).collect();
-    assert_eq!(primitives.len(), 2);
-    let original = [primitives[0].id(), primitives[1].id()];
+    let original: Vec<_> = scene_primitives(&scene)
+        .map(|primitive| primitive.id())
+        .collect();
+    assert_eq!(original.len(), 2);
+    let original = [original[0], original[1]];
     assert!(original[0] < original[1]);
-    let (finished, before) =
-        with_test_operation(&scene, crate::PostProcessControl::default(), |operation| {
+    let (finished, before) = with_test_operation(
+        &mut scene,
+        crate::PostProcessControl::default(),
+        |operation| {
             let mut before = (0, 0, 0);
-            let result = operation.with_action_execution(|_, active| {
+            let result = operation.with_action_execution(|source, active| {
                 before = active.work_counters(PostProcessDimension::Work as usize)?;
                 assert_eq!(before.0, before.1);
                 assert_eq!(before.2, 0);
@@ -326,7 +330,7 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
                     PostProcessDimension::Work as usize,
                     DimensionPolicy::counter(MAX_WORK, before.1 + 1),
                 )?;
-                let mut selected = [primitives[0], primitives[1]];
+                let mut selected = original.map(|target| source.primitive(target).unwrap());
                 let result = sort_selected(&mut selected, active);
                 assert_eq!(selected.map(|primitive| primitive.id()), original);
                 assert!(matches!(
@@ -351,12 +355,13 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
             });
             assert!(matches!(result, Err(PreparationCause::Runtime(_))));
             before
-        });
+        },
+    );
     assert!(matches!(
         finished.terminal_cause,
         StoreTerminalCause::Failure(_)
     ));
-    assert!(finished.output.is_none());
+    assert!(finished.evidence.is_none());
     let facts = finished.snapshot.as_ref();
     let work = facts
         .dimension(PostProcessDimension::Work as usize)
@@ -369,7 +374,7 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
 
 #[test]
 fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
-    let scene = crate::test_fixtures::canonical_triangle_scene();
+    let mut scene = crate::test_fixtures::canonical_triangle_scene();
     let foreign = crate::test_fixtures::canonical_triangle_scene();
     let valid = scene
         .meshes()
@@ -388,9 +393,9 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
         .unwrap()
         .id();
     assert_ne!(valid.generation(), invalid.generation());
-    let live = crate::operation::runtime::test_startup_scratch_bytes(&scene);
+    let live = crate::operation::runtime::test_startup_scratch_bytes(&mut scene);
     let (finished, ()) = with_test_operation(
-        &scene,
+        &mut scene,
         crate::PostProcessControl::default(),
         |operation| {
             let result = operation.with_action_execution(|source, active| {
@@ -425,7 +430,7 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
         finished.terminal_cause,
         StoreTerminalCause::Failure(_)
     ));
-    assert!(finished.output.is_none());
+    assert!(finished.evidence.is_none());
     let facts = finished.snapshot.as_ref();
     let scratch = facts
         .dimension(PostProcessDimension::ScratchBytes as usize)
@@ -697,7 +702,7 @@ fn actual_many_lookup_cancellation_preserves_the_completed_reader_prefix() {
 
 #[test]
 fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup_poll() {
-    let (scene, import) = many_fixture().into_parts();
+    let (mut scene, import) = many_fixture().into_parts();
     let original = source_snapshot(&scene);
     assert_eq!(original.len(), 3);
     let foreign = crate::test_fixtures::canonical_triangle_scene();
@@ -718,7 +723,7 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
     let targets = [original[0].target, invalid, original[2].target];
     let recording = Recording::start(Fault::CancelLookupError);
     let (finished, completed) = with_test_operation(
-        &scene,
+        &mut scene,
         crate::PostProcessControl::default().with_cancellation_signal(SelectionCancellation),
         |operation| {
             let mut completed = (0, 0, 0);
@@ -790,7 +795,7 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
         finished.terminal_cause,
         StoreTerminalCause::Failure(_)
     ));
-    assert!(finished.output.is_none());
+    assert!(finished.evidence.is_none());
     let facts = finished.snapshot.as_ref();
     let work = facts
         .dimension(PostProcessDimension::Work as usize)

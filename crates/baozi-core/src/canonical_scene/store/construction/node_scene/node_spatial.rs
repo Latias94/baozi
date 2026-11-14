@@ -3,7 +3,7 @@
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    SharedRetainedStorage as RetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
+    RetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
@@ -42,7 +42,7 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_shape();
-    execution.try_retain_storage(
+    execution.try_retain_inline_storage(
         shape.capacities(),
         shape.work().map_err(StoreRuntimeError::Plan)?,
         0,
@@ -71,7 +71,7 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_shape();
-    execution.try_retain_storage(
+    execution.try_retain_inline_storage(
         shape.capacities(),
         shape.work().map_err(StoreRuntimeError::Plan)?,
         u64::try_from(shape.name_bytes()).map_err(|_| StoreRuntimeError::AccountingOverflow)?,

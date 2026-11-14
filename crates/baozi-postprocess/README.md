@@ -1,13 +1,14 @@
 # baozi-postprocess
 
-Controlled operations on immutable validated Scenes, exposed to applications as
+Controlled operations on validated Scenes, exposed to applications as
 `baozi::postprocess` by the [baozi facade](https://github.com/Latias94/baozi/blob/main/crates/baozi/README.md)'s optional
 `postprocess` feature. Operations borrow `&mut ValidatedScene` and return
-`Result<PostProcessReport, PostProcessRunError>`. A changed success replaces the Scene root
-after consuming its original direct operation; an unchanged success or any returned error leaves the
-original root and generation in the caller's variable. Reports and errors own their evidence
-independently of the Scene. The complete owning report exists before the public entry swaps the
-Scene root once.
+`Result<PostProcessReport, PostProcessRunError>`. A changed success commits only changed domain
+owners and a fresh generation into the actual borrowed Scene inside Core, after its original
+operation completes successfully. An unchanged success or any returned error leaves the original
+contents and generation in the caller's variable. Reports and errors own their evidence independently
+of the Scene. Typed completion returns evidence for the already updated Scene, without a new Scene;
+Postprocess builds the report without swapping a root or returning a wrong-evidence-kind error after success.
 
 `prepare_scene_triangles` uses the existing immutable topology summary to finish unchanged
 when every surface is already a triangle list, no normals are requested, and tangents are
@@ -61,42 +62,61 @@ targets in that final generation. The constant-time `scene.topologies().has_surf
 lets empty and point/line-only Scenes return unchanged between initial and final control,
 with zero work actions, allocation or canonical publication.
 On error, the original target IDs remain valid for the preserved Scene. Selected evidence owns typed
-target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
+target rows, Corner origins and Face offsets independently of Scene lifetime and later edits. Resource
 evidence copies attempted/completed work and live/staging storage peaks from the original admitted
 ledger snapshot, then releases its backing. Dispositions, generations and remap slices describe
-the actual result. The current work contract is `typed-scene-preparation-actions/v30`.
+the actual result. The current work contract is `typed-scene-preparation-actions/v31`.
+It counts actual planning, changed-domain writes, metadata closure and typed evidence copying;
+removed whole-Scene reconstruction has no synthetic replacement charge.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
-`graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares
-unchanged immutable domains and carries direct Attribute origins with their descriptors.
+`graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, leaves
+unchanged domain owners in the actual Scene and carries direct Attribute origins with their descriptors.
 Generated fields have no origin. Other origin domains and source inventories remain unchanged;
 if metadata owners require a profile-state rewrite, only its actual metadata references close
 against the destination. Geometry checks, morph/base dependencies, source precision,
 metadata remapping and real Corner/Face correspondence remain mandatory. Direct
 origins identify declarations; generated fields have no invented source or permanent
-operation history. Preserved mesh/material/instance columns and shared node/spatial, appearance,
+operation history. Preserved mesh/material/instance columns and unchanged node/spatial, appearance,
 deformation and animation owners need no repeated relation loops, sizing or scratch initialization;
 removed actions contribute no fabricated consumed work. Remaining actions still require admission
 under the original cumulative Core and Operation limits. Scene-space conversion keeps its
 exact source binding, complete source preflight and checked actual writers. Those private writers
 preserve reference columns and qualify new values; the operation does not repeat the conversion
 over its output or replay Fresh destination relations. Fresh Profile writers
-qualify references against complete actual domain tables; Space shares those exact owners.
+qualify references against complete actual domain tables; Space leaves those exact owners in place.
 Neither repeats that source/origin/metadata scan at the final relation boundary. Selected metadata
 rewrites still close new owner coordinates against the actual destination.
 
 Geometry retains its mesh/instance/text directory separately from current primitive/attribute
-fields. Adding a builtin Normal/Tangent shares the unchanged directory and builds current field
+fields. Adding a builtin Normal/Tangent retains the unchanged directory in place and builds current field
 descriptors; unchanged Position/UV/index payloads retain their original allocation. Actual named
 declaration removal compacts text and rebases surviving names. Topology lowering builds affected
 Corner/Face fields from actual origins while sharing Vertex fields. Replaced numeric fields are
 not retained through an ancestor geometry root. Import and Space use the same field storage and
 ordinary typed slices.
 
-Canonical execution uses one `SceneEditTransaction` that owns the actual source borrow and its
-original operation for construction, evidence copying and consuming completion. Action callbacks
-receive that source; construction and completion use the stored source and original operation.
-Scratch is released before final control and generation admission.
+Scene domain headers are eleven uniquely owned inline `RetainedStorage<T>` values; numerical and
+topology payloads retain their shared storage and final-alias semantics. Candidates stage only
+actually changed owners in nine optional domain slots. Appearance payloads and profile sources
+remain in the Scene and have no edit slots. No complete replacement Scene or shared unchanged
+domain headers are constructed.
+
+Canonical execution uses one `SceneEditTransaction` that owns the actual `&mut ValidatedScene` and
+its original operation for construction, evidence copying and consuming completion. Action callbacks
+and builders use short read borrows of that stored source that cannot escape. Space resolution
+occurs inside `build_space` under that same source borrow, without a detached resolved request or
+duplicate pointer certificate. Generation-qualified targets, actual domain relationships and the
+foreign-operation candidate-origin check remain mandatory.
+
+Scratch and all input-sized construction, metadata remapping and relation work finish before
+completion. Terminal progress, final polling, extension/control disposal, generation admission,
+ledger completion and original snapshot extraction all succeed before Core replaces the fixed
+set of staged owners and generation, then drops retired owners after the new root is coherent.
+`complete_geometry` and `complete_space` accept distinct candidate types and return
+`SceneEditDirectCompletion<SceneGeometrySelectionEvidence>` and
+`SceneEditDirectCompletion<SceneSpaceConversionEvidence>` respectively. Their `evidence` field
+owns the report facts for the Scene already updated by Core; no fallible kind conversion follows success.
 A discovered unchanged result consumes the same transaction without output or a new generation;
 the earlier lean selection route consumes read-only control without a canonical invocation. There is no
 bind/attach assembly, fallback, encoded evidence root or detached publication proof. Bounded
@@ -114,8 +134,11 @@ public dimension labels.
 Each edit admits simultaneous staging, new Scene output and outcome evidence under its own byte
 budget, alongside its work limit. Published Scenes and reports retain their storage independently;
 later edits use their own budgets without inheriting the original import quota. Aggregate retention
-across completed results belongs to the application. Shared allocations keep their invocation charge
-until their final actual alias drops. Expected overflow and capacity rejections remain typed;
+across completed results belongs to the application. While the creating invocation is active,
+shared allocations keep their charge until their final actual alias drops. Completion retires
+attribution without retaining a strong ledger or control owner. Inline storage destroys payload
+before refund; final shared release frees its header, destroys payload/backing, then refunds.
+Expected overflow and capacity rejections remain typed;
 unused reservations roll back once after their storage is destroyed. Private counter invariant
 failures use native Rust panic and mutex semantics. Generation failure and local Ledger completion
 failures reject the current output and preserve the caller's original Scene. Unexpected generation
@@ -146,8 +169,8 @@ Scene-space conversion covers geometry, node transforms, skin inverse binds and
 corrections, dense/sparse morph deltas, and TRS animation values and cubic derivatives.
 Camera/light intrinsic axes compose with the target basis; camera distances and light
 ranges scale with units while photometric emission stays unchanged.
-Material thickness and signed displacement strength also scale with units, sharing
-unchanged encoded-image and text payloads.
+Material thickness and signed displacement strength also scale with units, leaving
+unchanged encoded-image and text payload owners in the Scene.
 Missing source conventions require explicit assumptions. UV-origin changes and
 tangent generation are not part of this conversion.
 

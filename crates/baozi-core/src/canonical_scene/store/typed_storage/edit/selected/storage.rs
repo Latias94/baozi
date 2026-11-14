@@ -11,7 +11,7 @@ use baozi_operation::{
 };
 
 /// One invocation owns this scratch through construction and central validation of edit evidence.
-/// Destroy it before terminal preparation. Shared replacements never contain plan state.
+/// Destroy it before terminal preparation. Staged replacements never contain plan state.
 pub struct SceneGeometryPlanStorage<O: OperationOwner, D: Copy> {
     mappings: Option<Vec<LocalMapping>>,
     reservation: Option<RetainedStoreReservation<O, D>>,

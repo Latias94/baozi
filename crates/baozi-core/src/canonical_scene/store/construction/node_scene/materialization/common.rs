@@ -3,8 +3,7 @@
 use std::fmt;
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStoreReservation, SharedRetainedStorage as RetainedStorage, StoreOutputExecution,
-    StoreOutputStorageBuildError,
+    RetainedStorage, RetainedStoreReservation, StoreOutputExecution, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
@@ -316,7 +315,7 @@ where
     let remaining = remaining_limits_after(animation_facts, remaining)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
     let animation = execution
-        .try_retain_storage(
+        .try_retain_inline_storage(
             animation.capacities().map_err(StoreRuntimeError::Plan)?,
             animation.work().map_err(StoreRuntimeError::Plan)?,
             animation.name_bytes() as u64,

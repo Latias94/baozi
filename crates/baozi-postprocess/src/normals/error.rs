@@ -115,6 +115,11 @@ pub enum NormalCause {
         #[source]
         issue: crate::SpaceConversionIssue,
     },
+    #[error("source conventions cannot define the conversion: {source}")]
+    SourceSpace {
+        #[source]
+        source: baozi_core::SourceSpaceError,
+    },
     #[error("normal generation would narrow its {semantic:?} precision dependency")]
     PrecisionLoss {
         semantic: baozi_core::AttributeSemanticKind,
@@ -229,6 +234,7 @@ impl From<crate::scene_edit::EditSemanticFailure> for NormalFailure {
             EditCause::PrecisionLoss { semantic } => NormalCause::PrecisionLoss { semantic },
             EditCause::MorphDependency { semantic } => NormalCause::MorphDeltas { semantic },
             EditCause::SpaceIssue { issue } => NormalCause::Space { issue },
+            EditCause::SourceSpace { source } => NormalCause::SourceSpace { source },
             EditCause::Publication => NormalCause::Publication,
             EditCause::PublicationRejected { class, code } => {
                 NormalCause::PublicationRejected { class, code }

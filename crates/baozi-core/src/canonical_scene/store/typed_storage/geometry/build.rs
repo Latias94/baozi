@@ -329,14 +329,14 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         let plans = self.capacities().map_err(StoreRuntimeError::Plan)?;
         let name_bytes = self.name_bytes() as u64;
         let mut fields = None;
-        let directory = execution.try_retain_storage_prepared(
+        let directory = execution.try_retain_inline_storage_prepared(
             [plans[MESHES], plans[INSTANCES], plans[NAMES]],
             0,
             0,
             |execution| {
                 execution.charge_semantic_bytes(name_bytes)?;
                 let mut built_directory = None;
-                let result = execution.try_retain_storage_prepared(
+                let result = execution.try_retain_inline_storage_prepared(
                     [plans[PRIMITIVES], plans[ATTRIBUTES]],
                     0,
                     0,

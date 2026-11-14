@@ -13,8 +13,7 @@ use allocation_counter::AllocationInfo;
 use super::*;
 use crate::canonical_scene::store::construction::node_scene::NodeSceneSuccessParts;
 use crate::canonical_scene::store::construction::node_scene::test_support::{
-    NodeSceneSuccessReport, SceneSpaceEditTestParts, SceneSpaceEditTestReport,
-    publish_space_edit_for_test,
+    NodeSceneSuccessReport, SceneSpaceEditTestReport, publish_space_edit_for_test,
 };
 use crate::canonical_scene::store::production::{
     GeometryMeshInstanceAuthoring, ImageAuthoring, InfluenceAuthoring, InfluenceRowsAuthoring,
@@ -82,7 +81,7 @@ fn measured_scene(
     (parts, allocations)
 }
 
-fn measured_edit(source: &ValidatedScene) -> (SceneSpaceEditTestParts, AllocationInfo) {
+fn measured_edit(source: &mut ValidatedScene) -> (SceneSpaceEditTestReport, AllocationInfo) {
     let mut result = None;
     let allocations = allocation_counter::measure(|| {
         result = Some(publish_space_edit_for_test(
@@ -131,11 +130,7 @@ fn record_edit_measurement(
     assert!(work.attempted() >= work.consumed());
     assert!(work.consumed() > 0);
     assert!(allocations.count_total > 0);
-    let super::super::edit::transaction::SceneEditEvidence::SpaceConversion(evidence) =
-        &report.evidence
-    else {
-        panic!("space scale report retains its actual conversion evidence")
-    };
+    let evidence = &report.evidence;
     assert_ne!(evidence.input_generation(), evidence.output_generation());
     eprintln!(
         "{label}: requested_allocations={}, requested_bytes_total={}, requested_bytes_peak={}, requested_bytes_net={}, ledger_peak_bytes={}, attempted_work={}, consumed_work={}",
@@ -466,26 +461,25 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
                 &parts.report,
                 allocations,
             );
-            let source = crate::ValidatedScene::from_node_scene(parts.scene);
+            let mut source = crate::ValidatedScene::from_node_scene(parts.scene);
             // Follow published children to obtain the actual ID after canonical reordering.
             inspect(&source);
-            let (edited, allocations) = measured_edit(&source);
+            let generation = source.generation();
+            let (edited, allocations) = measured_edit(&mut source);
             let edit_work = record_edit_measurement(
                 &format!("nodes-{shape}/{count}/space-edit"),
-                &edited.report,
+                &edited,
                 allocations,
             );
-            let destination = edited.scene;
-            assert_ne!(source.generation(), destination.generation());
+            assert_ne!(source.generation(), generation);
+            assert_eq!(edited.evidence.input_generation(), generation);
             inspect(&source);
-            inspect(&destination);
-
-            drop(source);
             drop(parts.report);
-            // Read the complete edited hierarchy after releasing the source generation first.
-            inspect(&destination);
-            drop(destination);
-            drop(edited.report);
+            inspect(&source);
+            let generation = source.generation();
+            drop(source);
+            assert_eq!(edited.evidence.output_generation(), generation);
+            drop(edited);
 
             assert!(build_work > 0 && edit_work > 0);
             if let Some([previous_build, previous_edit]) = previous_work {
@@ -578,52 +572,40 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
             &parts.report,
             allocations,
         );
-        let source = crate::ValidatedScene::from_node_scene(parts.scene);
-        let (edited, allocations) = measured_edit(&source);
-        record_edit_measurement(
-            &format!("shared-points/{count}/edit"),
-            &edited.report,
-            allocations,
-        );
-        let destination = edited.scene;
-        assert_ne!(source.generation(), destination.generation());
-        let source_primitive = source.meshes().next().unwrap().primitives().next().unwrap();
-        let destination_primitive = destination
+        let mut source = crate::ValidatedScene::from_node_scene(parts.scene);
+        let generation = source.generation();
+        let geometry_backing = source.as_node_scene().read_geometry().attributes().as_ptr();
+        let position_backing = positions(&source).as_ptr();
+        let index_backing = source
             .meshes()
             .next()
             .unwrap()
             .primitives()
             .next()
-            .unwrap();
+            .unwrap()
+            .indices()
+            .unwrap()
+            .as_ptr();
+        let (edited, allocations) = measured_edit(&mut source);
+        record_edit_measurement(&format!("shared-points/{count}/edit"), &edited, allocations);
+        assert_ne!(source.generation(), generation);
+        assert_eq!(edited.evidence.input_generation(), generation);
+        let destination_primitive = source.meshes().next().unwrap().primitives().next().unwrap();
         assert_eq!(destination_primitive.topology(), TopologyKind::Points);
         assert_eq!(
             destination_primitive.vertex_count(),
             u32::try_from(VERTICES).unwrap()
         );
-        assert!(
-            std::ptr::eq(
-                source.as_node_scene().read_geometry(),
-                destination.as_node_scene().read_geometry()
-            ),
-            "a space declaration edit must share the actual geometry table owner, not rebuild its rows"
+        assert_eq!(
+            source.as_node_scene().read_geometry().attributes().as_ptr(),
+            geometry_backing
         );
-        assert!(
-            std::ptr::eq(positions(&source), positions(&destination)),
-            "resolving spatial conventions must share the full position payload"
+        assert_eq!(positions(&source).as_ptr(), position_backing);
+        assert_eq!(
+            destination_primitive.indices().unwrap().as_ptr(),
+            index_backing
         );
-        assert!(
-            std::ptr::eq(
-                source_primitive.indices().unwrap(),
-                destination_primitive.indices().unwrap()
-            ),
-            "resolving spatial conventions must share the full index payload"
-        );
-        for (index, point) in positions(&destination)
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .enumerate()
-        {
+        for (index, point) in positions(&source).as_chunks::<3>().0.iter().enumerate() {
             assert_eq!(
                 point,
                 if index + 1 == VERTICES {
@@ -641,7 +623,7 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
                 .copied()
                 .eq(0..u32::try_from(VERTICES).unwrap())
         );
-        for scene in [&source, &destination] {
+        for scene in [&source] {
             assert_eq!(scene.node_count(), count);
             assert_eq!(scene.root_count(), count);
             assert!(
@@ -673,12 +655,12 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
                 );
             }
         }
-        drop(source);
         drop(parts.report);
-        // The edited publication must retain the shared payload after the source is destroyed.
-        assert_eq!(positions(&destination).last(), Some(&9.75));
-        drop(destination);
-        drop(edited.report);
+        assert_eq!(positions(&source).last(), Some(&9.75));
+        let generation = source.generation();
+        drop(source);
+        assert_eq!(edited.evidence.output_generation(), generation);
+        drop(edited);
     }
 }
 
@@ -709,8 +691,17 @@ fn shared_encoded_image_payload_space_edit_scale() {
             &parts.report,
             allocations,
         );
-        let source = crate::ValidatedScene::from_node_scene(parts.scene);
-        let (edited, allocations) = measured_edit(&source);
+        let mut source = crate::ValidatedScene::from_node_scene(parts.scene);
+        let generation = source.generation();
+        let image_backing = source.images().next().unwrap().encoded_bytes().as_ptr();
+        let image_rows = source
+            .as_node_scene()
+            .read_appearance()
+            .rows
+            .as_ref()
+            .images
+            .as_ptr();
+        let (edited, allocations) = measured_edit(&mut source);
         assert!(
             allocations.bytes_max < u64::try_from(image_size).unwrap(),
             "shared appearance validation allocated an image-sized temporary: peak={}, payload={image_size}",
@@ -726,7 +717,7 @@ fn shared_encoded_image_payload_space_edit_scale() {
         }
         let edit_work = record_edit_measurement(
             &format!("shared-image/{image_size}/edit"),
-            &edited.report,
+            &edited,
             allocations,
         );
         if let Some(expected) = first_edit_work {
@@ -737,50 +728,33 @@ fn shared_encoded_image_payload_space_edit_scale() {
         } else {
             first_edit_work = Some(edit_work);
         }
-        let destination = edited.scene;
-        assert_ne!(source.generation(), destination.generation());
-        assert!(
-            std::ptr::eq(
-                source.as_node_scene().read_appearance().rows.as_ref(),
-                destination.as_node_scene().read_appearance().rows.as_ref(),
-            ),
-            "a space declaration edit must share the appearance rows",
-        );
-        assert!(std::ptr::eq(
-            source.as_node_scene().read_appearance().payloads.as_ref(),
-            destination
+        assert_ne!(source.generation(), generation);
+        assert_eq!(
+            source
                 .as_node_scene()
                 .read_appearance()
-                .payloads
-                .as_ref(),
-        ));
-        for (scene, transform) in [
-            (&source, AuthoredTransform::identity_trs()),
-            (&destination, AuthoredTransform::identity_trs()),
-        ] {
-            assert_eq!(scene.node_count(), 1);
-            assert_eq!(scene.image_count(), 1);
-            assert!(
-                scene
-                    .nodes()
-                    .next()
-                    .unwrap()
-                    .authored_transform()
-                    .has_same_authored_bits(transform)
-            );
-        }
-        assert!(
-            std::ptr::eq(
-                source.images().next().unwrap().encoded_bytes(),
-                destination.images().next().unwrap().encoded_bytes(),
-            ),
-            "public image readers must borrow the same complete encoded byte slice",
+                .rows
+                .as_ref()
+                .images
+                .as_ptr(),
+            image_rows
         );
-        drop(source);
+        assert_eq!(
+            source.images().next().unwrap().encoded_bytes().as_ptr(),
+            image_backing
+        );
+        assert_eq!(source.node_count(), 1);
+        assert_eq!(source.image_count(), 1);
+        assert!(
+            source
+                .nodes()
+                .next()
+                .unwrap()
+                .authored_transform()
+                .has_same_authored_bits(AuthoredTransform::identity_trs())
+        );
         drop(parts.report);
-        // The edited generation alone must keep every byte alive after both the
-        // authoring input and source generation/report have been destroyed.
-        let bytes = destination.images().next().unwrap().encoded_bytes();
+        let bytes = source.images().next().unwrap().encoded_bytes();
         assert_eq!(bytes.len(), image_size);
         assert!(
             bytes
@@ -788,8 +762,10 @@ fn shared_encoded_image_payload_space_edit_scale() {
                 .enumerate()
                 .all(|(index, byte)| usize::from(*byte) == index % 251)
         );
-        drop(destination);
-        drop(edited.report);
+        let generation = source.generation();
+        drop(source);
+        assert_eq!(edited.evidence.output_generation(), generation);
+        drop(edited);
     }
 }
 
@@ -901,10 +877,40 @@ fn influence_and_metadata_validation_scale() {
                 &parts.report,
                 allocations,
             );
-            let source = crate::ValidatedScene::from_node_scene(parts.scene);
-            let (edited, allocations) = measured_edit(&source);
-            // This edit shares both retained owners. Validation borrows the actual
-            // deformation rows and initializes only the required algorithm marks.
+            let mut source = crate::ValidatedScene::from_node_scene(parts.scene);
+            let generation = source.generation();
+            let position_backing = positions(&source).as_ptr();
+            let metadata_backing = metadata_bytes(&source).as_ptr();
+            let sources_backing = source
+                .as_node_scene()
+                .tables
+                .profile
+                .sources
+                .as_ref()
+                .sources
+                .as_ptr();
+            let row_backing = |scene: &ValidatedScene| {
+                let rows = scene
+                    .meshes()
+                    .next()
+                    .unwrap()
+                    .primitives()
+                    .next()
+                    .unwrap()
+                    .influences()
+                    .unwrap();
+                [0, vertices - 1].map(|vertex| {
+                    let row = rows.get(vertex).unwrap();
+                    (
+                        row.joint_indices().as_ptr() as usize,
+                        row.weights().as_ptr() as usize,
+                        row.source_orders().as_ptr() as usize,
+                    )
+                })
+            };
+            let influence_backing = row_backing(&source);
+            let (edited, allocations) = measured_edit(&mut source);
+            // Declaration-only conversion retains the actual numeric and metadata backing.
             assert!(
                 allocations.bytes_max < u64::try_from(metadata_size).unwrap(),
                 "shared metadata validation allocated a payload-sized temporary: peak={}, payload={metadata_size}",
@@ -920,15 +926,25 @@ fn influence_and_metadata_validation_scale() {
             }
             record_edit_measurement(
                 &format!("influences/{vertices}/metadata/{metadata_size}/edit"),
-                &edited.report,
+                &edited,
                 allocations,
             );
-            let destination = edited.scene;
-            assert!(std::ptr::eq(
-                source.as_node_scene().read_deformation(),
-                destination.as_node_scene().read_deformation(),
-            ));
-            for scene in [&source, &destination] {
+            assert_ne!(source.generation(), generation);
+            assert_eq!(row_backing(&source), influence_backing);
+            assert_eq!(positions(&source).as_ptr(), position_backing);
+            assert_eq!(metadata_bytes(&source).as_ptr(), metadata_backing);
+            assert_eq!(
+                source
+                    .as_node_scene()
+                    .tables
+                    .profile
+                    .sources
+                    .as_ref()
+                    .sources
+                    .as_ptr(),
+                sources_backing
+            );
+            for scene in [&source] {
                 let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
                 assert_eq!(primitive.vertex_count(), u32::try_from(vertices).unwrap());
                 let rows = primitive.influences().unwrap();
@@ -956,46 +972,6 @@ fn influence_and_metadata_validation_scale() {
                         .all(|(index, byte)| usize::from(*byte) == index % 251)
                 );
             }
-            let source_rows = source
-                .meshes()
-                .next()
-                .unwrap()
-                .primitives()
-                .next()
-                .unwrap()
-                .influences()
-                .unwrap();
-            let destination_rows = destination
-                .meshes()
-                .next()
-                .unwrap()
-                .primitives()
-                .next()
-                .unwrap()
-                .influences()
-                .unwrap();
-            for vertex in [0, vertices - 1] {
-                let before = source_rows.get(vertex).unwrap();
-                let after = destination_rows.get(vertex).unwrap();
-                assert!(std::ptr::eq(before.joint_indices(), after.joint_indices()));
-                assert!(std::ptr::eq(before.weights(), after.weights()));
-                assert!(std::ptr::eq(before.source_orders(), after.source_orders()));
-            }
-            assert!(std::ptr::eq(
-                metadata_bytes(&source),
-                metadata_bytes(&destination)
-            ));
-            let source_profile = &source.as_node_scene().tables.profile;
-            let destination_profile = &destination.as_node_scene().tables.profile;
-            assert!(std::ptr::eq(
-                source_profile.metadata.as_ref(),
-                destination_profile.metadata.as_ref(),
-            ));
-            assert!(std::ptr::eq(
-                source_profile.sources.as_ref(),
-                destination_profile.sources.as_ref(),
-            ));
-            assert!(std::ptr::eq(positions(&source), positions(&destination)));
             assert!(
                 source
                     .nodes()
@@ -1004,23 +980,25 @@ fn influence_and_metadata_validation_scale() {
                     .authored_transform()
                     .has_same_authored_bits(AuthoredTransform::identity_trs())
             );
-            assert!(
-                destination
-                    .nodes()
-                    .nth(3)
-                    .unwrap()
-                    .authored_transform()
-                    .has_same_authored_bits(AuthoredTransform::identity_trs())
-            );
-            drop(source);
             drop(parts.report);
-            assert_eq!(metadata_bytes(&destination).len(), metadata_size);
+            assert_eq!(metadata_bytes(&source).len(), metadata_size);
+            let rows = source
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .influences()
+                .unwrap();
             assert_eq!(
-                destination_rows.get(vertices - 1).unwrap().weights(),
+                rows.get(vertices - 1).unwrap().weights(),
                 [0.125, 0.25, 0.5, 0.125]
             );
-            drop(destination);
-            drop(edited.report);
+            let generation = source.generation();
+            drop(source);
+            assert_eq!(edited.evidence.output_generation(), generation);
+            drop(edited);
         }
     }
 }

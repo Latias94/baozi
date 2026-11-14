@@ -19,7 +19,7 @@ use super::{
 pub(crate) const MAX_WORK: u64 = 100_000_000;
 pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const REJECTION_CODE: u32 = 0x5050_0001;
-pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v30";
+pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v31";
 
 pub(crate) type DirectEditTransaction<'scene> = SceneEditTransaction<
     'scene,
@@ -41,7 +41,7 @@ impl RuntimePlan {
     )]
     pub(crate) fn start<'scene>(
         self,
-        source: &'scene ValidatedScene,
+        source: &'scene mut ValidatedScene,
         control: RuntimePostProcessControl,
     ) -> Result<DirectEditTransaction<'scene>, EditInvocationError> {
         let Self { limits } = self;
@@ -62,10 +62,10 @@ impl RuntimePlan {
 
 #[cfg(test)]
 pub(crate) fn with_test_operation<T>(
-    scene: &ValidatedScene,
+    scene: &mut ValidatedScene,
     control: crate::PostProcessControl,
     body: impl FnOnce(&mut DirectEditTransaction<'_>) -> T,
-) -> (SceneEditDirectCompletion, T) {
+) -> (SceneEditDirectCompletion<std::convert::Infallible>, T) {
     let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
     let mut transaction = plan.start(scene, control.into_runtime()).unwrap();
     let result = body(&mut transaction);
@@ -76,7 +76,7 @@ pub(crate) fn with_test_operation<T>(
 }
 
 #[cfg(test)]
-pub(crate) fn test_startup_scratch_bytes(scene: &ValidatedScene) -> u64 {
+pub(crate) fn test_startup_scratch_bytes(scene: &mut ValidatedScene) -> u64 {
     let (finished, ()) = with_test_operation(scene, crate::PostProcessControl::default(), |_| ());
     finished
         .snapshot

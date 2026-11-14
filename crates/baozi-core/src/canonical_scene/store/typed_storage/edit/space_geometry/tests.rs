@@ -1,6 +1,7 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixture, GeometryFixtureData, GeometryFixtures, finish_output, fixture_operation,
+    GeometryFacts, GeometryFixture, GeometryFixtureData, GeometryFixtures, finish_geometry_edit,
+    fixture_operation, geometry_facts,
 };
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
@@ -61,13 +62,17 @@ fn fixture(build: impl FnOnce(&mut GeometryFixtures) -> GeometryFixtureData) -> 
     let data = build(&mut fixtures);
     fixtures.finish(data)
 }
-fn converted(source: &GeometryFixture, conversion: SpaceConversion) -> GeometryStorage {
-    let plan = GeometrySpacePlan::try_new(source, conversion, &mut Control::default()).unwrap();
+fn converted(
+    source: GeometryFixture,
+    conversion: SpaceConversion,
+) -> (GeometryStorage, GeometryFacts) {
+    let facts = geometry_facts(&source);
+    let plan = GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
     let mut operation = fixture_operation();
     let value = operation
         .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    finish_output(operation, value)
+    (finish_geometry_edit(operation, source.data, value), facts)
 }
 fn attribute(
     fixtures: &mut GeometryFixtures,
@@ -509,7 +514,7 @@ fn default_only_integer_attributes_keep_exact_values_and_empty_explicit_fields()
         source
     });
     assert_relations(&source);
-    let output = converted(&source, winding_only());
+    let (output, source) = converted(source, winding_only());
     let StoredAttributePayload::SparseU32 {
         indices,
         values,
@@ -575,7 +580,7 @@ fn precision_contract_space_conversion_transports_f64_builtins_without_narrowing
         );
         source
     });
-    let output = converted(&source, reflected());
+    let (output, _source) = converted(source, reflected());
     let expected = [
         &[-33_554_434.0, -0.0, f64::from_bits(2)][..],
         &[-next_one, -0.0, 2.0][..],
@@ -684,7 +689,7 @@ fn precision_contract_sparse_f64_conversion_remaps_explicit_values_and_transform
         );
         source
     });
-    let output = converted(&source, reflected());
+    let (output, _source) = converted(source, reflected());
     let StoredAttributePayload::SparseF64 {
         indices,
         values,
@@ -757,7 +762,7 @@ fn geometry_conversion_retains_each_tangent_declaration_and_its_schema_ranges() 
         source
     });
     assert_relations(&source);
-    let output = converted(&source, winding_only());
+    let (output, source) = converted(source, winding_only());
     assert_eq!(source.names(), output.names());
     for (source, actual) in source.attributes().iter().zip(output.attributes()) {
         assert_eq!(source.tangent_conventions, actual.tangent_conventions);
@@ -769,7 +774,7 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
     for indexed in [true, false] {
         let source = triangles(indexed);
         assert_relations(&source);
-        let output = converted(&source, reflected());
+        let (output, source) = converted(source, reflected());
         let actual = &output;
         assert_relations(actual);
         assert_eq!(
@@ -813,7 +818,10 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
                 0.0, 10.0, 2.0, 12.0, 1.0, 11.0, 3.0, 13.0, 5.0, 15.0, 4.0, 14.0
             ]
         );
-        assert_eq!(bits(dense_f32(actual, 6)), bits(dense_f32(&source, 6)));
+        assert_eq!(
+            bits(dense_f32(actual, 6)),
+            bits(dense_f32_attribute(&source.attributes()[6]))
+        );
         let StoredAttributePayload::SparseF32 {
             indices,
             values,
@@ -936,7 +944,7 @@ fn mixed_primitives_keep_topology_and_attribute_payloads_independent_and_preserv
         source
     });
     assert_relations(&source);
-    let output = converted(&source, winding_only());
+    let (output, source) = converted(source, winding_only());
     let actual = &output;
     assert_eq!(actual.primitives()[0].indices(), Some(&[0, 2, 1][..]));
     assert_eq!(actual.primitives()[1].indices(), Some(&[2, 0, 1][..]));
@@ -968,13 +976,16 @@ fn reflection_with_opposite_target_winding_changes_tangent_w_without_corner_reor
     let source = triangles(false);
     let conversion = conversion(Handedness::Left, 1.0, FrontFaceWinding::Clockwise);
     assert!(!conversion.reverse_winding());
-    let output = converted(&source, conversion);
+    let (output, source) = converted(source, conversion);
     assert!(output.primitives()[0].indices().is_none());
     assert!(std::ptr::eq(
         source.attributes()[5].payload.as_ref(),
         output.attributes()[5].payload.as_ref()
     ));
-    assert_eq!(bits(dense_f32(&output, 5)), bits(dense_f32(&source, 5)));
+    assert_eq!(
+        bits(dense_f32(&output, 5)),
+        bits(dense_f32_attribute(&source.attributes()[5]))
+    );
     assert_eq!(&dense_f32(&output, 3)[..4], &[-2.0, 3.0, 5.0, -1.0]);
     assert_relations(&output);
 }
@@ -983,7 +994,7 @@ fn reflection_with_opposite_target_winding_changes_tangent_w_without_corner_reor
 fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_and_scalar_bits() {
     let source = opaque();
     assert_relations(&source);
-    let output = converted(&source, winding_only());
+    let (output, source) = converted(source, winding_only());
     let actual = &output;
     assert_eq!(actual.names(), source.names());
     assert_eq!(
@@ -1062,7 +1073,7 @@ fn no_flip_shares_strip_fan_polygon_and_linear_topologies_with_their_payloads() 
         let source = topology_fixture(topology, false);
         assert_relations(&source);
         let conversion = conversion(Handedness::Left, 0.5, FrontFaceWinding::Clockwise);
-        let output = converted(&source, conversion);
+        let (output, source) = converted(source, conversion);
         let actual = &output;
         assert_eq!(actual.primitives()[0].topology, topology);
         assert!(actual.primitives().topologies().contains(topology));
@@ -1106,7 +1117,7 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
             Err(GeometrySpacePlanError::UnsupportedTopology { primitive: 0, topology: actual }) if actual == topology)
         );
         let source = topology_fixture(topology, true);
-        let output = converted(&source, reflected());
+        let (output, _source) = converted(source, reflected());
         assert_relations(&output);
     }
     for topology in [
@@ -1116,7 +1127,7 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
         TopologyKind::LineLoop,
     ] {
         let source = topology_fixture(topology, false);
-        let output = converted(&source, reflected());
+        let (output, source) = converted(source, reflected());
         assert_eq!(
             output.primitives()[0].indices(),
             source.primitives()[0].indices()
@@ -1291,7 +1302,7 @@ fn sparse_vertex_positions_scale_explicit_values_and_default_without_remapping_v
         );
         source
     });
-    let output = converted(&source, reflected());
+    let (output, _source) = converted(source, reflected());
     let StoredAttributePayload::SparseF32 {
         indices,
         values,
@@ -1310,7 +1321,7 @@ fn sparse_vertex_positions_scale_explicit_values_and_default_without_remapping_v
 #[test]
 fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work() {
     let source = fixture(|_| empty());
-    let output = converted(&source, reflected());
+    let (output, _source) = converted(source, reflected());
     assert!(output.primitives().is_empty());
     assert!(output.attributes().is_empty());
     assert!(output.logical_meshes().is_empty());
@@ -1342,7 +1353,7 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
         );
         source
     });
-    let output = converted(&source, reflected());
+    let (output, _source) = converted(source, reflected());
     let StoredAttributePayload::SparseF32 {
         indices,
         values,
@@ -1361,16 +1372,23 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
 fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_drop() {
     let source = triangles(true);
     let conversion = conversion(Handedness::Right, 0.5, FrontFaceWinding::CounterClockwise);
-    let output = converted(&source, conversion);
+    let (output, source) = converted(source, conversion);
     let actual = &output;
-    assert!(std::ptr::eq(
-        actual.directory.as_ref(),
-        source.directory.as_ref()
-    ));
-    assert!(!std::ptr::eq(
-        actual.fields.as_ref(),
-        source.fields.as_ref()
-    ));
+    assert_eq!(
+        [
+            actual.logical_meshes().as_ptr() as usize,
+            actual.mesh_instances().as_ptr() as usize,
+            actual.names().as_ptr() as usize
+        ],
+        source.directory_backing
+    );
+    assert_ne!(
+        [
+            actual.primitives().as_ptr() as usize,
+            actual.attributes().as_ptr() as usize
+        ],
+        source.fields_backing
+    );
     for index in [1, 2, 3, 4, 5, 6, 7] {
         assert!(
             std::ptr::eq(

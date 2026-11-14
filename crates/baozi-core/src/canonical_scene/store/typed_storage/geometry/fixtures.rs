@@ -14,8 +14,8 @@ use super::super::build::{allocate, backing_bytes, capacity, finish};
 use super::super::finite::FiniteScalarPool;
 use super::super::indices::{GeometryU32Pool, StoredPrimitive, StoredTopologyPayload};
 use super::super::{
-    GeometryDirectory, GeometryFields, GeometryStorage, StoredAttribute, StoredAttributePayload,
-    StoredLogicalMesh, StoredMeshInstance, StoredPrimitiveView,
+    GeometryChanges, GeometryDirectory, GeometryFields, GeometryStorage, StoredAttribute,
+    StoredAttributePayload, StoredLogicalMesh, StoredMeshInstance, StoredPrimitiveView,
 };
 use crate::canonical_scene::store::construction::{
     SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit,
@@ -99,6 +99,137 @@ pub(in crate::canonical_scene::store) fn finish_output<T>(
         .unwrap();
     let (value, ()) = finished.output.expect("valid fixture storage publishes");
     value
+}
+
+pub(in crate::canonical_scene::store) fn finish_geometry_edit(
+    operation: FixtureOperation,
+    source: GeometryStorage,
+    changes: GeometryChanges,
+) -> GeometryStorage {
+    let changes = finish_output(operation, changes);
+    apply_geometry_changes(source, changes)
+}
+
+pub(in crate::canonical_scene::store) fn apply_geometry_changes(
+    mut source: GeometryStorage,
+    changes: GeometryChanges,
+) -> GeometryStorage {
+    let retired_directory = changes
+        .directory
+        .map(|owner| std::mem::replace(&mut source.directory, owner));
+    let retired_fields = changes
+        .fields
+        .map(|owner| std::mem::replace(&mut source.fields, owner));
+    drop((retired_directory, retired_fields));
+    source
+}
+
+/// Assertion facts and real payload aliases, without retaining or rebuilding a domain owner.
+pub(in crate::canonical_scene::store) struct GeometryFacts {
+    logical_meshes: Vec<StoredLogicalMesh>,
+    primitives: Vec<PrimitiveFacts>,
+    attributes: Vec<StoredAttribute>,
+    mesh_instances: Vec<StoredMeshInstance>,
+    names: Vec<u8>,
+    pub(in crate::canonical_scene::store) directory_backing: [usize; 3],
+    pub(in crate::canonical_scene::store) fields_backing: [usize; 2],
+}
+
+impl GeometryFacts {
+    pub(in crate::canonical_scene::store) fn logical_meshes(&self) -> &[StoredLogicalMesh] {
+        &self.logical_meshes
+    }
+    pub(in crate::canonical_scene::store) fn primitives(&self) -> &[PrimitiveFacts] {
+        &self.primitives
+    }
+    pub(in crate::canonical_scene::store) fn attributes(&self) -> &[StoredAttribute] {
+        &self.attributes
+    }
+    pub(in crate::canonical_scene::store) fn mesh_instances(&self) -> &[StoredMeshInstance] {
+        &self.mesh_instances
+    }
+    pub(in crate::canonical_scene::store) fn names(&self) -> &[u8] {
+        &self.names
+    }
+}
+
+/// Raw descriptors may be deliberately corrupt; snapshots must not qualify them again.
+pub(in crate::canonical_scene::store) struct PrimitiveFacts {
+    row: StoredPrimitiveView,
+    topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+}
+
+impl PrimitiveFacts {
+    pub(in crate::canonical_scene::store) fn topology_payload(
+        &self,
+    ) -> Option<&SharedRetainedStorage<StoredTopologyPayload>> {
+        self.topology.as_ref()
+    }
+
+    pub(in crate::canonical_scene::store) fn indices(&self) -> Option<&[u32]> {
+        let topology = self.topology_payload()?.as_ref();
+        topology.indices?.range().get(&topology.values)
+    }
+
+    pub(in crate::canonical_scene::store) fn polygon_face_sizes(&self) -> Option<&[u32]> {
+        let topology = self.topology_payload()?.as_ref();
+        topology.polygon_boundaries?.get(&topology.values)
+    }
+}
+
+impl Deref for PrimitiveFacts {
+    type Target = StoredPrimitiveView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.row
+    }
+}
+
+pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage) -> GeometryFacts {
+    let mut operation = fixture_operation();
+    operation
+        .with_output_execution(|execution| {
+            let mut attributes = Vec::new();
+            for row in source.attributes() {
+                attributes.push(StoredAttribute {
+                    source_origin: row.source_origin,
+                    semantic: row.semantic,
+                    tangent_conventions: row.tangent_conventions,
+                    domain: row.domain,
+                    lanes: row.lanes,
+                    element_count: row.element_count,
+                    payload: execution.try_share_storage(&row.payload)?,
+                });
+            }
+            let mut primitives = Vec::new();
+            for row in source.primitives() {
+                let topology = row
+                    .topology_payload()
+                    .map(|owner| execution.try_share_storage(owner))
+                    .transpose()?;
+                primitives.push(PrimitiveFacts {
+                    row: row.view(),
+                    topology,
+                });
+            }
+            Ok::<_, StoreRuntimeError<Dimension>>(GeometryFacts {
+                logical_meshes: source.logical_meshes().to_vec(),
+                primitives,
+                attributes,
+                mesh_instances: source.mesh_instances().to_vec(),
+                names: source.names().to_vec(),
+                directory_backing: [
+                    source.logical_meshes().as_ptr() as usize,
+                    source.mesh_instances().as_ptr() as usize,
+                    source.names().as_ptr() as usize,
+                ],
+                fields_backing: [
+                    source.primitives().as_ptr() as usize,
+                    source.attributes().as_ptr() as usize,
+                ],
+            })
+        })
+        .unwrap()
 }
 
 pub(in crate::canonical_scene::store) struct GeometryFixture {
@@ -328,25 +459,30 @@ impl GeometryFixtures {
         let directory = self
             .operation
             .with_output_execution(|execution| {
-                execution.try_retain_storage::<_, Infallible, 3>(directory_plans, 0, 0, |_| {
-                    let mut directory = GeometryDirectory {
-                        logical_meshes: allocate::<_, Infallible>(directory_plans[0]).unwrap(),
-                        mesh_instances: allocate::<_, Infallible>(directory_plans[1]).unwrap(),
-                        names: allocate::<_, Infallible>(directory_plans[2]).unwrap(),
-                    };
-                    directory.logical_meshes.extend(data.logical_meshes);
-                    directory.mesh_instances.extend(data.mesh_instances);
-                    directory.names.extend(data.names);
-                    let bytes = backing_bytes::<Infallible, 3>([
-                        finish::<_, Infallible>(&directory.logical_meshes, directory_plans[0])
-                            .unwrap(),
-                        finish::<_, Infallible>(&directory.mesh_instances, directory_plans[1])
-                            .unwrap(),
-                        finish::<_, Infallible>(&directory.names, directory_plans[2]).unwrap(),
-                    ])
-                    .unwrap();
-                    Ok((directory, bytes))
-                })
+                execution.try_retain_inline_storage::<_, Infallible, 3>(
+                    directory_plans,
+                    0,
+                    0,
+                    |_| {
+                        let mut directory = GeometryDirectory {
+                            logical_meshes: allocate::<_, Infallible>(directory_plans[0]).unwrap(),
+                            mesh_instances: allocate::<_, Infallible>(directory_plans[1]).unwrap(),
+                            names: allocate::<_, Infallible>(directory_plans[2]).unwrap(),
+                        };
+                        directory.logical_meshes.extend(data.logical_meshes);
+                        directory.mesh_instances.extend(data.mesh_instances);
+                        directory.names.extend(data.names);
+                        let bytes = backing_bytes::<Infallible, 3>([
+                            finish::<_, Infallible>(&directory.logical_meshes, directory_plans[0])
+                                .unwrap(),
+                            finish::<_, Infallible>(&directory.mesh_instances, directory_plans[1])
+                                .unwrap(),
+                            finish::<_, Infallible>(&directory.names, directory_plans[2]).unwrap(),
+                        ])
+                        .unwrap();
+                        Ok((directory, bytes))
+                    },
+                )
             })
             .unwrap();
         let field_plans = [
@@ -356,7 +492,7 @@ impl GeometryFixtures {
         let fields = self
             .operation
             .with_output_execution(|execution| {
-                execution.try_retain_storage::<_, Infallible, 2>(field_plans, 0, 0, |_| {
+                execution.try_retain_inline_storage::<_, Infallible, 2>(field_plans, 0, 0, |_| {
                     let mut fields = GeometryFields {
                         primitives: super::PrimitiveTable::allocate::<Infallible>(field_plans[0])
                             .unwrap(),

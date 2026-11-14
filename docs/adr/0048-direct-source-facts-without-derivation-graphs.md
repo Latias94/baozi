@@ -101,19 +101,36 @@ input/storage is removed.
 
 Edits retain real input/output generations, target correspondence, Corner/Face
 origins, source-domain mappings, metadata remapping and failure atomicity.
-Unchanged source inventories and payload bytes can share their existing physical
-owners. New generated fields need no fictitious origin. Editing values does not
-append a permanent derivation history to every affected owner.
+Unchanged source inventories and appearance/metadata payload owners stay in the actual Scene.
+Numeric/topology payloads may share their existing immutable backing between source and prepared
+descriptors. The eleven domain headers are uniquely owned inline `RetainedStorage<T>` values;
+sharing payloads does not require shared domain headers. New generated fields need no fictitious
+origin. Editing values does not append a permanent derivation history to every affected owner.
 
-Core's edit transaction owns the exact source borrow and original operation
-together. Actual source/table checks, generation-qualified targets and the
-candidate's private original-ledger identity prevent substitution without a
-lineage registry. Each operation admits its actual new capacities under its own
-work, live-byte and evidence-storage limits. Published owners keep no strong
+Core's edit transaction owns the actual `&mut ValidatedScene` and original operation together.
+Preparation and construction use short source loans that cannot escape. Space resolution is
+private to `build_space` under the same source borrow as preflight and construction; no detached
+resolved request, duplicate pointer source checks, `BoundSourceSeal` or separate
+`SceneSpacePlan.source` proof remains. Generation-qualified targets, actual domain relationships
+and the candidate's private original-ledger identity prevent substitution without a lineage
+registry. The real foreign-operation candidate-origin check remains. Each operation admits its
+actual new capacities under its own work, live-byte and evidence-storage limits. Published owners keep no strong
 ledger or control edge. Completed Scenes and reports may together exceed one
 invocation's budget; aggregate retained memory is no longer governed across
 operations. Public resource reports retain work and peaks, while semantic
-generations, selection counts and remap lengths retain their own meanings.
+generations, selection counts and remap lengths retain their own meanings. The current edit work
+contract is `typed-scene-preparation-actions/v31`; removed whole-Scene reconstruction introduces no
+synthetic work charges.
+
+Typed geometry/Space candidates stage only actually changed owners and complete independent
+evidence. Their nine optional domain slots exclude appearance payloads and profile sources, which
+current edits leave in the Scene. Construction, real relation closure, cancellation and budget
+checks, terminal progress and final poll, extension/control disposal, generation reservation,
+ledger completion and snapshot extraction precede Core's fixed owner replacements. Core updates
+generation before dropping retired owners. Typed `completion.evidence` describes that already
+updated Scene without owning or returning another Scene. PP report assembly performs no root swap
+or fallible evidence-kind discrimination after success. Failure and unchanged completion preserve
+the original Scene; report/remap storage remains independent of Scene lifetime and later edits.
 
 Selection preserves the source reference while copying or projecting a retained
 attribute declaration. Generated Normal/Tangent descriptors have no direct
@@ -123,11 +140,11 @@ The remaining flat-origin owner domains do not change under a geometry selection
 so origin-only edits do not scan or rewrite those rows. Attribute entity metadata
 still follows actual owner remapping and may require a profile-state rewrite.
 Selected completion closes only that actual rewritten metadata's owners against
-the destination. An entirely shared profile introduces no new source/resource,
+the destination. An entirely unchanged profile introduces no new source/resource,
 origin or metadata reference to validate. Actual consumed construction work still
 passes its total limit check. Fresh Profile construction checks references against
-the complete actual domain layout and the same source inventory. Space shares
-the exact Profile owners; its private domain writers preserve their addresses.
+the complete actual domain layout and the same source inventory. Space leaves
+the exact Profile owners in the Scene; its private domain writers preserve their addresses.
 Neither route repeats those writer checks at final relation
 closure; new Selected metadata owners still close against the actual destination.
 The remaining domain relations and real Validate boundary stay in place. There

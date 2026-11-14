@@ -27,7 +27,6 @@ pub(in crate::canonical_scene::store) enum SceneSpacePlanError<E> {
 
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct SceneSpacePlan<'a> {
-    source: &'a SceneTables,
     conversion: SpaceConversion,
     nodes: NodeSpacePlan<'a>,
     geometry: GeometrySpacePlan<'a>,
@@ -57,7 +56,6 @@ impl<'a> SceneSpacePlan<'a> {
         let appearance = AppearanceSpacePlan::try_new(&source.appearance, conversion, control)
             .map_err(SceneSpacePlanError::Appearance)?;
         Ok(Self {
-            source,
             conversion,
             nodes,
             geometry,
@@ -66,10 +64,6 @@ impl<'a> SceneSpacePlan<'a> {
             spatial,
             appearance,
         })
-    }
-
-    pub(in crate::canonical_scene::store) fn matches_source(self, source: &SceneTables) -> bool {
-        std::ptr::eq(self.source, source)
     }
 
     pub(in crate::canonical_scene::store) const fn conversion(self) -> SpaceConversion {

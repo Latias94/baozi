@@ -579,7 +579,7 @@ fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
     assert!(storage.mesh_instances().is_empty());
     assert!(storage.names().is_empty());
 
-    assert_eq!(allocations.count_total, 2);
+    assert_eq!(allocations.count_total, 0);
     let storage = finish_output(operation, storage);
     drop(storage);
     assert!(matches!(

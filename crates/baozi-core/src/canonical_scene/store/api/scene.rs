@@ -27,6 +27,10 @@ impl ValidatedScene {
         &self.0
     }
 
+    pub(in crate::canonical_scene::store) fn as_node_scene_mut(&mut self) -> &mut SceneStorage {
+        &mut self.0
+    }
+
     #[cfg(test)]
     pub(in crate::canonical_scene::store) fn into_node_scene(self) -> SceneStorage {
         self.0

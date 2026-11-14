@@ -24,7 +24,7 @@ use super::super::build::{
 use super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
 use super::super::{
-    GeometryFields, GeometryStorage, StoredAttribute, StoredAttributePayload,
+    GeometryChanges, GeometryFields, GeometryStorage, StoredAttribute, StoredAttributePayload,
     StoredAttributeSemantic, StoredPrimitive,
 };
 
@@ -51,6 +51,7 @@ pub(in crate::canonical_scene::store) struct GeometrySpacePlan<'a> {
     source: &'a GeometryStorage,
     conversion: SpaceConversion,
     capacities: [CapacityPlan; 2],
+    changes_storage: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -67,9 +68,10 @@ impl<'a> GeometrySpacePlan<'a> {
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, GeometrySpacePlanError<C::Error>> {
+        let mut changes_storage = false;
         for (index, primitive) in source.primitives().iter().enumerate() {
-            control
-                .run_unit(|| -> Result<(), GeometrySpacePlanError<C::Error>> {
+            let changed = control
+                .run_unit(|| -> Result<bool, GeometrySpacePlanError<C::Error>> {
                     if conversion.reverse_winding()
                         && primitive.corner_count != 0
                         && matches!(
@@ -91,9 +93,10 @@ impl<'a> GeometrySpacePlan<'a> {
                     {
                         return Err(GeometrySpacePlanError::Invariant);
                     }
-                    Ok(())
+                    Ok(flip_triangles(primitive, conversion) && primitive.corner_count != 0)
                 })
                 .map_err(GeometrySpacePlanError::Control)??;
+            changes_storage |= changed;
         }
         for (index, attribute) in source.attributes().iter().enumerate() {
             let spatial = control
@@ -112,15 +115,21 @@ impl<'a> GeometrySpacePlan<'a> {
                 ($values:expr, $default:expr, $scalar:ty) => {
                     for values in [Some(&**$values), $default].into_iter().flatten() {
                         for tuple in values.chunks_exact(usize::from(attribute.lanes)) {
-                            control
+                            let changed = control
                                 .run_unit(|| {
                                     <$scalar as SpatialFloat>::convert(conversion, spatial, tuple)
+                                        .map(|converted| {
+                                            converted.iter().zip(tuple).any(|(actual, source)| {
+                                                actual.to_bits() != source.to_bits()
+                                            })
+                                        })
                                 })
                                 .map_err(GeometrySpacePlanError::Control)?
                                 .map_err(|source| GeometrySpacePlanError::Numeric {
                                     attribute: index,
                                     source,
                                 })?;
+                            changes_storage |= changed;
                         }
                     }
                 };
@@ -151,22 +160,25 @@ impl<'a> GeometrySpacePlan<'a> {
             source,
             conversion,
             capacities,
+            changes_storage,
         })
     }
 
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    ) -> Result<GeometryStorage, StoreRuntimeError<D>>
+    ) -> Result<GeometryChanges, StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let directory = execution.try_share_storage(&self.source.directory)?;
+        if !self.changes_storage {
+            return Ok(GeometryChanges::default());
+        }
         let fields = execution
-            .try_retain_storage_prepared::<_, _, Infallible, 2>(
+            .try_retain_inline_storage_prepared::<_, _, Infallible, 2>(
                 self.capacities,
                 0,
                 0,
@@ -174,7 +186,10 @@ impl<'a> GeometrySpacePlan<'a> {
                 |prepared, _| Ok(prepared),
             )
             .map_err(StoreOutputStorageBuildError::into_runtime)?;
-        Ok(GeometryStorage { directory, fields })
+        Ok(GeometryChanges {
+            directory: None,
+            fields: Some(fields),
+        })
     }
 
     fn materialize<O, PP, U, D>(

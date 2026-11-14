@@ -3,6 +3,8 @@
     reason = "qualification retains the real inline normal adapter failure vocabulary"
 )]
 
+use std::convert::Infallible;
+
 use baozi_core::__scene_integration::integration::{SceneEditDirectCompletion, SceneVectorValues};
 use baozi_core::{AttributeData, AttributeDomain, ValidatedScene};
 use baozi_operation::{
@@ -16,35 +18,35 @@ use crate::operation::runtime;
 use crate::{PostProcessControl, PostProcessDimension};
 
 fn with_operation<T>(
-    scene: &ValidatedScene,
+    scene: &mut ValidatedScene,
     control: PostProcessControl,
     body: impl FnOnce(&mut runtime::DirectEditTransaction<'_>) -> T,
-) -> (SceneEditDirectCompletion, T) {
+) -> (SceneEditDirectCompletion<Infallible>, T) {
     runtime::with_test_operation(scene, control, body)
 }
 
 fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
     operation: &mut runtime::DirectEditTransaction<'_>,
-    body: impl FnOnce(&mut runtime::ActiveRuntime<'_>) -> Result<R, E>,
+    body: impl FnOnce(&ValidatedScene, &mut runtime::ActiveRuntime<'_>) -> Result<R, E>,
 ) -> Result<R, E> {
-    operation.with_action_execution(|_, active| {
+    operation.with_action_execution(|source, active| {
         assert_eq!(
             active
                 .work_counters(PostProcessDimension::Work as usize)
                 .unwrap(),
             (0, 0, 0)
         );
-        body(active)
+        body(source, active)
     })
 }
 
 fn finish(
-    operation: SceneEditDirectCompletion,
+    operation: SceneEditDirectCompletion<Infallible>,
     failure: Option<StorePreparationFailureClass>,
     attempted: u64,
     consumed: u64,
 ) {
-    assert!(operation.output.is_none());
+    assert!(operation.evidence.is_none());
     match (operation.terminal_cause, failure) {
         (StoreTerminalCause::Success, None) => {}
         (StoreTerminalCause::Failure(cause), Some(expected)) => assert_eq!(cause.class(), expected),
@@ -133,7 +135,7 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
     for _ in 0..FACES {
         obj.extend_from_slice(b"f 1 2 3\n");
     }
-    let (scene, import) = common::import_obj(&obj).into_parts();
+    let (mut scene, import) = common::import_obj(&obj).into_parts();
     let generation = scene.generation();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let target = primitive.id();
@@ -161,7 +163,7 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
     ] {
         let polls = Arc::new(AtomicUsize::new(0));
         let (operation, failure) = with_operation(
-            &scene,
+            &mut scene,
             PostProcessControl::default().with_cancellation_signal(StopAtPoll {
                 polls: polls.clone(),
                 stop,
@@ -170,7 +172,9 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
             |operation| {
                 polls.store(0, Ordering::Relaxed);
                 let mut returned_output = false;
-                let result = with_initial_work(operation, |active| {
+                let result = with_initial_work(operation, |source, active| {
+                    let primitive = source.primitive(target).unwrap();
+                    let positions = primitive.positions().unwrap();
                     let generated = input::generate(
                         input::NormalInput::projected(
                             positions,
@@ -230,9 +234,10 @@ fn projected_smooth_cancellation_keeps_fused_face_and_vertex_prefixes() {
     for _ in 0..FACES {
         obj.extend_from_slice(b"f 1 2 3\n");
     }
-    let (scene, import) = common::import_obj(&obj).into_parts();
+    let (mut scene, import) = common::import_obj(&obj).into_parts();
     let generation = scene.generation();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let target = primitive.id();
     let positions = primitive.positions().unwrap();
     let groups = [1_u32; FACES];
     assert_eq!(positions.len(), 3);
@@ -261,7 +266,7 @@ fn projected_smooth_cancellation_keeps_fused_face_and_vertex_prefixes() {
     ] {
         let polls = Arc::new(AtomicUsize::new(0));
         let (operation, failure) = with_operation(
-            &scene,
+            &mut scene,
             PostProcessControl::default().with_cancellation_signal(StopAtPoll {
                 polls: polls.clone(),
                 stop,
@@ -270,7 +275,9 @@ fn projected_smooth_cancellation_keeps_fused_face_and_vertex_prefixes() {
             |operation| {
                 polls.store(0, Ordering::Relaxed);
                 let mut returned_output = false;
-                let result = with_initial_work(operation, |active| {
+                let result = with_initial_work(operation, |source, active| {
+                    let primitive = source.primitive(target).unwrap();
+                    let positions = primitive.positions().unwrap();
                     let generated = input::generate(
                         input::NormalInput::projected(
                             positions,
@@ -308,45 +315,59 @@ fn projected_smooth_cancellation_keeps_fused_face_and_vertex_prefixes() {
         finish(operation, failure, completed, completed);
         assert_eq!(scene.generation(), generation);
         assert!(import.matches_scene(&scene));
-        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        assert!(
+            scene
+                .primitive(target)
+                .unwrap()
+                .normals(AttributeDomain::Corner)
+                .is_none()
+        );
     }
 }
 
 #[test]
 fn direct_accumulator_admission_rejects_without_retrying_the_general_algorithm() {
-    let (scene, import) = common::canonical_triangle_import().into_parts();
-    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
-    let positions = primitive.positions().unwrap();
+    let (mut scene, import) = common::canonical_triangle_import().into_parts();
+    let target = scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
     let generation = scene.generation();
     let ids = [0_u32, 1, 2, 0, 1, 2];
     let workspace_limit = 8 * std::mem::size_of::<[f32; 3]>() as u64;
-    let snapshot_bytes = runtime::test_startup_scratch_bytes(&scene);
+    let snapshot_bytes = runtime::test_startup_scratch_bytes(&mut scene);
     let (operation, completed) =
-        with_operation(&scene, PostProcessControl::default(), |operation| {
+        with_operation(&mut scene, PostProcessControl::default(), |operation| {
             // The idle transaction's retained peak measures the snapshot scratch backing.
             let limit = snapshot_bytes + workspace_limit;
             let mut returned_output = false;
-            let result: Result<(), input::InputError> = with_initial_work(operation, |active| {
-                active
-                    .tighten_dimension_policy(
-                        PostProcessDimension::ScratchBytes as usize,
-                        DimensionPolicy::reservable_bytes(0, 0, limit),
-                    )
-                    .unwrap();
-                input::generate(
-                    input::NormalInput::projected(
-                        positions,
-                        Some(&ids),
-                        None,
-                        6,
-                        NormalMode::Smooth,
-                        false,
-                    ),
-                    active,
-                )?;
-                returned_output = true;
-                Ok(())
-            });
+            let result: Result<(), input::InputError> =
+                with_initial_work(operation, |source, active| {
+                    let positions = source.primitive(target).unwrap().positions().unwrap();
+                    active
+                        .tighten_dimension_policy(
+                            PostProcessDimension::ScratchBytes as usize,
+                            DimensionPolicy::reservable_bytes(0, 0, limit),
+                        )
+                        .unwrap();
+                    input::generate(
+                        input::NormalInput::projected(
+                            positions,
+                            Some(&ids),
+                            None,
+                            6,
+                            NormalMode::Smooth,
+                            false,
+                        ),
+                        active,
+                    )?;
+                    returned_output = true;
+                    Ok(())
+                });
             assert!(
                 !returned_output,
                 "storage rejection must not retry the general workspace"
@@ -376,37 +397,41 @@ fn direct_accumulator_admission_rejects_without_retrying_the_general_algorithm()
     );
     assert_eq!(scene.generation(), generation);
     assert!(import.matches_scene(&scene));
-    assert!(primitive.normals(AttributeDomain::Corner).is_none());
+    assert!(
+        scene
+            .primitive(target)
+            .unwrap()
+            .normals(AttributeDomain::Corner)
+            .is_none()
+    );
 }
 
 #[test]
 fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes() {
-    let (scene, import) = common::canonical_triangle_import().into_parts();
-    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
-    let positions = primitive.positions().unwrap();
+    let (mut scene, import) = common::canonical_triangle_import().into_parts();
+    let target = scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
     let generation = scene.generation();
     // Flat and nonshared Smooth initialize NormalValues, then evaluate and emit the face.
     // A single indexed face and non-indexed corners need no ordering or cross storage,
     // regardless of whether the smoothing group is absent, hard, or nonzero.
     let hard_groups = [0_u32];
     let smooth_groups = [1_u32];
-    for (mode, indices, groups) in [
-        (NormalMode::Flat, primitive.indices(), None),
-        (NormalMode::Flat, None, None),
-        (NormalMode::Smooth, primitive.indices(), None),
-        (
-            NormalMode::Smooth,
-            primitive.indices(),
-            Some(hard_groups.as_slice()),
-        ),
-        (
-            NormalMode::Smooth,
-            primitive.indices(),
-            Some(smooth_groups.as_slice()),
-        ),
-        (NormalMode::Smooth, None, None),
-        (NormalMode::Smooth, None, Some(hard_groups.as_slice())),
-        (NormalMode::Smooth, None, Some(smooth_groups.as_slice())),
+    for (mode, indexed, groups) in [
+        (NormalMode::Flat, true, None),
+        (NormalMode::Flat, false, None),
+        (NormalMode::Smooth, true, None),
+        (NormalMode::Smooth, true, Some(hard_groups.as_slice())),
+        (NormalMode::Smooth, true, Some(smooth_groups.as_slice())),
+        (NormalMode::Smooth, false, None),
+        (NormalMode::Smooth, false, Some(hard_groups.as_slice())),
+        (NormalMode::Smooth, false, Some(smooth_groups.as_slice())),
     ] {
         for (class, allowed) in [
             (CounterClass::Attempted, 0),
@@ -418,7 +443,7 @@ fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes()
         ] {
             let polls = Arc::new(AtomicUsize::new(0));
             let (operation, failure) = with_operation(
-                &scene,
+                &mut scene,
                 PostProcessControl::default().with_cancellation_signal(StopAtPoll {
                     polls: polls.clone(),
                     stop: usize::MAX,
@@ -427,7 +452,10 @@ fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes()
                 |operation| {
                     polls.store(0, Ordering::Relaxed);
                     let mut returned_output = false;
-                    let result = with_initial_work(operation, |active| {
+                    let result = with_initial_work(operation, |source, active| {
+                        let primitive = source.primitive(target).unwrap();
+                        let positions = primitive.positions().unwrap();
+                        let indices = indexed.then(|| primitive.indices().unwrap());
                         restrict_work(active, class, allowed);
                         let generated = input::generate(
                             input::NormalInput::projected(
@@ -461,6 +489,7 @@ fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes()
             );
             assert_eq!(scene.generation(), generation);
             assert!(import.matches_scene(&scene));
+            let primitive = scene.primitive(target).unwrap();
             assert_eq!(primitive.indices(), Some([0, 1, 2].as_slice()));
             assert_eq!(
                 primitive.positions().unwrap().data(),
@@ -476,18 +505,26 @@ fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes()
 
 #[test]
 fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
-    let scene = common::canonical_triangle_scene();
-    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let mut scene = common::canonical_triangle_scene();
+    let target = scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
     // Without adapter scratch, F32 executes only the three face/output chunks.
     // Inspect two full chunks and the one-face tail in real destination storage.
     let ids = [0, 1, 2].repeat(43);
     let generation = scene.generation();
     for (chunks, written) in [(0, 0), (1, 63), (2, 126), (3, 129)] {
         let (operation, (failure, allowed)) =
-            with_operation(&scene, PostProcessControl::default(), |operation| {
+            with_operation(&mut scene, PostProcessControl::default(), |operation| {
                 let allowed = chunks;
                 let mut output = [[73.0; 3]; 129];
-                let result = with_initial_work(operation, |active| {
+                let result = with_initial_work(operation, |source, active| {
+                    let primitive = source.primitive(target).unwrap();
                     if chunks < 3 {
                         restrict_work(active, CounterClass::Attempted, allowed);
                     }
@@ -535,7 +572,13 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
             allowed,
         );
         assert_eq!(scene.generation(), generation);
-        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        assert!(
+            scene
+                .primitive(target)
+                .unwrap()
+                .normals(AttributeDomain::Corner)
+                .is_none()
+        );
     }
 }
 
@@ -630,7 +673,7 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
             OptionCompileLimits::default(),
         )
         .unwrap();
-    let (scene, import) = request
+    let (mut scene, import) = request
         .read_bytes(
             baozi_io::AssetPath::new("normals.fixture").unwrap(),
             b"sparse",
@@ -639,6 +682,7 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
         .unwrap()
         .into_parts();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let target = primitive.id();
     let positions = primitive.positions().unwrap();
     let bound = kernel::BoundPositions::new(positions);
     assert!(kernel::PositionSource::is_sparse(&bound));
@@ -648,23 +692,15 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
     // one NormalValues initialization chunk and one face/output chunk.
     let hard_groups = [0_u32];
     let smooth_groups = [1_u32];
-    for (mode, indices, groups) in [
-        (NormalMode::Flat, primitive.indices(), None),
-        (NormalMode::Flat, None, None),
-        (NormalMode::Smooth, primitive.indices(), None),
-        (
-            NormalMode::Smooth,
-            primitive.indices(),
-            Some(hard_groups.as_slice()),
-        ),
-        (
-            NormalMode::Smooth,
-            primitive.indices(),
-            Some(smooth_groups.as_slice()),
-        ),
-        (NormalMode::Smooth, None, None),
-        (NormalMode::Smooth, None, Some(hard_groups.as_slice())),
-        (NormalMode::Smooth, None, Some(smooth_groups.as_slice())),
+    for (mode, indexed, groups) in [
+        (NormalMode::Flat, true, None),
+        (NormalMode::Flat, false, None),
+        (NormalMode::Smooth, true, None),
+        (NormalMode::Smooth, true, Some(hard_groups.as_slice())),
+        (NormalMode::Smooth, true, Some(smooth_groups.as_slice())),
+        (NormalMode::Smooth, false, None),
+        (NormalMode::Smooth, false, Some(hard_groups.as_slice())),
+        (NormalMode::Smooth, false, Some(smooth_groups.as_slice())),
     ] {
         for (class, allowed) in [
             (CounterClass::Attempted, 0),
@@ -676,7 +712,7 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
         ] {
             let polls = Arc::new(AtomicUsize::new(0));
             let (operation, failure) = with_operation(
-                &scene,
+                &mut scene,
                 PostProcessControl::default().with_cancellation_signal(StopAtPoll {
                     polls: polls.clone(),
                     stop: usize::MAX,
@@ -685,7 +721,10 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
                 |operation| {
                     polls.store(0, Ordering::Relaxed);
                     let mut returned_output = false;
-                    let result = with_initial_work(operation, |active| {
+                    let result = with_initial_work(operation, |source, active| {
+                        let primitive = source.primitive(target).unwrap();
+                        let positions = primitive.positions().unwrap();
+                        let indices = indexed.then(|| primitive.indices().unwrap());
                         restrict_work(active, class, allowed);
                         let generated = input::generate(
                             input::NormalInput::projected(
@@ -719,6 +758,7 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
             );
             assert_eq!(scene.generation(), generation);
             assert!(import.matches_scene(&scene));
+            let primitive = scene.primitive(target).unwrap();
             assert_eq!(primitive.indices(), Some([0, 1, 2].as_slice()));
             assert_eq!(
                 primitive.positions().unwrap().data(),

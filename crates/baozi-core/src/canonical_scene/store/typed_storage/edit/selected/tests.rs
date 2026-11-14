@@ -108,9 +108,9 @@ fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
         .collect()
 }
 
-// Retention work counts directory and payload writes. Sharing immutable storage handles
+// Retention work counts changed descriptor and payload writes. Sharing immutable payload handles
 // adds no numerical work, including during invocation startup.
-fn retain(plan: GeometrySelectionPlan<'_>) -> (GeometryStorage, u64) {
+fn retain(plan: GeometrySelectionPlan<'_>) -> (GeometryChanges, u64) {
     let mut operation = fixtures::fixture_operation();
     let (output, work) = operation
         .with_output_execution(|execution| {
@@ -177,11 +177,15 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
         plan.work(),
         CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 3
     );
+    let planned_work = plan.work();
+    let source_facts = fixtures::geometry_facts(&source);
     let (retained, work) = retain(plan);
+    let retained = fixtures::apply_geometry_changes(source.data, retained);
+    let source = source_facts;
     let output = &retained;
-    // New directory and Normal owners; shared Position and topology storage handles.
-    assert_eq!(work, plan.work());
-    assert!(planning.completed < plan.work());
+    // Changed field descriptors and Normal payload; Position and topology keep their actual aliases.
+    assert_eq!(work, planned_work);
+    assert!(planning.completed < planned_work);
     assert!(std::ptr::eq(
         output.attributes()[0].payload.as_ref(),
         source.attributes()[0].payload.as_ref()
@@ -256,9 +260,13 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     assert_eq!(plan.output_attribute(1), Some(1));
     assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
     assert_eq!(plan.work(), 4);
+    let planned_work = plan.work();
+    let source_facts = fixtures::geometry_facts(&source);
     let (retained, work) = retain(plan);
+    let retained = fixtures::apply_geometry_changes(source.data, retained);
+    let source = source_facts;
     let output = &retained;
-    assert_eq!(work, plan.work());
+    assert_eq!(work, planned_work);
     assert!(std::ptr::eq(
         output.attributes()[0].payload.as_ref(),
         source.attributes()[0].payload.as_ref()
@@ -352,9 +360,13 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
             &mut Control::default(),
         )
         .unwrap();
+        let planned_work = plan.work();
+        let source_facts = fixtures::geometry_facts(&source);
         let (retained, work) = retain(plan);
+        let retained = fixtures::apply_geometry_changes(source.data, retained);
+        let source = source_facts;
         let output = &retained;
-        assert_eq!(work, plan.work());
+        assert_eq!(work, planned_work);
         assert_eq!(output.primitives()[0].topology, TopologyKind::TriangleList);
         assert_eq!(output.primitives()[0].vertex_count, 4);
         assert_eq!(output.primitives()[0].corner_count, 6);
@@ -444,16 +456,20 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         });
         assert_eq!(allocations.count_total, 0);
         let plan = plan.unwrap();
+        let planned_work = plan.work();
+        let source_facts = fixtures::geometry_facts(&source);
         let (retained, work) = retain(plan);
+        let retained = fixtures::apply_geometry_changes(source.data, retained);
+        let source = source_facts;
         let output = &retained;
-        // One new directory owner, count Normal owners, and count shared Position handles.
-        assert_eq!(work, plan.work());
+        // One field descriptor set, count Normal payloads, and count retained Position aliases.
+        assert_eq!(work, planned_work);
         check_relations(output);
         if let Some(work) = previous {
-            assert!(plan.work() <= work * 4);
-            assert!(plan.work() >= work * 4 - 16);
+            assert!(planned_work <= work * 4);
+            assert!(planned_work >= work * 4 - 16);
         }
-        previous = Some(plan.work());
+        previous = Some(planned_work);
         for index in 0..count {
             assert!(std::ptr::eq(
                 output.attributes()[2 * index].payload.as_ref(),
@@ -499,27 +515,6 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             &mut Control::default(),
         )
         .unwrap();
-        let (retained, work) = retain(plan);
-        let output = &retained;
-        // New directory and index-topology owners; one shared Position handle.
-        assert_eq!(work, plan.work());
-        assert!(source.primitives().topologies().contains(topology));
-        assert!(
-            output
-                .primitives()
-                .topologies()
-                .contains(TopologyKind::TriangleList)
-        );
-        assert!(!output.primitives().topologies().contains(topology));
-        assert_eq!(
-            output.primitives()[0].indices(),
-            Some(expected.as_flattened())
-        );
-        assert!(std::ptr::eq(
-            source.attributes()[0].payload.as_ref(),
-            output.attributes()[0].payload.as_ref()
-        ));
-        check_relations(output);
         let rotated = expected.map(|[a, b, c]| [b, c, a]);
         let mut invalid = requests(1);
         invalid[0].origins = Some(SceneTriangleOrigins {
@@ -536,6 +531,31 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             )
             .is_err()
         );
+        let planned_work = plan.work();
+        assert!(source.primitives().topologies().contains(topology));
+        let source_facts = fixtures::geometry_facts(&source);
+        let (retained, work) = retain(plan);
+        let retained = fixtures::apply_geometry_changes(source.data, retained);
+        let source = source_facts;
+        let output = &retained;
+        // Changed field descriptors and index topology; the Position payload keeps its actual alias.
+        assert_eq!(work, planned_work);
+        assert!(
+            output
+                .primitives()
+                .topologies()
+                .contains(TopologyKind::TriangleList)
+        );
+        assert!(!output.primitives().topologies().contains(topology));
+        assert_eq!(
+            output.primitives()[0].indices(),
+            Some(expected.as_flattened())
+        );
+        assert!(std::ptr::eq(
+            source.attributes()[0].payload.as_ref(),
+            output.attributes()[0].payload.as_ref()
+        ));
+        check_relations(output);
     }
 }
 
@@ -565,6 +585,7 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
         )
         .unwrap();
 
+        let source_facts = fixtures::geometry_facts(&source);
         let mut operation = fixtures::fixture_operation();
         let output = operation.with_output_execution(|execution| plan.retain(execution));
         if corrupted_vertex_count.is_some() {
@@ -573,15 +594,21 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
                 Err(StoreRuntimeError::ConstructionInvariantUnverified)
             ));
         } else {
-            let output = output.unwrap();
+            let output = fixtures::finish_geometry_edit(operation, source.data, output.unwrap());
             assert_eq!(
                 output.primitives()[0].indices(),
                 Some(&[3, 0, 2, 0, 1, 2][..])
             );
             check_relations(&output);
         }
-        drop(operation);
-        assert_eq!(source.primitives()[0].indices(), Some(&[3, 0, 2, 1][..]));
+        assert_eq!(
+            source_facts.primitives()[0].vertex_count,
+            corrupted_vertex_count.unwrap_or(4)
+        );
+        assert_eq!(
+            source_facts.primitives()[0].indices(),
+            Some(&[3, 0, 2, 1][..])
+        );
     }
 }
 
@@ -738,12 +765,13 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                     Err(StoreRuntimeError::ConstructionInvariantUnverified)
                 ));
             } else {
-                let output = result.unwrap();
+                let changes = result.unwrap();
+                let fields = changes.fields.as_ref().unwrap().as_ref();
                 assert_eq!(
-                    output.primitives()[0].indices(),
+                    fields.primitives[0].indices(),
                     Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..])
                 );
-                let Payload::DenseF64(values) = output.attributes()[2].payload.as_ref() else {
+                let Payload::DenseF64(values) = fields.attributes[2].payload.as_ref() else {
                     panic!()
                 };
                 assert_eq!(
@@ -867,10 +895,14 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
             &mut Control::default(),
         )
         .unwrap();
+        let planned_work = plan.work();
+        let source_facts = fixtures::geometry_facts(&source);
         let (retained, work) = retain(plan);
+        let retained = fixtures::apply_geometry_changes(source.data, retained);
+        let source = source_facts;
         let output = &retained;
-        // One new directory owner; Position and any present topology share storage handles.
-        assert_eq!(work, plan.work());
+        // Changed field descriptors; Position and any present topology keep actual payload aliases.
+        assert_eq!(work, planned_work);
         assert_eq!(output.primitives()[0].indices(), indices);
         assert_eq!(output.primitives()[0].polygon_face_sizes(), sizes);
         match (
@@ -890,48 +922,48 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
 
 #[test]
 fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
-    let mut fixtures = GeometryFixtures::new();
-    let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
-    for domain in [
-        AttributeDomain::Vertex,
-        AttributeDomain::Corner,
-        AttributeDomain::Face,
-    ] {
-        let count = if domain == AttributeDomain::Face {
-            1
-        } else {
-            3
-        };
-        data.attributes.push(StoredAttribute {
-            source_origin: None,
-            semantic: Semantic::Normal,
-            tangent_conventions: None,
-            domain,
-            lanes: 3,
-            element_count: count as u32,
-            payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
-                &[0.0, 0.0, 1.0].repeat(count),
-            ))),
-        });
-    }
-    data.attributes.push(StoredAttribute {
-        source_origin: None,
-        semantic: Semantic::Texcoord(0),
-        tangent_conventions: None,
-        domain: AttributeDomain::Vertex,
-        lanes: 2,
-        element_count: 3,
-        payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(&[
-            0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
-        ]))),
-    });
-    data.primitives[0].attributes = TableRange::new(0, 5);
-    let source = fixtures.finish(data);
     for (domain, normal) in [
         (AttributeDomain::Vertex, 1),
         (AttributeDomain::Corner, 2),
         (AttributeDomain::Face, 3),
     ] {
+        let mut fixtures = GeometryFixtures::new();
+        let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
+        for domain in [
+            AttributeDomain::Vertex,
+            AttributeDomain::Corner,
+            AttributeDomain::Face,
+        ] {
+            let count = if domain == AttributeDomain::Face {
+                1
+            } else {
+                3
+            };
+            data.attributes.push(StoredAttribute {
+                source_origin: None,
+                semantic: Semantic::Normal,
+                tangent_conventions: None,
+                domain,
+                lanes: 3,
+                element_count: count as u32,
+                payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
+                    &[0.0, 0.0, 1.0].repeat(count),
+                ))),
+            });
+        }
+        data.attributes.push(StoredAttribute {
+            source_origin: None,
+            semantic: Semantic::Texcoord(0),
+            tangent_conventions: None,
+            domain: AttributeDomain::Vertex,
+            lanes: 2,
+            element_count: 3,
+            payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(&[
+                0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+            ]))),
+        });
+        data.primitives[0].attributes = TableRange::new(0, 5);
+        let source = fixtures.finish(data);
         let mut edits = requests(1);
         edits[0].normal_domain = domain;
         edits[0].tangents = Some(VectorValues::F64(&[[1.0, 0.0, 0.0, 1.0]; 3]));
@@ -946,10 +978,14 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         assert_eq!(plan.mapping(0).normal, Some(normal));
         assert_eq!(plan.output_attribute(normal), Some(normal));
         assert_eq!(plan.mapping(0).output_tangent, Some(4));
+        let planned_work = plan.work();
+        let source_facts = fixtures::geometry_facts(&source);
         let (retained, work) = retain(plan);
+        let retained = fixtures::apply_geometry_changes(source.data, retained);
+        let source = source_facts;
         let output = &retained;
-        // New directory and Tangent owners; Position, three Normals, and UV share five handles.
-        assert_eq!(work, plan.work());
+        // Changed field descriptors and Tangent payload; Position, three Normals, and UV keep actual aliases.
+        assert_eq!(work, planned_work);
         check_relations(output);
         let Payload::DenseF64(values) = output.attributes()[4].payload.as_ref() else {
             panic!()
@@ -1030,10 +1066,17 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         &mut Control::default(),
     )
     .unwrap();
+    let planned_work = plan.work();
+    let output_sources: Vec<_> = (0..plan.output_attribute_count())
+        .map(|row| super::super::source_attribute_for_output(plan, row))
+        .collect();
+    let source_facts = fixtures::geometry_facts(&source);
     let (retained, work) = retain(plan);
+    let retained = fixtures::apply_geometry_changes(source.data, retained);
+    let source = source_facts;
     let output = &retained;
-    // New directory, topology, and three projected payload owners; two Vertex fields share handles.
-    assert_eq!(work, plan.work());
+    // Changed field descriptors, topology and three projected payloads; two Vertex fields keep their aliases.
+    assert_eq!(work, planned_work);
     for index in 0..2 {
         assert!(std::ptr::eq(
             output.attributes()[index].payload.as_ref(),
@@ -1045,10 +1088,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
             output.attributes()[index].payload.as_ref(),
             source.attributes()[index].payload.as_ref()
         ));
-        assert_eq!(
-            super::super::source_attribute_for_output(plan, index as u32),
-            Some(index as u32)
-        );
+        assert_eq!(output_sources[(index as u32) as usize], Some(index as u32));
     }
     let Payload::SparseF64 {
         indices,
@@ -1124,7 +1164,10 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     )
     .unwrap();
     assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
+    let source_facts = fixtures::geometry_facts(&source);
     let (first, _) = retain(plan);
+    let first = fixtures::apply_geometry_changes(source.data, first);
+    let source = source_facts;
     assert!(!std::ptr::eq(
         first.attributes()[1].payload.as_ref(),
         source.attributes()[1].payload.as_ref()
@@ -1133,11 +1176,21 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         first.attributes()[0].payload.as_ref(),
         source.attributes()[0].payload.as_ref()
     ));
-    assert!(std::ptr::eq(
-        first.directory.as_ref(),
-        source.directory.as_ref()
-    ));
-    assert!(!std::ptr::eq(first.fields.as_ref(), source.fields.as_ref()));
+    assert_eq!(
+        [
+            first.logical_meshes().as_ptr() as usize,
+            first.mesh_instances().as_ptr() as usize,
+            first.names().as_ptr() as usize
+        ],
+        source.directory_backing
+    );
+    assert_ne!(
+        [
+            first.primitives().as_ptr() as usize,
+            first.attributes().as_ptr() as usize
+        ],
+        source.fields_backing
+    );
 
     drop(source);
 
@@ -1150,16 +1203,29 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         &mut Control::default(),
     )
     .unwrap();
+    let first_facts = fixtures::geometry_facts(&first);
     let (second, _) = retain(plan);
-    assert!(std::ptr::eq(
-        second.directory.as_ref(),
-        first.directory.as_ref()
-    ));
-    assert!(!std::ptr::eq(second.fields.as_ref(), first.fields.as_ref()));
+    let second = fixtures::apply_geometry_changes(first, second);
+    let first = first_facts;
+    assert_eq!(
+        [
+            second.logical_meshes().as_ptr() as usize,
+            second.mesh_instances().as_ptr() as usize,
+            second.names().as_ptr() as usize
+        ],
+        first.directory_backing
+    );
+    assert_ne!(
+        [
+            second.primitives().as_ptr() as usize,
+            second.attributes().as_ptr() as usize
+        ],
+        first.fields_backing
+    );
 
     drop(first);
 
-    // The old fields header/two backings and Normal header/backing die; directory/Position stay.
+    // Retired field backings and the replaced Normal payload are released; directory/Position stay.
 
     let Payload::DenseF64(position) = second.attributes()[0].payload.as_ref() else {
         panic!()

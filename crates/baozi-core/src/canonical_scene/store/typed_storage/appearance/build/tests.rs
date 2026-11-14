@@ -682,8 +682,7 @@ fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_
 fn initialized_footprint_counts_inline_fields_once_and_excludes_spare_capacity() {
     with_fixture(|batch| {
         let plan = batch.storage_plan();
-        let expected = (std::mem::size_of::<AppearanceStorage>()
-            + std::mem::size_of::<AppearanceRows>()
+        let expected = (std::mem::size_of::<AppearanceRows>()
             + std::mem::size_of::<AppearancePayloads>()
             + 3 * std::mem::size_of::<StoredImage>()
             + 2 * std::mem::size_of::<StoredSampler>()
@@ -748,9 +747,7 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
     assert_eq!(batch.scratch_bytes(), 0);
     assert_eq!(
         plan.canonical_bytes().unwrap(),
-        (std::mem::size_of::<AppearanceStorage>()
-            + std::mem::size_of::<AppearanceRows>()
-            + std::mem::size_of::<AppearancePayloads>()) as u64
+        (std::mem::size_of::<AppearanceRows>() + std::mem::size_of::<AppearancePayloads>()) as u64
     );
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {

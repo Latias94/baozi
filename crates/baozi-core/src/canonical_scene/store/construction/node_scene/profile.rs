@@ -30,7 +30,7 @@ where
     let state_plan = construction.state_plan();
     let plan_error = StoreRuntimeError::<D>::Plan;
     let sources = execution
-        .try_retain_storage(
+        .try_retain_inline_storage(
             source_plan.capacities(),
             source_plan.work().map_err(plan_error)?,
             source_plan.text_bytes() as u64,
@@ -42,7 +42,7 @@ where
         )
         .map_err(map_rejection)?;
     let metadata = execution
-        .try_retain_storage(
+        .try_retain_inline_storage(
             metadata_plan.capacities(),
             metadata_plan.work().map_err(plan_error)?,
             metadata_plan.text_bytes() as u64,
@@ -54,7 +54,7 @@ where
         )
         .map_err(map_rejection)?;
     let state = execution
-        .try_retain_storage_prepared(
+        .try_retain_inline_storage_prepared(
             state_plan.capacities(),
             0,
             0,

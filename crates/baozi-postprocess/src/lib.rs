@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Controlled operations that atomically replace validated Scene roots.
+//! Controlled operations that atomically commit changed validated Scene domains.
 
 mod direct_error;
 mod error;

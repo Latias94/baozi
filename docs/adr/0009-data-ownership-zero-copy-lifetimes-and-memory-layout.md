@@ -101,8 +101,10 @@ sequenceDiagram
 - camera and light data
 - metadata
 
-The scene may be cheap to move but is not required to be cheap to clone. Cloning large scenes should
-be explicit.
+`ValidatedScene` is not `Clone`. Its eleven domain headers are uniquely owned inline
+`RetainedStorage<T>` values. Attribute and topology payloads retain immutable
+`SharedRetainedStorage<T>` ownership where source and prepared descriptors need the same backing.
+Sharing those payloads does not require a shared domain header or a second Scene root.
 
 ### Mesh Buffers
 
@@ -245,7 +247,8 @@ Canonical public flow:
 ```text
 authoring submission -> core-owned typed tables -> central validation -> private candidate
 private candidate -> originating operation acceptance and final publication -> ValidatedScene
-ValidatedScene -> private edit transaction -> central validation -> candidate -> new ValidatedScene
+&mut ValidatedScene -> private edit transaction -> checked changed domains and relations
+changed-domain candidate -> original operation completion -> replace changed owners and generation
 ```
 
 The parser returns `ParseResult<()>`; the session retains the actual validated candidate and its
@@ -253,17 +256,24 @@ originating operation identity. No public draft descriptor or detachable validat
 the format boundary. Final publication retains the original operation's control, actual-output
 ownership and generation obligations.
 
-The Core edit transaction is the only canonical mutation boundary. It owns the exact input borrow
-and one original `DirectStoreOperation` through consuming completion. Preparation receives that
-stored source; build accepts no independently replaceable Scene or raw operation. Actual source/table
-checks, generation-qualified targets and the candidate's private original-ledger identity remain
-mandatory. It shares unchanged storage and qualifies replacements through checked writers and actual
-destination relations. Accepted changed completion reserves one generation after final control-owner
-disposal. Completion returns owned results and ends the source borrow before the caller constructs its report
-and swaps the Scene root once. Unchanged results, returned failures and unwind preserve the original
-root and generation.
-Postprocess and user-authored changes use this same boundary; neither mutates a `ValidatedScene` in
-place. This ADR supplies the lower-level ownership and representation boundary consumed by ADR 0032;
+The Core edit transaction is the only canonical mutation boundary. It owns the actual
+`&mut ValidatedScene` and one original `DirectStoreOperation` through consuming completion.
+Preparation and construction use short read borrows of that stored source; no such borrow escapes
+in a candidate or completion. Generation-qualified targets, actual source-domain relationships and
+the candidate's private original-ledger identity remain mandatory. Private plans derive from the
+stored source without duplicate pointer certificates or independently pairable Scene/operation inputs.
+Space resolution occurs inside that transaction and exports no detached resolved request.
+
+Candidates own only actually changed domain storage and complete independent evidence. Unchanged
+domain owners stay in the Scene. Construction, destination closure, bounded cancellation, real
+budget checks, terminal control and owner disposal, generation reservation, ledger completion and
+snapshot extraction all precede publication. Core then replaces the fixed set of changed owners,
+updates the generation and only afterward destroys retired owners. Typed geometry/space completion
+returns evidence for the already updated Scene, without a replacement Scene. Postprocess constructs
+its report from those facts and performs no root swap or fallible evidence-kind conversion.
+Unchanged results, returned failures and pre-commit unwind preserve the original contents and
+generation. Postprocess and user-authored changes use this same boundary. This ADR supplies the
+lower-level ownership and representation boundary consumed by ADR 0032;
 exact remap, rollback, and derived-data rules remain authoritative there. The reference is not a
 reverse normative dependency from storage policy to postprocess policy.
 
@@ -343,7 +353,7 @@ Decision: deferred. A borrowed inspection API can be reconsidered after the owne
 | --- | --- | --- |
 | Lifetime simplicity | Public facade returns owned `ValidatedScene`, not `Scene<'a>` | public API review |
 | Backend isolation | Scene does not expose parser AST or borrowed backend data | public API review |
-| Post-process usability | Steps replace affected buffers through `SceneEdit` without mutating input | integration tests |
+| Post-process usability | `SceneEdit` stages affected owners and updates the exclusively borrowed Scene only after successful completion | integration tests |
 | Large payload sharing | Embedded bytes can be shared without copies after import without exposing a concrete backing type | tests over embedded images and public API review |
 | Session independence | External image bytes remain usable after resolver, session, and input snapshots are dropped | external-image lifetime tests |
 | Memory visibility | allocations and peak memory are benchmarked for large fixtures | Criterion benchmarks |
@@ -359,7 +369,7 @@ Decision: deferred. A borrowed inspection API can be reconsidered after the owne
 | Mesh buffers need different layouts for SIMD | Medium | Medium | Keep SIMD layout internal and convert at algorithm boundaries |
 | Public fields expose layout too early | Medium | Medium | Use accessors where invariants matter and reserve ABI promises |
 | `u32` indices are insufficient for huge meshes | Medium | Low | Reject above the admitted limit and revisit through a dedicated index-width decision; never split silently. |
-| Cloning scenes is expensive | Low | High | Document clone cost and expose shared byte buffers where useful |
+| Internal sharing accidentally requires Scene cloning | Low | High | Keep Scene ownership unique and share only the actual immutable payloads needed by prepared descriptors |
 
 ## Consequences
 
@@ -380,9 +390,10 @@ Negative:
 1. Canonical mesh indices and dense Scene-local identities remain `u32`. Inputs above the admitted
    range fail before materialization. A wider index model requires a new Accepted decision covering
    every affected payload, algorithm, limit, snapshot, and postprocess cost.
-2. `ValidatedScene` is not `Clone`. Explicit derived generations share actual immutable field owners
-   through Core's source-bound transaction and ADR 0044's final-owner mechanism. They retain no
-   persistent account or publication-lineage receipt.
+2. `ValidatedScene` is not `Clone`. Core's source-bound transaction stages changed domain owners,
+   shares actual immutable numeric/topology payloads where needed, and commits a fresh generation
+   into the same exclusively borrowed Scene. Domain headers remain unique; reports retain their
+   own evidence rather than a Scene. No persistent account or publication-lineage receipt remains.
 3. Inspection borrows the owning `ValidatedScene` through bounded semantic methods, snapshots, and
    future domain views. Baozi will not introduce a second borrowed Scene model or expose retained
    storage layout to satisfy inspection.

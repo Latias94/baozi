@@ -646,7 +646,7 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
 }
 
 #[test]
-fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits() {
+fn published_primitive_id_order_matches_logical_enumeration_across_in_place_edits() {
     use super::test_support::publish_space_edit_for_test;
     use crate::canonical_scene::store::production::{
         GeometryMeshInstanceAuthoring, LogicalMeshLocalId, MeshInstanceDeformationAuthoring,
@@ -747,39 +747,7 @@ fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits(
         .complete_for_test()
         .expect("primitive order fixture publication"),
     );
-    let source = ValidatedScene::from_node_scene(parts.scene);
-    let edited =
-        publish_space_edit_for_test(&source, TargetSpace::STANDARD, Some(TargetSpace::STANDARD));
-    let destination = edited.scene;
-    assert_ne!(source.generation(), destination.generation());
-    let super::edit::transaction::SceneEditEvidence::SpaceConversion(evidence) =
-        &edited.report.evidence
-    else {
-        panic!("the shared geometry fixture must retain its actual space evidence")
-    };
-    assert_eq!(evidence.input_generation(), source.generation());
-    assert_eq!(evidence.output_generation(), destination.generation());
-    assert!(
-        destination
-            .roots()
-            .next()
-            .expect("edited root")
-            .authored_transform()
-            .has_same_authored_bits(AuthoredTransform::identity_trs())
-    );
-    assert!(std::ptr::eq(
-        source.as_node_scene().read_geometry().directory.as_ref(),
-        destination
-            .as_node_scene()
-            .read_geometry()
-            .directory
-            .as_ref(),
-    ));
-    assert!(std::ptr::eq(
-        source.as_node_scene().read_geometry().fields.as_ref(),
-        destination.as_node_scene().read_geometry().fields.as_ref(),
-    ));
-
+    let mut source = ValidatedScene::from_node_scene(parts.scene);
     let expected_order = [11.0, 12.0, 21.0, 22.0, 31.0, 32.0];
     let position_order = |primitives: &[PrimitiveRef<'_>]| {
         primitives
@@ -796,7 +764,7 @@ fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits(
             })
             .collect::<Vec<_>>()
     };
-    for (scene, other) in [(&source, &destination), (&destination, &source)] {
+    let inspect = |scene: &ValidatedScene| {
         let ordered = scene
             .meshes()
             .flat_map(|mesh| mesh.primitives())
@@ -876,30 +844,60 @@ fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits(
                 .zip(placed_meshes[2].primitives())
                 .all(|(first, repeated)| first.id() == repeated.id())
         );
-        for foreign in other.meshes().flat_map(|mesh| mesh.primitives()) {
-            assert!(matches!(
-                scene.primitive(foreign.id()),
-                Err(SceneLookupError::GenerationMismatch {
-                    kind: SceneEntityKind::Primitive,
-                    expected,
-                    actual,
-                }) if expected == scene.generation() && actual == other.generation()
-            ));
-        }
-    }
-    drop(source);
-    drop(parts.report);
-    assert_eq!(
-        position_order(
-            &destination
-                .meshes()
-                .flat_map(|mesh| mesh.primitives())
-                .collect::<Vec<_>>()
-        ),
-        expected_order,
+    };
+    inspect(&source);
+    let generation = source.generation();
+    let old_ids: Vec<_> = source
+        .meshes()
+        .flat_map(|mesh| mesh.primitives().map(|primitive| primitive.id()))
+        .collect();
+    let directory = source
+        .as_node_scene()
+        .read_geometry()
+        .logical_meshes()
+        .as_ptr();
+    let fields = source.as_node_scene().read_geometry().attributes().as_ptr();
+    let edited = publish_space_edit_for_test(
+        &mut source,
+        TargetSpace::STANDARD,
+        Some(TargetSpace::STANDARD),
     );
-    drop(destination);
-    drop(edited.report);
+    assert_ne!(source.generation(), generation);
+    assert_eq!(edited.evidence.input_generation(), generation);
+    assert_eq!(edited.evidence.output_generation(), source.generation());
+    assert_eq!(
+        source
+            .as_node_scene()
+            .read_geometry()
+            .logical_meshes()
+            .as_ptr(),
+        directory
+    );
+    assert_eq!(
+        source.as_node_scene().read_geometry().attributes().as_ptr(),
+        fields
+    );
+    assert!(
+        source
+            .roots()
+            .next()
+            .unwrap()
+            .authored_transform()
+            .has_same_authored_bits(AuthoredTransform::identity_trs())
+    );
+    inspect(&source);
+    for id in old_ids {
+        assert!(
+            matches!(source.primitive(id), Err(SceneLookupError::GenerationMismatch {
+            kind: SceneEntityKind::Primitive, expected, actual,
+        }) if expected == source.generation() && actual == generation)
+        );
+    }
+    drop(parts.report);
+    inspect(&source);
+    let generation = source.generation();
+    drop(source);
+    assert_eq!(edited.evidence.output_generation(), generation);
 }
 
 #[test]

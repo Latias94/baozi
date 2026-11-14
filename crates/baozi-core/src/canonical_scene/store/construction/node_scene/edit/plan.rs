@@ -45,13 +45,10 @@ fn profile_plan<'scene, D>(
 
 /// Execution-local pairing of a sealed edit plan with its exact retained source.
 pub(super) struct BoundPendingNodeSceneEdit<'scene> {
-    _seal: BoundSourceSeal,
     pub(super) input: &'scene SceneStorage,
     pub(super) program: NodeSceneEditProgram<'scene>,
     pub(super) profile: NodeSceneEditProfilePlan<'scene>,
 }
-
-struct BoundSourceSeal;
 
 impl<'scene> BoundPendingNodeSceneEdit<'scene> {
     pub(super) fn try_selected_geometry<D>(
@@ -59,15 +56,9 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
         geometry: crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<'scene>,
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
     ) -> Result<Self, NodeSceneEditPlanError<D>> {
-        if !std::ptr::eq(geometry.source_geometry(), input.read_geometry()) {
-            return Err(NodeSceneEditPlanError::InvalidSource {
-                reason: "selected geometry plan belongs to another Scene publication",
-            });
-        }
         let program = NodeSceneEditProgram::SelectedGeometry(geometry);
         let profile = profile_plan(input, &program, poll)?;
         Ok(Self {
-            _seal: BoundSourceSeal,
             input,
             program,
             profile,
@@ -79,15 +70,9 @@ impl<'scene> BoundPendingNodeSceneEdit<'scene> {
         plan: SceneSpacePlan<'scene>,
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
     ) -> Result<Self, NodeSceneEditPlanError<D>> {
-        if !plan.matches_source(&input.tables) {
-            return Err(NodeSceneEditPlanError::InvalidSource {
-                reason: "space conversion plan belongs to another Scene publication",
-            });
-        }
         let program = NodeSceneEditProgram::ConvertSpace(plan);
         let profile = profile_plan(input, &program, poll)?;
         Ok(Self {
-            _seal: BoundSourceSeal,
             input,
             program,
             profile,
