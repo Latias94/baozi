@@ -92,7 +92,7 @@ atomic Scene replacement remain actual responsibilities.
 
 ## The remaining preparation costs depend on scene shape
 
-The [current six-child native capture](2026-11-14-preparation-residual-cpu.md)
+The [directory-checkpoint six-child native capture](2026-11-14-preparation-residual-cpu.md)
 uses the frozen directory candidate and partitions only real preparation stacks.
 Many-mesh GLB256 preparation assigns30.00/29.76% to profile editing and
 23.70/22.07% to geometry editing. The edited profile's heap-sift alone has
@@ -161,6 +161,29 @@ five whole-child RSS cases. Current OBJ16384 memory Import is
 versus3354.0835/3270.0835. OBJ1 Prepare remains41.2705/41.5835 versus4.6245/4.854,
 and STL1 Import72.9375/79.854 versus15.5/13.979. Exactly the same16 historical
 timing identities remain above3x. The report preserves all220 current rows.
+
+The [current post-repair native capture](2026-11-14-preparation-action-residual.md)
+uses committed `ccafc13` libraries and the same three preparation shapes in
+two reversed rounds. Profile-sort self/subtree samples are now zero.
+The many-mesh profile region is 14.43/14.10%, and named action-admission/completion
+self samples across preparation total 30.04/30.52%. Nearest visible callers
+include actual profile row rebuilding, final profile membership closure and
+geometry planning. The single-large-primitive case still assigns 69.95/73.12%
+to normal generation and only 2.81/4.00% to those management functions.
+These are warm locating observations, not cold-time savings. The next source
+question is bounded batching of constant-sized row/Copy leaves, preserving the
+actual checks and cancellation frontier. Empty/quota/layout experiments stay
+closed, and sparse topology projection is not present in these normal-only
+controls.
+
+A separate real-count diagnostic confirms the next profile writer's granularity:
+the 256-mesh request maps and retains 1281 source-origin rows through 2562
+actual actions; its metadata descriptor count is zero. The 32-mesh request
+uses 161 retained origins and 322 actions. OBJ1 shares profile state and has
+no row rewrite. This identifies an actual origin-row boundary to price,
+rather than assigning all table construction or accounting the same cause.
+The diagnostic additions are removed and all 611 ordinary inputs match the
+accepted runtime afterward.
 
 ## Development lessons
 

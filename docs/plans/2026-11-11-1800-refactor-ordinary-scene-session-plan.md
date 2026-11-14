@@ -2757,3 +2757,38 @@ that assertion closes all failures without changing the priced runtime.
 All fuzz bins and root/assets/Scene/fuzz formatting pass. Previous
 complete 110/RSS/archive receipts retain their actual source identity.
 The overall goal remains active.
+
+### Refresh preparation attribution after the accepted repairs (2026-11-14)
+
+The [current native capture](../reviews/2026-11-14-preparation-action-residual.md)
+uses committed `ccafc13`, six complete public-call children and all 611 unchanged
+runtime inputs. The previous profile sort is absent. Many-mesh profile work is
+14.43/14.10%; action Begin/Complete self samples across actual preparation total
+204/679 and 210/688. The single-large-primitive case remains dominated by normal
+generation 69.95/73.12%, with only 31/1105 and 43/1075 action-management self samples.
+Do not transfer one shape's candidate to another as a universal cause.
+
+Nearest visible many-mesh management callers include retained profile building
+40/42 self samples and final profile relation closure 31/29. The next bounded
+source question is row-sized protocol granularity: keep real owner mapping,
+destination membership/order, capacity and error/control obligations, and
+evaluate existing bounded Copy/row actions. This observation selects source
+analysis; it does not establish a new timing gain or authorize skipped closure.
+Sparse Corner/Face projection candidates remain outside these observed slow
+callers. No current runtime code changes in this attribution checkpoint.
+
+The follow-up real-count probe confirms 1281 input/kept origin rows and 2562
+state-write actions for the actual 256-mesh request, 161/161 and 322 for
+32 meshes, and no profile rewrite for OBJ1. Metadata descriptor count is zero.
+Its three fresh children execute five complete new import/prepare calls; a
+zero first elapsed reading can permit a later call even with a tiny positive
+loop interval. Raw records retain actual call counts. Both temporary source
+additions are removed and all 611 ordinary inputs match the accepted source.
+
+Select the origin writer as the next narrow implementation experiment. Batch
+the same ordered map/check/capacity/write operations through existing bounded
+execution, with an honest bound for owner-partition comparisons. Keep the
+metadata loop, shared/no-rewrite route, final relation closure and physical
+owners unchanged. Price the actual complete public request and retain zero-work
+OBJ1 as a control. Metadata and selection-scratch batching remain separate,
+unimplemented candidates; no origin-row timing benefit has been measured yet.

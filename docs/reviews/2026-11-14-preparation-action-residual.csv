@@ -1,0 +1,7 @@
+case,round,preparation_samples,normal_generation,profile_edit,geometry_edit,other_edit_construction,other_preparation,profile_sort_self_samples,profile_sort_subtree_samples,action_management_self_samples
+obj-repeated-1,1,285,17,3,50,94,121,0,0,31
+gltf-independent-normals-1024,1,1105,773,1,256,24,51,0,0,31
+gltf-named-missing-normal-meshes-256,1,679,114,98,194,128,145,0,0,204
+gltf-named-missing-normal-meshes-256,2,688,114,97,195,137,145,0,0,210
+gltf-independent-normals-1024,2,1075,786,1,203,33,52,0,0,43
+obj-repeated-1,2,281,17,2,35,89,138,0,0,24
