@@ -2982,3 +2982,11 @@ cannot simply discard bounded cancellation or fabricate completed work. The sour
 changed-domain alternative remains an unpriced candidate. No production implementation,
 empty-domain retry or new general proof/overlay is accepted at this checkpoint. Current
 two full110 rounds still have four repeated timing failures; the overall goal remains active.
+
+The [same-program cross-format state control](../reviews/2026-11-15-cross-format-first-use.md)
+then completes 460 children and 1,748 valid outputs. A preceding OBJ/PLY/glTF import reduces
+the next new STL1 Import from 66.9795/70.979 us to approximately 30–32 us in that diagnostic;
+common head/tail fall from about 12–13 us each to 3–4 us. Actual common code is already shared.
+This narrows the current residual toward shared first-use execution state, while allocator,
+code residency, cache and prediction remain combined. No shipping prewarming or source win
+is inferred; ordinary timing and active-goal status stay unchanged.

@@ -55,6 +55,13 @@ less than one: neither explains the complete ordinary gap. A general in-place co
 needs an honest bounded cancellation and capacity-attribution design; no new production
 treatment or cross-executable speedup is inferred. The current goal remains open.
 
+A [same-program cross-format state intervention](2026-11-15-cross-format-first-use.md)
+then passes 1,748 actual output checks. Prior complete OBJ/PLY/glTF imports reduce the next new
+STL1 import from 66.9795/70.979 us to about 30–32 us in that diagnostic. Common head/tail fall
+from about 12–13 us each to about 3–4 us. This establishes substantial shared first-use state,
+not a pure STL-decoder cost or a production speedup. Code, allocator, cache and prediction
+remain combined; the common functions already have one concrete linked entry each.
+
 The earlier [Space-cut complete qualification](2026-11-15-space-checked-writes.md)
 passes 2895 workspace tests, strict checks, public/package consumers, actual
 archives, both original 110-path rounds and five RSS cases. Its ordinary small

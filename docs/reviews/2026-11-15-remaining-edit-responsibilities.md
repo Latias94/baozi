@@ -154,6 +154,13 @@ distributed first-use execution cost plus actual domain construction and numeric
 Its complete causal partition is unfinished. Neither a Rust/C++ language limit nor a missing
 thread/async mechanism follows from these single small synchronous memory requests.
 
+The subsequent [same-program cross-format observation](2026-11-15-cross-format-first-use.md)
+narrows that question: a complete prior OBJ/PLY/glTF import reduces the next new STL1 import
+from roughly 67/71 us to 30–32 us in its diagnostic, with common head/tail most affected.
+All 1,748 checks pass. This locates shared first-use state, without isolating code, allocator
+or cache shares or changing the shipping endpoint. The common head/tail already have one
+concrete linked entry each; another format-sharing abstraction is not selected by the result.
+
 Machine-local `current-committed-import-attribution-*`, `selected-responsibility-attribution-*`
 and `invocation-local-native-{symbols,assembly}.txt` preserve exact overlays, compiler builds,
 observations, summaries and emitted instructions under `target/review/format-depth-execution/`.

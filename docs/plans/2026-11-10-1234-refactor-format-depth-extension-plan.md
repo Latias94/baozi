@@ -49,6 +49,12 @@ not a measured explanation of the ordinary 41-us gap. General in-place descripto
 an unresolved bounded-cancellation/capacity boundary. No empty-domain retry, thread/async
 treatment, persistent overlay or unpriced production patch is selected by that analysis.
 
+Its [same-program cross-format follow-up](../reviews/2026-11-15-cross-format-first-use.md)
+passes 1,748 checks and locates substantial shared first-use state: prior complete OBJ/PLY/glTF
+imports reduce a new STL1 diagnostic import from about 67/71 us to 30–32 us. Code/allocator/
+cache shares remain unisolated; this is not product warming or an ordinary speedup. Current
+common head/tail are already concrete shared entries, so no new sharing abstraction is selected.
+
 **Product priority update, 2026-11-13:** The user clarifies that performance is a diagnostic
 indicator; the objective is a model-loading library that is more useful and easier to extend than
 Assimp. Distinguish shared responsibilities from format-specific work before selecting a change.
