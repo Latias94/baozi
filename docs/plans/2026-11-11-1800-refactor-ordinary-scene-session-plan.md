@@ -2610,6 +2610,10 @@ unchanged logical-mesh/instance/name directories because they share a storage
 boundary with changed primitives/attributes. Non-geometry domains, numeric fields,
 topology and unchanged profile state already share. Any directory split must price
 new import owner costs as well as edit savings, preserve names/indices and release
-obsolete fields without retaining ancestor geometry. A prepared identical-source
-1.95/1.100 compiler comparison is separate from that architecture hypothesis.
+obsolete fields without retaining ancestor geometry. The
+[identical-source1.95/1.100comparison](../reviews/2026-11-14-rust-1.100.md) completes
+twelve original memory endpoints in two reversed rounds. All oracles pass; zero
+repeated gains and two short preserve-only preparation regressions. The qualified
+1.95baseline remains, with no MSRV/source API or allocator change. This compiler
+treatment is separate from the unpriced geometry-directory hypothesis.
 All agents are closed; the broader goal remains active.

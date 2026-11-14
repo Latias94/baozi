@@ -95,9 +95,10 @@ atomic Scene replacement remain actual responsibilities.
 - Treat STL fixed authoring arrays as a format-local construction simplification:
   ten fewer allocation requests are measured, but its two ordinary timing rounds
   do not establish a stable latency improvement.
-- Evaluate Rust 1.100 with identical source and endpoint boundaries before
-  attributing anything to the compiler upgrade. New language or allocator APIs
-  are not themselves evidence of a runtime improvement.
+- The [identical-source Rust1.100 comparison](2026-11-14-rust-1.100.md) has zero
+  repeated gains and two short preserve-only preparation regressions across twelve
+  original endpoints. New language or allocator APIs do not establish a runtime
+  improvement or explain the remaining gap.
 
 The [current residual CPU report](2026-11-14-current-residual-cpu.md) and
 [STL fixed-table report](2026-11-14-stl-fixed-tables.md) retain the supporting

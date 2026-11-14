@@ -194,8 +194,11 @@ measured repairs, first-use contributors and unpriced structure. A current
 Assimp responsibility audit finds normal-only edits still rebuild unchanged
 mesh/instance/name geometry directories. Inspect that concrete coupling next
 without reopening already shared non-geometry domains or declaring the whole
-construction interval removable. Compare the installed1.100 compiler on identical
-source before attributing any benefit to the toolchain upgrade.
+construction interval removable. The
+[identical-source1.100comparison](../reviews/2026-11-14-rust-1.100.md) completes
+twelve original memory endpoints in two reversed rounds: zero repeated gains and
+two short preserve-only preparation regressions. No MSRV, source API, allocator
+or accepted1.95complete-matrix identity changes.
 
 ---
 
