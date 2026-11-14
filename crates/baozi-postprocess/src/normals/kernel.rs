@@ -32,7 +32,7 @@ pub(crate) enum Action {
     FaceEvaluate {
         sparse: bool,
         wide: bool,
-        flat: bool,
+        emit: bool,
     },
     DirectFaceAccumulate {
         sparse: bool,
@@ -82,8 +82,8 @@ impl Action {
 
     const fn element_cost(self) -> u16 {
         // Face: IDs1 + canonicalization3 + tuples3 + cross1; sparse adds3*33,
-        // wide adds9 scales and1 unit check; Flat narrow adds1 unit; Smooth stores1 cross.
-        // Flat also publishes three corners inside the same chunk.
+        // wide adds9 scales and1 unit check; narrow emission adds1 unit; grouping stores1 cross.
+        // Face emission publishes three corners inside the same chunk.
         // Candidate: membership1 + stored face-cross1 + one three-axis accumulation.
         // Copy scans reserve their literal32-row maximum even on a shorter tail.
         match self {
@@ -94,12 +94,12 @@ impl Action {
                     2
                 }
             }
-            Self::FaceEvaluate { sparse, wide, flat } => {
+            Self::FaceEvaluate { sparse, wide, emit } => {
                 8 + if sparse { 99 } else { 0 }
                     + if wide { 9 } else { 0 }
-                    + if wide || flat { 1 } else { 0 }
-                    + if !flat { 1 } else { 0 }
-                    + if flat { 3 } else { 0 }
+                    + if wide || emit { 1 } else { 0 }
+                    + if !emit { 1 } else { 0 }
+                    + if emit { 3 } else { 0 }
             }
             Self::DirectFaceAccumulate { sparse, wide } => {
                 9 + if sparse { 99 } else { 0 } + if wide { 10 } else { 0 } + 18
@@ -154,15 +154,17 @@ pub(crate) struct Input<'a, P = &'a [[f32; 3]]> {
 }
 
 impl<P: PositionSource> Input<'_, P> {
+    pub(crate) fn needs_grouping(self, mode: Mode) -> bool {
+        mode == Mode::Smooth
+            && matches!(self.vertex_ids, VertexIds::Indexed(_))
+            && self.corner_count() > 3
+    }
+
     /// Bounds optional vertex scratch by the existing corner-order workspace.
     pub(crate) fn vertex_cursor_count(self, mode: Mode) -> usize {
         let corners = self.corner_count();
         let vertices = self.positions.len();
-        if mode == Mode::Smooth
-            && matches!(self.vertex_ids, VertexIds::Indexed(_))
-            && corners != 0
-            && vertices <= corners
-        {
+        if self.needs_grouping(mode) && corners != 0 && vertices <= corners {
             vertices
         } else {
             0
@@ -414,12 +416,12 @@ fn check_rounded(rounded: [f64; 3], epsilon: f64) -> Result<(), GeometryNumericI
 
 #[derive(Debug)]
 pub(crate) struct Workspace<'a> {
-    /// Exactly C entries for Smooth; empty for Flat. Initial contents are ignored.
+    /// Exactly C entries when smoothing needs grouping; otherwise empty.
     pub corner_order: &'a mut [usize],
-    /// Optional V count/cursor entries only for indexed Smooth with 0 < C and V <= C.
+    /// Optional V count/cursor entries only for grouped Smooth with 0 < C and V <= C.
     /// Initial contents are ignored. Without this scratch, ordering uses the general key sort.
     pub vertex_cursors: Option<&'a mut [usize]>,
-    /// Exactly C / 3 unnormalized face crosses and their error bounds for Smooth; empty for Flat.
+    /// Exactly C / 3 face crosses and their error bounds when smoothing needs grouping.
     /// Initial contents are ignored.
     pub face_crosses: &'a mut [Estimate3],
 }
@@ -486,20 +488,21 @@ pub(crate) enum Error<E> {
     },
 }
 
-/// Writes finite unit normals and returns their actual Vertex or Corner domain.
+/// Writes finite unit normals into C Corner rows.
 ///
 /// PositionSource supplies structurally valid, finite, width-faithful logical rows, including
 /// unused indexed vertices. No coordinate welding or UV inspection occurs. Only vertex identity
 /// and optional Face groups determine smoothing. The input slices are never modified.
-/// Output and workspace are provisional on any error. Indexed, fully referenced logical
-/// vertices with one nonzero smoothing group use the leading V output rows when V < C.
-/// Other inputs retain C Corner rows. The caller supplies C output slots in either case.
+/// Output and workspace are provisional on any error. Nonindexed inputs and a single indexed
+/// face have no shared smoothing contributions, so they emit one face normal to its three corners.
+/// Shared indexed inputs use the grouping workspace; the separate direct adapter handles eligible
+/// fully referenced Vertex output. The caller supplies exactly C output slots here.
 ///
-/// Dense F32 work is O(C) for Flat or vertex-bucket Smooth, O(C log C) for general Smooth.
+/// Dense F32 work is O(C) for independent faces or vertex-bucket Smooth, O(C log C) for general Smooth.
 /// F64 adds O(V) to collect full-domain magnitudes for a single primitive scale.
-/// Sparse lookup has at most 33 comparisons per tuple. Smooth uses C caller-owned usize
-/// entries, optional V count/cursor entries bounded by C, C / 3 face crosses, and
-/// constant stack space; Flat needs no corner scratch.
+/// Sparse lookup has at most 33 comparisons per tuple. Grouped Smooth uses C caller-owned usize
+/// entries, optional V count/cursor entries bounded by C, and C / 3 face crosses.
+/// Independent faces need only constant stack space beyond the output.
 /// Every input-sized loop exposes semantic chunks: <=64 numeric rows or <=32 Copy rows,
 /// tightened for sparse reads and face arithmetic to the fixed cancellation frontier.
 /// Begin carries a conservative control cost, independently of one ledger action. Complete follows
@@ -530,15 +533,16 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
     let faces = check_input(input)?;
     let corners = input.corner_count();
+    let grouping = input.needs_grouping(mode);
     check_length(Buffer::Output, corners, output.len())?;
     check_length(
         Buffer::CornerOrder,
-        if mode == Mode::Smooth { corners } else { 0 },
+        if grouping { corners } else { 0 },
         workspace.corner_order.len(),
     )?;
     check_length(
         Buffer::FaceCrosses,
-        if mode == Mode::Smooth { faces } else { 0 },
+        if grouping { faces } else { 0 },
         workspace.face_crosses.len(),
     )?;
     if let Some(cursors) = workspace.vertex_cursors.as_deref() {
@@ -556,7 +560,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     let face_action = Action::FaceEvaluate {
         sparse: input.positions.is_sparse(),
         wide,
-        flat: mode == Mode::Flat,
+        emit: !grouping,
     };
     for start in (0..faces).step_by(face_action.chunk_len()) {
         run_action(&mut control, face_action, || {
@@ -567,23 +571,36 @@ pub(crate) fn generate_into<E, P: PositionSource>(
             )]
             for face in start..end {
                 let cross = read_face_cross(input, face, scale)?;
-                let flat_normal = finish_face(cross, face, wide, mode)?;
-                if mode == Mode::Smooth {
+                let face_normal = finish_face(cross, face, wide, !grouping)?;
+                if grouping {
                     workspace.face_crosses[face] = cross;
                 }
-                if let Some(normal) = flat_normal {
+                if let Some(normal) = face_normal {
                     let base = 3 * face;
                     let corners = [base, base + 1, base + 2];
-                    output
-                        .publish_rows(&corners, normal)
-                        .map_err(|issue| Error::Numerical { face, issue })?;
+                    output.publish_rows(&corners, normal).map_err(|issue| {
+                        if mode == Mode::Smooth {
+                            let first = *corners
+                                .iter()
+                                .min_by_key(|&&corner| input.vertex(corner))
+                                .expect("a face has three corners");
+                            Error::SmoothNumerical {
+                                vertex: input.vertex(first),
+                                group: input.smoothing_groups.map(|groups| groups[face]),
+                                corner: first,
+                                issue,
+                            }
+                        } else {
+                            Error::Numerical { face, issue }
+                        }
+                    })?;
                 }
             }
             Ok(())
         })?;
     }
 
-    if mode == Mode::Smooth {
+    if grouping {
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
         if let Some(cursors) = workspace.vertex_cursors.as_deref_mut()
             && !cursors.is_empty()
@@ -737,7 +754,7 @@ fn finish_face<E>(
     cross: Estimate3,
     face: usize,
     wide: bool,
-    mode: Mode,
+    emit: bool,
 ) -> Result<Option<[f64; 3]>, Error<E>> {
     let wide_normal = if wide {
         Some(
@@ -748,7 +765,7 @@ fn finish_face<E>(
     } else {
         None
     };
-    if mode == Mode::Flat {
+    if emit {
         let normal = match wide_normal {
             Some(normal) => normal,
             None => unit_exact_source(cross.value).ok_or(Error::InvalidFaceCross { face })?,

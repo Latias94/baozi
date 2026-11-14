@@ -117,6 +117,12 @@ fn cursor_domain_bound_includes_unused_rows_without_allocating_for_larger_domain
         smoothing_groups: None,
     };
     assert_eq!(nonindexed.vertex_cursor_count(Mode::Smooth), 0);
+    let single = Input {
+        vertex_ids: VertexIds::Indexed(&[2, 0, 1]),
+        ..nonindexed
+    };
+    assert_eq!(single.vertex_cursor_count(Mode::Smooth), 0);
+    assert_eq!(single.vertex_cursor_count(Mode::Flat), 0);
     let empty = Input {
         vertex_ids: VertexIds::Indexed(&[]),
         ..nonindexed
@@ -137,6 +143,16 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
         (
             Input {
                 positions: POSITIONS.as_slice(),
+                vertex_ids: VertexIds::Indexed(&[2, 0, 1]),
+                smoothing_groups: None,
+            },
+            Mode::Smooth,
+            3,
+            0,
+        ),
+        (
+            Input {
+                positions: POSITIONS.as_slice(),
                 vertex_ids: VertexIds::NonIndexed,
                 smoothing_groups: None,
             },
@@ -146,11 +162,11 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
         ),
     ] {
         let corners = input.corner_count();
+        let grouping = input.needs_grouping(mode);
         let mut output = vec![[73.0; 3]; corners];
-        let mut order = vec![usize::MAX; if mode == Mode::Smooth { corners } else { 0 }];
+        let mut order = vec![usize::MAX; if grouping { corners } else { 0 }];
         let mut cursors = vec![usize::MAX; actual];
-        let mut crosses =
-            vec![Estimate3::default(); if mode == Mode::Smooth { corners / 3 } else { 0 }];
+        let mut crosses = vec![Estimate3::default(); if grouping { corners / 3 } else { 0 }];
         let mut events = Vec::new();
         assert_eq!(
             generate_into(
@@ -182,6 +198,145 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
                 .iter()
                 .all(|cross| { cross.value == [0.0; 3] && cross.abs_error == [0.0; 3] })
         );
+    }
+}
+
+#[test]
+fn ungrouped_inputs_reject_retired_scratch_before_any_mutation() {
+    let nonindexed = POSITIONS.repeat(2);
+    for input in [
+        Input {
+            positions: nonindexed.as_slice(),
+            vertex_ids: VertexIds::NonIndexed,
+            smoothing_groups: Some(&[0, 7]),
+        },
+        Input {
+            positions: POSITIONS.as_slice(),
+            vertex_ids: VertexIds::Indexed(&[2, 0, 1]),
+            smoothing_groups: Some(&[0]),
+        },
+    ] {
+        for mode in [Mode::Flat, Mode::Smooth] {
+            let corners = input.corner_count();
+            for (buffer, actual) in [
+                (Buffer::CornerOrder, corners),
+                (Buffer::FaceCrosses, corners / 3),
+            ] {
+                let mut output = vec![[73.0; 3]; corners];
+                let mut order = vec![
+                    usize::MAX;
+                    if buffer == Buffer::CornerOrder {
+                        actual
+                    } else {
+                        0
+                    }
+                ];
+                let mut crosses = vec![
+                    Estimate3 {
+                        value: [73.0; 3],
+                        abs_error: [0.0; 3],
+                    };
+                    if buffer == Buffer::FaceCrosses {
+                        actual
+                    } else {
+                        0
+                    }
+                ];
+                let mut events = Vec::new();
+                assert_eq!(
+                    generate_into(
+                        input,
+                        mode,
+                        Output::F32(&mut output),
+                        Workspace {
+                            corner_order: &mut order,
+                            vertex_cursors: None,
+                            face_crosses: &mut crosses,
+                        },
+                        |event| {
+                            events.push(event);
+                            Ok::<_, Infallible>(())
+                        },
+                    ),
+                    Err(Error::BufferLength {
+                        buffer,
+                        expected: 0,
+                        actual,
+                    })
+                );
+                assert_eq!(events, [WorkEvent::Checkpoint]);
+                assert!(output.iter().all(|row| *row == [73.0; 3]));
+                assert!(order.iter().all(|slot| *slot == usize::MAX));
+                assert!(
+                    crosses
+                        .iter()
+                        .all(|cross| cross.value == [73.0; 3] && cross.abs_error == [0.0; 3])
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn equal_vertex_and_corner_counts_still_group_shared_indexed_faces() {
+    let positions = [
+        [0.0; 3],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [2.0; 3],
+        [3.0; 3],
+    ];
+    let ids = [0, 1, 2, 0, 3, 1];
+    let input = Input {
+        positions: positions.as_slice(),
+        vertex_ids: VertexIds::Indexed(&ids),
+        smoothing_groups: None,
+    };
+    assert!(input.needs_grouping(Mode::Smooth));
+    assert!(!super::direct::candidate(input, Mode::Smooth));
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    let shared = [0.0, diagonal, diagonal];
+    let expected = [
+        shared,
+        shared,
+        [0.0, 0.0, 1.0],
+        shared,
+        [0.0, 1.0, 0.0],
+        shared,
+    ];
+    for supplied in [false, true] {
+        let mut output = [[73.0; 3]; 6];
+        let mut order = [usize::MAX; 6];
+        let mut cursors = [usize::MAX; 6];
+        let mut crosses = [Estimate3::default(); 2];
+        let mut actions = Vec::new();
+        generate_into(
+            input,
+            Mode::Smooth,
+            Output::F64(&mut output),
+            Workspace {
+                corner_order: &mut order,
+                vertex_cursors: supplied.then_some(&mut cursors),
+                face_crosses: &mut crosses,
+            },
+            |event| {
+                if let WorkEvent::Begin(action) = event {
+                    actions.push(action);
+                }
+                Ok::<_, Infallible>(())
+            },
+        )
+        .unwrap();
+        assert_eq!(order.as_slice(), oracle(input));
+        assert!(actions.contains(&Action::SmoothCandidate));
+        assert_eq!(actions.contains(&Action::OrderInitChunk), !supplied);
+        assert_eq!(actions.contains(&Action::ScatterChunk), supplied);
+        for (actual, expected) in output.iter().zip(expected) {
+            for axis in 0..3 {
+                assert!((actual[axis] - expected[axis]).abs() <= 8.0 * f64::EPSILON);
+            }
+        }
     }
 }
 

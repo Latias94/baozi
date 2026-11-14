@@ -2573,3 +2573,43 @@ runtime. Current STL1 import84.271/85.7285us versus15.146/16.8955 for Assimp;
 OBJ16384 pipeline3289.042/3262.625 versus3353.271/3363.6875. Fifty paths remain
 above1.2 and the same sixteen above3 in both rounds. Historical workspace/archive
 checks are not relabeled as new runs. The overall goal remains active.
+
+### Emit independent faces without smoothing transport (2026-11-14)
+
+The [shared kernel cut](../reviews/2026-11-14-independent-face-normals.md) recognizes
+nonindexed and single indexed faces as having no multiple-contribution buckets.
+It computes and normalizes each face once and emits its existing three Corner
+rows, deleting order/cross workspace, sorting and singleton candidate traversal.
+General indexed sharing remains even whenV=C. Original source-width arithmetic,
+full F64 scale, error coordinates, actual bounded work and atomic publication stay.
+No duplicate preflight, new output domain, validation flag or format branch is added.
+Current work contract isv24; maintained consumers and onboarding migrate.
+
+The original six OBJ1 endpoints have zero repeated gains/regressions. Two distinct
+supplemental nonindexed GLBs establish the real scaling defect:1024Prepare
+625.354/616.4585→94.875/95.0415us, contemporary Assimp40.896/41.2705;
+Pipeline936.2495/890.4995→392.9165/435.1245, Assimp225.375/231.896.
+Two repeated gains, zero regressions; the32-face nominal change is unseparated.
+The original fourteen-case corpus is unchanged.
+
+The full serial runner29877 exits0 with2902workspace tests/six skips,29docs,
+350Postprocess/two skips,145assets/one skip,9Scene,16fuzz-library, all fuzz bins,
+strict workspace/assets lint, stable1.100library lint and formatting. Ten actual
+archives match446Rust members; twelve feature consumers, independent8 and
+glTF8/one skip execute. Both complete110 rounds pass every oracle; current OBJ1
+memoryPrepare40.167/44.333us versus4.916/5.167 and OBJ16384Pipeline
+3300.7915/3276.7915 versus3361.1245/3360.604. Each round has17over3, with16repeated;
+46paths exceed1.2 in both rounds. All five whole-child RSS cases pass.
+No original-source speedup follows from a change in absolute checkpoint counts.
+
+The [cause synthesis](../reviews/2026-11-14-performance-causes.md) records confirmed
+per-scalar management, compulsory hashes, generic JSON replay and independent-face
+grouping separately from unresolved first-use execution. A new bounded Assimp
+comparison finds one unpriced current redundancy: normal-only edits reconstruct
+unchanged logical-mesh/instance/name directories because they share a storage
+boundary with changed primitives/attributes. Non-geometry domains, numeric fields,
+topology and unchanged profile state already share. Any directory split must price
+new import owner costs as well as edit savings, preserve names/indices and release
+obsolete fields without retaining ancestor geometry. A prepared identical-source
+1.95/1.100 compiler comparison is separate from that architecture hypothesis.
+All agents are closed; the broader goal remains active.

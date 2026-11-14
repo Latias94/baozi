@@ -71,7 +71,8 @@ fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>>
             .collect());
     }
     let mut output = vec![[f32::NAN; 3]; corners];
-    let mut order = vec![usize::MAX; if mode == Mode::Smooth { corners } else { 0 }];
+    let grouping = input.needs_grouping(mode);
+    let mut order = vec![usize::MAX; if grouping { corners } else { 0 }];
     let mut cursors = vec![
         usize::MAX;
         if direct_candidate {
@@ -80,8 +81,7 @@ fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>>
             input.vertex_cursor_count(mode)
         }
     ];
-    let mut crosses =
-        vec![cross_slot(f64::NAN); if mode == Mode::Smooth { corners / 3 } else { 0 }];
+    let mut crosses = vec![cross_slot(f64::NAN); if grouping { corners / 3 } else { 0 }];
     generate(
         input,
         mode,
@@ -247,7 +247,14 @@ fn nonindexed_corners_have_distinct_vertex_identity() {
         POSITIONS[3],
         POSITIONS[1],
     ];
-    for groups in [None, Some([7, 7].as_slice())] {
+    for groups in [
+        None,
+        Some([7, 7].as_slice()),
+        Some([0, 0].as_slice()),
+        Some([0, 7].as_slice()),
+        Some([7, 0].as_slice()),
+        Some([7, 9].as_slice()),
+    ] {
         let input = Input {
             positions: positions.as_slice(),
             vertex_ids: VertexIds::NonIndexed,
@@ -255,6 +262,276 @@ fn nonindexed_corners_have_distinct_vertex_identity() {
         };
         for mode in [Mode::Flat, Mode::Smooth] {
             assert_normals(&run(input, mode).unwrap(), &[Z, Z, Z, Y, Y, Y]);
+        }
+    }
+}
+
+#[test]
+fn ungrouped_smooth_keeps_analytic_normals_across_source_and_output_widths() {
+    use baozi_core::AttributeData;
+
+    let narrow = [
+        -0.0_f32, 0.0, -0.0, 2.0, 0.0, 0.0, 0.0, 3.0, 4.0, -0.0, 0.0, -0.0, 0.0, 0.0, 3.0, 4.0,
+        0.0, 0.0,
+    ];
+    let wide = narrow.map(f64::from);
+    let sparse_narrow = [
+        2.0_f32, 0.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0, 3.0, 4.0, 0.0, 0.0,
+    ];
+    let sparse_wide = sparse_narrow.map(f64::from);
+    for data in [
+        AttributeData::DenseF32 {
+            lanes: 3,
+            values: &narrow,
+        },
+        AttributeData::DenseF64 {
+            lanes: 3,
+            values: &wide,
+        },
+        AttributeData::SparseF32 {
+            lanes: 3,
+            logical_count: 6,
+            indices: &[1, 2, 4, 5],
+            values: &sparse_narrow,
+            default: &[-0.0, 0.0, -0.0],
+        },
+        AttributeData::SparseF64 {
+            lanes: 3,
+            logical_count: 6,
+            indices: &[1, 2, 4, 5],
+            values: &sparse_wide,
+            default: &[-0.0, 0.0, -0.0],
+        },
+    ] {
+        let positions = super::BoundPositions { count: 6, data };
+        for (vertex_ids, sign) in [
+            (VertexIds::NonIndexed, 1.0),
+            (VertexIds::Indexed(&[0, 1, 2]), 1.0),
+            (VertexIds::Indexed(&[1, 2, 0]), 1.0),
+            (VertexIds::Indexed(&[2, 0, 1]), 1.0),
+            (VertexIds::Indexed(&[0, 2, 1]), -1.0),
+            (VertexIds::Indexed(&[2, 1, 0]), -1.0),
+            (VertexIds::Indexed(&[1, 0, 2]), -1.0),
+        ] {
+            for groups in [
+                None,
+                Some([0, 0].as_slice()),
+                Some([0, 7].as_slice()),
+                Some([7, 0].as_slice()),
+                Some([7, 7].as_slice()),
+                Some([7, 9].as_slice()),
+            ] {
+                let corners = match vertex_ids {
+                    VertexIds::NonIndexed => 6,
+                    VertexIds::Indexed(_) => 3,
+                };
+                let input = Input {
+                    positions,
+                    vertex_ids,
+                    smoothing_groups: groups.map(|groups| &groups[..corners / 3]),
+                };
+                assert!(!input.needs_grouping(Mode::Smooth));
+                assert_eq!(input.vertex_cursor_count(Mode::Smooth), 0);
+                assert!(!super::direct::candidate(input, Mode::Smooth));
+                for wide_output in [false, true] {
+                    let mut narrow_output = [[73.0_f32; 3]; 6];
+                    let mut wide_values = [[73.0_f64; 3]; 6];
+                    let mut events = Vec::new();
+                    super::generate_into(
+                        input,
+                        Mode::Smooth,
+                        if wide_output {
+                            super::Output::F64(&mut wide_values[..corners])
+                        } else {
+                            super::Output::F32(&mut narrow_output[..corners])
+                        },
+                        Workspace {
+                            corner_order: &mut [],
+                            vertex_cursors: Some(&mut []),
+                            face_crosses: &mut [],
+                        },
+                        |event| {
+                            record_event(&mut events, event);
+                            Ok::<_, Infallible>(())
+                        },
+                    )
+                    .unwrap();
+                    for corner in 0..corners {
+                        let expected = if corner < 3 {
+                            [0.0, -0.8 * sign, 0.6 * sign]
+                        } else {
+                            [0.0, 1.0, 0.0]
+                        };
+                        if wide_output {
+                            assert_eq!(
+                                wide_values[corner].map(f64::to_bits),
+                                expected.map(f64::to_bits)
+                            );
+                        } else {
+                            assert_eq!(
+                                narrow_output[corner].map(f32::to_bits),
+                                expected.map(|value| (value as f32).to_bits())
+                            );
+                        }
+                    }
+                    let mut expected_events = vec![WorkEvent::Checkpoint];
+                    if positions.is_f64() {
+                        expected_events.extend([
+                            WorkEvent::Begin(Action::PositionMagnitude {
+                                sparse: positions.is_sparse(),
+                            }),
+                            WorkEvent::Complete,
+                            WorkEvent::Begin(Action::PrimitiveScale),
+                            WorkEvent::Complete,
+                        ]);
+                    }
+                    expected_events.extend([
+                        WorkEvent::Checkpoint,
+                        WorkEvent::Begin(Action::FaceEvaluate {
+                            sparse: positions.is_sparse(),
+                            wide: positions.is_f64(),
+                            emit: true,
+                        }),
+                        WorkEvent::Complete,
+                        WorkEvent::Checkpoint,
+                    ]);
+                    assert_eq!(events, expected_events);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ungrouped_f32_sources_keep_exact_product_arithmetic_with_f64_output() {
+    let epsilon = f32::from_bits(1);
+    let positions = [
+        [1.0, 1.0, -0.0],
+        [epsilon, 0.0, epsilon],
+        [0.0, epsilon, 0.0],
+    ];
+    let expected = [
+        1.0 / 6.0_f64.sqrt(),
+        -1.0 / 6.0_f64.sqrt(),
+        -2.0 / 6.0_f64.sqrt(),
+    ];
+    for vertex_ids in [VertexIds::NonIndexed, VertexIds::Indexed(&[2, 0, 1])] {
+        let mut output = [[73.0_f64; 3]; 3];
+        super::generate_into(
+            Input {
+                positions: positions.as_slice(),
+                vertex_ids,
+                smoothing_groups: Some(&[0]),
+            },
+            Mode::Smooth,
+            super::Output::F64(&mut output),
+            Workspace {
+                corner_order: &mut [],
+                vertex_cursors: None,
+                face_crosses: &mut [],
+            },
+            |_| Ok::<_, Infallible>(()),
+        )
+        .unwrap();
+        for normal in output {
+            for axis in 0..3 {
+                assert!(
+                    (normal[axis] - expected[axis]).abs() <= 8.0 * f64::EPSILON,
+                    "{normal:?}, expected {expected:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ungrouped_later_degeneracy_keeps_source_errors_and_completion_priority() {
+    use baozi_core::AttributeData;
+
+    let narrow = [
+        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+        0.0,
+    ];
+    let wide = narrow.map(f64::from);
+    for data in [
+        AttributeData::DenseF32 {
+            lanes: 3,
+            values: &narrow,
+        },
+        AttributeData::DenseF64 {
+            lanes: 3,
+            values: &wide,
+        },
+    ] {
+        let positions = super::BoundPositions { count: 6, data };
+        for groups in [None, Some([0, 0].as_slice()), Some([7, 0].as_slice())] {
+            for wide_output in [false, true] {
+                for reject_completion in [false, true] {
+                    let mut narrow_output = [[73.0_f32; 3]; 6];
+                    let mut wide_values = [[73.0_f64; 3]; 6];
+                    let mut active = None;
+                    let mut events = Vec::new();
+                    let result = super::generate_into(
+                        Input {
+                            positions,
+                            vertex_ids: VertexIds::NonIndexed,
+                            smoothing_groups: groups,
+                        },
+                        Mode::Smooth,
+                        if wide_output {
+                            super::Output::F64(&mut wide_values)
+                        } else {
+                            super::Output::F32(&mut narrow_output)
+                        },
+                        Workspace {
+                            corner_order: &mut [],
+                            vertex_cursors: None,
+                            face_crosses: &mut [],
+                        },
+                        |event| {
+                            record_event(&mut events, event);
+                            match event {
+                                WorkEvent::Begin(action) => active = Some(action),
+                                WorkEvent::Complete => {
+                                    if matches!(active.take(), Some(Action::FaceEvaluate { .. }))
+                                        && reject_completion
+                                    {
+                                        return Err("face completion rejected");
+                                    }
+                                }
+                                WorkEvent::Checkpoint => assert!(active.is_none()),
+                            }
+                            Ok(())
+                        },
+                    );
+                    assert_eq!(
+                        result,
+                        Err(if reject_completion {
+                            Error::Control("face completion rejected")
+                        } else if positions.is_f64() {
+                            Error::Numerical {
+                                face: 1,
+                                issue: crate::GeometryNumericIssue::ExactDegenerateFace,
+                            }
+                        } else {
+                            Error::DegenerateFace { face: 1 }
+                        })
+                    );
+                    assert_eq!(events.last(), Some(&WorkEvent::Complete));
+                    assert_eq!(
+                        events
+                            .iter()
+                            .filter(|event| {
+                                matches!(
+                                    event,
+                                    WorkEvent::Begin(Action::FaceEvaluate { emit: true, .. })
+                                )
+                            })
+                            .count(),
+                        1
+                    );
+                }
+            }
         }
     }
 }
@@ -689,20 +966,33 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
         indexed(&POSITIONS, &IDS, Some(&[7, 7])),
         indexed(&POSITIONS, &IDS, Some(&[0, 7])),
         indexed(&POSITIONS, &IDS, Some(&[7, 9])),
+        indexed(&POSITIONS, &[2, 0, 1], None),
+        indexed(&POSITIONS, &[2, 0, 1], Some(&[0])),
+        indexed(&POSITIONS, &[2, 0, 1], Some(&[7])),
         Input {
             positions: nonindexed.as_slice(),
             vertex_ids: VertexIds::NonIndexed,
             smoothing_groups: Some(&[7, 7]),
         },
+        Input {
+            positions: nonindexed.as_slice(),
+            vertex_ids: VertexIds::NonIndexed,
+            smoothing_groups: Some(&[0, 7]),
+        },
+        Input {
+            positions: &[],
+            vertex_ids: VertexIds::NonIndexed,
+            smoothing_groups: Some(&[]),
+        },
         indexed(&[], &[], None),
     ] {
         for mode in [Mode::Flat, Mode::Smooth] {
             let corners = input.corner_count();
+            let grouping = input.needs_grouping(mode);
             let mut output = vec![[73.0; 3]; corners];
-            let mut order = vec![usize::MAX; if mode == Mode::Smooth { corners } else { 0 }];
+            let mut order = vec![usize::MAX; if grouping { corners } else { 0 }];
             let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
-            let mut crosses =
-                vec![cross_slot(73.0); if mode == Mode::Smooth { corners / 3 } else { 0 }];
+            let mut crosses = vec![cross_slot(73.0); if grouping { corners / 3 } else { 0 }];
             let mut events = Vec::new();
             generate(
                 input,
@@ -808,16 +1098,10 @@ fn run_f64(
         return Ok(ids.iter().map(|&vertex| output[vertex as usize]).collect());
     }
     let mut output = vec![[73.0; 3]; ids.len()];
-    let mut order = vec![usize::MAX; if mode == Mode::Smooth { ids.len() } else { 0 }];
+    let grouping = input.needs_grouping(mode);
+    let mut order = vec![usize::MAX; if grouping { ids.len() } else { 0 }];
     let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
-    let mut crosses = vec![
-        cross_slot(f64::NAN);
-        if mode == Mode::Smooth {
-            ids.len() / 3
-        } else {
-            0
-        }
-    ];
+    let mut crosses = vec![cross_slot(f64::NAN); if grouping { ids.len() / 3 } else { 0 }];
     super::generate_into(
         input,
         mode,
@@ -1141,7 +1425,7 @@ fn degenerate_face_returns_one_completed_semantic_invocation() {
     let kind = Action::FaceEvaluate {
         sparse: false,
         wide: false,
-        flat: false,
+        emit: true,
     };
     let result = super::run_action(
         &mut |event| {
@@ -1183,87 +1467,123 @@ impl PositionSource for CountedPositions<'_> {
 
 #[test]
 fn face_denial_and_internal_unwind_never_fabricate_a_face_completion() {
-    for panic_at in [None, Some(2)] {
-        let reads = std::cell::Cell::new(0);
-        let mut output = [[73.0; 3]; 3];
-        let mut began = 0;
-        let mut completed = 0;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            super::generate_into(
-                Input {
-                    positions: CountedPositions {
-                        reads: &reads,
-                        panic_at,
-                    },
-                    vertex_ids: VertexIds::Indexed(&[0, 1, 2]),
-                    smoothing_groups: None,
-                },
-                Mode::Flat,
-                super::Output::F32(&mut output),
+    for mode in [Mode::Flat, Mode::Smooth] {
+        for vertex_ids in [VertexIds::Indexed(&[0, 1, 2]), VertexIds::NonIndexed] {
+            for panic_at in [None, Some(2)] {
+                let reads = std::cell::Cell::new(0);
+                let mut output = [[73.0; 3]; 3];
+                let mut began = 0;
+                let mut completed = 0;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    super::generate_into(
+                        Input {
+                            positions: CountedPositions {
+                                reads: &reads,
+                                panic_at,
+                            },
+                            vertex_ids,
+                            smoothing_groups: None,
+                        },
+                        mode,
+                        super::Output::F32(&mut output),
+                        Workspace {
+                            corner_order: &mut [],
+                            vertex_cursors: None,
+                            face_crosses: &mut [],
+                        },
+                        |event| {
+                            if let WorkEvent::Begin(kind) = event {
+                                began += 1;
+                                if matches!(kind, Action::FaceEvaluate { .. }) && panic_at.is_none()
+                                {
+                                    return Err("face denied");
+                                }
+                            }
+                            completed += usize::from(event == WorkEvent::Complete);
+                            Ok(())
+                        },
+                    )
+                }));
+                if panic_at.is_some() {
+                    assert!(result.is_err());
+                    assert_eq!(reads.get(), 2);
+                } else {
+                    assert_eq!(result.unwrap(), Err(Error::Control("face denied")));
+                    assert_eq!(reads.get(), 0);
+                }
+                assert_eq!((began, completed), (1, 0));
+                assert_eq!(output, [[73.0; 3]; 3]);
+            }
+        }
+    }
+}
+
+#[test]
+fn ungrouped_output_admission_and_completion_failures_keep_the_literal_prefix() {
+    // F32 starts with chunks of at most21 faces, including their outputs.
+    // Denying the second face chunk or the first chunk's completion keeps the same63 rows.
+    let ids = [0, 1, 2].repeat(22);
+    let positions = POSITIONS[..3].repeat(22);
+    let nonindexed = Input {
+        positions: positions.as_slice(),
+        vertex_ids: VertexIds::NonIndexed,
+        smoothing_groups: None,
+    };
+    for (input, mode) in [
+        (indexed(&POSITIONS[..3], &ids, None), Mode::Flat),
+        (nonindexed, Mode::Flat),
+        (nonindexed, Mode::Smooth),
+    ] {
+        for reject_begin in [true, false] {
+            let mut output = [[73.0; 3]; 66];
+            let mut begins = 0;
+            let mut completes = 0;
+            let result = generate(
+                input,
+                mode,
+                &mut output,
                 Workspace {
                     corner_order: &mut [],
                     vertex_cursors: None,
                     face_crosses: &mut [],
                 },
                 |event| {
-                    if let WorkEvent::Begin(kind) = event {
-                        began += 1;
-                        if matches!(kind, Action::FaceEvaluate { .. }) && panic_at.is_none() {
-                            return Err("face denied");
-                        }
+                    begins += usize::from(matches!(event, WorkEvent::Begin(_)));
+                    completes += usize::from(event == WorkEvent::Complete);
+                    if (reject_begin && matches!(event, WorkEvent::Begin(_)) && begins == 2)
+                        || (!reject_begin && event == WorkEvent::Complete && completes == 1)
+                    {
+                        Err("output boundary rejected")
+                    } else {
+                        Ok(())
                     }
-                    completed += usize::from(event == WorkEvent::Complete);
-                    Ok(())
                 },
-            )
-        }));
-        if panic_at.is_some() {
-            assert!(result.is_err());
-            assert_eq!(reads.get(), 2);
-        } else {
-            assert_eq!(result.unwrap(), Err(Error::Control("face denied")));
-            assert_eq!(reads.get(), 0);
+            );
+            assert_eq!(result, Err(Error::Control("output boundary rejected")));
+            assert_eq!(output[..63], [Z; 63]);
+            assert_eq!(output[63..], [[73.0; 3]; 3]);
+            assert_eq!(completes, 1);
+            assert_eq!(begins, if reject_begin { 2 } else { 1 });
         }
-        assert_eq!((began, completed), (1, 0));
-        assert_eq!(output, [[73.0; 3]; 3]);
     }
 }
 
 #[test]
-fn flat_output_admission_and_completion_failures_keep_the_literal_prefix() {
-    // F32 starts with chunks of at most21 faces, including their outputs.
-    // Denying the second face chunk or the first chunk's completion keeps the same63 rows.
-    let ids = [0, 1, 2].repeat(22);
-    for reject_begin in [true, false] {
-        let mut output = [[73.0; 3]; 66];
-        let mut begins = 0;
-        let mut completes = 0;
-        let result = generate(
-            indexed(&POSITIONS[..3], &ids, None),
-            Mode::Flat,
-            &mut output,
-            Workspace {
-                corner_order: &mut [],
-                vertex_cursors: None,
-                face_crosses: &mut [],
-            },
-            |event| {
-                begins += usize::from(matches!(event, WorkEvent::Begin(_)));
-                completes += usize::from(event == WorkEvent::Complete);
-                if (reject_begin && matches!(event, WorkEvent::Begin(_)) && begins == 2)
-                    || (!reject_begin && event == WorkEvent::Complete && completes == 1)
-                {
-                    Err("output boundary rejected")
-                } else {
-                    Ok(())
-                }
-            },
-        );
-        assert_eq!(result, Err(Error::Control("output boundary rejected")));
-        assert_eq!(output[..63], [Z; 63]);
-        assert_eq!(output[63..], [[73.0; 3]; 3]);
-        assert_eq!(completes, 1);
-        assert_eq!(begins, if reject_begin { 2 } else { 1 });
+fn face_actions_have_literal_costs_for_grouping_and_emission() {
+    for (sparse, wide, emit, chunk, cost) in [
+        (false, false, false, 28, 252),
+        (false, false, true, 21, 252),
+        (false, true, false, 13, 247),
+        (false, true, true, 12, 252),
+        (true, false, false, 2, 216),
+        (true, false, true, 2, 222),
+        (true, true, false, 2, 236),
+        (true, true, true, 2, 240),
+    ] {
+        let action = Action::FaceEvaluate { sparse, wide, emit };
+        assert_eq!(action.chunk_len(), chunk);
+        assert_eq!(action.control_cost(), cost);
+        assert!(usize::from(cost) <= baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS);
     }
 }
 
@@ -1275,7 +1595,7 @@ fn face_unit_failure_keeps_width_specific_first_error_and_completion_priority() 
             let kind = Action::FaceEvaluate {
                 sparse: false,
                 wide,
-                flat: true,
+                emit: true,
             };
             let result = super::run_action(
                 &mut |event| {
@@ -1295,7 +1615,7 @@ fn face_unit_failure_keeps_width_specific_first_error_and_completion_priority() 
                         },
                         7,
                         wide,
-                        Mode::Flat,
+                        true,
                     )
                 },
             );

@@ -1,8 +1,8 @@
 use baozi_core::AttributeDomain;
 
 use super::{
-    Action, Buffer, Error, Input, Mode, Output, PositionSource, VertexIds, WorkEvent, accumulate,
-    check_input, check_length, finish_face, primitive_scale, read_face_cross, run_action,
+    Action, Buffer, Error, Input, Mode, Output, PositionSource, WorkEvent, accumulate, check_input,
+    check_length, finish_face, primitive_scale, read_face_cross, run_action,
     uniform_smoothing_groups, unit_exact_source,
 };
 use crate::GeometryNumericIssue;
@@ -142,8 +142,7 @@ impl States<'_> {
 }
 
 pub(crate) fn candidate(input: Input<'_, impl PositionSource>, mode: Mode) -> bool {
-    mode == Mode::Smooth
-        && matches!(input.vertex_ids, VertexIds::Indexed(_))
+    input.needs_grouping(mode)
         && input.positions.len() != 0
         && input.positions.len() < input.corner_count()
 }
@@ -180,7 +179,7 @@ pub(crate) fn generate_into<E>(
             let end = start + (faces - start).min(face_action.chunk_len());
             for face in start..end {
                 let cross = read_face_cross(input, face, scale)?;
-                finish_face(cross, face, wide, Mode::Smooth)?;
+                finish_face(cross, face, wide, false)?;
                 let group = input.smoothing_groups.map(|groups| groups[face]);
                 for corner in 3 * face..3 * face + 3 {
                     states.add(input.vertex(corner), corner as u32, cross, group)?;

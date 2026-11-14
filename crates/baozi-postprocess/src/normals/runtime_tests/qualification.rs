@@ -410,35 +410,42 @@ fn direct_accumulator_admission_rejects_without_retrying_the_general_algorithm()
 }
 
 #[test]
-fn projected_dense_action_denial_keeps_sort_and_output_prefixes() {
+fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes() {
     let (scene, import) = common::canonical_triangle_import().into_parts();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let positions = primitive.positions().unwrap();
     let generation = scene.generation();
-    // Flat completes initialization and face/output: two actions.
-    // Smooth initializes three buffers before face work.
-    // Ordering adds four actions; each of three buckets completes four more.
-    // A hard group uses one proof, one identity chunk, and bounded heap levels/extractions
-    // before the same candidate protocol.
+    // Flat and nonshared Smooth initialize NormalValues, then evaluate and emit the face.
+    // A single indexed face and non-indexed corners need no ordering or cross storage,
+    // regardless of whether the smoothing group is absent, hard, or nonzero.
     let hard_groups = [0_u32];
-    for (mode, groups, allowed, complete) in [
-        (NormalMode::Flat, None, 0, 2), // Denied initialization.
-        (NormalMode::Flat, None, 1, 2), // Denied face/output chunk.
-        (NormalMode::Flat, None, 2, 2),
-        (NormalMode::Smooth, None, 4, 20),  // Denied reset chunk.
-        (NormalMode::Smooth, None, 5, 20),  // Denied histogram chunk.
-        (NormalMode::Smooth, None, 6, 20),  // Denied prefix chunk.
-        (NormalMode::Smooth, None, 7, 20),  // Denied scatter chunk.
-        (NormalMode::Smooth, None, 11, 20), // Denied first bucket output.
-        (NormalMode::Smooth, None, 19, 20),
-        (NormalMode::Smooth, None, 20, 20),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 4, 22),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 5, 22),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 6, 22),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 21, 22),
-        (NormalMode::Smooth, Some(hard_groups.as_slice()), 22, 22),
+    let smooth_groups = [1_u32];
+    for (mode, indices, groups) in [
+        (NormalMode::Flat, primitive.indices(), None),
+        (NormalMode::Flat, None, None),
+        (NormalMode::Smooth, primitive.indices(), None),
+        (
+            NormalMode::Smooth,
+            primitive.indices(),
+            Some(hard_groups.as_slice()),
+        ),
+        (
+            NormalMode::Smooth,
+            primitive.indices(),
+            Some(smooth_groups.as_slice()),
+        ),
+        (NormalMode::Smooth, None, None),
+        (NormalMode::Smooth, None, Some(hard_groups.as_slice())),
+        (NormalMode::Smooth, None, Some(smooth_groups.as_slice())),
     ] {
-        for class in [CounterClass::Attempted, CounterClass::Consumed] {
+        for (class, allowed) in [
+            (CounterClass::Attempted, 0),
+            (CounterClass::Consumed, 0),
+            (CounterClass::Attempted, 1),
+            (CounterClass::Consumed, 1),
+            (CounterClass::Attempted, 2),
+            (CounterClass::Consumed, 2),
+        ] {
             let polls = Arc::new(AtomicUsize::new(0));
             let (operation, failure) = with_operation(
                 &scene,
@@ -455,24 +462,20 @@ fn projected_dense_action_denial_keeps_sort_and_output_prefixes() {
                         restrict_work(active, class, allowed);
                         let generated = input::generate(
                             input::NormalInput::projected(
-                                positions,
-                                primitive.indices(),
-                                groups,
-                                3,
-                                mode,
-                                false,
+                                positions, indices, groups, 3, mode, false,
                             ),
                             active,
                         )?;
                         let SceneVectorValues::F32(values) = generated.values() else {
                             panic!("F32 positions must keep F32 output");
                         };
+                        assert_eq!(generated.domain(), AttributeDomain::Corner);
                         assert_eq!(values, [[0.0, 0.0, 1.0]; 3].as_slice());
                         returned_output = true;
                         Ok::<_, input::InputError>(())
                     });
-                    assert_eq!(returned_output, allowed == complete);
-                    let failure = if allowed == complete {
+                    assert_eq!(returned_output, allowed == 2);
+                    let failure = if allowed == 2 {
                         result.unwrap();
                         None
                     } else {
@@ -644,7 +647,7 @@ impl baozi_import::Format for SparseTriangle {
 }
 
 #[test]
-fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() {
+fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes() {
     use baozi_import::{
         FormatSelection, ImportConfigOverlay, ImportOperationControl, ImportRequest,
         ImportRequestLayer, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder,
@@ -676,10 +679,36 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
     assert!(kernel::PositionSource::is_sparse(&bound));
     assert!(!kernel::PositionSource::is_f64(&bound));
     let generation = scene.generation();
-    // Sparse comparisons are pure internal reads. The semantic sequence equals the dense
-    // triangle: one initialization chunk and one face/output chunk.
-    for allowed in [0, 1, 2] {
-        for class in [CounterClass::Attempted, CounterClass::Consumed] {
+    // Sparse comparisons are pure internal reads. Flat and nonshared Smooth each execute
+    // one NormalValues initialization chunk and one face/output chunk.
+    let hard_groups = [0_u32];
+    let smooth_groups = [1_u32];
+    for (mode, indices, groups) in [
+        (NormalMode::Flat, primitive.indices(), None),
+        (NormalMode::Flat, None, None),
+        (NormalMode::Smooth, primitive.indices(), None),
+        (
+            NormalMode::Smooth,
+            primitive.indices(),
+            Some(hard_groups.as_slice()),
+        ),
+        (
+            NormalMode::Smooth,
+            primitive.indices(),
+            Some(smooth_groups.as_slice()),
+        ),
+        (NormalMode::Smooth, None, None),
+        (NormalMode::Smooth, None, Some(hard_groups.as_slice())),
+        (NormalMode::Smooth, None, Some(smooth_groups.as_slice())),
+    ] {
+        for (class, allowed) in [
+            (CounterClass::Attempted, 0),
+            (CounterClass::Consumed, 0),
+            (CounterClass::Attempted, 1),
+            (CounterClass::Consumed, 1),
+            (CounterClass::Attempted, 2),
+            (CounterClass::Consumed, 2),
+        ] {
             let polls = Arc::new(AtomicUsize::new(0));
             let (operation, failure) = with_operation(
                 &scene,
@@ -696,18 +725,14 @@ fn projected_sparse_action_denial_keeps_logical_read_face_and_output_prefixes() 
                         restrict_work(active, class, allowed);
                         let generated = input::generate(
                             input::NormalInput::projected(
-                                positions,
-                                primitive.indices(),
-                                None,
-                                3,
-                                NormalMode::Flat,
-                                false,
+                                positions, indices, groups, 3, mode, false,
                             ),
                             active,
                         )?;
                         let SceneVectorValues::F32(values) = generated.values() else {
                             panic!("sparse F32 positions must keep F32 output");
                         };
+                        assert_eq!(generated.domain(), AttributeDomain::Corner);
                         assert_eq!(values, [[0.0, 0.0, 1.0]; 3]);
                         returned_output = true;
                         Ok::<_, input::InputError>(())

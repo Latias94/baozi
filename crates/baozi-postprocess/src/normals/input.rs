@@ -257,20 +257,25 @@ pub(crate) fn generate(
         return Ok(GeneratedNormals { normals, domain });
     }
     let mut normals = NormalValues::new(operation, corners as usize, source.wide_output)?;
+    let grouping = input.needs_grouping(mode);
     let cursor_count = if direct_candidate {
         0
     } else {
         input.vertex_cursor_count(mode)
     };
-    let order_count = (corners as usize)
-        .checked_add(cursor_count)
-        .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-    let mut order = if source.mode == NormalMode::Smooth {
+    let order_count = if grouping {
+        (corners as usize)
+            .checked_add(cursor_count)
+            .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?
+    } else {
+        0
+    };
+    let mut order = if grouping {
         Some(ScratchVec::new(operation, order_count)?)
     } else {
         None
     };
-    let mut crosses = if source.mode == NormalMode::Smooth {
+    let mut crosses = if grouping {
         Some(ScratchVec::new(operation, faces as usize)?)
     } else {
         None

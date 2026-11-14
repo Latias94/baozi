@@ -422,7 +422,7 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v23`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v24`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning an account or storage handle no longer introduces two numerical micro-actions.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
@@ -435,6 +435,11 @@ the C-row Normal staging, F-row face cache and C+V order storage. Its fused face
 three accumulations and provenance accesses. Actual vertex-finalization and necessary Corner
 expansion have their own bounded actions. State drops before expansion; failed work or storage
 admission preserves its first cause without trying another workspace.
+Nonindexed and single-face Smooth inputs instead use the existing bounded face-emission
+action and retain C Corner output. No ordering/cross workspace or candidate work is
+admitted for nonexistent multi-contribution buckets. Remaining output initialization,
+the complete F64 magnitude/scale pass, face arithmetic, emission and orientation keep
+their actual work and capacity charges; no duplicate validation pass replaces grouping.
 Explicit selection resolution/duplicates, complex topology and changing requests retain their work.
 Work totals and exact exhaustion boundaries describe this smaller vocabulary without replacement
 charges. Only one host-owned producer frame may be open; the old simultaneous Internal lane and

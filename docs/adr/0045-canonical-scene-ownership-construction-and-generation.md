@@ -465,7 +465,7 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v23` contract describes the concrete
+`typed-scene-preparation-actions/v24` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 Generated Smooth normals may use V Vertex rows instead of C Corner rows when their actual
 vertex accumulators establish full vertex coverage and smoothing groups are absent or uniformly
@@ -478,6 +478,11 @@ and finalizes after all faces. It creates no face-cross cache or Corner sort tra
 state and V output storage are charged for their actual capacities; unused-vertex Corner expansion
 reuses the completed values after releasing the state. General smoothing retains its actual
 grouping algorithm. Removed passes introduce no replacement accounting.
+Nonindexed Smooth and a single indexed face have no shared contributions. They retain
+C Corner rows while evaluating, normalizing and emitting each face once, without
+Corner ordering, face-cross storage or candidate traversal. Source width still
+chooses the original arithmetic; F64 retains its complete logical-domain scale.
+Grouped indexed inputs retain the actual accumulation algorithm even when V equals C.
 Whole-Scene discovery reads the existing current topology summary once for a preserve-only
 request on TriangleList/point/line rows. It returns unchanged with zero discovery work and
 storage, retaining initial/final control. Complex surface kinds, normal/tangent changes and

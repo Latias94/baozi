@@ -171,6 +171,32 @@ is84.271/85.7285us versus15.146/16.8955 for Assimp; fifty identities exceed1.2 a
 the same sixteen exceed3 in both rounds. Keep the verified construction reduction
 without claiming a qualified latency win; the full goal remains active.
 
+The [independent-face normal cut](../reviews/2026-11-14-independent-face-normals.md)
+removes sorting, face-cross transport and singleton buckets when no smoothing
+contribution is shared. It is common geometry logic, with no new output domain or
+format specialization. Two supplemental nonindexed GLB1024 rounds reduce Prepare
+625.354/616.4585→94.875/95.0415us and Pipeline
+936.2495/890.4995→392.9165/435.1245us, with two repeated gains and no regressions.
+The six original OBJ1 endpoints have neither a repeated gain nor regression.
+
+Fresh integrated qualification passes2902workspace tests/six skips,29docs,
+350Postprocess/two skips,145assets/one skip,9Scene,16fuzz-library, all fuzz bins,
+strict workspace/assets lint,1.100workspace-library lint and formatting.
+Twelve actual archive feature consumers, independent8 and glTF8/one skip pass;
+ten archives match446Rust source members. Both complete110 rounds pass all
+oracles. Current memory OBJ1 Prepare is40.167/44.333us versus4.916/5.167;
+OBJ16384 Pipeline is3300.7915/3276.7915 versus3361.1245/3360.604. Each round has
+17over3, with the same16identities repeated;46identities exceed1.2 in both.
+All five same-method RSS cases pass. The goal remains active.
+
+The [cause summary](../reviews/2026-11-14-performance-causes.md) distinguishes
+measured repairs, first-use contributors and unpriced structure. A current
+Assimp responsibility audit finds normal-only edits still rebuild unchanged
+mesh/instance/name geometry directories. Inspect that concrete coupling next
+without reopening already shared non-geometry domains or declaring the whole
+construction interval removable. Compare the installed1.100 compiler on identical
+source before attributing any benefit to the toolchain upgrade.
+
 ---
 
 ## Product Contract
