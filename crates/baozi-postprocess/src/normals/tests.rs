@@ -56,12 +56,33 @@ fn indexed<'a>(positions: &'a [[f32; 3]], ids: &'a [u32], groups: Option<&'a [u3
 
 fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>> {
     let corners = input.corner_count();
+    let direct_candidate = super::direct::candidate(input, mode);
+    if direct_candidate && super::direct::eligible(input, &mut |_| Ok::<_, Infallible>(()))? {
+        let mut states = vec![super::direct::Narrow::default(); input.positions.len()];
+        let mut output = vec![[f32::NAN; 3]; input.positions.len()];
+        super::direct::generate_into(
+            input,
+            super::direct::States::Narrow(&mut states),
+            super::Output::F32(&mut output),
+            |_| Ok::<_, Infallible>(()),
+        )?;
+        return Ok((0..corners)
+            .map(|corner| output[input.vertex(corner)])
+            .collect());
+    }
     let mut output = vec![[f32::NAN; 3]; corners];
     let mut order = vec![usize::MAX; if mode == Mode::Smooth { corners } else { 0 }];
-    let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
+    let mut cursors = vec![
+        usize::MAX;
+        if direct_candidate {
+            0
+        } else {
+            input.vertex_cursor_count(mode)
+        }
+    ];
     let mut crosses =
         vec![cross_slot(f64::NAN); if mode == Mode::Smooth { corners / 3 } else { 0 }];
-    let domain = generate(
+    generate(
         input,
         mode,
         &mut output,
@@ -72,13 +93,7 @@ fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>>
         },
         |_| Ok::<(), Infallible>(()),
     )?;
-    if domain == baozi_core::AttributeDomain::Vertex {
-        Ok((0..corners)
-            .map(|corner| output[input.vertex(corner)])
-            .collect())
-    } else {
-        Ok(output)
-    }
+    Ok(output)
 }
 
 fn assert_normal(actual: [f32; 3], expected: [f32; 3]) {
@@ -461,7 +476,7 @@ fn output_and_workspace_shapes_are_exact() {
                         Buffer::Output => 6,
                         Buffer::CornerOrder => expected_order,
                         Buffer::FaceCrosses => expected_crosses,
-                        Buffer::VertexCursors => POSITIONS.len(),
+                        Buffer::VertexCursors | Buffer::VertexAccumulators => POSITIONS.len(),
                     },
                     actual,
                 })
@@ -625,7 +640,7 @@ fn small_face_survives_large_opposing_area_contributions() {
             [0.0, large, 0.0],
             [large, 0.0, 0.0],
         ];
-        // The shared bucket spans candidate and output chunks. Its tiny middle contribution
+        // The shared vertex spans direct face chunks. Its tiny middle contribution
         // must survive the opposing sums across those control boundaries.
         let mut ids = [0, 1, 2].repeat(32);
         ids.extend([0, 3, 4]);
@@ -689,7 +704,7 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
             let mut crosses =
                 vec![cross_slot(73.0); if mode == Mode::Smooth { corners / 3 } else { 0 }];
             let mut events = Vec::new();
-            let domain = generate(
+            generate(
                 input,
                 mode,
                 &mut output,
@@ -759,7 +774,7 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
                         assert_eq!(output, expected);
                     }
                 } else {
-                    assert_eq!(result, Ok(domain));
+                    assert_eq!(result, Ok(()));
                     assert_eq!(calls, total);
                     assert_eq!(output, expected);
                 }
@@ -779,6 +794,19 @@ fn run_f64(
         vertex_ids: VertexIds::Indexed(ids),
         smoothing_groups: None,
     };
+    if super::direct::candidate(input, mode)
+        && super::direct::eligible(input, &mut |_| Ok::<_, Infallible>(()))?
+    {
+        let mut states = vec![super::direct::Wide::default(); positions.len()];
+        let mut output = vec![[73.0; 3]; positions.len()];
+        super::direct::generate_into(
+            input,
+            super::direct::States::Wide(&mut states),
+            super::Output::F64(&mut output),
+            |_| Ok::<_, Infallible>(()),
+        )?;
+        return Ok(ids.iter().map(|&vertex| output[vertex as usize]).collect());
+    }
     let mut output = vec![[73.0; 3]; ids.len()];
     let mut order = vec![usize::MAX; if mode == Mode::Smooth { ids.len() } else { 0 }];
     let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
@@ -790,7 +818,7 @@ fn run_f64(
             0
         }
     ];
-    let domain = super::generate_into(
+    super::generate_into(
         input,
         mode,
         super::Output::F64(&mut output),
@@ -801,11 +829,7 @@ fn run_f64(
         },
         |_| Ok::<_, Infallible>(()),
     )?;
-    if domain == baozi_core::AttributeDomain::Vertex {
-        Ok(ids.iter().map(|&vertex| output[vertex as usize]).collect())
-    } else {
-        Ok(output)
-    }
+    Ok(output)
 }
 
 #[test]
@@ -838,38 +862,40 @@ fn f64_area_weights_remain_analytic_and_stop_at_every_callback() {
     for mode in [Mode::Flat, Mode::Smooth] {
         let run_at = |fail_at| {
             let mut output = [[73.0; 3]; 6];
-            let mut order = [usize::MAX; 6];
-            let mut cursors = [usize::MAX; 5];
-            let mut crosses = [cross_slot(f64::NAN); 2];
             let mut calls = 0;
             let mut events = Vec::new();
-            let result = super::generate_into(
-                Input {
-                    positions: positions.as_slice(),
-                    vertex_ids: VertexIds::Indexed(&ids),
-                    smoothing_groups: None,
-                },
-                mode,
-                super::Output::F64(&mut output),
-                Workspace {
-                    corner_order: if mode == Mode::Smooth {
-                        &mut order
-                    } else {
-                        &mut []
+            let input = Input {
+                positions: positions.as_slice(),
+                vertex_ids: VertexIds::Indexed(&ids),
+                smoothing_groups: None,
+            };
+            let mut control = |event| {
+                record_event(&mut events, event);
+                calls += 1;
+                if calls == fail_at { Err(calls) } else { Ok(()) }
+            };
+            let result = if mode == Mode::Smooth {
+                let mut states = [super::direct::Wide::default(); 5];
+                super::direct::generate_into(
+                    input,
+                    super::direct::States::Wide(&mut states),
+                    super::Output::F64(&mut output[..5]),
+                    &mut control,
+                )
+                .map(|_| ())
+            } else {
+                super::generate_into(
+                    input,
+                    mode,
+                    super::Output::F64(&mut output),
+                    Workspace {
+                        corner_order: &mut [],
+                        vertex_cursors: None,
+                        face_crosses: &mut [],
                     },
-                    vertex_cursors: (mode == Mode::Smooth).then_some(&mut cursors),
-                    face_crosses: if mode == Mode::Smooth {
-                        &mut crosses
-                    } else {
-                        &mut []
-                    },
-                },
-                |event| {
-                    record_event(&mut events, event);
-                    calls += 1;
-                    if calls == fail_at { Err(calls) } else { Ok(()) }
-                },
-            );
+                    &mut control,
+                )
+            };
             (result, calls)
         };
         let (baseline, total) = run_at(usize::MAX);
@@ -1292,4 +1318,327 @@ fn face_unit_failure_keeps_width_specific_first_error_and_completion_priority() 
             assert_eq!(events, [WorkEvent::Begin(kind), WorkEvent::Complete]);
         }
     }
+}
+
+#[test]
+fn direct_faces_stop_before_denied_reads_and_never_retry() {
+    let ids = [0, 1, 2].repeat(19);
+    for reject_begin in [true, false] {
+        let reads = std::cell::Cell::new(0);
+        let mut states = [super::direct::Narrow::default(); 3];
+        let mut output = [[73.0; 3]; 3];
+        let mut active = None;
+        let mut faces = 0;
+        let mut completions = 0;
+        let result = super::direct::generate_into(
+            Input {
+                positions: CountedPositions {
+                    reads: &reads,
+                    panic_at: None,
+                },
+                vertex_ids: VertexIds::Indexed(&ids),
+                smoothing_groups: None,
+            },
+            super::direct::States::Narrow(&mut states),
+            super::Output::F32(&mut output),
+            |event| {
+                match event {
+                    WorkEvent::Begin(kind) => {
+                        assert!(active.replace(kind).is_none());
+                        if matches!(kind, Action::DirectFaceAccumulate { .. }) {
+                            faces += 1;
+                            if reject_begin && faces == 2 {
+                                return Err("direct face rejected");
+                            }
+                        } else {
+                            panic!("no later action may run after direct face rejection");
+                        }
+                    }
+                    WorkEvent::Complete => {
+                        assert!(active.take().is_some());
+                        completions += 1;
+                        if !reject_begin {
+                            return Err("direct face rejected");
+                        }
+                    }
+                    WorkEvent::Checkpoint => assert!(active.is_none()),
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(Error::Control("direct face rejected")));
+        assert_eq!(reads.get(), 27);
+        assert_eq!((faces, completions), (if reject_begin { 2 } else { 1 }, 1));
+        assert_eq!(output, [[73.0; 3]; 3]);
+    }
+}
+
+#[test]
+fn direct_first_face_denial_and_unwind_have_no_completion() {
+    let ids = [0, 1, 2, 0, 1, 2];
+    for panic_at in [None, Some(2)] {
+        let reads = std::cell::Cell::new(0);
+        let mut states = [super::direct::Narrow::default(); 3];
+        let mut output = [[73.0; 3]; 3];
+        let mut events = Vec::new();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            super::direct::generate_into(
+                Input {
+                    positions: CountedPositions {
+                        reads: &reads,
+                        panic_at,
+                    },
+                    vertex_ids: VertexIds::Indexed(&ids),
+                    smoothing_groups: None,
+                },
+                super::direct::States::Narrow(&mut states),
+                super::Output::F32(&mut output),
+                |event| {
+                    record_event(&mut events, event);
+                    if matches!(event, WorkEvent::Begin(_)) && panic_at.is_none() {
+                        return Err("direct admission rejected");
+                    }
+                    Ok(())
+                },
+            )
+        }));
+        if panic_at.is_some() {
+            assert!(result.is_err());
+            assert_eq!(reads.get(), 2);
+        } else {
+            assert_eq!(
+                result.unwrap(),
+                Err(Error::Control("direct admission rejected"))
+            );
+            assert_eq!(reads.get(), 0);
+        }
+        assert_eq!(
+            events,
+            [
+                WorkEvent::Checkpoint,
+                WorkEvent::Checkpoint,
+                WorkEvent::Begin(Action::DirectFaceAccumulate {
+                    sparse: false,
+                    wide: false,
+                }),
+            ]
+        );
+        assert_eq!(output, [[73.0; 3]; 3]);
+    }
+}
+
+#[test]
+fn direct_face_errors_precede_cancellation_and_complete_control_keeps_priority() {
+    let narrow = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let wide = narrow.map(f64::from);
+    for data in [
+        baozi_core::AttributeData::DenseF32 {
+            lanes: 3,
+            values: &narrow,
+        },
+        baozi_core::AttributeData::DenseF64 {
+            lanes: 3,
+            values: &wide,
+        },
+    ] {
+        let positions = super::BoundPositions { count: 3, data };
+        for groups in [None, Some([7, 7, 7].as_slice())] {
+            for degenerate_last in [false, true] {
+                for reject_completion in [false, true] {
+                    let ids = if degenerate_last {
+                        [1, 2, 0, 0, 2, 1, 0, 0, 1].as_slice()
+                    } else {
+                        [1, 2, 0, 0, 2, 1].as_slice()
+                    };
+                    let mut narrow_states = [super::direct::Narrow::default(); 3];
+                    let mut wide_states = [super::direct::Wide::default(); 3];
+                    let mut output = [[73.0; 3]; 3];
+                    let mut events = Vec::new();
+                    let mut active = None;
+                    let result = super::direct::generate_into(
+                        Input {
+                            positions,
+                            vertex_ids: VertexIds::Indexed(ids),
+                            smoothing_groups: groups.map(|groups| &groups[..ids.len() / 3]),
+                        },
+                        if positions.is_f64() {
+                            super::direct::States::Wide(&mut wide_states)
+                        } else {
+                            super::direct::States::Narrow(&mut narrow_states)
+                        },
+                        super::Output::F64(&mut output),
+                        |event| {
+                            record_event(&mut events, event);
+                            if let WorkEvent::Begin(kind) = event {
+                                active = Some(kind);
+                            }
+                            if event == WorkEvent::Complete
+                                && reject_completion
+                                && matches!(
+                                    active,
+                                    Some(Action::DirectVertexFinish)
+                                        if !degenerate_last
+                                )
+                            {
+                                return Err("direct semantic completion rejected");
+                            }
+                            if event == WorkEvent::Complete
+                                && reject_completion
+                                && degenerate_last
+                                && matches!(active, Some(Action::DirectFaceAccumulate { .. }))
+                            {
+                                return Err("direct semantic completion rejected");
+                            }
+                            Ok(())
+                        },
+                    );
+                    let group = groups.map(|groups| groups[0]);
+                    let expected = if reject_completion {
+                        Error::Control("direct semantic completion rejected")
+                    } else if degenerate_last {
+                        if positions.is_f64() {
+                            Error::Numerical {
+                                face: 2,
+                                issue: crate::GeometryNumericIssue::ExactDegenerateFace,
+                            }
+                        } else {
+                            Error::DegenerateFace { face: 2 }
+                        }
+                    } else if positions.is_f64() {
+                        Error::SmoothNumerical {
+                            vertex: 0,
+                            group,
+                            corner: 2,
+                            issue: crate::GeometryNumericIssue::UncertainDirection,
+                        }
+                    } else {
+                        Error::InvalidSmoothSum {
+                            vertex: 0,
+                            group,
+                            corner: 2,
+                        }
+                    };
+                    assert_eq!(result, Err(expected));
+                    assert_eq!(events.last(), Some(&WorkEvent::Complete));
+                    assert_eq!(output, [[73.0; 3]; 3]);
+                    assert_eq!(
+                        events
+                            .iter()
+                            .filter(|event| {
+                                matches!(event, WorkEvent::Begin(Action::DirectVertexFinish))
+                            })
+                            .count(),
+                        usize::from(!degenerate_last)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn direct_finish_admission_completion_and_final_control_keep_literal_rows() {
+    for (stop, written) in [(6, 0), (7, 3), (8, 3)] {
+        let mut states = [super::direct::Narrow::default(); 3];
+        let mut output = [[73.0; 3]; 3];
+        let mut events = Vec::new();
+        let result = super::direct::generate_into(
+            indexed(&POSITIONS[..3], &[2, 0, 1, 1, 2, 0], None),
+            super::direct::States::Narrow(&mut states),
+            super::Output::F32(&mut output),
+            |event| {
+                record_event(&mut events, event);
+                if events.len() == stop {
+                    Err("direct finish control")
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(result, Err(Error::Control("direct finish control")));
+        assert_eq!(events.len(), stop);
+        assert_eq!(output[..written], [Z; 3][..written]);
+        assert_eq!(output[written..], [[73.0; 3]; 3][written..]);
+    }
+}
+
+#[test]
+fn direct_actions_have_literal_costs_within_the_control_frontier() {
+    for (action, chunk, cost) in [
+        (
+            Action::DirectFaceAccumulate {
+                sparse: false,
+                wide: false,
+            },
+            9,
+            243,
+        ),
+        (
+            Action::DirectFaceAccumulate {
+                sparse: false,
+                wide: true,
+            },
+            6,
+            222,
+        ),
+        (
+            Action::DirectFaceAccumulate {
+                sparse: true,
+                wide: false,
+            },
+            2,
+            252,
+        ),
+        (
+            Action::DirectFaceAccumulate {
+                sparse: true,
+                wide: true,
+            },
+            1,
+            136,
+        ),
+        (Action::DirectVertexFinish, 51, 255),
+        (Action::VertexExpand, 64, 192),
+    ] {
+        assert_eq!(action.chunk_len(), chunk);
+        assert_eq!(action.control_cost(), cost);
+        assert!(usize::from(cost) <= baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS);
+    }
+}
+
+#[test]
+fn direct_f64_tiny_faces_keep_certification_and_opposing_error_bounds() {
+    for magnitude in [f64::from_bits(1), f64::MIN_POSITIVE, f64::MAX] {
+        let positions = [[0.0; 3], [magnitude, 0.0, 0.0], [0.0, magnitude, 0.0]];
+        let output = run_f64(&positions, &[0, 1, 2, 0, 1, 2], Mode::Smooth).unwrap();
+        assert_eq!(
+            output
+                .iter()
+                .map(|row| row.map(f64::to_bits))
+                .collect::<Vec<_>>(),
+            [[0, 0, 0x3ff0_0000_0000_0000]; 6]
+        );
+    }
+    let large = 1_152_921_504_606_846_976.0_f64;
+    let positions = [
+        [0.0; 3],
+        [large, 0.0, 0.0],
+        [0.0, large, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, large, 0.0],
+        [large, 0.0, 0.0],
+    ];
+    let mut ids = [0, 1, 2].repeat(32);
+    ids.extend([0, 3, 4]);
+    ids.extend([0, 5, 6].repeat(32));
+    assert_eq!(
+        run_f64(&positions, &ids, Mode::Smooth),
+        Err(Error::SmoothNumerical {
+            vertex: 0,
+            group: None,
+            corner: 0,
+            issue: crate::GeometryNumericIssue::UncertainDirection,
+        })
+    );
 }

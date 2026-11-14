@@ -75,7 +75,7 @@ product behavior or executable command in the stated Mac scope. Publication-bran
 other-platform limits remain explicit. The active goal is still open: the same 18 timing paths
 exceed the original three-times ceiling in both final rounds.
 
-**Current qualification, 2026-11-14:** The
+**Earlier whole-Scene qualification, 2026-11-14:** The
 [whole-Scene summary change](../reviews/2026-11-14-scene-preserve-summary.md)
 removes an unnecessary discovery scan and allows preserve-only list Scenes to
 finish with zero work/storage budgets. It passes 2,875 workspace tests/six skips,
@@ -88,7 +88,7 @@ absolute median. The 1.2 aspiration is unmet in 42 paths in both rounds, with 16
 historical over-3 paths. The active follow-up is to explain the current remaining
 costs; the already repaired per-scalar float writer is not an unresolved hotspot.
 
-**Latest measured follow-up, 2026-11-14:** The
+**Earlier normal-kernel follow-up, 2026-11-14:** The
 [shared normal-kernel zero-product cut](../reviews/2026-11-14-zero-product-determinant.md)
 has four repeatable gains and zero regressions in two complete 110-path pairs.
 OBJ16384 memory preparation takes 796.1045/788.791 us versus Assimp
@@ -101,7 +101,7 @@ relabeled as a new run. Exact-zero elimination preserves the robust nonzero
 algorithm and does not close the remaining small first-use, publication or format
 parsing costs; the broader goal remains active.
 
-**Current integrated verification, 2026-11-14:** The
+**Earlier integrated verification, 2026-11-14:** The
 [current qualification](../reviews/2026-11-14-current-qualification.md) executes
 workspace nextest (2,875 passed/six skips), 29 doctests, strict workspace and assets
 Clippy, fuzz-bin checks and maintained formatting on frozen runtime `76cd91b`.
@@ -110,6 +110,31 @@ consumers execute, eight independent-format tests pass and glTF conformance is
 8/1 ignore. The same runtime's completed timing/RSS observations remain valid.
 The sixteen timing-gate failures keep the full goal open. Refresh current small
 extraction attribution next; do not replace the gate with this functional pass.
+
+**Latest integrated normal-generation qualification, 2026-11-14:** The
+[compact-domain correction](../reviews/2026-11-14-compact-generated-normals.md) retains
+actual Vertex normals through Tangents and Core. The subsequent
+[direct accumulator](../reviews/2026-11-14-direct-vertex-normals.md) removes the uniform
+route's remaining Corner staging, face cache, ordering and candidate replay. Its final
+matched comparisons establish four original-path gains and three supplemental-grid gains,
+with no repeated regressions. Final complete memory medians are OBJ16384 preparation
+585.8745/591.125 us versus Assimp 528.7915/534.208, and complete pipeline
+3278.7915/3276.7915 versus 3355.354/3352.1875. OBJ1 preparation remains
+43.5415/43.875 versus 5.1045/4.833; STL1 import remains 111.771/96.604 versus
+16.3755/15.146. These are different remaining responsibilities, not a universal language
+or threading penalty.
+
+The cleaned runtime passes 2,892 workspace tests/six skips. A subsequent unit-valued
+test-binding cleanup leaves all production inputs unchanged; its focused regression,
+final strict workspace/assets lint, 29 docs, 145 assets/one skip, nine Scene and sixteen
+fuzz tests pass. All fuzz bins compile. Rust 1.100 strict workspace libraries and
+maintained formatting pass. Ten actual archives contain 446 exact Rust source members;
+twelve feature configurations, eight independent-format tests and eight glTF tests
+execute, with one existing exporter skip. Both final 110-path rounds retain semantics
+and precision, and all five separate whole-child RSS cases pass the original guard.
+Forty-seven paths exceed 1.2 in both rounds and sixteen exceed three. The overall goal
+remains active; the next question is the remaining actual small-task and format work,
+without reopening already retired normal transport or neutral owner-layout treatments.
 
 ---
 

@@ -1,9 +1,12 @@
 //! Allocation-free TriangleList normals. This sidecar is not a Scene operation.
 
-use baozi_core::{AttributeData, AttributeDomain, AttributeRef};
+use baozi_core::{AttributeData, AttributeRef};
 
 use crate::GeometryNumericIssue;
 use crate::precision::{self, AreaAccumulator3, Estimate3, Pow2Scale};
+
+#[path = "direct.rs"]
+pub(super) mod direct;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -31,6 +34,12 @@ pub(crate) enum Action {
         wide: bool,
         flat: bool,
     },
+    DirectFaceAccumulate {
+        sparse: bool,
+        wide: bool,
+    },
+    DirectVertexFinish,
+    VertexExpand,
     BucketStart,
     SmoothCandidate,
     BucketFinish,
@@ -57,6 +66,9 @@ impl Action {
         match self {
             Self::PositionMagnitude { .. }
             | Self::FaceEvaluate { .. }
+            | Self::DirectFaceAccumulate { .. }
+            | Self::DirectVertexFinish
+            | Self::VertexExpand
             | Self::SmoothCandidate
             | Self::OutputElement
             | Self::OrientElement => {
@@ -89,6 +101,11 @@ impl Action {
                     + if !flat { 1 } else { 0 }
                     + if flat { 3 } else { 0 }
             }
+            Self::DirectFaceAccumulate { sparse, wide } => {
+                9 + if sparse { 99 } else { 0 } + if wide { 10 } else { 0 } + 18
+            }
+            Self::DirectVertexFinish => 5,
+            Self::VertexExpand => 3,
             Self::SmoothCandidate => 3,
             Self::ScratchChunk
             | Self::UniformGroupChunk
@@ -413,6 +430,7 @@ pub(crate) enum Buffer {
     CornerOrder,
     FaceCrosses,
     VertexCursors,
+    VertexAccumulators,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -496,7 +514,7 @@ pub(crate) fn generate<E>(
     output: &mut [[f32; 3]],
     workspace: Workspace<'_>,
     control: impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<AttributeDomain, Error<E>> {
+) -> Result<(), Error<E>> {
     generate_into(input, mode, Output::F32(output), workspace, control)
 }
 
@@ -508,21 +526,10 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     mut output: Output<'_>,
     mut workspace: Workspace<'_>,
     mut control: impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<AttributeDomain, Error<E>> {
+) -> Result<(), Error<E>> {
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
+    let faces = check_input(input)?;
     let corners = input.corner_count();
-    if !corners.is_multiple_of(3) {
-        return Err(Error::CornerCount { actual: corners });
-    }
-    let faces = corners / 3;
-    if let Some(groups) = input.smoothing_groups
-        && groups.len() != faces
-    {
-        return Err(Error::GroupCount {
-            expected: faces,
-            actual: groups.len(),
-        });
-    }
     check_length(Buffer::Output, corners, output.len())?;
     check_length(
         Buffer::CornerOrder,
@@ -543,36 +550,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     }
 
     let wide = input.positions.is_f64();
-    // Every face and smoothing bucket uses this single scale, retaining relative areas.
-    let scale = if wide {
-        let mut maximum = 0.0_f64;
-        let position_action = Action::PositionMagnitude {
-            sparse: input.positions.is_sparse(),
-        };
-        for start in (0..input.positions.len()).step_by(position_action.chunk_len()) {
-            run_action(&mut control, position_action, || {
-                let end = (input.positions.len() - start).min(position_action.chunk_len()) + start;
-                for vertex in start..end {
-                    let position = input.positions.read(vertex)?;
-                    for (component, value) in position.into_iter().enumerate() {
-                        precision::observe_magnitude(&mut maximum, value).map_err(|issue| {
-                            Error::PositionNumerical {
-                                vertex,
-                                component,
-                                issue,
-                            }
-                        })?;
-                    }
-                }
-                Ok(())
-            })?;
-        }
-        Some(run_action(&mut control, Action::PrimitiveScale, || {
-            Ok(precision::common_scale(maximum))
-        })?)
-    } else {
-        None
-    };
+    let scale = primitive_scale(input.positions, &mut control)?;
 
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
     let face_action = Action::FaceEvaluate {
@@ -605,18 +583,13 @@ pub(crate) fn generate_into<E, P: PositionSource>(
         })?;
     }
 
-    let mut output_domain = AttributeDomain::Corner;
     if mode == Mode::Smooth {
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
         if let Some(cursors) = workspace.vertex_cursors.as_deref_mut()
             && !cursors.is_empty()
             && uniform_smoothing_groups(input.smoothing_groups, &mut control)?
         {
-            let all_referenced =
-                stable_vertex_order(input, workspace.corner_order, cursors, &mut control)?;
-            if all_referenced && input.positions.len() < corners {
-                output_domain = AttributeDomain::Vertex;
-            }
+            stable_vertex_order(input, workspace.corner_order, cursors, &mut control)?;
         } else {
             for (chunk_index, chunk) in workspace.corner_order.chunks_mut(32).enumerate() {
                 run_action(&mut control, Action::OrderInitChunk, || {
@@ -694,24 +667,69 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                     })
                 }
             })?;
-            if output_domain == AttributeDomain::Vertex {
+            for chunk in
+                workspace.corner_order[start..end].chunks(Action::OutputElement.chunk_len())
+            {
                 run_action(&mut control, Action::OutputElement, || {
-                    output.publish_rows(&[key.0], normal).map_err(numeric_error)
+                    output.publish_rows(chunk, normal).map_err(numeric_error)
                 })?;
-            } else {
-                for chunk in
-                    workspace.corner_order[start..end].chunks(Action::OutputElement.chunk_len())
-                {
-                    run_action(&mut control, Action::OutputElement, || {
-                        output.publish_rows(chunk, normal).map_err(numeric_error)
-                    })?;
-                }
             }
             start = end;
         }
     }
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
-    Ok(output_domain)
+    Ok(())
+}
+
+fn check_input<E>(input: Input<'_, impl PositionSource>) -> Result<usize, Error<E>> {
+    let corners = input.corner_count();
+    if !corners.is_multiple_of(3) {
+        return Err(Error::CornerCount { actual: corners });
+    }
+    let faces = corners / 3;
+    if let Some(groups) = input.smoothing_groups
+        && groups.len() != faces
+    {
+        return Err(Error::GroupCount {
+            expected: faces,
+            actual: groups.len(),
+        });
+    }
+    Ok(faces)
+}
+
+fn primitive_scale<E>(
+    positions: impl PositionSource,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<Option<Pow2Scale>, Error<E>> {
+    if !positions.is_f64() {
+        return Ok(None);
+    }
+    let mut maximum = 0.0_f64;
+    let position_action = Action::PositionMagnitude {
+        sparse: positions.is_sparse(),
+    };
+    for start in (0..positions.len()).step_by(position_action.chunk_len()) {
+        run_action(control, position_action, || {
+            let end = (positions.len() - start).min(position_action.chunk_len()) + start;
+            for vertex in start..end {
+                let position = positions.read(vertex)?;
+                for (component, value) in position.into_iter().enumerate() {
+                    precision::observe_magnitude(&mut maximum, value).map_err(|issue| {
+                        Error::PositionNumerical {
+                            vertex,
+                            component,
+                            issue,
+                        }
+                    })?;
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(Some(run_action(control, Action::PrimitiveScale, || {
+        Ok(precision::common_scale(maximum))
+    })?))
 }
 
 /// Keeps the width-dependent numeric validation shared by every normal face evaluation.
@@ -946,7 +964,7 @@ fn stable_vertex_order<E>(
     order: &mut [usize],
     cursors: &mut [usize],
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<bool, Error<E>> {
+) -> Result<(), Error<E>> {
     for chunk in cursors.chunks_mut(32) {
         run_action(control, Action::CursorResetChunk, || {
             chunk.fill(0);
@@ -963,12 +981,10 @@ fn stable_vertex_order<E>(
         })?;
     }
     let mut next = 0;
-    let mut all_referenced = true;
     for chunk in cursors.chunks_mut(32) {
         run_action(control, Action::PrefixChunk, || {
             for slot in chunk {
                 let count = *slot;
-                all_referenced &= count != 0;
                 *slot = next;
                 next += count;
             }
@@ -988,7 +1004,7 @@ fn stable_vertex_order<E>(
             Ok(())
         })?;
     }
-    Ok(all_referenced)
+    Ok(())
 }
 
 fn heapsort<E>(

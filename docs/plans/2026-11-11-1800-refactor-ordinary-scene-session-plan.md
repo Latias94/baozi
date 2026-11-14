@@ -2471,3 +2471,31 @@ and sixteen fuzz-library tests, strict affected Clippy and fmt. The preceding fu
 workspace/docs/archive receipts retain their exact original source identity.
 Remaining first-use, small publication and format-parser differences are explicit;
 49 paths exceed 1.2 in both rounds and sixteen exceed the historical 3x ceiling.
+
+### Retain the semantic normal domain and remove its remaining transport (2026-11-14)
+
+The [compact-domain correction](../reviews/2026-11-14-compact-generated-normals.md)
+retains actual Vertex normals through Tangents and Core. The
+[direct accumulator](../reviews/2026-11-14-direct-vertex-normals.md) then replaces
+C temporary normals, F cached crosses, C+V order slots and repeated Corner traversal
+with real V arithmetic/provenance state. Original-order F32/F64 arithmetic and complete
+F64 source scaling remain. Unused vertices expand completed values after state release;
+hard/mixed/general shapes keep their real algorithm. Dead general Vertex publication,
+truncation and coverage tracking are deleted, with no fallback or compatibility work.
+
+Final matched comparisons establish four gains on 24 original paths and three on four
+supplemental missing-normal-grid paths, with zero repeated regressions. Final complete
+OBJ16384 memory preparation is585.8745/591.125us against528.7915/534.208 for Assimp;
+its pipeline is3278.7915/3276.7915 against3355.354/3352.1875. Small OBJ preparation,
+STL first import and format-native parsing remain separate residuals.
+
+The cleaned runtime passes2892workspace tests/six skips. Only a test's unit binding
+changes afterward; runtime source association, its targeted retry and final strict
+all-target workspace lint preserve the earlier complete result. Final29docs,
+145assets/one skip,9Scene,16fuzz,all fuzz bins,stable1.100libraries,formatting,
+ten actual archives/446exactRustmembers,twelve feature consumers and8+8external/glTF
+tests pass, with one existing exporter skip. Both final110-path rounds retain all
+original semantic/precision checks. All five separate RSS cases pass, without an
+RSS-saving claim. Sixteen timing breaches and47over-1.2 identities repeat; the active
+overall goal is not complete. Keep the measured responsibility correction and continue
+from actual remaining causes rather than repeating the retired numerical transport.

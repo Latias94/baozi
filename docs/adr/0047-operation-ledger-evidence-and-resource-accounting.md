@@ -422,14 +422,19 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v22`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v23`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning an account or storage handle no longer introduces two numerical micro-actions.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
 topology summary and consume no discovery actions; the deleted per-primitive scan is not charged.
 Eligible indexed Smooth normals publish one row per fully covered vertex instead of repeating
 that row at every Corner. Actual Output and retained-write actions shrink with the generated
-field; initial scratch still accounts for its physical capacity. No compatibility work is added.
+field; scratch still accounts for its actual physical capacity. No compatibility work is added.
+The direct uniform route now admits V arithmetic/provenance states and V output rows instead of
+the C-row Normal staging, F-row face cache and C+V order storage. Its fused face cost includes the
+three accumulations and provenance accesses. Actual vertex-finalization and necessary Corner
+expansion have their own bounded actions. State drops before expansion; failed work or storage
+admission preserves its first cause without trying another workspace.
 Explicit selection resolution/duplicates, complex topology and changing requests retain their work.
 Work totals and exact exhaustion boundaries describe this smaller vocabulary without replacement
 charges. Only one host-owned producer frame may be open; the old simultaneous Internal lane and

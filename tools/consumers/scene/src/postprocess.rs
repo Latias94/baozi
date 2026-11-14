@@ -25,7 +25,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(report.resources().committed_scene_outputs(), 1);
     assert_eq!(
         report.resources().work_action_contract(),
-        "typed-scene-preparation-actions/v22"
+        "typed-scene-preparation-actions/v23"
     );
     assert_eq!(
         report.operation(),

@@ -241,14 +241,11 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
 }
 
 #[test]
-fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
+fn projected_smooth_cancellation_keeps_fused_face_and_vertex_prefixes() {
     const FACES: usize = 90;
     const CORNERS: u64 = 3 * FACES as u64;
-    // 9 output +9 order/tail +3 cache chunks and four face chunks complete before ordering.
-    const BEFORE_ORDER: u64 = 21 + 4;
-    // Ordering adds3 group +1 reset +9 histogram +1 prefix +9 scatter chunks =23 actions.
-    // Each of three buckets has two candidate chunks, one output chunk, a start and finish.
-    const COMPLETE: u64 = BEFORE_ORDER + 23 + 15;
+    const BEFORE_FACES: u64 = 3 + 1 + 1;
+    const COMPLETE: u64 = BEFORE_FACES + 10 + 1;
     let mut obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\ns 1\n".to_vec();
     for _ in 0..FACES {
         obj.extend_from_slice(b"f 1 2 3\n");
@@ -261,23 +258,25 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
     assert_eq!(positions.len(), 3);
     assert_eq!(primitive.indices().unwrap().len(), CORNERS as usize);
 
-    // Poll11 is ordering entry. Eight32-credit chunks fit before poll12;
-    // another eight fit before poll13; poll14 begins accumulation.
     for (stop, completed) in [
-        (11, BEFORE_ORDER),
-        (12, BEFORE_ORDER + 8),
-        (13, BEFORE_ORDER + 16),
-        (14, BEFORE_ORDER + 23),
-        (15, BEFORE_ORDER + 25),
-        (16, BEFORE_ORDER + 27),
-        (17, BEFORE_ORDER + 29),
-        (18, BEFORE_ORDER + 30),
-        (19, BEFORE_ORDER + 32),
-        (20, BEFORE_ORDER + 34),
-        (21, BEFORE_ORDER + 35),
-        (22, BEFORE_ORDER + 37),
-        (23, COMPLETE),
-        (24, COMPLETE),
+        (0, 0),
+        (1, 0),
+        (2, 3),
+        (3, 4),
+        (4, BEFORE_FACES),
+        (5, BEFORE_FACES),
+        (6, BEFORE_FACES + 1),
+        (7, BEFORE_FACES + 2),
+        (8, BEFORE_FACES + 3),
+        (9, BEFORE_FACES + 4),
+        (10, BEFORE_FACES + 5),
+        (11, BEFORE_FACES + 6),
+        (12, BEFORE_FACES + 7),
+        (13, BEFORE_FACES + 8),
+        (14, BEFORE_FACES + 9),
+        (15, BEFORE_FACES + 10),
+        (16, COMPLETE),
+        (17, COMPLETE),
         (usize::MAX, COMPLETE),
     ] {
         let polls = Arc::new(AtomicUsize::new(0));
@@ -313,10 +312,10 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
                     returned_output = true;
                     Ok::<_, input::InputError>(())
                 });
-                assert_eq!(returned_output, stop >= 24);
+                assert_eq!(returned_output, stop >= 17);
                 assert_eq!(
                     polls.load(Ordering::Relaxed),
-                    if stop == usize::MAX { 25 } else { stop + 1 }
+                    if stop == usize::MAX { 18 } else { stop + 1 }
                 );
                 let failure = if stop == usize::MAX {
                     result.unwrap();
@@ -337,16 +336,13 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
 }
 
 #[test]
-fn enlarged_order_admission_rejects_without_retrying_the_general_algorithm() {
+fn direct_accumulator_admission_rejects_without_retrying_the_general_algorithm() {
     let (scene, import) = common::canonical_triangle_import().into_parts();
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let positions = primitive.positions().unwrap();
     let generation = scene.generation();
     let ids = [0_u32, 1, 2, 0, 1, 2];
-    // Six output rows admit an eight-row envelope. C=6 used eight order slots;
-    // C+V=9 now requires sixteen. Even the smallest output backing rejects the latter.
-    let workspace_limit =
-        8 * std::mem::size_of::<[f32; 3]>() as u64 + 8 * std::mem::size_of::<usize>() as u64;
+    let workspace_limit = 8 * std::mem::size_of::<[f32; 3]>() as u64;
     let (operation, completed) =
         with_operation(&scene, PostProcessControl::default(), |operation| {
             let physical = live_storage(operation);
@@ -393,15 +389,14 @@ fn enlarged_order_admission_rejects_without_retrying_the_general_algorithm() {
                 },
             ))) = result
             else {
-                panic!("expected the enlarged scratch admission error, got {result:?}");
+                panic!("expected the direct state admission error, got {result:?}");
             };
             assert_eq!(dimension, PostProcessDimension::ScratchBytes);
             assert_eq!(class, CounterClass::Live);
             assert_eq!(actual_limit, limit);
             assert!(value > limit);
             assert_eq!(live_storage(operation), physical);
-            // Only the output storage's one six-row initialization chunk completed.
-            1
+            0
         });
     finish(
         operation,

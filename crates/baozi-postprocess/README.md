@@ -19,6 +19,10 @@ explicit Tangent policy to surfaces. Flat normals use Corner rows. Smooth normal
 rows when the indexed Position domain is fully referenced, smaller than the Corner domain,
 and has absent or uniformly nonzero smoothing groups. Remaining smooth inputs use Corner
 rows. Read the generated field's actual domain; per-corner sampling remains unchanged.
+For 0 < V < C, uniform indexed Smooth generation accumulates face contributions directly in vertex
+state, preserving source-width arithmetic and finalizing only after all faces. Unused vertices
+retain Corner output through their actual indices. Temporary storage and work follow those real
+passes; there is no face cache or Corner sort in this route.
 Points and lines retain all authored fields, including
 normals and tangents. It collects no target IDs and uses no selection staging or target lookups.
 `prepare_triangles` accepts an explicit primitive ID selection and rejects selected points and
@@ -60,7 +64,7 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
 evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
 backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
-count zero. The current work contract is `typed-scene-preparation-actions/v22`.
+count zero. The current work contract is `typed-scene-preparation-actions/v23`.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares

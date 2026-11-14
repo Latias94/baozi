@@ -7,7 +7,7 @@ use baozi_core::__scene_integration::integration::SceneVectorValues;
 use baozi_core::{AttributeDomain, AttributeRef};
 use baozi_operation::{StorePlanError, StoreRuntimeError};
 
-use super::kernel::{self, PositionSource};
+use super::kernel::{self, PositionSource, direct};
 use super::options::NormalMode;
 use crate::PostProcessDimension;
 use crate::operation::runtime::{ActiveRuntime, ScratchVec};
@@ -43,6 +43,128 @@ pub(crate) struct GeneratedNormals {
 enum NormalValues {
     F32(ScratchVec<[f32; 3]>),
     F64(ScratchVec<[f64; 3]>),
+}
+
+impl NormalValues {
+    fn new(
+        operation: &mut ActiveRuntime<'_>,
+        count: usize,
+        wide: bool,
+    ) -> Result<Self, InputError> {
+        if wide {
+            let mut values = ScratchVec::new(operation, count)?;
+            for start in (0..count).step_by(32) {
+                let length = (count - start).min(32);
+                run_copy_action(operation, kernel::Action::ScratchChunk, || {
+                    for _ in 0..length {
+                        values.values_mut().push([0.0_f64; 3]);
+                    }
+                })?;
+            }
+            Ok(Self::F64(values))
+        } else {
+            let mut values = ScratchVec::new(operation, count)?;
+            for start in (0..count).step_by(32) {
+                let length = (count - start).min(32);
+                run_copy_action(operation, kernel::Action::ScratchChunk, || {
+                    for _ in 0..length {
+                        values.values_mut().push([0.0_f32; 3]);
+                    }
+                })?;
+            }
+            Ok(Self::F32(values))
+        }
+    }
+
+    fn output(&mut self) -> kernel::Output<'_> {
+        match self {
+            Self::F32(values) => kernel::Output::F32(values.values_mut()),
+            Self::F64(values) => kernel::Output::F64(values.values_mut()),
+        }
+    }
+
+    fn expand(
+        self,
+        indices: &[u32],
+        operation: &mut ActiveRuntime<'_>,
+    ) -> Result<Self, InputError> {
+        observe(operation, kernel::WorkEvent::Checkpoint)?;
+        let action = kernel::Action::VertexExpand;
+        let expanded = match self {
+            Self::F32(vertices) => {
+                let mut corners = ScratchVec::new(operation, indices.len())?;
+                for chunk in indices.chunks(action.chunk_len()) {
+                    run_copy_action(operation, action, || {
+                        for &vertex in chunk {
+                            corners
+                                .values_mut()
+                                .push(vertices.values()[vertex as usize]);
+                        }
+                    })?;
+                }
+                Self::F32(corners)
+            }
+            Self::F64(vertices) => {
+                let mut corners = ScratchVec::new(operation, indices.len())?;
+                for chunk in indices.chunks(action.chunk_len()) {
+                    run_copy_action(operation, action, || {
+                        for &vertex in chunk {
+                            corners
+                                .values_mut()
+                                .push(vertices.values()[vertex as usize]);
+                        }
+                    })?;
+                }
+                Self::F64(corners)
+            }
+        };
+        observe(operation, kernel::WorkEvent::Checkpoint)?;
+        Ok(expanded)
+    }
+}
+
+enum DirectStates {
+    Narrow(ScratchVec<direct::Narrow>),
+    Wide(ScratchVec<direct::Wide>),
+}
+
+impl DirectStates {
+    fn new(
+        operation: &mut ActiveRuntime<'_>,
+        count: usize,
+        wide: bool,
+    ) -> Result<Self, InputError> {
+        if wide {
+            let mut states = ScratchVec::new(operation, count)?;
+            for start in (0..count).step_by(32) {
+                let length = (count - start).min(32);
+                run_copy_action(operation, kernel::Action::ScratchChunk, || {
+                    for _ in 0..length {
+                        states.values_mut().push(direct::Wide::default());
+                    }
+                })?;
+            }
+            Ok(Self::Wide(states))
+        } else {
+            let mut states = ScratchVec::new(operation, count)?;
+            for start in (0..count).step_by(32) {
+                let length = (count - start).min(32);
+                run_copy_action(operation, kernel::Action::ScratchChunk, || {
+                    for _ in 0..length {
+                        states.values_mut().push(direct::Narrow::default());
+                    }
+                })?;
+            }
+            Ok(Self::Narrow(states))
+        }
+    }
+
+    fn values(&mut self) -> direct::States<'_> {
+        match self {
+            Self::Narrow(states) => direct::States::Narrow(states.values_mut()),
+            Self::Wide(states) => direct::States::Wide(states.values_mut()),
+        }
+    }
 }
 
 impl GeneratedNormals {
@@ -111,30 +233,35 @@ pub(crate) fn generate(
         NormalMode::Flat => kernel::Mode::Flat,
         NormalMode::Smooth => kernel::Mode::Smooth,
     };
-    let mut normals = if source.wide_output {
-        let mut values = ScratchVec::new(operation, corners as usize)?;
-        for start in (0..corners).step_by(32) {
-            let count = (corners - start).min(32);
-            run_copy_action(operation, kernel::Action::ScratchChunk, || {
-                for _ in 0..count {
-                    values.values_mut().push([0.0_f64; 3]);
-                }
-            })?;
+    let direct_candidate = direct::candidate(input, mode);
+    if direct_candidate
+        && direct::eligible(input, &mut |event| observe(operation, event))
+            .map_err(InputError::Kernel)?
+    {
+        let mut states =
+            DirectStates::new(operation, input.positions.len(), input.positions.is_f64())?;
+        let mut normals = NormalValues::new(operation, input.positions.len(), source.wide_output)?;
+        let domain = direct::generate_into(input, states.values(), normals.output(), |event| {
+            observe(operation, event)
+        })
+        .map_err(InputError::Kernel)?;
+        drop(states);
+        if domain == AttributeDomain::Corner {
+            normals = normals.expand(
+                source
+                    .indices
+                    .expect("direct accumulation has indexed corners"),
+                operation,
+            )?;
         }
-        NormalValues::F64(values)
+        return Ok(GeneratedNormals { normals, domain });
+    }
+    let mut normals = NormalValues::new(operation, corners as usize, source.wide_output)?;
+    let cursor_count = if direct_candidate {
+        0
     } else {
-        let mut values = ScratchVec::new(operation, corners as usize)?;
-        for start in (0..corners).step_by(32) {
-            let count = (corners - start).min(32);
-            run_copy_action(operation, kernel::Action::ScratchChunk, || {
-                for _ in 0..count {
-                    values.values_mut().push([0.0_f32; 3]);
-                }
-            })?;
-        }
-        NormalValues::F32(values)
+        input.vertex_cursor_count(mode)
     };
-    let cursor_count = input.vertex_cursor_count(mode);
     let order_count = (corners as usize)
         .checked_add(cursor_count)
         .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
@@ -179,13 +306,10 @@ pub(crate) fn generate(
         }
         None => (&mut [][..], None),
     };
-    let domain = kernel::generate_into(
+    kernel::generate_into(
         input,
         mode,
-        match &mut normals {
-            NormalValues::F32(values) => kernel::Output::F32(values.values_mut()),
-            NormalValues::F64(values) => kernel::Output::F64(values.values_mut()),
-        },
+        normals.output(),
         kernel::Workspace {
             corner_order,
             vertex_cursors,
@@ -196,16 +320,12 @@ pub(crate) fn generate(
         |event| observe(operation, event),
     )
     .map_err(InputError::Kernel)?;
-    if domain == AttributeDomain::Vertex {
-        let vertices = source.positions.len();
-        match &mut normals {
-            NormalValues::F32(values) => values.values_mut().truncate(vertices),
-            NormalValues::F64(values) => values.values_mut().truncate(vertices),
-        }
-    }
     drop(crosses);
     drop(order);
-    Ok(GeneratedNormals { normals, domain })
+    Ok(GeneratedNormals {
+        normals,
+        domain: AttributeDomain::Corner,
+    })
 }
 
 impl<'a> NormalInput<'a> {

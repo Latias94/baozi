@@ -129,7 +129,7 @@ without constructing a canonical operation.
 `committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
 `published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
 buffers, not an encoded record graph or terminal record count. Inline Space facts count zero.
-The current work contract is `typed-scene-preparation-actions/v22`, with semantic catalog revision 2.
+The current work contract is `typed-scene-preparation-actions/v23`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
 Version21 uses the Scene's actual immutable topology summary for whole-Scene discovery when
@@ -148,6 +148,14 @@ keep their Corner representation. Actual output and retained-write actions follo
 row count; removed Corner writes have no replacement charges. Numerical accumulation, F64
 scaling, rounding and source coordinates remain unchanged. Initial scratch capacity remains
 charged for its actual allocation, even when the successful logical output is shorter.
+
+Version23 replaces the 0 < V < C uniform indexed Smooth route's face-cross cache, Corner order,
+and later candidate traversal with direct per-vertex accumulation in original face/Corner order.
+It initializes V output rows and retains the source-width-specific arithmetic. All faces are
+qualified before vertex finalization. Unused vertices keep Corner output by expanding the same
+completed vertex results through the original indices after releasing accumulator storage.
+Actual initialization, fused-face, vertex-finalization and expansion actions replace the removed
+passes; rejected admission or control never retries another algorithm.
 
 ### Direct Single-Primitive Triangulation
 
@@ -204,7 +212,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v22"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v23"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner

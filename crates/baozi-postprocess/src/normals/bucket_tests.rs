@@ -59,7 +59,7 @@ fn stable_buckets_and_general_groups_match_an_independent_total_order() {
             let mut order = [usize::MAX; 6];
             let mut cursors = [usize::MAX; 3];
             let mut crosses = [Estimate3::default(); 2];
-            let domain = generate_into(
+            generate_into(
                 input,
                 Mode::Smooth,
                 Output::F64(&mut output),
@@ -72,18 +72,11 @@ fn stable_buckets_and_general_groups_match_an_independent_total_order() {
             )
             .unwrap();
             assert_eq!(order.as_slice(), oracle(input));
-            if supplied && uniform {
-                assert_eq!(domain, AttributeDomain::Vertex);
-                assert_eq!(output[..3], [[0.0, 0.0, 1.0]; 3]);
-                assert_eq!(output[3..], [[73.0; 3]; 3]);
-            } else {
-                assert_eq!(domain, AttributeDomain::Corner);
-                assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
-            }
+            assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
             if groups.is_none() {
                 assert_eq!(order, [1, 5, 2, 3, 0, 4]);
             }
-            if !supplied || groups.is_some_and(|g| g[0] == 0 || g[0] != g[1]) {
+            if !supplied || !uniform {
                 assert_eq!(cursors, [usize::MAX; 3]);
             }
         }
@@ -103,7 +96,7 @@ fn cursor_domain_bound_includes_unused_rows_without_allocating_for_larger_domain
         let mut cursors = vec![usize::MAX; expected];
         let mut output = [[73.0; 3]; 6];
         let mut crosses = [Estimate3::default(); 2];
-        let domain = generate_into(
+        generate_into(
             input,
             Mode::Smooth,
             Output::F32(&mut output),
@@ -116,14 +109,7 @@ fn cursor_domain_bound_includes_unused_rows_without_allocating_for_larger_domain
         )
         .unwrap();
         assert_eq!(order.as_slice(), oracle(input));
-        if vertices == 3 {
-            assert_eq!(domain, AttributeDomain::Vertex);
-            assert_eq!(output[..3], [[0.0, 0.0, 1.0]; 3]);
-            assert_eq!(output[3..], [[73.0; 3]; 3]);
-        } else {
-            assert_eq!(domain, AttributeDomain::Corner);
-            assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
-        }
+        assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
     }
     let nonindexed = Input {
         positions: POSITIONS.as_slice(),
@@ -398,7 +384,7 @@ fn check_weighted_bits<P: PositionSource>(positions: P) {
             let mut order = vec![usize::MAX; ids.len()];
             let mut cursors = [usize::MAX; 5];
             let mut crosses = vec![Estimate3::default(); ids.len() / 3];
-            let domain = generate_into(
+            generate_into(
                 Input {
                     positions,
                     vertex_ids: VertexIds::Indexed(&ids),
@@ -414,26 +400,7 @@ fn check_weighted_bits<P: PositionSource>(positions: P) {
                 |_| Ok::<_, Infallible>(()),
             )
             .unwrap();
-            assert_eq!(
-                domain,
-                if supplied {
-                    AttributeDomain::Vertex
-                } else {
-                    AttributeDomain::Corner
-                }
-            );
-            let bits: Vec<_> = ids
-                .iter()
-                .enumerate()
-                .map(|(corner, &vertex)| {
-                    let row = if domain == AttributeDomain::Vertex {
-                        vertex as usize
-                    } else {
-                        corner
-                    };
-                    output[row].map(f64::to_bits)
-                })
-                .collect();
+            let bits: Vec<_> = output.iter().map(|row| row.map(f64::to_bits)).collect();
             if let Some(expected) = &expected {
                 assert_eq!(&bits, expected);
             } else {
@@ -499,14 +466,14 @@ fn face_validation_precedes_cursor_access() {
 }
 
 #[test]
-fn compact_vertex_output_denial_keeps_only_completed_row_prefixes() {
+fn general_bucket_output_denial_keeps_only_completed_rows() {
     for (reject_begin, stop, written) in [
         (true, 1, 0),
-        (false, 1, 1),
-        (true, 2, 1),
-        (false, 2, 2),
-        (true, 3, 2),
-        (false, 3, 3),
+        (false, 1, 2),
+        (true, 2, 2),
+        (false, 2, 4),
+        (true, 3, 4),
+        (false, 3, 6),
     ] {
         let mut output = [[73.0; 3]; 6];
         let mut order = [usize::MAX; 6];
@@ -546,47 +513,13 @@ fn compact_vertex_output_denial_keeps_only_completed_row_prefixes() {
             (begins, completes),
             (stop, stop - usize::from(reject_begin))
         );
-        assert_eq!(output[..written], vec![[0.0, 0.0, 1.0]; written]);
-        assert_eq!(output[written..], vec![[73.0; 3]; 6 - written]);
+        let mut expected = [[73.0; 3]; 6];
+        for &corner in &[1, 5, 2, 3, 0, 4][..written] {
+            expected[corner] = [0.0, 0.0, 1.0];
+        }
+        assert_eq!(output, expected);
         assert_eq!(order, [1, 5, 2, 3, 0, 4]);
     }
-}
-
-#[test]
-fn repeated_faces_publish_only_the_three_complete_vertex_rows() {
-    let ids = [0, 1, 2].repeat(65);
-    let mut output = vec![[73.0; 3]; ids.len()];
-    let mut order = vec![usize::MAX; ids.len()];
-    let mut cursors = [usize::MAX; 3];
-    let mut crosses = vec![Estimate3::default(); 65];
-    let mut writes = 0;
-    let domain = generate_into(
-        Input {
-            positions: POSITIONS.as_slice(),
-            vertex_ids: VertexIds::Indexed(&ids),
-            smoothing_groups: None,
-        },
-        Mode::Smooth,
-        Output::F32(&mut output),
-        Workspace {
-            corner_order: &mut order,
-            vertex_cursors: Some(&mut cursors),
-            face_crosses: &mut crosses,
-        },
-        |event| {
-            writes += usize::from(matches!(event, WorkEvent::Begin(Action::OutputElement)));
-            Ok::<_, Infallible>(())
-        },
-    )
-    .unwrap();
-    assert_eq!(domain, AttributeDomain::Vertex);
-    assert_eq!(writes, 3);
-    assert_eq!(output[..3], [[0.0, 0.0, 1.0]; 3]);
-    assert_eq!(output[3..], vec![[73.0; 3]; ids.len() - 3]);
-    assert!(
-        ids.iter()
-            .all(|&vertex| output[vertex as usize] == [0.0, 0.0, 1.0])
-    );
 }
 
 #[test]
@@ -617,6 +550,561 @@ fn final_checkpoint_rejects_completed_bucket_output() {
     );
     assert_eq!(result, Err(Error::Control("final control")));
     assert_eq!(order, [1, 5, 2, 3, 0, 4]);
-    assert_eq!(output[..3], [[0.0, 0.0, 1.0]; 3]);
-    assert_eq!(output[3..], [[73.0; 3]; 3]);
+    assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
+}
+
+struct DirectGeometry {
+    positions: baozi_core::AttributeData<'static>,
+    indices: Vec<u32>,
+}
+
+impl baozi_import::Format for DirectGeometry {
+    type Options = baozi_import::NoFormatOptions;
+
+    fn compile_defaults(
+        &self,
+        scope: &mut baozi_import::RegistryBuildScope<'_>,
+    ) -> Result<baozi_import::CompiledOptions<Self::Options>, baozi_import::OptionCompileError>
+    {
+        baozi_import::NoFormatOptions::compile_defaults(scope)
+    }
+
+    fn descriptor(&self) -> baozi_import::FormatDescriptor {
+        baozi_import::FormatDescriptor::builder(
+            baozi_core::FormatId::new("dev.baozi.test.direct-normal").unwrap(),
+            "Direct normal geometry",
+        )
+        .encoding(baozi_import::FormatEncoding::Binary)
+        .capabilities([(
+            baozi_import::FormatCapability::Geometry,
+            baozi_import::CapabilityStatus::Supported,
+        )])
+        .build()
+        .unwrap()
+    }
+
+    fn detect(
+        &self,
+        _: &baozi_import::Probe<'_>,
+        _: &baozi_import::ReadHint,
+        _: &mut baozi_import::DetectionScope<'_, '_>,
+    ) -> baozi_import::DetectionResult<baozi_import::DetectionOutcome> {
+        Ok(baozi_import::DetectionOutcome::Match(
+            baozi_import::ReadConfidence::Certain,
+        ))
+    }
+
+    fn parse(
+        &self,
+        _: &Self::Options,
+        context: &mut baozi_import::ParseContext<'_, '_>,
+    ) -> baozi_import::ParseResult<()> {
+        use baozi_core::AttributeData;
+        use baozi_import::authoring::{
+            AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring,
+            GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+            Presence, StaticSceneBuilder,
+        };
+        let semantic = AttributeSemantic::Position;
+        let domain = AttributeDomain::Vertex;
+        let positions = [match self.positions {
+            AttributeData::DenseF32 { lanes, values } => {
+                GeometryAttributeAuthoring::f32(semantic, domain, lanes, values, Presence::Absent)
+            }
+            AttributeData::DenseF64 { lanes, values } => {
+                GeometryAttributeAuthoring::f64(semantic, domain, lanes, values)
+            }
+            AttributeData::SparseF32 {
+                lanes,
+                logical_count,
+                indices,
+                values,
+                default,
+            } => GeometryAttributeAuthoring::sparse_f32(
+                semantic,
+                domain,
+                lanes,
+                logical_count,
+                indices,
+                values,
+                default,
+            ),
+            AttributeData::SparseF64 {
+                lanes,
+                logical_count,
+                indices,
+                values,
+                default,
+            } => GeometryAttributeAuthoring::sparse_f64(
+                semantic,
+                domain,
+                lanes,
+                logical_count,
+                indices,
+                values,
+                default,
+            ),
+            _ => panic!("the direct normal fixture needs floating positions"),
+        }];
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::TriangleList,
+            Presence::Present(&self.indices),
+            baozi_core::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 1),
+        )];
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+        context.submit(
+            StaticSceneBuilder::new(Presence::Present(&[]), &[])
+                .with_scene_space(&baozi_core::SceneSpace::STANDARD_TARGET)
+                .with_geometry(&meshes, &primitives, &positions, &[]),
+        )
+    }
+}
+
+fn direct_scene(
+    positions: baozi_core::AttributeData<'static>,
+    indices: &[u32],
+) -> baozi_import::ImportReport {
+    use baozi_import::{
+        FormatSelection, ImportConfigOverlay, ImportOperationControl, ImportRequest,
+        ImportRequestLayer, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder,
+    };
+    let mut registry = RegistryBuilder::new();
+    registry
+        .register(DirectGeometry {
+            positions,
+            indices: indices.to_vec(),
+        })
+        .unwrap();
+    let registry = registry.freeze(RegistryBuildLimits::default()).unwrap();
+    let request = registry
+        .plan(
+            &ImportRequest::new().with_caller_layer(ImportRequestLayer::new(
+                ImportConfigOverlay::default().with_format_selection(FormatSelection::Forced(
+                    baozi_core::FormatId::new("dev.baozi.test.direct-normal").unwrap(),
+                )),
+            )),
+            OptionCompileLimits::default(),
+        )
+        .unwrap();
+    request
+        .read_bytes(
+            baozi_io::AssetPath::new("direct-normal.fixture").unwrap(),
+            b"direct",
+            ImportOperationControl::default(),
+        )
+        .unwrap()
+}
+
+fn projected_bits(
+    scene: &baozi_core::ValidatedScene,
+    groups: Option<&[u32]>,
+    wide_output: bool,
+    reverse: bool,
+) -> (AttributeDomain, Vec<[u64; 3]>, u64) {
+    use crate::normals::input::{NormalInput, generate};
+    use crate::operation::runtime;
+    use baozi_core::__scene_integration::integration::SceneVectorValues;
+
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let (finished, result) =
+        runtime::with_test_operation(scene, crate::PostProcessControl::default(), |operation| {
+            operation
+                .with_action_execution(|active| {
+                    let mut generated = generate(
+                        NormalInput::projected(
+                            primitive.positions().unwrap(),
+                            primitive.indices(),
+                            groups,
+                            primitive.indices().unwrap().len() as u32,
+                            crate::NormalMode::Smooth,
+                            wide_output,
+                        ),
+                        active,
+                    )?;
+                    generated.orient(reverse, active)?;
+                    let bits = match generated.values() {
+                        SceneVectorValues::F32(values) => {
+                            assert!(!wide_output);
+                            values
+                                .iter()
+                                .map(|row| row.map(|value| u64::from(value.to_bits())))
+                                .collect()
+                        }
+                        SceneVectorValues::F64(values) => {
+                            assert!(wide_output);
+                            values.iter().map(|row| row.map(f64::to_bits)).collect()
+                        }
+                    };
+                    let (attempted, consumed, _) = active
+                        .work_counters(crate::PostProcessDimension::Work as usize)
+                        .unwrap();
+                    assert_eq!(attempted, consumed);
+                    Ok::<_, crate::normals::input::InputError>((generated.domain(), bits, consumed))
+                })
+                .unwrap()
+        });
+    assert_eq!(
+        finished.terminal_cause,
+        baozi_operation::StoreTerminalCause::Success
+    );
+    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+    assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+    result
+}
+
+const WEIGHTED_F32: &[f32] = &[
+    -0.0, 0.0, -0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.5, 2.0, 0.0, 0.0,
+];
+const WEIGHTED_F64: &[f64] = &[
+    -0.0, 0.0, -0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 1.5, 2.0, 0.0, 0.0,
+];
+
+#[test]
+fn production_direct_weighted_bits_cover_source_and_output_widths_independently() {
+    use baozi_core::AttributeData;
+    let ids = [1, 2, 0, 3, 4, 0].repeat(33);
+    for data in [
+        AttributeData::DenseF32 {
+            lanes: 3,
+            values: WEIGHTED_F32,
+        },
+        AttributeData::DenseF64 {
+            lanes: 3,
+            values: WEIGHTED_F64,
+        },
+    ] {
+        let (scene, evidence) = direct_scene(data, &ids).into_parts();
+        let generation = scene.generation();
+        let groups = [7; 66];
+        for (groups, group_actions) in [(None, 0), (Some(groups.as_slice()), 3)] {
+            for wide_output in [false, true] {
+                for reverse in [false, true] {
+                    let (domain, bits, actions) =
+                        projected_bits(&scene, groups, wide_output, reverse);
+                    let mut expected = if wide_output {
+                        [
+                            [0, 0x3fe3_3333_3333_3333, 0x3fe9_9999_9999_999a],
+                            [0, 0, 0x3ff0_0000_0000_0000],
+                            [0, 0, 0x3ff0_0000_0000_0000],
+                            [0, 0x3ff0_0000_0000_0000, 0],
+                            [0, 0x3ff0_0000_0000_0000, 0],
+                        ]
+                    } else {
+                        [
+                            [0, 0x3f19_999a, 0x3f4c_cccd],
+                            [0, 0, 0x3f80_0000],
+                            [0, 0, 0x3f80_0000],
+                            [0, 0x3f80_0000, 0],
+                            [0, 0x3f80_0000, 0],
+                        ]
+                    };
+                    if reverse {
+                        let sign = if wide_output {
+                            1_u64 << 63
+                        } else {
+                            1_u64 << 31
+                        };
+                        for row in &mut expected {
+                            for value in row {
+                                if *value != 0 {
+                                    *value |= sign;
+                                }
+                            }
+                        }
+                    }
+                    assert_eq!(domain, AttributeDomain::Vertex);
+                    assert_eq!(bits, expected);
+                    assert_eq!(
+                        actions,
+                        if matches!(data, AttributeData::DenseF64 { .. }) {
+                            16
+                        } else {
+                            11
+                        } + group_actions
+                            + u64::from(reverse)
+                    );
+                }
+            }
+        }
+        assert_eq!(scene.generation(), generation);
+        assert!(evidence.matches_scene(&scene));
+    }
+}
+
+#[test]
+fn production_sparse_unused_vertices_expand_the_same_completed_state() {
+    use baozi_core::AttributeData;
+    let ids = [1, 2, 0, 3, 4, 0].repeat(33);
+    for data in [
+        AttributeData::SparseF32 {
+            lanes: 3,
+            logical_count: 6,
+            indices: &[1, 2, 3, 4],
+            values: &WEIGHTED_F32[3..],
+            default: &[0.0; 3],
+        },
+        AttributeData::SparseF64 {
+            lanes: 3,
+            logical_count: 6,
+            indices: &[1, 2, 3, 4],
+            values: &WEIGHTED_F64[3..],
+            default: &[0.0; 3],
+        },
+    ] {
+        let (scene, evidence) = direct_scene(data, &ids).into_parts();
+        for wide_output in [false, true] {
+            let (domain, bits, actions) = projected_bits(&scene, None, wide_output, false);
+            let expected = if wide_output {
+                [
+                    [0, 0, 0x3ff0_0000_0000_0000],
+                    [0, 0, 0x3ff0_0000_0000_0000],
+                    [0, 0x3fe3_3333_3333_3333, 0x3fe9_9999_9999_999a],
+                    [0, 0x3ff0_0000_0000_0000, 0],
+                    [0, 0x3ff0_0000_0000_0000, 0],
+                    [0, 0x3fe3_3333_3333_3333, 0x3fe9_9999_9999_999a],
+                ]
+            } else {
+                [
+                    [0, 0, 0x3f80_0000],
+                    [0, 0, 0x3f80_0000],
+                    [0, 0x3f19_999a, 0x3f4c_cccd],
+                    [0, 0x3f80_0000, 0],
+                    [0, 0x3f80_0000, 0],
+                    [0, 0x3f19_999a, 0x3f4c_cccd],
+                ]
+            };
+            assert_eq!(domain, AttributeDomain::Corner);
+            assert_eq!(bits, expected.repeat(33));
+            assert_eq!(
+                actions,
+                if matches!(data, AttributeData::SparseF64 { .. }) {
+                    75
+                } else {
+                    40
+                }
+            );
+        }
+        assert!(evidence.matches_scene(&scene));
+    }
+}
+
+#[test]
+fn production_zero_and_mixed_groups_keep_corner_face_directions() {
+    use baozi_core::AttributeData;
+    let ids = [1, 2, 0, 3, 4, 0];
+    for data in [
+        AttributeData::DenseF32 {
+            lanes: 3,
+            values: WEIGHTED_F32,
+        },
+        AttributeData::DenseF64 {
+            lanes: 3,
+            values: WEIGHTED_F64,
+        },
+    ] {
+        let (scene, evidence) = direct_scene(data, &ids).into_parts();
+        for groups in [[0, 0], [0, 7], [7, 0], [7, 9], [9, 7]] {
+            let (domain, bits, _) = projected_bits(&scene, Some(&groups), false, false);
+            assert_eq!(domain, AttributeDomain::Corner);
+            assert_eq!(
+                bits,
+                [
+                    [0, 0, 0x3f80_0000],
+                    [0, 0, 0x3f80_0000],
+                    [0, 0, 0x3f80_0000],
+                    [0, 0x3f80_0000, 0],
+                    [0, 0x3f80_0000, 0],
+                    [0, 0x3f80_0000, 0],
+                ]
+            );
+        }
+        assert!(evidence.matches_scene(&scene));
+    }
+}
+
+#[test]
+fn production_sparse_scale_includes_unused_defaults_before_any_face_error() {
+    use crate::normals::input::{InputError, NormalInput, generate};
+    use crate::operation::runtime;
+    use baozi_core::AttributeData;
+    let (scene, evidence) = direct_scene(
+        AttributeData::SparseF64 {
+            lanes: 3,
+            logical_count: 4,
+            indices: &[0, 1, 2],
+            values: &[0.0, 0.0, 0.0, f64::MIN_POSITIVE, 0.0, 0.0, 0.0, 1.0, 0.0],
+            default: &[f64::MAX, 0.0, 0.0],
+        },
+        &[0, 1, 2, 0, 1, 2],
+    )
+    .into_parts();
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    for wide_output in [false, true] {
+        let (finished, ()) = runtime::with_test_operation(
+            &scene,
+            crate::PostProcessControl::default(),
+            |operation| {
+                operation
+                    .with_action_execution(|active| {
+                        let result = generate(
+                            NormalInput::projected(
+                                primitive.positions().unwrap(),
+                                primitive.indices(),
+                                None,
+                                6,
+                                crate::NormalMode::Smooth,
+                                wide_output,
+                            ),
+                            active,
+                        );
+                        assert!(matches!(
+                            result,
+                            Err(InputError::Kernel(Error::PositionNumerical {
+                                vertex: 1,
+                                component: 0,
+                                issue: GeometryNumericIssue::ScalingUnderflow,
+                            }))
+                        ));
+                        Ok::<_, InputError>(())
+                    })
+                    .unwrap()
+            },
+        );
+        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+    }
+    assert!(evidence.matches_scene(&scene));
+}
+
+#[test]
+fn production_narrow_compensation_survives_tiny_opposing_areas_with_wide_output() {
+    const POSITIONS: &[f32] = &[
+        0.0,
+        0.0,
+        0.0,
+        f32::MAX,
+        0.0,
+        0.0,
+        0.0,
+        f32::MAX,
+        0.0,
+        f32::from_bits(1),
+        0.0,
+        0.0,
+        0.0,
+        f32::from_bits(1),
+        0.0,
+        0.0,
+        f32::MAX,
+        0.0,
+        f32::MAX,
+        0.0,
+        0.0,
+    ];
+    let mut ids = [0, 1, 2].repeat(32);
+    ids.extend([0, 3, 4]);
+    ids.extend([0, 5, 6].repeat(32));
+    let (scene, evidence) = direct_scene(
+        baozi_core::AttributeData::DenseF32 {
+            lanes: 3,
+            values: POSITIONS,
+        },
+        &ids,
+    )
+    .into_parts();
+    for wide_output in [false, true] {
+        let (domain, bits, actions) = projected_bits(&scene, None, wide_output, false);
+        let (positive, negative) = if wide_output {
+            (0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000)
+        } else {
+            (0x3f80_0000, 0xbf80_0000)
+        };
+        assert_eq!(domain, AttributeDomain::Vertex);
+        assert_eq!(
+            bits,
+            [
+                [0, 0, positive],
+                [0, 0, positive],
+                [0, 0, positive],
+                [0, 0, positive],
+                [0, 0, positive],
+                [0, 0, negative],
+                [0, 0, negative],
+            ]
+        );
+        assert_eq!(actions, 11);
+    }
+    assert!(evidence.matches_scene(&scene));
+}
+
+#[test]
+fn production_direct_normals_feed_generated_and_subsequent_tangents() {
+    for simultaneous in [false, true] {
+        let mut obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\ns 1\n".to_vec();
+        for _ in 0..65 {
+            obj.extend_from_slice(b"f 1/1 2/2 3/3\n");
+        }
+        let (mut scene, _) = crate::test_fixtures::import_obj(&obj).into_parts();
+        let target = scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let options =
+            crate::TangentOptions::new(AttributeDomain::Vertex, 0, AttributeDomain::Corner);
+        let report = crate::generate_normals(
+            &mut scene,
+            target,
+            crate::NormalOptions::default(),
+            if simultaneous {
+                crate::TangentPolicy::Generate(options)
+            } else {
+                crate::TangentPolicy::Preserve
+            },
+            crate::PostProcessControl::default(),
+        )
+        .unwrap();
+        assert_eq!(report.resources().current_live_bytes(), 0);
+        if !simultaneous {
+            let target = scene
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .id();
+            let report = crate::generate_tangents(
+                &mut scene,
+                target,
+                options,
+                crate::PostProcessControl::default(),
+            )
+            .unwrap();
+            assert_eq!(report.resources().current_live_bytes(), 0);
+        }
+        let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+        assert_eq!(primitive.normals(AttributeDomain::Vertex).unwrap().len(), 3);
+        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        let tangent = primitive
+            .attribute(
+                baozi_core::AttributeSemanticRef::Tangent,
+                AttributeDomain::Corner,
+            )
+            .unwrap();
+        assert_eq!(tangent.len(), 195);
+        let baozi_core::AttributeData::DenseF32 { lanes: 4, values } = tangent.data() else {
+            panic!("direct F32 normals must retain F32 tangent output");
+        };
+        for row in values.chunks_exact(4) {
+            assert_eq!(
+                row.iter().copied().map(f32::to_bits).collect::<Vec<_>>(),
+                [0x3f80_0000, 0, 0, 0x3f80_0000]
+            );
+        }
+    }
 }
