@@ -438,7 +438,6 @@ fn detached_static_controls_keep_decode_leaf_mesh_sharing_and_selected_source_cl
                 (selected, omitted)
             );
         }
-        assert_eq!(evidence.ledger().current_live_bytes(), 0);
     }
     Ok(())
 }

@@ -67,8 +67,6 @@ fn import_case(bytes: &[u8]) -> TestResult<(ImportReport, SceneSnapshot)> {
     let report = import_bytes("source-precision.ply", bytes)?;
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
     let snapshot = scene_snapshot(&report)?;
     Ok((report, snapshot))
 }

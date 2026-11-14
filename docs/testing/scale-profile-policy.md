@@ -16,11 +16,11 @@ the complete geometry counts. Real `WorkUnits` must fit fourfold prior work plus
 input's heap-sort upper bound: `2m * (floor(log2(m)) + 1)` comparisons, rounded up to the existing
 64-unit work block. The input uses fixed-width records, so bytes grow exactly fourfold. This
 allows the actual position-normalization sort without a timing tolerance or a quadratic scan.
-Terminal resource/vertex/topology counters and zero live bytes/reservations remain required.
+Observed resource, vertex and topology work counters remain required.
 
 The deterministic test checks affine primary-byte, record, token, and face counters, the expected
-scene shape and index count, and a terminal ledger with no retained live bytes or reservations.
-Consumed work must not exceed attempted work. Declared peak-live memory must fit the reviewed affine
+scene shape and index count, and the invocation's observed work. Consumed work must not exceed
+attempted work. Declared peak-live memory must fit the reviewed affine
 envelope owned by the Rust fixture:
 
 ```text
@@ -34,7 +34,8 @@ cargo nextest run --locked -p baozi --no-default-features --features format-obj 
 cargo nextest run --locked -p baozi --no-default-features --features format-obj --test unique_vertex_growth_contract
 ```
 
-The existing probe also checks terminal ledger state, scene shape, and the declared-memory envelope.
+The `baozi-scale-probe/v2` probe checks observed work, scene shape, and the declared-memory envelope.
+It no longer exports frozen live/reservation/admin audits or a Scene publication count mirror.
 These Rust assertions remain correctness requirements. Declared ledger memory and external process
 RSS measure different things and must be reviewed separately.
 

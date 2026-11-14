@@ -431,7 +431,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
                 >((storage, execution.consumed_work()? - before))
             })
             .unwrap();
-        let (retained, lineage) = finish_output(operation, retained);
+        let retained = finish_output(operation, retained);
         let storage = &retained;
         let StoredAttributePayload::SparseF64 {
             indices,
@@ -454,7 +454,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
             default.map(f64::to_bits)
         );
         assert!(completed < 32);
-        drop((retained, lineage));
+        drop(retained);
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let invalid_default = [default[0], default[1], invalid];
             let attributes = [GeometryAttributeAuthoring::sparse_f64(

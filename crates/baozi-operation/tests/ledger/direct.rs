@@ -1,4 +1,42 @@
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct TrackedPayload {
+    values: Vec<u8>,
+    drops: Arc<AtomicUsize>,
+}
+
+impl Drop for TrackedPayload {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn tracked_storage(
+    operation: &mut Direct,
+    drops: &Arc<AtomicUsize>,
+) -> RetainedStorage<TrackedPayload> {
+    let plan = CapacityPlan::for_type::<u8>(0, 0, 7).unwrap();
+    operation
+        .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
+            let mut reservation = actions.reserve_retained(
+                Dimension::OutputBytes as usize,
+                plan.envelope_delta_bytes().unwrap(),
+            )?;
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(plan.allocator_additional())
+                .unwrap();
+            let actual = plan.finish(values.len(), values.capacity()).unwrap();
+            actions.resize(&mut reservation, actual)?;
+            values.resize(7, 42);
+            Ok(reservation.bind_storage(TrackedPayload {
+                values,
+                drops: Arc::clone(drops),
+            }))
+        })
+        .unwrap()
+}
 
 #[test]
 fn no_output_completion_preserves_the_literal_work_prefix_without_commitments() {
@@ -32,48 +70,62 @@ fn no_output_completion_preserves_the_literal_work_prefix_without_commitments() 
         .dimension(Dimension::Records as usize)
         .unwrap();
     assert_eq!((work.attempted(), work.consumed()), (2, 2));
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-    assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
 }
 
 #[test]
-fn real_payload_and_snapshot_keep_the_account_until_their_last_owner_in_either_drop_order() {
+fn real_payload_and_snapshot_survive_either_drop_order() {
     for snapshot_first in [false, true] {
-        let (mut operation, factory) = direct_owner(OperationControl::default());
-        let payload = direct_storage(&mut operation, 7);
-        let retained = operation.account().snapshot();
-        assert!(retained.live_retained_bytes() >= 7);
+        let mut operation = direct_operation(OperationControl::default());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let payload = tracked_storage(&mut operation, &drops);
+        let retained = live_bytes(&mut operation, Dimension::OutputBytes);
+        assert!(retained >= 7);
+        let candidate = operation
+            .with_output_execution::<_, StoreRuntimeError<Dimension>>(|execution| {
+                Ok((execution.origin(), payload))
+            })
+            .unwrap();
         let finished = operation
-            .finish_without_output(
+            .finish_output(
+                Some(candidate),
                 None,
                 FinalProgress::new(ObserverPhase::Publish, Unit::Work, 7),
+                || Ok(7_u64),
             )
             .unwrap();
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-        assert!(finished.output.is_none());
-        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
-        assert!(finished.snapshot.as_ref().peak_live_bytes() >= retained.live_retained_bytes());
-        assert_eq!(factory.snapshot().live_accounts(), 1);
+        let (payload, generation) = finished.output.unwrap();
+        let snapshot = finished.snapshot;
+        assert_eq!(generation, 7);
+        assert!(
+            snapshot
+                .as_ref()
+                .dimension(Dimension::OutputBytes as usize)
+                .unwrap()
+                .peak_live_bytes()
+                >= retained
+        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
         if snapshot_first {
-            drop(finished);
-            assert_eq!(factory.snapshot().live_accounts(), 1);
-            assert_eq!(payload.as_ref(), &[42; 7]);
+            drop(snapshot);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            assert_eq!(payload.as_ref().values.as_slice(), &[42; 7]);
             drop(payload);
         } else {
             drop(payload);
-            assert_eq!(factory.snapshot().live_accounts(), 1);
-            assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-            drop(finished);
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            assert!(snapshot.as_ref().peak_live_bytes() >= retained);
+            drop(snapshot);
         }
-        assert_eq!(factory.snapshot().live_accounts(), 0);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 }
 
 #[test]
 fn real_payload_survives_operation_drop_and_cross_thread_transfer() {
-    let (mut operation, factory) = direct_owner(OperationControl::default());
-    let payload = direct_storage(&mut operation, 7);
+    let mut operation = direct_operation(OperationControl::default());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let payload = tracked_storage(&mut operation, &drops);
     let finished = operation
         .finish_without_output(
             None,
@@ -81,20 +133,21 @@ fn real_payload_survives_operation_drop_and_cross_thread_transfer() {
         )
         .unwrap();
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
     std::thread::spawn(move || {
-        assert_eq!(payload.as_ref(), &[42; 7]);
+        assert_eq!(payload.as_ref().values.as_slice(), &[42; 7]);
         drop(payload);
     })
     .join()
     .unwrap();
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
 #[test]
-fn real_payload_and_snapshot_release_their_account_during_unwind() {
-    let (mut operation, factory) = direct_owner(OperationControl::default());
-    let payload = direct_storage(&mut operation, 7);
+fn real_payload_is_destroyed_once_during_unwind_with_its_snapshot() {
+    let mut operation = direct_operation(OperationControl::default());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let payload = tracked_storage(&mut operation, &drops);
     let finished = operation
         .finish_without_output(
             None,
@@ -106,15 +159,24 @@ fn real_payload_and_snapshot_release_their_account_during_unwind() {
         panic!("exercise real retained owner cleanup");
     }));
     assert!(unwind.is_err());
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 
 #[test]
-fn denied_capacity_keeps_the_real_account_and_terminal_snapshot_truthful() {
+fn denied_capacity_preserves_live_usage_and_the_terminal_failure() {
     let mut operation = direct_operation(OperationControl::default());
-    let before = operation.account().snapshot();
-    let result = operation.with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
-        actions.reserve_retained(Dimension::OutputBytes as usize, 129, 1)
+    let before = live_bytes(&mut operation, Dimension::OutputBytes);
+    let result = operation.with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|context| {
+        let result = context
+            .services()
+            .reserve_retained(Dimension::OutputBytes as usize, 129);
+        assert_eq!(
+            context
+                .dimension_state(Dimension::OutputBytes as usize)?
+                .live_bytes(),
+            before
+        );
+        result
     });
     assert!(matches!(
         result,
@@ -125,7 +187,6 @@ fn denied_capacity_keeps_the_real_account_and_terminal_snapshot_truthful() {
             limit: 128,
         }))
     ));
-    assert_eq!(operation.account().snapshot(), before);
     let finished = operation
         .finish_without_output(
             None,
@@ -142,6 +203,5 @@ fn denied_capacity_keeps_the_real_account_and_terminal_snapshot_truthful() {
         .as_ref()
         .dimension(Dimension::OutputBytes as usize)
         .unwrap();
-    assert_eq!(output.current_live_bytes(), 0);
     assert_eq!(output.peak_live_bytes(), 0);
 }

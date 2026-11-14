@@ -33,6 +33,14 @@ no contributor graph or operation history. Resource identities grant no IO autho
 `SamplerRef::is_implicit_default()` distinguishes implicit default samplers from authored
 samplers with the same state. Snapshots use schema revision 2 and include these direct facts.
 
+Scene construction and edits admit actual storage capacity against one invocation's budget.
+A completed Scene or report carries no persistent quota account or strong invocation ledger.
+Several retained results can collectively exceed any one invocation's storage limit.
+The internal `SceneEditTransaction` owns the exact source borrow and original operation from
+startup through consuming completion; changed output receives a new generation, while
+unchanged and failed edits preserve the caller's source. Shared immutable fields keep their
+actual storage alive independently of the source Scene or its report.
+
 This is the canonical-model layer. Applications normally use its types through
 the [baozi facade](https://github.com/Latias94/baozi/blob/main/crates/baozi/README.md). Scene construction, validation proofs, and
 storage machinery are internal. Workspace adapters use the hidden `__scene_integration`

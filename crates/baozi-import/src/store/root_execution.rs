@@ -170,11 +170,10 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         &mut self,
         dimension: ImportDimension,
         bytes: u64,
-        allocations: u64,
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         self.raw
             .services()
-            .reserve_retained(dimension as usize, bytes, allocations)
+            .reserve_retained(dimension as usize, bytes)
             .map(|raw| ImportStoreReservation {
                 raw: Some(raw),
                 bytes,

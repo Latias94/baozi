@@ -2,7 +2,7 @@
 //!
 //! `SceneConstruction` is the only core value that may carry an authored Scene batch across the
 //! import seam before semantic preflight. It owns the bounded input envelope, but it never owns
-//! an operation, store key, physical account, or outcome authority. The import session supplies
+//! an operation, store key, or outcome authority. The import session supplies
 //! its sole direct operation for construction and consumes that operation to complete the Scene.
 
 use std::convert::Infallible;
@@ -17,7 +17,7 @@ use crate::validation_control::SceneValidationLimits;
 ///
 /// The value is deliberately not `Clone`, `Copy`, or `Debug`: duplicating a construction would
 /// create a second fact source for the same authored batch. Callers must consume it exactly once
-/// through the hidden import seam, where the session supplies numerical and physical authority.
+/// through the hidden import seam, where the session supplies invocation resource authority.
 ///
 /// ```compile_fail,E0599
 /// fn duplicate(

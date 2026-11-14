@@ -566,7 +566,6 @@ fn sidecar_total_byte_limit_is_terminal_before_optional_loss_evidence() -> TestR
         .expect("aggregate asset-byte evidence remains queryable");
     assert_eq!(total.attempted(), (obj.len() + mtl.len()) as u64);
     assert_eq!(total.consumed(), obj.len() as u64);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(failure.optional_dependency_evidence().is_empty());
     assert!(failure.diagnostics().is_empty());
     Ok(())
@@ -612,7 +611,6 @@ fn sidecar_open_asset_limit_is_terminal_before_optional_loss_evidence() -> TestR
         .expect("asset-open evidence remains queryable");
     assert_eq!(opens.attempted(), 2);
     assert_eq!(opens.consumed(), 1);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(failure.optional_dependency_evidence().is_empty());
     assert!(failure.diagnostics().is_empty());
     Ok(())

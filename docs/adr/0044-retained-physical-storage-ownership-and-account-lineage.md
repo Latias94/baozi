@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-27
-updated: 2026-11-12
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -18,194 +18,182 @@ related:
   - docs/adr/0036-source-identity-provenance-and-metadata.md
 ---
 
-# ADR 0044: Retained Physical Storage Ownership and Account Lineage
+# ADR 0044: Invocation-Local Storage Ownership and Final-Owner Release
 
 ## Status and Authority
 
-This accepted ADR owns retained physical charging, release and cross-generation account lineage.
-It supersedes ADR0042. Previous quarantine/event protocols and implementation measurements remain
-history rather than current requirements. Acceptance of this decision does not establish source
-conformance, release readiness or format maturity; executed evidence belongs in the implementation
-reports.
+This accepted ADR owns allocation-bound invocation attribution, immutable sharing and final-owner
+release. It supersedes ADR0042 and this ADR's former persistent-account contract. Historical account,
+lease, lineage and quarantine protocols are not current requirements. Acceptance does not establish
+source conformance, release readiness, format maturity or a performance result.
 
-Canonical Scene ownership and generation belong to ADR0045; representation/sharing policy to
-ADR0009; operation attribution to ADR0047; edits and invalidation to ADR0032. A physical account
-is a host-selected retention domain, not a Scene identity or an import session.
+Canonical Scene construction and generation belong to ADR0045; representation policy to ADR0009;
+work and byte accounting to ADR0047; edits and invalidation to ADR0032.
 
 ## Context
 
-A source Scene and several derived generations may reach the same immutable allocation. Charging
-it per Scene overcounts storage. Refunding its charge when the creating operation finishes
-undercounts storage that remains live. Moving reservations between completed operations also
-rewrites their evidence and cannot represent siblings. Physical ownership therefore follows the
-allocation while the operation ledger records why new storage and work happened.
+A source Scene and derived generations may reach the same immutable allocation. During the creating
+invocation, dropping one alias must not refund bytes while another alias keeps that allocation live.
+After completion, keeping a Scene or report must not retain the invocation's ledger or control, or
+constrain later operations through the original import's budget. Allocation ownership and invocation
+evidence therefore have different lifetimes.
 
-Actual production retained payloads are private numeric/string/table owners and Baozi-owned child
-handles. Owning plugins, readers, control callbacks and format-error producers do not enter that
-payload graph. Real extensions have their own invocation and disposal boundaries. The former
-arbitrary-owning-T/builder-escape quarantine contract introduced action permits, containment event
-domains and account-locked publication that these concrete owners do not need.
+Retained payloads are private numeric/string/table owners and Baozi-owned child handles. Plugins,
+readers, control callbacks and format-error producers keep their actual invocation and disposal
+boundaries; they do not become arbitrary owning payloads inside canonical storage.
 
 ## Decision
 
-### Three Measurements
+### Invocation Budgets and Retained Lifetime
 
-| Measurement | Meaning | Sharing |
+| Fact | Meaning | Sharing |
 | --- | --- | --- |
 | Generation logical footprint | Semantic values and references reachable from a Scene | Independent of allocation topology |
-| Operation attribution | Work, temporary/new retained storage and committed output caused by one operation | Inherited backing is not a new allocation |
-| Physical account | Unique retained allocation envelopes in a host retention domain | Charged once until its final owner releases storage |
+| Invocation work and live capacity | Attempted/completed work and simultaneous temporary/new storage admitted by one operation | Existing backing is not a new allocation |
+| Allocation lifetime | Actual payload, backing and shared header owned by real handles | One attribution follows the allocation through its final alias |
 
-Logical footprint, operation evidence and physical ownership are separate facts. A copied footprint
-cannot authorize allocation, and a numerical commitment cannot replace an allocation owner.
+Each import enforces its configured input, entity, byte and work limits. Each edit independently
+enforces its work and simultaneous new-storage budget. Aggregate and per-dimension live-byte limits,
+the private evidence-storage byte limit, cancellation and checked arithmetic remain hard boundaries.
+Releasing destroyed storage makes its live budget reusable; it does not refund attempted or completed
+work or turn live capacity into a cumulative allocation limit.
 
-### Account and Allocation Lifetime
+Published Scenes and reports inherit no persistent quota. Multiple completed results can together
+exceed any one invocation's budget. Baozi no longer governs aggregate retained memory across
+operations; applications own their retention policy. An edit does not charge already-existing source
+backing to its new-storage budget, even while source and replacement coexist.
 
-`baozi-operation` owns the shared physical account and storage owners. An explicit bounded factory
-admits each account-control allocation and live-account slot before creating it. Its final owner
-extracts/destroys the actual control allocation before refunding the factory charge. The factory
-control object itself is host overhead; no process-global or hidden per-request factory is added.
+Persistent account factories, the plan-family 1,024-account cap, physical byte/allocation quotas,
+physical leases, account membership and publication-lineage IDs are removed. No dummy account,
+optional fast mode, source registry, replacement proof token or application retention manager takes
+their place. Scene generations and the private original-operation identity remain distinct authorities.
 
-An account contains its fixed limits and one mutex over actual current/peak/cumulative retained
-byte and allocation counters. `snapshot()` returns these six resource observations. It exposes no
-application health state, poison reason, containment event count, ordinal, exactness or domain.
-Cloning a handle neither allocates backing nor admits a numerical account action.
+### Capacity Admission and Concrete Construction
 
-Physical admission checks all additions and configured byte/allocation limits under one counter
-lock. It attaches the admitted charge immediately to its rollback owner, then releases the lock
-before allocator calls, construction, callbacks or reference-count operations. Rejection releases
-its independent logical reservation. An unused admission rolls back once. Binding transfers that
-same charge into the actual allocation owner without a gap or second budget.
+`baozi-operation` owns live reservations and immutable storage owners. Builders derive and consume
+the same source-bound `CapacityPlan` values. They admit the byte envelope before allocator entry,
+including a shared owner's actual header and backing capacities, and reconcile returned capacities
+against that original envelope. An allocator result outside the envelope is rejected. Physical-only
+allocation-count parameters are absent; semantic counts and actual capacity checks remain.
 
-The private counter critical sections invoke no user code. They use standard Rust mutex/invariant
-semantics: an unexpectedly poisoned mutex fails internally rather than presenting interrupted
-state as healthy. Release checks both subtractions before changing either counter. A contradiction
-is a programming error; it is not a recoverable budget rejection or a new application fault product.
-The single-use lease disarms before attempting release, so an invariant panic cannot retry through
-Drop. Expected limit/checked-addition/allocation failures remain typed operation failures.
+Parent directory admission precedes child preparation and excludes independently admitted children.
+Partial buffers and prepared handles stay locally owned through error and unwind, and die before an
+unused root reservation rolls back. A valid inline reservation binds its payload without allocation
+or another fallible admission. Shared header allocation remains fallible. Expected capacity, layout,
+allocation and invocation-limit failures retain their typed causes.
 
-There is no preflight/action capability, containment-event domain, replacement fault latch or account
-health read around every clone. Final numerical publication does not hold the physical mutex. A
-local ledger failure does not establish that independently owned sibling storage is uncertain.
-
-### Concrete Storage and Construction
+Private ledger synchronization does not cross allocator calls, extension callbacks or payload
+destruction. Counter contradictions use ordinary internal invariant failure semantics, not an
+application quarantine or physical fault-evidence product.
 
 Core uses `SharedRetainedStorage<T>` for private immutable tables and complete attribute/topology
 fields. Import/report evidence can use inline `RetainedStorage<T>` without another shared header
-per path or row. An inline owner's containing allocation covers its header; its lease covers its
-actual backing allocations. An aggregate excludes independently charged children. Shared owners
-retain the same physical lease until the last real handle releases them.
+per path or row. An inline owner's containing allocation covers its header; its attribution covers
+the admitted backing. Shared aliases retain one allocation-bound attribution rather than one token
+per handle. A clone performs its existing control checkpoint and shares the real immutable owner;
+it neither allocates duplicate backing nor starts a numerical sharing transaction.
 
-Geometry's compact directory owns its five row/name capacities. Each complete attribute has one
-owner, including its sparse selectors/values/defaults; each primitive topology has one owner.
-A derived directory shares actual unchanged fields and constructs changed fields. It retains no
-ancestor geometry directory. Replaced fields release their old backing independently when their
-last actual owner ends.
+Geometry keeps its mesh/instance/text directory and current primitive/attribute directory in
+independent owners. Each complete attribute has one owner, including its sparse selectors, values
+and defaults; each primitive topology has one owner. A derived directory shares actual unchanged
+fields and constructs changed fields. It retains no ancestor geometry directory. Replaced fields
+release their old backing independently when their last actual owner ends.
 
-Hidden cross-crate generic adapters support these concrete producers. They are visible Rust APIs,
-but provide no arbitrary owning-plugin payload, destructor quarantine, unbound-allocation escape
-or arbitrary generation-callback containment contract. There is no no-panic marker/proof trait or
-second construction backend. Real control, reader and evidence-producer destructors remain at
-their actual owning boundaries.
-
-Builders derive and consume the same source-bound `CapacityPlan` values. Parent directory admission
-precedes child preparation; allocation qualifies actual capacities before binding. Partial buffers
-and prepared handles stay locally owned through Err/unwind and die before the root rollback owner.
-Separately retained children keep their own charges if another actual owner survives. A caught
-builder panic is a sticky local execution failure after partial cleanup; it does not quarantine
-other Scenes or retain a known unused root charge.
-
-Storage ownership and its physical lease are inseparable. Borrowed semantic views expose no
+Storage ownership and attribution are inseparable. Borrowed semantic views expose no
 consuming payload accessor or unrestricted mutation that could detach backing. Supported format
 extension APIs submit borrowed descriptors and values that Core copies into its concrete fields.
-Domain crates do not implement another physical allocator/account or arbitrary footprint authority.
+Hidden generic adapters confer no arbitrary payload/destructor quarantine or escaped-builder
+containment contract. Domain crates implement neither another allocator protocol nor arbitrary
+footprint authority.
 
-### Release and Operation Attribution
+### Last-Alias Release and Weak Attribution
 
-Both inline and shared owners destroy payload/backing before physical release, then release their
-operation attribution. The final shared owner extracts and destroys its charged shared header
-before refunding that header's charge. Ordinary cleanup during unrelated host unwind follows the
-same order. There are no payload-drop catches, counter-release catches, uncertain-release result
-products, attribution-forget branches or application quarantine transitions.
+While the creating invocation is active, one attribution records the original ledger, dimension
+position and admitted bytes. Dropping a nonfinal shared alias releases no bytes. The final shared
+owner extracts its inner owner and frees the shared header, destroys the payload and backing, then
+releases attribution. Inline storage destroys its payload before releasing attribution. Reuse of
+the operation's live budget follows actual destruction, including concurrent last drops and ordinary
+host unwind.
 
-A live shared storage owner holds its allocation directly, declared before its optional operation
-attribution. Its inner final-owner wrapper performs the one last-owner cleanup; there is no outer
-absent-allocation state or second manual cleanup entry. The inner unarmed/taken states still serve
-fallible header construction and once-only release. A plain Arc destructor would refund the header
-before its allocation is freed, so it does not replace the existing extraction protocol.
+The shared allocation itself owns attribution, so destroying the creating handle cannot refund it
+while another real alias survives. The existing final-owner extraction protocol also keeps header
+destruction ahead of refund; a plain reference-counted destructor that refunds inside the still-live
+header is insufficient. Unarmed/taken states serve fallible header construction and once-only cleanup.
 
-An independently live or deliberately leaked allocation keeps its actual lease and charge. A known
-unused admission or normally destroyed allocation refunds its checked charge. Unknown arbitrary
-builder escape is outside the supported integration contract and is not simulated by a cleanup
-proof or event protocol. Panic hooks, double panic, abort, process exit and OOM are process-level
-boundaries.
+Retained-output classification replaces the strong ledger edge with a `Weak` edge to the same ledger
+allocation, without refunding live bytes. Pre-completion rollback upgrades that edge and releases only
+after actual destruction. Direct completion checks private work/storage quiescence, retires retained
+attribution and destroys the original ledger before exposing returned owners. Published storage keeps
+no strong ledger or control edge. Its later destruction frees actual storage without revising the
+completed snapshot or charging a later invocation.
 
-Allocation-bound attribution retains the creating ledger's identity, dimension position, byte
-envelope and retained status, independently of producer vocabulary. Its private Arc/Weak coercion
-adds no allocation/header. Typed reservation membership is checked before transfer. Published
-Scene tables acquire no Import/Postprocess accounting generic parameters.
+Attribution erases producer labels only; its private Arc/Weak coercion adds no allocation or header.
+Reservations still belong to their original ledger. Published Scene tables acquire no
+Import/Postprocess accounting parameters. Leaked live storage cannot recover active invocation
+budget merely by losing its original handle; there is no promise of global tracking after completion.
+Panic hooks, double panic, abort, process exit and OOM remain process-level boundaries.
 
-Completion retires numerical retained attribution while independently live physical owners stay
-charged. The common ledger ends before returned owners can expose/drop weak attribution edges.
 The originally admitted dense terminal snapshot moves into `RetainedStorage<LedgerSnapshot>`;
-Import retains that backing with its report, while Postprocess copies its ten scalar observations
-and promptly releases the snapshot. Actual target/Corner/Face buffers stay charged through their
-own owners; inline Space facts allocate none. Either Scene/report drop order obeys storage-first
-release.
+Import retains that backing with its report, while Postprocess copies work and peak facts and promptly
+releases it. Target/Corner/Face buffers retain their own storage owners; Space facts remain inline.
+Either Scene/report drop order preserves readable surviving owners and the same release order.
 
 ### Local Completion and Identity
 
-Import and edits consume the same original `DirectStoreOperation`, coordinator, ledger and control.
-Derived startup binds the exact source publication/account and clones its real account handle.
-No-output completion settles actual work, scratch and control without reserving a generation or
-publication identity. Changed completion disposes final control owners before the fixed generation
-source is called. The first trusted runtime cause can supersede provisional Requested; later causes
-remain supplemental.
+`DirectStoreOperation::try_new(control, limits, policy)` creates one invocation without a source
+account. Import retains its separate session and candidate flow. Core's edit transaction owns the
+exact source borrow and one original direct operation together from startup through consuming
+completion. Preparation receives that stored source; build does not accept an independently pairable
+Scene or raw operation. Actual source/table checks and generation-qualified targets remain mandatory.
 
-Fixed generation/set identity exhaustion rejects this output without wrapping/reusing an identity
-or poisoning siblings. An unexpected generation-source panic performs ordinary candidate cleanup
-and resumes unwind. Incomplete/inconsistent numerical completion returns the original typed local
-`LedgerCause<D>`; it does not invent physical-memory uncertainty. `StoreCompletionError<D>` carries
-only actual publication-ID exhaustion or that original ledger cause, with its source chain.
+The private candidate origin retains the original `LedgerIdentity`; another invocation cannot finish
+it, even for the same source. Its checked identity sequence never wraps. Core separately owns sealed
+generation reservation and exhaustion. No-output completion checks work, scratch and final control
+without reserving a generation. Changed completion closes control owners before reserving one
+generation. Requested remains provisional under the first trusted Control, Ledger or ProductGraph
+cause; later causes remain supplemental. `StoreCompletionError<D>` preserves the original local
+`LedgerCause<D>`, not a removed publication-ID error.
 
 The final successful handoff moves owners without allocation, callback, semantic revalidation or
-another accounting mutation. Postprocess constructs the owning report before swapping the Scene
-root. No retry/fallback publication capability or detached eligibility permit is created.
+another accounting mutation. Consuming the edit transaction releases its source borrow. Postprocess
+constructs the complete owning report before swapping the Scene root once. Unchanged, rejection,
+cancellation, exhaustion and unwind leave the original Scene readable and unchanged. Unexpected
+generation-source panic cleans up the private candidate and resumes unwind.
 
-### Cross-Generation Sharing and Semantic Exclusion
+### Source-Bound Sharing and Semantic Exclusion
 
-Sharing requires a live same-account allocation and exact source-generation lineage. Same-account
-unrelated Scenes cannot substitute their allocations. Destination-local references are rebuilt and
-validated; source generation-local references are not reused as target identities. Cross-account
-composition requires a complete independently admitted copy.
+Core shares actual immutable fields from its stored source through sealed constructors. A resolved
+Space request from another Scene fails the actual source check before traversal or construction;
+equal counts or generation values cannot replace the source borrow. Operation shares the real storage
+owner without account membership or lineage lookup. Destination-local references are rebuilt and
+validated rather than reusing source generation-local handles as target identities.
 
 Only immutable field kinds whose reference semantics permit sharing are shared. New fields/types
 must establish those ordinary ownership and destination relationships at construction. This adds
 no encoded record graph, retained validation proof or extensible payload authority.
 
-Account identity, pointers, reference counts, capacities, sharing topology, allocator padding and
+Pointers, reference counts, capacities, sharing topology, allocator padding and
 private construction/publication state never enter canonical identity, semantic digests, provenance
 or stable interchange. Equivalent Scene semantics remain equivalent across layout and sharing
 changes.
 
 ## Alternatives and Consequences
 
-Charging each logical Scene repeats one allocation's charge. Transferring operation reservations
-rewrites completed evidence. Exposing arbitrary owning payloads/footprints spreads the global
-ownership obligations across plugins. Those alternatives are rejected.
-
-The chosen model uses one physical owner per allocation, ordinary closed construction/rollback,
-shared limits and exact-source sharing. It removes the earlier application quarantine/event/action
-protocol and its arbitrary generic containment promise. Its cost is deliberate capacity admission
-and explicit source lineage; cross-account copies remain real copies.
+One allocation-bound owner prevents active aliases from recovering budget early. Independent
+invocation limits let valid edits proceed without inheriting the import's quota. This deliberately
+gives up aggregate retained-memory governance across completed operations. Restoring that policy
+through hidden accounts or a replacement registry would contradict this decision. Charging each
+Scene repeats shared backing; moving completed reservations rewrites evidence; arbitrary payload
+footprints spread ownership obligations across plugins. Those alternatives remain rejected.
 
 ## Verification
 
-Required evidence exercises exact shared byte/allocation limits, concurrent sibling admission,
-allocator/header rejection, partial construction cleanup, both Scene drop orders, cross-thread
-last-owner release, ordinary host unwind, source/account isolation, real cancellation and original
-local completion causes. Tests solely for the withdrawn arbitrary escape/quarantine-event schedule
-are retired. No source-analysis script attempts to prove arbitrary Rust destructors inert.
+Required evidence covers invocation byte/work limits, budget reuse only after the final alias dies,
+header allocation denial, actual-capacity reconciliation, partial cleanup, concurrent last drops,
+weak ledger lifetime, both Scene/report drop orders and ordinary host unwind. Source substitution,
+foreign candidates, cancellation, first-cause precedence, generation exhaustion and original-Scene
+failure recovery remain required. Repeated results must not encounter the removed factory-slot or
+inherited-import quota. These are verification obligations, not checks claimed by this update.
 
 Concrete data layouts, benchmark commands, hashes and thresholds belong in source, tests and
 implementation reports. This ADR makes no performance or executed-conformance claim.
@@ -213,4 +201,4 @@ implementation reports. This ADR makes no performance or executed-conformance cl
 ## Sources
 
 - [Fallible shared-storage admission research](../research/fallible-shared-storage-admission.md)
-- [Active library delivery plan](../plans/2026-10-29-001-refactor-library-delivery-plan.md)
+- [Invocation-local storage plan](../plans/2026-11-15-0300-refactor-invocation-local-storage-plan.md)

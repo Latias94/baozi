@@ -1,5 +1,6 @@
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreFinished, DirectStoreOperation, RetainedStorage, RetainedStoreReservation,
+    SharedRetainedStorage,
 };
 use baozi_operation::{
     CancellationOrigin, CancellationToken, ControlCause, CounterClass, DimensionPolicy,
@@ -64,6 +65,7 @@ fn operation_types_expose_the_intended_thread_safety_contract() {
     assert_send::<Direct>();
     assert_send_sync::<Finished>();
     assert_send_sync::<RetainedStorage<Vec<u8>>>();
+    assert_send_sync::<SharedRetainedStorage<Vec<u8>>>();
     assert_send_sync::<LedgerLimits<Dimension>>();
     assert_send_sync::<LedgerSnapshot>();
     assert_send_sync::<DimensionSnapshot>();

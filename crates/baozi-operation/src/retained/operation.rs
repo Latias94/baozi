@@ -1,13 +1,10 @@
 //! One invocation owns execution, final control, and its retained snapshot.
 
-use super::{
-    CanonicalLineageAuthority, PhysicalStorageAccount, PreparationFailureClass,
-    PreparationFailureCode, RetainedWriterError,
-};
+use super::{PreparationFailureClass, PreparationFailureCode};
 use crate::concrete_store::StoreCompletionError;
 use crate::coordinator::{OperationCoordinator, OperationPollCheckpoint};
 #[cfg(test)]
-use crate::ledger::{DimensionPolicy, DimensionSnapshot};
+use crate::ledger::{DimensionPolicy, DimensionState};
 use crate::ledger::{LedgerCause, LedgerLimits, LiveReservation};
 use crate::{
     ControlCause, FinalProgress, OperationControl, OperationOwner, ProgressPhase, ProgressUnit,
@@ -63,7 +60,6 @@ pub(crate) struct ExclusiveOperationParts<'op, O, PP, U, D> {
     pub(crate) work: crate::ledger::ExclusiveWork<'op, D>,
     pub(crate) ordinary: ExecutionOrdinaryStorage<'op, O, PP, U, D>,
     pub(crate) progress: crate::coordinator::OperationProgressFields<'op, PP, U>,
-    pub(crate) account: &'op PhysicalStorageAccount,
 }
 
 /// One checked weighted-debt calculation for the exclusive runner and migration adapters.
@@ -107,9 +103,8 @@ where
 
     fn borrow_exclusive_parts<'loan>(
         &'loan mut self,
-        account: &'loan PhysicalStorageAccount,
     ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
-        self.view().into_exclusive_parts(account)
+        self.view().into_exclusive_parts()
     }
 
     fn view(&mut self) -> OperationInvocationView<'_, O, PP, U, D> {

@@ -10,7 +10,7 @@ use crate::canonical_scene::store::production::{
 };
 use crate::canonical_scene::store::typed_storage::GeometryStorage;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
     capacity, finish,
 };
 use crate::canonical_scene::store::typed_storage::deformation::DeformationStorage;
@@ -190,7 +190,7 @@ impl<'input> AnimationConstruction<'input> {
         geometry: &GeometryStorage,
         deformation: &DeformationStorage,
         mut control: C,
-    ) -> Result<(AnimationStorage, u64, u64), AnimationStorageBuildError<C::Error>> {
+    ) -> Result<(AnimationStorage, u64), AnimationStorageBuildError<C::Error>> {
         let capacities = self
             .capacities()
             .map_err(|_| TypedStorageBuildError::Invariant)?;
@@ -370,7 +370,7 @@ impl<'input> AnimationConstruction<'input> {
             }
             previous_clip = Some(clip.source_index());
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&storage.clips, capacities[CLIPS])?,
             finish(&storage.channels, capacities[CHANNELS])?,
             finish(&storage.times, capacities[TIMES])?,
@@ -379,7 +379,7 @@ impl<'input> AnimationConstruction<'input> {
             finish(&storage.out_tangents, capacities[OUT_TANGENTS])?,
             finish(&storage.names, capacities[NAMES])?,
         ])?;
-        Ok((storage, bytes, allocations))
+        Ok((storage, bytes))
     }
 }
 

@@ -120,7 +120,7 @@ fn retain_geometry(
             construction.retain(execution, canonical_index_by_local)
         })
         .unwrap();
-    finish_output(operation, geometry).0
+    finish_output(operation, geometry)
 }
 
 fn with_fixture<T>(
@@ -687,9 +687,9 @@ fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_hea
             std::mem::size_of::<DeformationStorage>() as u64
         );
         let mut control = Control::default();
-        let (storage, backing, allocations) = construction.build(&mut control).unwrap();
+        let (storage, backing) = construction.build(&mut control).unwrap();
         assert!(storage.is_implicit_default());
-        assert_eq!((backing, allocations), (0, 0));
+        assert_eq!(backing, 0);
         assert_eq!(control.completed, 0);
         assert_eq!(
             DeformationStorageShape::for_storage(&storage).unwrap(),

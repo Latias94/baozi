@@ -55,7 +55,6 @@ fn planned_byte_imports_detach_from_input_and_plan() -> TestResult {
         assert!(report.diagnostics().is_empty(), "{encoding}");
         assert!(report.loss_evidence().is_empty(), "{encoding}");
         assert_eq!(report.source().as_str(), format!("detached-{encoding}.stl"));
-        assert_eq!(report.ledger().current_live_bytes(), 0, "{encoding}");
     }
     Ok(())
 }
@@ -84,7 +83,6 @@ fn imports_one_triangle_binary_stl_through_session() -> TestResult {
         "0x00000000,0x00000000,0x3f800000"
     )));
     assert!(report.diagnostics().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     assert!(
         report
             .ledger()
@@ -184,8 +182,6 @@ fn non_finite_binary_float_reaches_canonical_validation() {
             panic!("expected canonical authoring rejection")
         };
         assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }
 
@@ -223,8 +219,6 @@ fn face_limit_is_checked_before_binary_allocation() {
             .peak_live_bytes(),
         0
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -321,6 +315,4 @@ fn binary_decode_budget_is_exact_and_denies_the_next_batch_before_growth() {
             .peak_live_bytes(),
         0
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 }

@@ -16,9 +16,7 @@
 
 use std::fmt::Debug;
 
-use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputExecution, StoreOutputLineage,
-};
+use baozi_operation::__retained_store_integration::authority::StoreOutputExecution;
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 
 pub use super::super::construction::node_scene::edit::SceneEditCompileError;
@@ -28,7 +26,7 @@ pub use super::super::construction::node_scene::edit::transaction::{
     SceneEditTransaction, SceneGeometryPlanScratch, SceneGeometryPlanStorage,
     SceneGeometryReplacement, SceneGeometrySelectionEvidence, SceneGeometryTargetEvidence,
     SceneSpaceConversionEvidence, SceneSpaceConversionIssue, SceneTriangleOrigins,
-    build_direct_scene_edit, resolve_scene_space_conversion,
+    resolve_scene_space_conversion,
 };
 pub use super::super::construction::node_scene::{
     SceneCandidate, SceneCommonFunctions, SceneCommonInput, SceneConstructionRejection,
@@ -37,11 +35,6 @@ pub use super::super::construction::node_scene::{
 };
 pub use super::super::typed_storage::edit::VectorValues as SceneVectorValues;
 pub use super::construction::{SceneConstruction, SceneConstructionStartError};
-
-/// Borrows the account and exact publication receipt for the Scene's derived operation.
-pub fn scene_output_lineage(scene: &super::scene::ValidatedScene) -> &StoreOutputLineage {
-    scene.as_node_scene().lineage()
-}
 
 impl<E: Copy> SceneConstruction<'_, E> {
     /// Builds and centrally validates the actual tables through the original operation controls.

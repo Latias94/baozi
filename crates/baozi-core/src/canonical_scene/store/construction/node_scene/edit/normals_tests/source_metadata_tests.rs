@@ -7,7 +7,7 @@ use crate::space_conversion::{SpaceConversion, TargetSpace};
 
 const JSON: &[u8] = br#" { "array": [1e+02, null, {"escaped":"\u0061"}] } "#;
 
-fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSuccessParts {
+fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
     let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0];
     let normals = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
     let tangents = [
@@ -102,8 +102,7 @@ fn source_scene(account: PhysicalStorageAccount, polygon: bool) -> NodeSceneSucc
     )
     .with_source_origins(&origins);
     successful_parts(
-        NodeSceneTestTransaction::with_account(
-            account,
+        NodeSceneTestTransaction::try_new(
             test_limits(),
             SceneAuthoringBatch::new(
                 spatial,
@@ -164,12 +163,10 @@ fn assert_source_payload(scene_tables: &SceneTables, expected_entries: usize) {
 
 #[test]
 fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_drop() {
-    let factory = test_factory();
-    let account = test_account(&factory, 1024);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene(account, false);
+    } = source_scene(false);
     let input = ValidatedScene::from_node_scene(scene);
     let source_handle = input
         .meshes()
@@ -248,17 +245,14 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     drop(source_report);
     assert_source_payload(output.output(), 1);
     drop(output);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn triangulation_shares_source_json_and_preserves_direct_declarations() {
-    let factory = test_factory();
-    let account = test_account(&factory, 1024);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene(account, true);
+    } = source_scene(true);
     let input = ValidatedScene::from_node_scene(scene);
     let triangles = [[0, 1, 2], [0, 2, 3]];
 
@@ -330,17 +324,14 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         2
     );
     drop(output);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_of_entities() {
-    let factory = test_factory();
-    let account = test_account(&factory, 1024);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene(account, false);
+    } = source_scene(false);
     let input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         crate::Handedness::Right,
@@ -415,5 +406,4 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         2
     );
     drop(output);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

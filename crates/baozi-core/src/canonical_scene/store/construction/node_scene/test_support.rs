@@ -4,8 +4,8 @@ use baozi_operation::__retained_store_integration::authority::{
     RetainedStorage, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, PhysicalStorageAccount,
-    StoreRuntimeError, StoreTerminalCause,
+    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreRuntimeError,
+    StoreTerminalCause,
 };
 
 use crate::SceneValidationLimits;
@@ -56,14 +56,12 @@ pub(in crate::canonical_scene::store) struct NodeSceneTestTransaction<'input> {
 }
 
 impl<'input> NodeSceneTestTransaction<'input> {
-    pub(in crate::canonical_scene::store) fn with_account(
-        account: PhysicalStorageAccount,
+    pub(in crate::canonical_scene::store) fn try_new(
         limits: SceneConstructionLimits,
         input: SceneAuthoringBatch<'input>,
         validation_limits: SceneValidationLimits,
     ) -> Result<Self, SceneConstructionStartError> {
-        Self::with_account_and_control(
-            account,
+        Self::with_control(
             limits,
             OperationControl::default(),
             input,
@@ -71,8 +69,7 @@ impl<'input> NodeSceneTestTransaction<'input> {
         )
     }
 
-    fn with_account_and_control(
-        account: PhysicalStorageAccount,
+    fn with_control(
         limits: SceneConstructionLimits,
         control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
         input: SceneAuthoringBatch<'input>,
@@ -80,22 +77,20 @@ impl<'input> NodeSceneTestTransaction<'input> {
     ) -> Result<Self, SceneConstructionStartError> {
         let construction = NodeSceneConstruction::try_new(input, validation_limits)?;
         let (ledger, policy) = execution_plan(limits)?;
-        let operation = SceneDirectOperation::try_new(control, ledger, account, policy)?;
+        let operation = SceneDirectOperation::try_new(control, ledger, policy)?;
         Ok(Self {
             operation,
             construction,
         })
     }
 
-    pub(in crate::canonical_scene::store) fn with_account_and_cancellation(
-        account: PhysicalStorageAccount,
+    pub(in crate::canonical_scene::store) fn with_cancellation(
         limits: SceneConstructionLimits,
         input: SceneAuthoringBatch<'input>,
         validation_limits: SceneValidationLimits,
         cancellation: impl baozi_operation::CancellationSignal,
     ) -> Result<Self, SceneConstructionStartError> {
-        Self::with_account_and_control(
-            account,
+        Self::with_control(
             limits,
             OperationControl::default().with_cancellation(cancellation),
             input,
@@ -106,26 +101,24 @@ impl<'input> NodeSceneTestTransaction<'input> {
     pub(in crate::canonical_scene::store) fn finish_draft(
         self,
     ) -> Result<NodeSceneDraftBuild, SceneConstructionError> {
-        self.finish_draft_with_faults_and_observer(None, |_| {})
+        self.finish_draft_with_optional_faults(None)
     }
 
     pub(super) fn finish_draft_with_faults(
         self,
         faults: NodeSceneBuildFaults,
     ) -> Result<NodeSceneDraftBuild, SceneConstructionError> {
-        self.finish_draft_with_faults_and_observer(Some(faults), |_| {})
+        self.finish_draft_with_optional_faults(Some(faults))
     }
 
-    fn finish_draft_with_faults_and_observer(
+    fn finish_draft_with_optional_faults(
         self,
         faults: Option<NodeSceneBuildFaults>,
-        mut before_preflight: impl FnMut(&PhysicalStorageAccount),
     ) -> Result<NodeSceneDraftBuild, SceneConstructionError> {
         let Self {
             mut operation,
             construction,
         } = self;
-        before_preflight(operation.account());
         let result = operation.with_output_execution(|execution| {
             construction
                 .with_faults(faults.unwrap_or_else(NodeSceneBuildFaults::none))
@@ -136,7 +129,6 @@ impl<'input> NodeSceneTestTransaction<'input> {
                     SceneConstructionUnit::WorkUnits,
                 )
         });
-        before_preflight(operation.account());
         match result {
             Ok(candidate) => Ok(NodeSceneDraftBuild::Draft {
                 owner: PendingNodeSceneDraft {
@@ -310,9 +302,7 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
     target: crate::space_conversion::TargetSpace,
     assumptions: Option<crate::space_conversion::TargetSpace>,
 ) -> SceneSpaceEditTestParts {
-    use super::edit::transaction::{
-        SceneEditTransaction, build_direct_scene_edit, resolve_scene_space_conversion,
-    };
+    use super::edit::transaction::{SceneEditTransaction, resolve_scene_space_conversion};
 
     let limits = SceneConstructionLimits {
         operation_live_bytes: u64::MAX,
@@ -321,27 +311,29 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
         consumed_work: u64::MAX,
     };
     let (ledger, policy) = execution_plan(limits).expect("direct edit execution plan");
-    let mut operation = SceneDirectOperation::try_new_derived(
-        OperationControl::default(),
-        ledger,
-        input.as_node_scene().lineage(),
-        policy,
-    )
-    .expect("direct space edit startup");
+    let mut operation =
+        SceneEditTransaction::<super::super::SceneConstructionOwner, _, _, _>::try_new(
+            input,
+            OperationControl::default(),
+            ledger,
+            policy,
+        )
+        .expect("direct space edit startup");
     let resolved = resolve_scene_space_conversion(input, target, assumptions)
         .expect("direct space source resolution");
     assert!(
         !resolved.is_unchanged(),
         "the fixture must request a real space edit"
     );
-    let candidate = build_direct_scene_edit(
-        SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
-        &mut operation,
-        policy.retained_dimension,
-    )
-    .expect("direct space materialization and central validation");
-    let completed = candidate
-        .complete_direct(operation, final_progress())
+    let candidate = operation
+        .build_space(
+            resolved,
+            SceneValidationLimits::default(),
+            policy.retained_dimension,
+        )
+        .expect("direct space materialization and central validation");
+    let completed = operation
+        .complete_direct(candidate, final_progress())
         .expect("direct space completion");
     let (scene, evidence) = completed
         .output

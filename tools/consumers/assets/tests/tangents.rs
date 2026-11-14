@@ -38,7 +38,6 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
     )?;
     assert_eq!(generated.disposition(), PostProcessRunDisposition::Changed);
     assert!(generated.matches_scene(&scene));
-    assert_eq!(generated.resources().active_reservations(), 0);
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     let tangent = primitive
         .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)

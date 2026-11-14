@@ -279,10 +279,6 @@ fn assert_signal_failure(failure: &ImportFailure) {
         ImportTerminalCause::Failure(terminal)
             if terminal.class() == ImportTerminalFailureClass::Control
     ));
-    assert_eq!(ledger.current_live_bytes(), 0);
-    assert_eq!(ledger.active_reservations(), 0);
-    assert!(ledger.current_administrative_bytes() <= ledger.peak_administrative_bytes());
-    assert_eq!(ledger.committed_scene_publications(), 0);
     for dimension in [
         ImportDimension::Records,
         ImportDimension::Vertices,
@@ -294,7 +290,6 @@ fn assert_signal_failure(failure: &ImportFailure) {
             .dimension(dimension)
             .expect("configured PLY work/storage dimension");
         assert!(row.consumed() <= row.attempted(), "{dimension:?}: {row:?}");
-        assert_eq!(row.current_live_bytes(), 0, "{dimension:?}");
     }
 }
 

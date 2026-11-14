@@ -18,8 +18,8 @@ use crate::geometry::TopologyKind;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
-    finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes, finish,
+    push,
 };
 use super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
@@ -180,7 +180,7 @@ impl<'a> GeometrySpacePlan<'a> {
     fn materialize<O, PP, U, D>(
         self,
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    ) -> Result<(GeometryFields, u64, u64), StoreRuntimeError<D>>
+    ) -> Result<(GeometryFields, u64), StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -236,12 +236,12 @@ impl<'a> GeometrySpacePlan<'a> {
                 })?
                 .map_err(map_build)?;
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&output.primitives, c[0]).map_err(map_build)?,
             finish(&output.attributes, c[1]).map_err(map_build)?,
         ])
         .map_err(map_build)?;
-        Ok((output, bytes, allocations))
+        Ok((output, bytes))
     }
 
     fn retain_payload<O, PP, U, D>(
@@ -282,7 +282,7 @@ impl<'a> GeometrySpacePlan<'a> {
         spatial: Option<SpatialTuple>,
         c: [CapacityPlan; 3],
         control: &mut C,
-    ) -> BuildResult<(StoredAttributePayload, u64, u64), C::Error> {
+    ) -> BuildResult<(StoredAttributePayload, u64), C::Error> {
         let lanes = attribute.lanes;
         let map = TupleMap {
             indices: None,
@@ -293,8 +293,8 @@ impl<'a> GeometrySpacePlan<'a> {
             ($values:expr, $variant:ident) => {{
                 let mut values = allocate(c[1])?;
                 copy_tuples($values, map, &mut values, c[1], control)?;
-                let (bytes, allocations) = finish(&values, c[1])?;
-                (StoredAttributePayload::$variant(values), bytes, allocations)
+                let bytes = finish(&values, c[1])?;
+                (StoredAttributePayload::$variant(values), bytes)
             }};
         }
         macro_rules! dense_float {
@@ -309,8 +309,8 @@ impl<'a> GeometrySpacePlan<'a> {
                     c[1],
                     control,
                 )?;
-                let (bytes, allocations) = values.finish(c[1])?;
-                (StoredAttributePayload::$variant(values), bytes, allocations)
+                let bytes = values.finish(c[1])?;
+                (StoredAttributePayload::$variant(values), bytes)
             }};
         }
         macro_rules! sparse {
@@ -347,7 +347,7 @@ impl<'a> GeometrySpacePlan<'a> {
                     c[2],
                     control,
                 )?;
-                let (bytes, allocations) = backing_totals([
+                let bytes = backing_bytes([
                     finish(&indices, c[0])?,
                     finish(&values, c[1])?,
                     finish(&default, c[2])?,
@@ -359,7 +359,6 @@ impl<'a> GeometrySpacePlan<'a> {
                         default,
                     },
                     bytes,
-                    allocations,
                 )
             }};
         }
@@ -401,7 +400,7 @@ impl<'a> GeometrySpacePlan<'a> {
                     c[2],
                     control,
                 )?;
-                let (bytes, allocations) = backing_totals([
+                let bytes = backing_bytes([
                     finish(&indices, c[0])?,
                     values.finish(c[1])?,
                     default.finish(c[2])?,
@@ -413,7 +412,6 @@ impl<'a> GeometrySpacePlan<'a> {
                         default,
                     },
                     bytes,
-                    allocations,
                 )
             }};
         }
@@ -483,7 +481,7 @@ impl<'a> GeometrySpacePlan<'a> {
                         }),
                         control,
                     )?;
-                    let (bytes, allocations) = finish(&values, capacity)?;
+                    let bytes = finish(&values, capacity)?;
                     Ok((
                         StoredTopologyPayload {
                             values,
@@ -491,7 +489,6 @@ impl<'a> GeometrySpacePlan<'a> {
                             polygon_boundaries: None,
                         },
                         bytes,
-                        allocations,
                     ))
                 })();
                 built.map_err(|error| StoreOutputStorageBuildError::Runtime(map_build(error)))

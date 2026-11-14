@@ -76,9 +76,6 @@ fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
                 .unwrap();
             assert_eq!(decode.consumed(), 0);
             assert!(decode.attempted() > 0 && decode.attempted() <= surface_len);
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
             if let Some(cancel_on) = cancel_on {
                 assert!(!inspected.load(Ordering::SeqCst));
                 assert!(decode.attempted() > SCAN_CHUNK_BYTES as u64);
@@ -153,9 +150,6 @@ fn opaque_descendants_keep_original_admission_errors() -> TestResult {
                 .expect_err("malformed opaque descendants must fail admission")
                 .into_operation_failure()?;
             assert!(!inspected.load(Ordering::SeqCst));
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
             if let Some((code, subject, marker)) = expected {
                 let ImportCause::Format(envelope) = failure.cause() else {
                     panic!("expected an opaque syntax error, got {:?}", failure.cause());

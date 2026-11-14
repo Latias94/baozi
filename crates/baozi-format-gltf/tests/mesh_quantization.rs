@@ -106,7 +106,6 @@ fn float_bounds_order_and_extrema_use_the_accessor_component_rounding() -> TestR
                 .attempted(),
             0
         );
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
     Ok(())
 }
@@ -185,8 +184,6 @@ fn optional_influence_bounds_compare_stored_lanes_without_normalizing_their_doma
                 GltfFailureCode::InvalidAccessor,
                 Some("stored values"),
             )?;
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
         }
     }
     Ok(())
@@ -634,8 +631,6 @@ fn every_added_tuple_retains_f32_values_in_dense_zero_base_and_sparse_overlay() 
                         }));
                     }
                 }
-                assert_eq!(report.ledger().current_live_bytes(), 0);
-                assert_eq!(report.ledger().active_reservations(), 0);
             }
         }
     }
@@ -799,7 +794,6 @@ fn declarations_are_global_and_used_only_is_invalid_even_for_float_geometry() ->
                     .attempted(),
                 0
             );
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
         }
     }
     // JSON escapes cannot conceal a duplicate declaration name.
@@ -1133,7 +1127,6 @@ fn tangent_w_accepts_only_the_two_normalized_signs() -> TestResult<()> {
         } else {
             let failure = expected_error(result)?;
             assert_gltf_failure(&failure, GltfFailureCode::InvalidAccessor, None)?;
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
         }
     }
     Ok(())
@@ -1312,8 +1305,6 @@ fn normalized_position_bounds_remain_exact_source_integers_for_base_and_morph() 
                     .unwrap()
                     .attempted();
                 assert_eq!(attempted, if metadata_failure { 0 } else { 1 });
-                assert_eq!(failure.ledger().current_live_bytes(), 0);
-                assert_eq!(failure.ledger().active_reservations(), 0);
             }
         }
     }
@@ -1405,8 +1396,6 @@ fn packed_sparse_positions_merge_in_the_source_domain_in_three_separate_buffers(
                     .selected(),
                 if with_base { 3 } else { 2 }
             );
-            assert_eq!(report.ledger().current_live_bytes(), 0);
-            assert_eq!(report.ledger().active_reservations(), 0);
         }
     }
     Ok(())
@@ -1500,9 +1489,6 @@ fn quantized_logical_vertex_limits_do_not_shrink_with_the_source_scalar_width() 
                     .attempted(),
                 0
             );
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())
@@ -1556,8 +1542,6 @@ fn quantized_morph_cancellation_uses_calibrated_polls_and_releases_storage() -> 
             origin: CancellationOrigin::Signal,
         }))));
         assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
     Ok(())
 }

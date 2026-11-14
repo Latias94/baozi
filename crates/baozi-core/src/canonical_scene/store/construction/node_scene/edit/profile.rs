@@ -14,8 +14,8 @@ use crate::canonical_scene::store::production::{
     CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerLayout,
 };
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
-    finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes, finish,
+    push,
 };
 use crate::canonical_scene::store::typed_storage::profile::build::ProfileStatePlan;
 use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
@@ -158,7 +158,7 @@ impl ProfileStateRewrite<'_> {
         input: &SceneStorage,
         output_layout: ProfileOwnerLayout,
         control: &mut C,
-    ) -> BuildResult<(ProfileState, u64, u64), C::Error> {
+    ) -> BuildResult<(ProfileState, u64), C::Error> {
         let source = input.tables.profile.state.as_ref();
         let p = self.state.capacities();
         let mut source_origins = allocate(p[0])?;
@@ -203,7 +203,7 @@ impl ProfileStateRewrite<'_> {
                 push(&mut metadata_entries, p[1], entry, control)?;
             }
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&source_origins, p[0])?,
             finish(&metadata_entries, p[1])?,
         ])?;
@@ -213,7 +213,6 @@ impl ProfileStateRewrite<'_> {
                 metadata_entries,
             },
             bytes,
-            allocations,
         ))
     }
 }

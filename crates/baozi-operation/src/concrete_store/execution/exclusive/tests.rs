@@ -1,7 +1,7 @@
 //! Host-boundary probes borrow the actual Direct operation and its original ledger.
 use super::*;
 use crate::concrete_store::tests::{
-    TestDimension, TestOperation, direct_operation, test_account, test_factory, test_final_progress,
+    TestDimension, TestOperation, direct_operation, test_final_progress,
 };
 use crate::{CancellationSignal, CancellationToken, OperationControl};
 use std::sync::Arc;
@@ -30,14 +30,21 @@ fn with_cancellable_operation(
     cancellation: CancellationToken,
     body: impl FnOnce(&mut TestOperation, usize, &AtomicUsize, HostStorageKeys),
 ) {
-    let factory = test_factory();
     let polls = Arc::new(AtomicUsize::new(0));
     let (mut operation, keys) = direct_operation(
         OperationControl::default().with_cancellation(HostPolls(Arc::clone(&polls), cancellation)),
-        test_account(&factory),
         512,
     );
-    let baseline = operation.account().snapshot();
+    let dimensions = [keys.dimension, keys.retained_dimension];
+    let baseline = dimensions.map(|dimension| {
+        operation
+            .raw
+            .as_ref()
+            .unwrap()
+            .dimension(dimension)
+            .unwrap()
+            .current_live_bytes()
+    });
     body(
         &mut operation,
         keys.work_dimension,
@@ -47,14 +54,16 @@ fn with_cancellable_operation(
             missing_dimension: keys.unregistered_dimension,
         },
     );
-    let after = operation.account().snapshot();
-    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
-    assert_eq!(
-        after.live_retained_allocations(),
-        baseline.live_retained_allocations()
-    );
-    drop(operation);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+    let after = dimensions.map(|dimension| {
+        operation
+            .raw
+            .as_ref()
+            .unwrap()
+            .dimension(dimension)
+            .unwrap()
+            .current_live_bytes()
+    });
+    assert_eq!(after, baseline);
 }
 
 #[test]
@@ -475,12 +484,10 @@ fn ordinary_root_preserves_a_caught_extension_result_until_the_next_real_frontie
 
 #[test]
 fn importer_return_settles_the_original_caught_unwind_without_polling() {
-    let factory = test_factory();
     let polls = Arc::new(AtomicUsize::new(0));
     let (mut operation, keys) = direct_operation(
         OperationControl::default()
             .with_cancellation(HostPolls(Arc::clone(&polls), CancellationToken::new())),
-        test_account(&factory),
         512,
     );
     let boundary = StoreImporterBoundary::default();
@@ -521,7 +528,6 @@ fn importer_return_settles_the_original_caught_unwind_without_polling() {
         .unwrap();
     assert_eq!((work.attempted(), work.consumed()), (1, 0));
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -550,6 +556,43 @@ fn borrowed_storage_observations_follow_resize_and_actual_token_release() {
 }
 
 #[test]
+fn retained_storage_cannot_grow_above_its_current_admitted_shape() {
+    for shrink_first in [false, true] {
+        with_operation(|operation, key, _polls, keys| {
+            let result = operation
+                .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
+                    let observation = context.storage_observation(keys.dimension)?;
+                    let baseline = observation.live_bytes(context);
+                    let mut reservation = context.services().reserve_retained(keys.dimension, 8)?;
+                    assert_eq!(observation.live_bytes(context), baseline + 8);
+                    let admitted = if shrink_first {
+                        context.services().resize(&mut reservation, 4)?;
+                        4
+                    } else {
+                        8
+                    };
+                    let growth = if shrink_first { 8 } else { 9 };
+                    let rejected = context.services().resize(&mut reservation, growth);
+                    assert_eq!(
+                        rejected,
+                        Err(StoreRuntimeError::ConstructionInvariantUnverified)
+                    );
+                    assert_eq!(reservation.raw.bytes(), admitted);
+                    assert_eq!(observation.live_bytes(context), baseline + admitted);
+                    assert_eq!(context.work_counters(key)?, (0, 0, 0));
+                    reservation.release_storage(());
+                    assert_eq!(observation.live_bytes(context), baseline);
+                    rejected
+                });
+            assert_eq!(
+                result,
+                Err(StoreRuntimeError::ConstructionInvariantUnverified)
+            );
+        });
+    }
+}
+
+#[test]
 fn invalid_service_storage_position_fails_before_side_effects() {
     with_operation(|operation, key, polls, keys| {
         let invalid = keys.missing_dimension;
@@ -560,14 +603,12 @@ fn invalid_service_storage_position_fails_before_side_effects() {
                 let observation = context.storage_observation(keys.dimension)?;
                 let before_live = observation.live_bytes(context);
                 let before_work = context.work_counters(key)?;
-                let before_account = context.parts.account.snapshot();
                 let before_debt = context.parts.ordinary.debt.get();
                 let before_polls = polls.load(Ordering::SeqCst);
-                let result = context.services().reserve_retained(invalid, 8, 1);
+                let result = context.services().reserve_retained(invalid, 8);
                 assert_eq!(result.as_ref().err(), Some(&expected));
                 assert_eq!(observation.live_bytes(context), before_live);
                 assert_eq!(context.work_counters(key)?, before_work);
-                assert_eq!(context.parts.account.snapshot(), before_account);
                 assert_eq!(context.parts.ordinary.debt.get(), before_debt);
                 assert_eq!(polls.load(Ordering::SeqCst), before_polls);
                 result.map(|reservation| reservation.release_storage(()))
@@ -581,7 +622,7 @@ fn invalid_service_storage_position_fails_before_side_effects() {
 fn invalid_work_position_never_runs_the_action_callback() {
     with_operation(|operation, key, polls, keys| {
         let dimension = keys.missing_dimension;
-        let before = operation.account().snapshot();
+        let before = operation.raw.as_ref().unwrap().dimension(keys.dimension);
         let mut called = false;
         let result = operation.with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(
             |context| {
@@ -596,7 +637,10 @@ fn invalid_work_position_never_runs_the_action_callback() {
             }))
         );
         assert!(!called);
-        assert_eq!(operation.account().snapshot(), before);
+        assert_eq!(
+            operation.raw.as_ref().unwrap().dimension(keys.dimension),
+            before
+        );
         let work = operation.raw.as_ref().unwrap().dimension(key).unwrap();
         assert_eq!((work.attempted(), work.consumed()), (0, 0));
         assert_eq!(polls.load(Ordering::SeqCst), 1);
@@ -604,20 +648,23 @@ fn invalid_work_position_never_runs_the_action_callback() {
 }
 
 #[test]
-fn live_owner_rejection_preserves_the_original_storage_and_physical_account() {
-    let source_factory = test_factory();
-    let (mut source, keys) = direct_operation(
-        OperationControl::default(),
-        test_account(&source_factory),
-        8,
-    );
+fn live_owner_rejection_preserves_the_original_storage_and_ledger() {
+    let (mut source, keys) = direct_operation(OperationControl::default(), 8);
     let reservation = source
-        .reserve_initial_storage(keys.retained_dimension, 8, 1)
+        .reserve_initial_storage(keys.retained_dimension, 8)
         .unwrap();
     let payload = vec![7_u8; 8];
-    let before_source = source.account().snapshot();
+    let before_source = source
+        .raw
+        .as_ref()
+        .unwrap()
+        .dimension(keys.retained_dimension);
     with_operation(|target, _key, _polls, _keys| {
-        let before_target = target.account().snapshot();
+        let before_target = target
+            .raw
+            .as_ref()
+            .unwrap()
+            .dimension(keys.retained_dimension);
         let result =
             target.with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
                 context.services().validate_live_owner(&reservation)
@@ -626,9 +673,23 @@ fn live_owner_rejection_preserves_the_original_storage_and_physical_account() {
             result,
             Err(StoreRuntimeError::Ledger(LedgerCause::OwnerMismatch))
         );
-        assert_eq!(target.account().snapshot(), before_target);
+        assert_eq!(
+            target
+                .raw
+                .as_ref()
+                .unwrap()
+                .dimension(keys.retained_dimension),
+            before_target
+        );
     });
-    assert_eq!(source.account().snapshot(), before_source);
+    assert_eq!(
+        source
+            .raw
+            .as_ref()
+            .unwrap()
+            .dimension(keys.retained_dimension),
+        before_source
+    );
     source
         .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
             context.services().validate_live_owner(&reservation)
@@ -640,7 +701,6 @@ fn live_owner_rejection_preserves_the_original_storage_and_physical_account() {
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     drop(finished);
-    assert_eq!(source_factory.snapshot().live_accounts(), 0);
 }
 
 #[test]

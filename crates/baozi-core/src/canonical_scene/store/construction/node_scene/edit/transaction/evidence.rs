@@ -53,14 +53,6 @@ pub(super) struct SelectionEvidenceBuffers {
     pub(super) faces: Vec<u32>,
 }
 
-impl SelectionEvidenceBuffers {
-    pub(super) fn retained_members(&self) -> u64 {
-        u64::from(!self.targets.is_empty())
-            + u64::from(!self.corners.is_empty())
-            + u64::from(!self.faces.is_empty())
-    }
-}
-
 /// Fully owned before completion; generation binding only moves these admitted owners.
 pub(super) enum SceneEditEvidenceDraft {
     Selection {
@@ -114,11 +106,7 @@ where
                         .ok_or(baozi_operation::CapacityPlanError::CapacityOverflow)
                 })
                 .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-            let allocations = capacities
-                .iter()
-                .filter(|plan| plan.desired_capacity() != 0)
-                .count() as u64;
-            let mut reservation = execution.reserve_retained(dimension, bytes, allocations)?;
+            let mut reservation = execution.reserve_retained(dimension, bytes)?;
             let mut buffers = SelectionEvidenceBuffers {
                 targets: Vec::new(),
                 corners: Vec::new(),
@@ -198,7 +186,7 @@ where
             Ok(SceneEditEvidenceDraft::Selection {
                 input_generation,
                 facts,
-                buffers: reservation.bind_storage(buffers)?,
+                buffers: reservation.bind_storage(buffers),
             })
         }
         _ => Err(SceneEditRejection::construction_invariant()),

@@ -432,9 +432,6 @@ fn source_id_traversal_cancels_before_skipping_empty_animation_parents()
                 ControlCause::Cancelled { origin: CancellationOrigin::Signal }
             ))
     ));
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
 }
 
@@ -1395,11 +1392,8 @@ fn normalized_authoring_accepts_an_owner_without_a_declared_origin()
 #[test]
 fn normalized_authoring_rejects_an_attribute_origin_only_in_the_retired_profile_route()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let failure = import_fixture(FIXTURE_PRIMARY, FixtureFault::RetiredAttributeOrigin)?
+    import_fixture(FIXTURE_PRIMARY, FixtureFault::RetiredAttributeOrigin)?
         .expect_err("attribute origins must be authored on the actual attribute declaration")
         .into_operation_failure()?;
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
 }

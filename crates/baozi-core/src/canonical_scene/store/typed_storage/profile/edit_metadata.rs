@@ -10,8 +10,8 @@ use crate::canonical_scene::store::production::CanonicalMetadataOwner;
 #[cfg(test)]
 use crate::canonical_scene::store::production::CanonicalProfileOwner;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
-    backing_totals, capacity, count_work, finish,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes,
+    capacity, count_work, finish,
 };
 
 use super::build::{allocate_text, finish_text, text};
@@ -156,7 +156,7 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
         self,
         profile: &ProfileStorage,
         control: &mut C,
-    ) -> BuildResult<(MetadataPayloads, u64, u64), C::Error> {
+    ) -> BuildResult<(MetadataPayloads, u64), C::Error> {
         self.build_entries(
             &profile.state.as_ref().metadata_entries,
             profile.metadata.as_ref(),
@@ -169,7 +169,7 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
         entries: &[StoredMetadataEntry],
         source: &MetadataPayloads,
         control: &mut C,
-    ) -> BuildResult<(MetadataPayloads, u64, u64), C::Error> {
+    ) -> BuildResult<(MetadataPayloads, u64), C::Error> {
         if u32::try_from(entries.len()).ok() != Some(self.input_entries) {
             return Err(TypedStorageBuildError::Invariant);
         }
@@ -200,7 +200,7 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
         if kept != self.output_entries {
             return Err(TypedStorageBuildError::Invariant);
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish_text(&output.text, p[0])?,
             finish(&output.bytes, p[1])?,
             finish(&output.bools, p[2])?,
@@ -209,7 +209,7 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
             finish(&output.f64s, p[5])?,
             finish(&output.f32s, p[6])?,
         ])?;
-        Ok((output, bytes, allocations))
+        Ok((output, bytes))
     }
 }
 

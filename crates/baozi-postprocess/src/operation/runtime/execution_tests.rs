@@ -3,15 +3,11 @@
     reason = "tests retain the exact inline callback and accounting errors"
 )]
 
-use std::{
-    convert::Infallible,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
-use baozi_operation::__retained_store_integration::authority::StoreInvocationError;
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, ControlCause, CounterClass, LedgerCause,
     StorePreparationFailureClass, StoreTerminalCause,
@@ -19,7 +15,6 @@ use baozi_operation::{
 
 use super::*;
 use crate::{PostProcessControl, PostProcessResourceEvidence, test_fixtures};
-use baozi_core::__scene_integration::integration::scene_output_lineage;
 
 struct CountPolls {
     polls: Arc<AtomicUsize>,
@@ -47,37 +42,34 @@ impl From<StoreRuntimeError<PostProcessDimension>> for TestError {
 
 fn with_operation<T>(
     polls: &Arc<AtomicUsize>,
-    body: impl FnOnce(&mut DirectEditOperation, u64) -> T,
-) -> (DirectStoreFinished<Infallible, Infallible>, T) {
+    body: impl FnOnce(&mut DirectEditTransaction<'_>, u64) -> T,
+) -> (SceneEditDirectCompletion, T) {
     with_operation_and_cancel_at(polls, &Arc::new(AtomicUsize::new(usize::MAX)), body)
 }
 
 fn with_operation_and_cancel_at<T>(
     polls: &Arc<AtomicUsize>,
     cancel_at: &Arc<AtomicUsize>,
-    body: impl FnOnce(&mut DirectEditOperation, u64) -> T,
-) -> (DirectStoreFinished<Infallible, Infallible>, T) {
+    body: impl FnOnce(&mut DirectEditTransaction<'_>, u64) -> T,
+) -> (SceneEditDirectCompletion, T) {
     let scene = test_fixtures::canonical_triangle_scene();
     let control = PostProcessControl::default().with_cancellation_signal(CountPolls {
         polls: Arc::clone(polls),
         cancel_at: Arc::clone(cancel_at),
     });
-    let account = scene_output_lineage(&scene).account();
     with_test_operation(&scene, control, move |operation| {
-        assert!(operation.account().is_same_account(account));
-        let initial = operation
-            .with_exclusive_execution::<_, StoreInvocationError<PostProcessDimension>>(|active| {
-                active.dimension_state(PostProcessDimension::Work as usize)
+        let (attempted, completed, pending) = operation
+            .with_action_execution(|_, active| {
+                active.work_counters(PostProcessDimension::Work as usize)
             })
             .unwrap();
-        assert_eq!((initial.attempted(), initial.consumed()), (0, 0));
-        let completed = initial.consumed();
+        assert_eq!((attempted, completed, pending), (0, 0, 0));
         body(operation, completed)
     })
 }
 
 fn assert_failed_prefix(
-    operation: DirectStoreFinished<Infallible, Infallible>,
+    operation: SceneEditDirectCompletion,
     class: StorePreparationFailureClass,
     attempted: u64,
     consumed: u64,
@@ -100,8 +92,6 @@ fn assert_failed_prefix(
         .dimension(PostProcessDimension::Work as usize)
         .unwrap();
     assert_eq!((work.attempted(), work.consumed()), (attempted, consumed));
-    assert_eq!(facts.current_live_bytes(), 0);
-    assert_eq!(facts.active_reservations(), 0);
 }
 
 #[test]
@@ -110,7 +100,7 @@ fn pending_callback_error_survives_cleanup_with_its_completed_prefix() {
     let (operation, initial) = with_operation(&polls, |operation, initial| {
         let mut physical = [0; 2];
         let mut polls_at_exit = 0;
-        let result = operation.with_action_execution(|active| {
+        let result = operation.with_action_execution(|_, active| {
             run_unit(active, || physical[0] = 1)?;
             active.begin_action(1)?;
             physical[1] = 2;
@@ -144,7 +134,7 @@ fn actual_leaf_unwind_releases_pending_without_completing_or_polling() {
         let mut physical = [0; 2];
         let mut polls_at_exit = 0;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            operation.with_action_execution(|active| {
+            operation.with_action_execution(|_, active| {
                 run_unit(active, || physical[0] = 1)?;
                 run_unit(active, || -> () {
                     physical[1] = 2;
@@ -180,7 +170,7 @@ fn successful_return_with_pending_ownership_is_a_sticky_contract_failure() {
     let (operation, initial) = with_operation(&polls, |operation, initial| {
         let physical = 0;
         let mut polls_at_exit = 0;
-        let result = operation.with_action_execution(|active| {
+        let result = operation.with_action_execution(|_, active| {
             active.begin_action(1)?;
             assert_eq!(
                 active
@@ -220,7 +210,7 @@ fn failed_completion_keeps_the_actual_write_and_original_ledger_cause() {
             value: initial + 1,
             limit: initial,
         });
-        let result = operation.with_action_execution(|active| {
+        let result = operation.with_action_execution(|_, active| {
             active.begin_action(118)?;
             assert_eq!(
                 active
@@ -274,20 +264,17 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
                 cancel_at: Arc::new(AtomicUsize::new(usize::MAX)),
             });
             let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
-            let account = scene_output_lineage(&scene).account();
-            let before = account.snapshot();
             let generation = scene.generation();
             let mut operation = plan.start(&scene, control.into_runtime()).unwrap();
-            let baseline = operation
-                .with_exclusive_execution::<_, StoreInvocationError<PostProcessDimension>>(
-                    |active| active.dimension_state(PostProcessDimension::Work as usize),
-                )
+            let (attempted, initial, pending) = operation
+                .with_action_execution(|_, active| {
+                    active.work_counters(PostProcessDimension::Work as usize)
+                })
                 .unwrap();
-            assert_eq!(baseline.attempted(), baseline.consumed());
-            let initial = baseline.consumed();
+            assert_eq!((attempted, initial, pending), (0, 0, 0));
             let mut physical = [0; 3];
             let mut polls_at_exit = 0;
-            let result = operation.with_action_execution(|active| {
+            let result = operation.with_action_execution(|_, active| {
                 assert_eq!(
                     active
                         .work_counters(PostProcessDimension::Work as usize)
@@ -321,8 +308,7 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
                 polls.load(Ordering::Relaxed),
                 polls_at_exit + usize::from(!known_error)
             );
-            let direct = operation;
-            let finished = direct
+            let finished = operation
                 .finish_without_output(requested, final_progress())
                 .unwrap();
             assert!(finished.output.is_none());
@@ -341,8 +327,6 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
                 assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
             }
             let facts = finished.snapshot.as_ref();
-            assert_eq!(facts.current_live_bytes(), 0);
-            assert_eq!(facts.active_reservations(), 0);
             let work = facts
                 .dimension(PostProcessDimension::Work as usize)
                 .unwrap();
@@ -350,35 +334,18 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
                 (work.attempted(), work.consumed()),
                 (initial + 3, initial + 3)
             );
-            let at_finish = account.snapshot();
-            assert!(at_finish.live_retained_bytes() > before.live_retained_bytes());
-            assert!(at_finish.live_retained_allocations() > before.live_retained_allocations());
-            let expected = (
-                facts.current_administrative_bytes(),
-                facts.peak_administrative_bytes(),
-            );
-            let resources = PostProcessResourceEvidence::from_snapshot(finished.snapshot, 0, 0);
+            let expected = facts.peak_live_bytes();
+            let resources = PostProcessResourceEvidence::from_snapshot(finished.snapshot);
+            assert_eq!(resources.peak_live_bytes(), expected);
             assert_eq!(resources.attempted_work_actions(), initial + 3);
             assert_eq!(resources.consumed_work_actions(), initial + 3);
-            assert_eq!(resources.current_administrative_bytes(), expected.0);
-            assert_eq!(resources.peak_administrative_bytes(), expected.1);
-            assert_eq!(resources.committed_scene_outputs(), 0);
-            assert_eq!(resources.published_outcome_evidence_members(), 0);
             assert_eq!(
                 resources.work_action_contract(),
                 "typed-scene-preparation-actions/v30"
             );
-            let after = account.snapshot();
-            assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-            assert_eq!(
-                after.live_retained_allocations(),
-                before.live_retained_allocations()
-            );
             assert_eq!(scene.generation(), generation);
             resources
         };
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
         assert_eq!(
             resources.attempted_work_actions(),
             resources.consumed_work_actions()
@@ -394,7 +361,7 @@ fn panic_between_completed_leaves_keeps_abandonment_without_polling() {
         let mut polls_at_exit = 0;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             operation.with_action_execution(
-                |active| -> Result<(), StoreRuntimeError<PostProcessDimension>> {
+                |_, active| -> Result<(), StoreRuntimeError<PostProcessDimension>> {
                     run_unit(active, || physical = 1)?;
                     assert_eq!(
                         active
@@ -446,7 +413,7 @@ fn callback_capture_drop_unwinds_through_idle_sequence_without_polling() {
         let counter = Arc::clone(&polls);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             operation.with_action_execution(
-                move |active| -> Result<(), StoreRuntimeError<PostProcessDimension>> {
+                move |_, active| -> Result<(), StoreRuntimeError<PostProcessDimension>> {
                     run_unit(active, || *destination = 1)?;
                     assert_eq!(
                         active
@@ -495,7 +462,7 @@ fn completed_leaf_value_drop_unwinds_through_idle_sequence_without_polling() {
         let mut polls_at_exit = 0;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             operation.with_action_execution(
-                |active| -> Result<(), StoreRuntimeError<PostProcessDimension>> {
+                |_, active| -> Result<(), StoreRuntimeError<PostProcessDimension>> {
                     let returned = run_unit(active, || {
                         physical = 1;
                         ReturnedDrop(Arc::clone(&drops))
@@ -544,7 +511,7 @@ fn runtime_refill_denial_keeps_the_literal_write_prefix_and_original_ledger_caus
                 value: initial + 2,
                 limit: initial + 1,
             });
-            let result = operation.with_action_execution(|active| {
+            let result = operation.with_action_execution(|_, active| {
                 run_unit(active, || physical[0] = 1)?;
                 let attempted = if class == CounterClass::Attempted {
                     initial + 1
@@ -584,14 +551,23 @@ fn runtime_refill_denial_keeps_the_literal_write_prefix_and_original_ledger_caus
 }
 
 #[test]
-fn scratch_allocation_between_leaves_keeps_one_authority_and_releases_physical_storage() {
+fn scratch_allocation_between_leaves_reuses_the_same_invocation_budget_after_drop() {
     let polls = Arc::new(AtomicUsize::new(0));
+    let scene = test_fixtures::canonical_triangle_scene();
+    let scratch_limit = test_startup_scratch_bytes(&scene)
+        + CapacityPlan::for_type::<u8>(0, 0, 3)
+            .unwrap()
+            .envelope_delta_bytes()
+            .unwrap();
     let (operation, initial) = with_operation(&polls, |operation, initial| {
-        let before = operation.account().snapshot();
         let mut physical = [0; 2];
         operation
             .with_action_execution(
-                |active| -> Result<(), StoreRuntimeError<PostProcessDimension>> {
+                |_, active| -> Result<(), StoreRuntimeError<PostProcessDimension>> {
+                    active.tighten_dimension_policy(
+                        PostProcessDimension::ScratchBytes as usize,
+                        DimensionPolicy::reservable_bytes(0, 0, scratch_limit),
+                    )?;
                     run_unit(active, || physical[0] = 1)?;
                     let mut scratch = ScratchVec::<u8>::new(active, 3)?;
                     run_unit(active, || {
@@ -605,30 +581,24 @@ fn scratch_allocation_between_leaves_keeps_one_authority_and_releases_physical_s
                         (initial + 2, initial + 2, 0)
                     );
                     drop(scratch);
+                    let reused = ScratchVec::<u8>::new(active, 3)?;
+                    assert!(reused.values().is_empty());
+                    drop(reused);
                     run_unit(active, || physical[1] = 2)?;
                     Ok(())
                 },
             )
             .unwrap();
         assert_eq!(physical, [1, 2]);
-        let after = operation.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-        assert_eq!(
-            after.live_retained_allocations(),
-            before.live_retained_allocations()
-        );
         initial
     });
     assert!(operation.output.is_none());
     assert_eq!(operation.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(operation.control_cause, None);
     let facts = operation.snapshot.as_ref();
-    assert_eq!(facts.current_live_bytes(), 0);
-    assert_eq!(facts.active_reservations(), 0);
     let scratch = facts
         .dimension(PostProcessDimension::ScratchBytes as usize)
         .unwrap();
-    assert_eq!(scratch.current_live_bytes(), 0);
     assert!(scratch.peak_live_bytes() > 0);
     let work = facts
         .dimension(PostProcessDimension::Work as usize)
@@ -641,18 +611,27 @@ fn scratch_allocation_between_leaves_keeps_one_authority_and_releases_physical_s
 
 #[test]
 fn work_rejection_after_scratch_allocation_releases_storage_without_completing_future_work() {
+    struct ScratchValue(Arc<AtomicUsize>);
+
+    impl Drop for ScratchValue {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     let polls = Arc::new(AtomicUsize::new(0));
+    let drops = Arc::new(AtomicUsize::new(0));
     let (operation, initial) = with_operation(&polls, |operation, initial| {
-        let before = operation.account().snapshot();
         let mut physical = 0;
         let mut polls_at_exit = 0;
-        let result = operation.with_action_execution(|active| {
+        let result = operation.with_action_execution(|_, active| {
             run_unit(active, || physical = 1)?;
             active.tighten_dimension_policy(
                 PostProcessDimension::Work as usize,
                 DimensionPolicy::counter(MAX_WORK, initial + 1),
             )?;
-            let scratch = ScratchVec::<u8>::new(active, 3)?;
+            let mut scratch = ScratchVec::<ScratchValue>::new(active, 1)?;
+            scratch.values_mut().push(ScratchValue(Arc::clone(&drops)));
             let result = run_unit(active, || physical = 2);
             polls_at_exit = polls.load(Ordering::Relaxed);
             drop(scratch);
@@ -668,13 +647,8 @@ fn work_rejection_after_scratch_allocation_releases_storage_without_completing_f
             })) if dimension == PostProcessDimension::Work && value == initial + 2 && limit == initial + 1
         ));
         assert_eq!(physical, 1);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
         assert_eq!(polls.load(Ordering::Relaxed), polls_at_exit);
-        let after = operation.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-        assert_eq!(
-            after.live_retained_allocations(),
-            before.live_retained_allocations()
-        );
         initial
     });
     assert_failed_prefix(
@@ -683,6 +657,7 @@ fn work_rejection_after_scratch_allocation_releases_storage_without_completing_f
         initial + 2,
         initial + 1,
     );
+    assert_eq!(drops.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -695,7 +670,7 @@ fn final_cancellation_closes_idle_sequences_and_preserves_short_and_full_prefixe
                 with_operation_and_cancel_at(&polls, &cancel_at, |operation, initial| {
                     let mut physical = [0_u8; 257];
                     let mut polls_at_exit = 0;
-                    let result = operation.with_action_execution(|active| {
+                    let result = operation.with_action_execution(|_, active| {
                         for destination in physical.iter_mut().take(actions) {
                             run_unit(active, || *destination = 1)?;
                         }
@@ -739,7 +714,7 @@ fn weighted_begin_counts_one_action_and_denied_refill_keeps_prefix() {
     let polls = Arc::new(AtomicUsize::new(0));
     let (operation, initial) = with_operation(&polls, |operation, initial| {
         let mut physical = [0; 2];
-        let result = operation.with_action_execution(|active| {
+        let result = operation.with_action_execution(|_, active| {
             active.begin_action(118)?;
             assert_eq!(
                 active
@@ -792,7 +767,7 @@ fn weighted_next_action_polls_before_reading_and_idle_error_cleanup_adds_no_poll
         with_operation_and_cancel_at(&polls, &cancel_at, |operation, initial| {
             let mut physical = [0; 3];
             let mut before = 0;
-            let result = operation.with_action_execution(|active| {
+            let result = operation.with_action_execution(|_, active| {
                 for destination in physical.iter_mut().take(2) {
                     active.begin_action(118)?;
                     *destination = 1;
@@ -837,11 +812,10 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
             cancel_at: Arc::clone(&cancel_at),
         });
         let mut operation = plan.start(&scene, control.into_runtime()).unwrap();
-        let before = operation.account().snapshot();
         polls.store(0, Ordering::Relaxed);
         cancel_at.store(cancel_poll, Ordering::Relaxed);
         let entered = std::cell::Cell::new(false);
-        let result = operation.with_action_execution(|runtime| {
+        let result = operation.with_action_execution(|_, runtime| {
             entered.set(true);
             SceneGeometryPlanStorage::try_new(
                 runtime,
@@ -862,12 +836,6 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
             _ => panic!("the actual mapping boundary must retain control precedence"),
         }
         assert_eq!(polls.load(Ordering::Relaxed), cancel_poll.min(3));
-        let after = operation.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-        assert_eq!(
-            after.live_retained_allocations(),
-            before.live_retained_allocations()
-        );
         let finished = operation
             .finish_without_output(None, final_progress())
             .unwrap();

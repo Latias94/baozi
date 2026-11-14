@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-11-13
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -166,10 +166,11 @@ parser input, resource snapshots, parser ASTs or backend objects. No concrete ba
 of the public contract. ADRs 0045 and 0046 own the complete construction and lifecycle rules.
 
 The bounded authoring surface may perform representation-preserving canonicalization. Source repair
-requires diagnostics and provenance, while semantic normalization belongs to ADR 0013 postprocess.
-Source identity and provenance follow ADR 0036 rather than overloading dense IDs or names. Producer
-code cannot extract or replace the retained owner, physical account, operation ledger, validation
-proof, or generation authority.
+requires diagnostics and preserves actual source facts; semantic normalization belongs to ADR 0013
+postprocess. Source identity, optional direct origins and metadata follow ADR 0048 rather than
+overloading dense IDs or names. Producer code cannot extract or replace retained owners, private
+tables, candidate origins, the operation ledger or generation authority. No detachable validation
+proof grants those capabilities.
 
 ## Zero-Copy Policy
 
@@ -220,13 +221,22 @@ change public `Scene` semantics.
 Parsers must avoid unbounded growth patterns on large assets:
 
 - validate declared counts and checked `count * element_size`/cell totals before reservation
-- use ADR 0047's owning-domain protocol: charge attempted work before an action, obtain live capacity
-  reservations before `try_reserve` or `try_reserve_exact`, and record committed output only at
-  successful publication; these evidence classes are never interchangeable
+- use ADR 0047's owning-domain protocol: admit attempted work before processing, record completion
+  only for host-observed returned actions, and obtain live capacity before `try_reserve` or
+  `try_reserve_exact`; work and storage remain separate facts
+- consume the original `CapacityPlan` envelope and reconcile actual returned capacities; headers,
+  backing and replacement overlap remain admitted before allocation
 - propagate allocation failure as a typed resource error; input-derived `Vec::with_capacity` is
   forbidden because capacity allocation may panic or abort outside the failure contract
-- release phase-live reservations when temporary storage is dropped without refunding consumed work
+- destroy temporary payloads before releasing their invocation reservations, without refunding work
 - record benchmark and peak-live evidence before adding pooling or custom allocators
+
+Each import or edit enforces its own work, live-byte and private evidence-storage limits. Sharing
+existing source backing is not a new allocation. One attribution follows a new shared allocation
+through its last actual alias: final release frees the header, destroys payload/backing, then releases
+attribution. Inline storage destroys payload first. Published owners retain only weak ledger edges
+and no control owner. Completed Scenes and reports inherit no quota, and Baozi no longer governs
+aggregate retained memory across operations. ADRs 0044 and 0047 own these lifetime and admission rules.
 
 ## Mutation Policy
 
@@ -240,12 +250,18 @@ ValidatedScene -> private edit transaction -> central validation -> candidate ->
 
 The parser returns `ParseResult<()>`; the session retains the actual validated candidate and its
 originating operation identity. No public draft descriptor or detachable validation proof crosses
-the format boundary. Final publication retains the original operation's control, destination and
-generation obligations.
+the format boundary. Final publication retains the original operation's control, actual-output
+ownership and generation obligations.
 
-The core edit transaction is the only canonical mutation boundary. It shares unchanged owned
-storage, builds affected replacements privately, and publishes a new generation only after central
-validation.
+The Core edit transaction is the only canonical mutation boundary. It owns the exact input borrow
+and one original `DirectStoreOperation` through consuming completion. Preparation receives that
+stored source; build accepts no independently replaceable Scene or raw operation. Actual source/table
+checks, generation-qualified targets and the candidate's private original-ledger identity remain
+mandatory. It shares unchanged storage and qualifies replacements through checked writers and actual
+destination relations. Accepted changed completion reserves one generation after final control-owner
+disposal. Completion returns owned results and ends the source borrow before the caller constructs its report
+and swaps the Scene root once. Unchanged results, returned failures and unwind preserve the original
+root and generation.
 Postprocess and user-authored changes use this same boundary; neither mutates a `ValidatedScene` in
 place. This ADR supplies the lower-level ownership and representation boundary consumed by ADR 0032;
 exact remap, rollback, and derived-data rules remain authoritative there. The reference is not a
@@ -364,9 +380,9 @@ Negative:
 1. Canonical mesh indices and dense Scene-local identities remain `u32`. Inputs above the admitted
    range fail before materialization. A wider index model requires a new Accepted decision covering
    every affected payload, algorithm, limit, snapshot, and postprocess cost.
-2. `ValidatedScene` is not `Clone`. Sharing is expressed through explicit derived generations and
-   ADR 0044 physical lineage, not by an implicit owner duplication whose cost and generation
-   semantics are unclear.
+2. `ValidatedScene` is not `Clone`. Explicit derived generations share actual immutable field owners
+   through Core's source-bound transaction and ADR 0044's final-owner mechanism. They retain no
+   persistent account or publication-lineage receipt.
 3. Inspection borrows the owning `ValidatedScene` through bounded semantic methods, snapshots, and
    future domain views. Baozi will not introduce a second borrowed Scene model or expose retained
    storage layout to satisfy inspection.

@@ -1863,12 +1863,6 @@ mod tests {
         .expect("the fixture must initialize the import session")
     }
 
-    fn assert_storage_released(failure: &ImportFailure) {
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    }
-
     #[test]
     fn mixed_text_preserves_bom_newlines_replacements_and_borrowed_line_views() {
         let plan = request(
@@ -2299,7 +2293,6 @@ mod tests {
             .dimension(ImportDimension::DecodeWork)
             .unwrap();
         assert!(decode.consumed() <= 8);
-        assert_storage_released(&failure);
     }
 
     fn collect_lines<'input, 'session>(
@@ -2365,7 +2358,6 @@ mod tests {
                     abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. })
                 ))
             );
-            assert_storage_released(&failure);
         }
     }
 
@@ -2387,7 +2379,6 @@ mod tests {
                 abort.cause(), ScopeAbortCause::Ledger(_)
             ))
         );
-        assert_storage_released(&failure);
         assert_eq!(
             failure
                 .ledger()
@@ -2453,7 +2444,6 @@ mod tests {
                     "{failure:?}"
                 );
             }
-            assert_storage_released(&failure);
             assert_eq!(
                 failure
                     .ledger()
@@ -2491,7 +2481,6 @@ mod tests {
                 .map_or(0, |evidence| evidence.consumed()),
             0,
         );
-        assert_storage_released(&failure);
     }
 
     #[test]
@@ -2511,7 +2500,6 @@ mod tests {
                 abort.cause(), ScopeAbortCause::Allocation { resource: "test-line-index" }
             ))
         );
-        assert_storage_released(&failure);
         assert!(failure.diagnostics().is_empty());
     }
 
@@ -2550,7 +2538,6 @@ mod tests {
                     abort.cause(), ScopeAbortCause::DescriptorContract { code: actual } if *actual == code
                 ))
             );
-            assert_storage_released(&failure);
         }
     }
 
@@ -2585,7 +2572,6 @@ mod tests {
                 abort.cause(), ScopeAbortCause::FormatRecoveryRejectedByConformance { .. }
             ))
         );
-        assert_storage_released(&failure);
     }
 
     #[test]

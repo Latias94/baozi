@@ -39,10 +39,12 @@ use crate::canonical_scene::store::typed_storage::edit::space_nodes::NodeSpacePl
 use crate::canonical_scene::store::typed_storage::edit::space_spatial::SpatialSpacePlanError;
 use crate::identity::{PrimitiveId, SceneGenerationId};
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, StoreOutputExecution, StoreOutputOrigin,
+    DirectStoreOperation, StoreActionExecution, StoreExecutionPolicy, StoreOutputExecution,
+    StoreOutputOrigin,
 };
 use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError, StoreWorkError,
+    LedgerLimits, OperationControl, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
+    StoreWorkError,
 };
 use thiserror::Error;
 
@@ -295,12 +297,17 @@ pub enum SceneEditRejection<D> {
     },
 }
 
-/// One request borrowing the exact input and its charged preparation buffers until build.
-pub struct SceneEditTransaction<'a> {
-    input: &'a ValidatedScene,
-    replacement: EditRequest<'a>,
-    limits: SceneValidationLimits,
-    selection_scratch: Option<SceneGeometryPlanScratch<'a>>,
+/// Owns the exact immutable source borrow and its original invocation.
+#[must_use = "the source-owned edit must be completed or deliberately dropped"]
+pub struct SceneEditTransaction<'scene, O, PP, U, D>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    input: &'scene ValidatedScene,
+    operation: DirectStoreOperation<O, PP, U, D>,
 }
 
 /// Actual validated owners and evidence. No source or preparation buffer is borrowed here.
@@ -319,120 +326,169 @@ struct BuiltSceneEdit<'a> {
     source_generation: SceneGenerationId,
 }
 
-impl<'a> SceneEditTransaction<'a> {
-    pub fn geometry(
-        input: &'a ValidatedScene,
-        replacements: &'a [SceneGeometryReplacement<'a>],
-        scratch: SceneGeometryPlanScratch<'a>,
-        limits: SceneValidationLimits,
-    ) -> Self {
-        Self {
-            input,
-            replacement: EditRequest::Selection { replacements },
-            limits,
-            selection_scratch: Some(scratch),
-        }
-    }
-
-    pub fn space(
-        resolved: ResolvedSceneSpaceConversion<'a>,
-        limits: SceneValidationLimits,
-    ) -> Self {
-        Self {
-            input: resolved.input,
-            replacement: EditRequest::ConvertSpace(resolved),
-            limits,
-            selection_scratch: None,
-        }
-    }
-
-    fn build<O, PP, U, D>(
-        mut self,
-        semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    ) -> Result<BuiltSceneEdit<'a>, SceneEditRejection<D>>
-    where
-        O: OperationOwner,
-        PP: ProgressPhase,
-        U: ProgressUnit,
-        D: Copy + Debug + Send + Sync + 'static,
-    {
-        let input = self.input;
-        semantic.tighten_remaining_work(self.limits.max_work())?;
-        let work_started = semantic.consumed_work()?;
-        let (plan, pending) = match self.replacement {
-            EditRequest::Selection { replacements } => selected::plan(
-                input,
-                replacements,
-                self.selection_scratch
-                    .take()
-                    .ok_or(SceneEditCompileError::InvalidSource)?,
-                semantic,
-            )?,
-            EditRequest::ConvertSpace(resolved) => {
-                space::check_capabilities(resolved, semantic)?;
-                let plan = SceneSpacePlan::try_new(
-                    &input.as_node_scene().tables,
-                    resolved.conversion,
-                    semantic,
-                )
-                .map_err(map_space)?;
-                let pending = BoundPendingNodeSceneEdit::try_space_conversion(
-                    input.as_node_scene(),
-                    plan,
-                    &mut || {
-                        semantic
-                            .run_unit(|| ())
-                            .map_err(StoreRuntimeError::from)
-                            .map_err(NodeSceneEditPlanError::from)
-                    },
-                )
-                .map_err(map_plan)?;
-                (EditStoragePlan::ConvertSpace(plan), pending)
-            }
-        };
-        let scene =
-            super::graph::construct_scene_edit(semantic, &pending, self.limits, work_started)?;
-        let facts = plan
-            .facts(input.as_node_scene(), self.replacement, &scene.tables)
-            .ok_or_else(SceneEditRejection::construction_invariant)?;
-        Ok(BuiltSceneEdit {
-            scene,
-            origin: semantic.origin(),
-            facts,
-            storage: plan,
-            source_generation: input.generation(),
-        })
-    }
-}
-
-/// Builds the actual tables and retained evidence on the original source-bound operation.
-pub fn build_direct_scene_edit<O, PP, U, D>(
-    transaction: SceneEditTransaction<'_>,
-    operation: &mut DirectStoreOperation<O, PP, U, D>,
-    evidence_dimension: usize,
-) -> Result<SceneEditCandidate, SceneEditRejection<D>>
+impl<'scene, O, PP, U, D> SceneEditTransaction<'scene, O, PP, U, D>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let source = transaction.input.as_node_scene().lineage();
-    let built =
-        operation.with_output_execution_from(source, |execution| transaction.build(execution))?;
-    let evidence = operation.with_action_execution(|execution| {
-        evidence::build_evidence(
-            execution,
-            built.storage,
-            built.facts,
-            built.source_generation,
+    /// Starts one invocation bound to this exact immutable source.
+    pub fn try_new(
+        input: &'scene ValidatedScene,
+        control: OperationControl<PP, U>,
+        limits: LedgerLimits<D>,
+        policy: StoreExecutionPolicy,
+    ) -> Result<Self, StoreRuntimeError<D>> {
+        let operation = DirectStoreOperation::try_new(control, limits, policy)?;
+        Ok(Self { input, operation })
+    }
+
+    /// Lends the stored source and a short execution region on the original operation.
+    pub fn with_action_execution<R, E>(
+        &mut self,
+        body: impl for<'op> FnOnce(
+            &'scene ValidatedScene,
+            &mut StoreActionExecution<'op, O, PP, U, D>,
+        ) -> Result<R, E>,
+    ) -> Result<R, E>
+    where
+        E: From<StoreRuntimeError<D>>,
+    {
+        let input = self.input;
+        self.operation
+            .with_action_execution(|execution| body(input, execution))
+    }
+
+    /// Builds owned tables and evidence from a short borrow of the prepared selection.
+    pub fn build_geometry<'build>(
+        &'build mut self,
+        replacements: &'build [SceneGeometryReplacement<'build>],
+        scratch: SceneGeometryPlanScratch<'build>,
+        limits: SceneValidationLimits,
+        evidence_dimension: usize,
+    ) -> Result<SceneEditCandidate, SceneEditRejection<D>>
+    where
+        'scene: 'build,
+    {
+        self.build_request(
+            EditRequest::Selection { replacements },
+            Some(scratch),
+            limits,
             evidence_dimension,
         )
-    })?;
-    Ok(SceneEditCandidate {
-        scene: built.scene,
-        origin: built.origin,
-        evidence,
+    }
+
+    /// Rejects a resolved request from any source other than this transaction's input.
+    pub fn build_space<'build>(
+        &'build mut self,
+        resolved: ResolvedSceneSpaceConversion<'build>,
+        limits: SceneValidationLimits,
+        evidence_dimension: usize,
+    ) -> Result<SceneEditCandidate, SceneEditRejection<D>>
+    where
+        'scene: 'build,
+    {
+        self.build_request(
+            EditRequest::ConvertSpace(resolved),
+            None,
+            limits,
+            evidence_dimension,
+        )
+    }
+
+    fn build_request<'build>(
+        &'build mut self,
+        replacement: EditRequest<'build>,
+        selection_scratch: Option<SceneGeometryPlanScratch<'build>>,
+        limits: SceneValidationLimits,
+        evidence_dimension: usize,
+    ) -> Result<SceneEditCandidate, SceneEditRejection<D>>
+    where
+        'scene: 'build,
+    {
+        let input: &'build ValidatedScene = self.input;
+        let built = self.operation.with_output_execution(|semantic| {
+            if let EditRequest::ConvertSpace(resolved) = replacement
+                && !std::ptr::eq(input.as_node_scene(), resolved.input.as_node_scene())
+            {
+                return Err(SceneEditCompileError::InvalidSource.into());
+            }
+            materialize_request(input, replacement, selection_scratch, limits, semantic)
+        })?;
+        let evidence = self.operation.with_action_execution(|execution| {
+            evidence::build_evidence(
+                execution,
+                built.storage,
+                built.facts,
+                built.source_generation,
+                evidence_dimension,
+            )
+        })?;
+        Ok(SceneEditCandidate {
+            scene: built.scene,
+            origin: built.origin,
+            evidence,
+        })
+    }
+}
+
+fn materialize_request<'build, O, PP, U, D>(
+    input: &'build ValidatedScene,
+    replacement: EditRequest<'build>,
+    mut selection_scratch: Option<SceneGeometryPlanScratch<'build>>,
+    limits: SceneValidationLimits,
+    semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
+) -> Result<BuiltSceneEdit<'build>, SceneEditRejection<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    semantic.tighten_remaining_work(limits.max_work())?;
+    let work_started = semantic.consumed_work()?;
+    let (plan, pending) = match replacement {
+        EditRequest::Selection { replacements } => selected::plan(
+            input,
+            replacements,
+            selection_scratch
+                .take()
+                .ok_or(SceneEditCompileError::InvalidSource)?,
+            semantic,
+        )?,
+        EditRequest::ConvertSpace(resolved) => {
+            space::check_capabilities(resolved, semantic)?;
+            let plan = SceneSpacePlan::try_new(
+                &input.as_node_scene().tables,
+                resolved.conversion,
+                semantic,
+            )
+            .map_err(map_space)?;
+            let pending = BoundPendingNodeSceneEdit::try_space_conversion(
+                input.as_node_scene(),
+                plan,
+                &mut || {
+                    semantic
+                        .run_unit(|| ())
+                        .map_err(StoreRuntimeError::from)
+                        .map_err(NodeSceneEditPlanError::from)
+                },
+            )
+            .map_err(map_plan)?;
+            (EditStoragePlan::ConvertSpace(plan), pending)
+        }
+    };
+    let scene = super::graph::construct_scene_edit(semantic, &pending, limits, work_started)?;
+    let facts = plan
+        .facts(input.as_node_scene(), replacement, &scene.tables)
+        .ok_or_else(SceneEditRejection::construction_invariant)?;
+    Ok(BuiltSceneEdit {
+        scene,
+        origin: semantic.origin(),
+        facts,
+        storage: plan,
+        source_generation: input.generation(),
     })
 }
 
@@ -521,7 +577,7 @@ fn check_morph_dependencies<D, C: TypedStorageBuildControl<Error = StoreRuntimeE
 
 #[cfg(test)]
 mod tests {
-    use super::super::super::tests::{test_account, test_factory};
+
     use super::super::tests::{build_populated_spatial_scene, build_single_trs_scene};
     use super::*;
     use crate::canonical_scene::store::construction::TestDimension;
@@ -545,21 +601,12 @@ mod tests {
 
     #[test]
     fn resolved_request_keeps_the_exact_same_generation_source_borrow() {
-        let factory = test_factory();
-        let account = test_account(&factory, 1_024);
-        let first = build_populated_spatial_scene(account, &AtomicU64::new(1));
-        let second_factory = test_factory();
-        let second =
-            build_populated_spatial_scene(test_account(&second_factory, 1_024), &AtomicU64::new(1));
+        let first = build_populated_spatial_scene(&AtomicU64::new(1));
+        let second = build_populated_spatial_scene(&AtomicU64::new(1));
         let first_scene = ValidatedScene::from_node_scene(first.scene);
         let second_scene = ValidatedScene::from_node_scene(second.scene);
         assert_eq!(first_scene.generation(), second_scene.generation());
-        assert!(
-            !first_scene
-                .as_node_scene()
-                .lineage()
-                .is_same_publication(second_scene.as_node_scene().lineage())
-        );
+
         let mut resolved = None;
         let allocation = allocation_counter::measure(|| {
             let request =
@@ -568,10 +615,41 @@ mod tests {
             resolved = Some(request);
         });
         assert_eq!(allocation.count_total, 0);
-        let transaction =
-            SceneEditTransaction::space(resolved.unwrap(), SceneValidationLimits::default());
+        let (mut transaction, _, evidence_dimension) =
+            super::super::tests::direct_scene_edit_operation(
+                &first_scene,
+                OperationControl::default(),
+            );
         assert!(std::ptr::eq(transaction.input, &first_scene));
         assert!(!std::ptr::eq(transaction.input, &second_scene));
+        let foreign =
+            resolve_scene_space_conversion(&second_scene, TargetSpace::STANDARD, None).unwrap();
+        let cause = match transaction.build_space(
+            foreign,
+            SceneValidationLimits::default(),
+            evidence_dimension,
+        ) {
+            Ok(_) => {
+                panic!("equal generation metadata cannot substitute the actual borrowed source")
+            }
+            Err(cause) => cause,
+        };
+        assert!(matches!(
+            cause,
+            SceneEditRejection::Compile(SceneEditCompileError::InvalidSource)
+        ));
+        let completed = transaction
+            .finish_without_output(
+                Some(cause.stable_code()),
+                crate::canonical_scene::store::construction::final_progress(),
+            )
+            .unwrap();
+        assert!(completed.output.is_none());
+        assert!(matches!(
+            completed.terminal_cause,
+            baozi_operation::StoreTerminalCause::Failure(_)
+        ));
+        drop(completed);
         let mut control = Control::default();
         let storage = SceneSpacePlan::try_new(
             &first_scene.as_node_scene().tables,
@@ -594,15 +672,11 @@ mod tests {
         drop(second_scene);
         drop(first.report);
         drop(second.report);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
-        assert_eq!(second_factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn explicit_source_assumptions_are_a_changed_declaration() {
-        let factory = test_factory();
-        let account = test_account(&factory, 1_024);
-        let source = build_single_trs_scene(account, &AtomicU64::new(1));
+        let source = build_single_trs_scene(&AtomicU64::new(1));
         let scene = ValidatedScene::from_node_scene(source.scene);
         assert!(matches!(
             resolve_scene_space_conversion(&scene, TargetSpace::STANDARD, None),
@@ -644,14 +718,11 @@ mod tests {
         assert!(!facts.reverse_winding);
         drop(scene);
         drop(source.report);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn numeric_conversion_admits_camera_frames_and_winding_only_preserves_values() {
-        let factory = test_factory();
-        let account = test_account(&factory, 1_024);
-        let source = build_populated_spatial_scene(account, &AtomicU64::new(1));
+        let source = build_populated_spatial_scene(&AtomicU64::new(1));
         let scene = ValidatedScene::from_node_scene(source.scene);
         let scale = TargetSpace::try_new(
             Handedness::Right,
@@ -714,6 +785,5 @@ mod tests {
         );
         drop(scene);
         drop(source.report);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }

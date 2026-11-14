@@ -1,6 +1,6 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixture, GeometryFixtureData, GeometryFixtures, derived, finish_output,
+    GeometryFixture, GeometryFixtureData, GeometryFixtures, finish_output, fixture_operation,
 };
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
@@ -63,11 +63,11 @@ fn fixture(build: impl FnOnce(&mut GeometryFixtures) -> GeometryFixtureData) -> 
 }
 fn converted(source: &GeometryFixture, conversion: SpaceConversion) -> GeometryStorage {
     let plan = GeometrySpacePlan::try_new(source, conversion, &mut Control::default()).unwrap();
-    let mut operation = derived(&source.lineage);
+    let mut operation = fixture_operation();
     let value = operation
-        .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+        .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    finish_output(operation, value).0
+    finish_output(operation, value)
 }
 fn attribute(
     fixtures: &mut GeometryFixtures,
@@ -417,9 +417,8 @@ fn space_conversion_checks_remapped_indices_at_the_actual_write_boundary() {
         });
         let plan =
             GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap();
-        let mut operation = derived(&source.lineage);
-        let result = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution));
+        let mut operation = fixture_operation();
+        let result = operation.with_output_execution(|execution| plan.retain(execution));
         assert!(matches!(
             result,
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
@@ -1228,8 +1227,8 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
         );
         assert_eq!(control.completed, stop);
     }
-    let mut operation = derived(&source.lineage);
-    let result = operation.with_output_execution_from(&source.lineage, |execution| {
+    let mut operation = fixture_operation();
+    let result = operation.with_output_execution(|execution| {
         execution.tighten_remaining_work(0)?;
         plan.retain(execution)
     });
@@ -1247,7 +1246,7 @@ fn transformed_field_factories_preserve_exact_work_and_interrupted_prefixes() {
         let capacities = payload_capacities(attribute.payload.as_ref()).unwrap();
         let expected = attribute_work(attribute).unwrap();
         let mut control = Control::default();
-        let (_payload, _, _) = plan
+        let (_payload, _) = plan
             .copy_payload(attribute, remap, spatial, capacities, &mut control)
             .unwrap();
         assert_eq!(control.completed, expected);

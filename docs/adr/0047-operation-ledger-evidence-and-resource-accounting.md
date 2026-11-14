@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-13
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -16,7 +16,7 @@ evidence:
   - crates/baozi-operation/src/ledger/work.rs
   - crates/baozi-operation/src/ledger/evidence.rs
   - crates/baozi-operation/src/concrete_store/execution/exclusive/actions/output.rs
-  - crates/baozi-operation/src/retained/typed_output.rs
+  - crates/baozi-operation/src/retained/allocation/storage.rs
   - docs/research/2026-11-02-typed-format-context-design.md
   - crates/baozi-import/src/scope.rs
   - crates/baozi-import/src/metered_storage.rs
@@ -38,18 +38,18 @@ semantic derivation-graph and source-scope transcript operations. Their deleted
 work, detail/digest byte limits and collapse-evidence dimensions are not charged
 as compatibility micro-units. Actual selection cardinalities, allocations,
 source/metadata writes, physical lifetime and terminal facts retain the same
-original operation and ledger. Physical account lineage is independent of the
-removed semantic history graph.
+original operation and ledger. ADR 0044 separately replaces persistent accounts
+and publication lineage with invocation-local attribution and final-owner release.
 
 ## Status and Authority
 
-This accepted ADR is the sole authority for operation attempted, consumed, live, peak, actual output
-observations, and aggregate/dimension accounting semantics. It supersedes ADR 0022, whose private
-typestates, complete dimension enumerations, byte transcripts, and migration-era command sequences
+This accepted ADR is the sole authority for operation attempted/completed work, private live-byte
+admission, public peaks and aggregate/dimension accounting semantics. It supersedes ADR 0022, whose
+private typestates, complete dimension enumerations, byte transcripts and migration-era command sequences
 remain historical implementation context rather than architectural authority.
 
-ADR 0044 separately owns retained physical allocation lifetime and account lineage. Domain crates
-own their closed dimension rows. Lifecycle evidence and observer progress remain separate concerns
+ADR 0044 separately owns allocation-bound attribution, immutable sharing and final-owner release.
+Domain crates own their closed dimension rows. Lifecycle evidence and observer progress remain separate concerns
 under ADRs 0046 and 0033. This ADR owns the common accounting meaning and the rules that make
 evidence non-refundable and fail closed.
 
@@ -57,11 +57,16 @@ Acceptance does not itself claim implementation conformance, format maturity, or
 
 ## Context
 
-Local limits do not bound aggregate hostile work or simultaneous memory. A refundable counter lets
-repeated failed attempts erase attacker-controlled work. A debit-only byte counter cannot describe
+Per-resource limits alone do not bound an invocation's total hostile work or simultaneous new
+storage. A refundable work counter lets repeated failed attempts erase attacker-controlled work.
+A debit-only byte counter cannot describe
 temporary live storage, peak use, retained output, or published failure evidence. Sharing physical
-storage across Scene generations further requires logical operation evidence to remain distinct from
+storage across Scene generations requires invocation evidence to remain distinct from
 allocation ownership.
+
+Limits apply independently to each operation. Completed Scenes and reports inherit no quota from
+their creating invocation. Baozi provides no aggregate retained-memory ceiling across operations;
+applications choose how many completed results to retain.
 
 Baozi therefore needs one small accounting model shared by import, standalone Scene construction,
 and postprocess without exposing a generic resource policy to format code.
@@ -92,24 +97,27 @@ One invocation owns attempted, consumed, pending-consumption, work-policy and sc
 Its `WorkState` lends exclusive `WorkView` loans to positional actions and linear envelopes.
 These borrow the actual rows and header, with no dynamic work borrow or reference-counted work
 owner across an action.
-Storage reservations and physical payload owners retain independently synchronized storage state
-and may outlive or be released independently of the invocation. There is no shared-work backend or
-second mutable accounting copy.
+Storage reservations use independently synchronized state in that same ledger. Actual payload
+owners may outlive execution, but published owners retain only weak attribution edges. There is no
+shared-work backend, persistent quota account or second mutable accounting copy.
 
 A dimension that accounts for both work and storage is split by field. Work limits accompany local
 work; live-byte limits accompany storage. Tightening a mixed policy observes
 and updates both halves in one joint transaction. Work and storage use the same closed row
 positions; no dimension directory or reusable work-layout binding accompanies an action.
 
-Dimension rows and snapshots contain actual attempted/consumed work and current/peak live bytes.
+Private dimension rows track attempted/consumed work and current/peak live bytes. Published
+dimension snapshots retain attempted/consumed work and peak live bytes only.
 The retired general publication backend supplies no pending, committed, canonical-committed or
 published-evidence dimension quantity. Those columns, their policy axes and zero-only accessors are
 removed. `DimensionPolicy::counter(attempted, consumed)` and
-`reservable_bytes(attempted, consumed, live)` retain only enforceable limits. Import's accepted Scene
-count and postprocess's Scene/evidence-member counts derive from actual returned domain owners.
+`reservable_bytes(attempted, consumed, live)` retain only enforceable limits. Actual result
+dispositions and semantic/remap readers describe accepted output; resource reports retain no
+Scene-publication or evidence-member count mirrors.
 
 Numerical phase current/peak/retained bytes, phase queries and phase-only consistency checks are
-removed. Aggregate and dimension byte policies, retained totals and reservation counts remain.
+removed. Aggregate and dimension byte policies remain. Current-live, retained-attribution and
+reservation counts remain private admission and quiescence state, not frozen terminal audits.
 Origin-attributed phase peaks are intentionally no longer observable and cannot be reconstructed
 from progress events. Import's session-owned `last_completed()` evidence retains actual lifecycle
 boundaries, including `DraftBuilt` and `Validated`; observer progress retains its own phases,
@@ -133,13 +141,13 @@ Numeric work and shared storage guards do not cross allocator entry, extension c
 destruction. The generic public numerical checkpoint, interim full snapshot, generic finish API
 and its errors, and reservation transition/split/relabel protocols are retired. Bounded action and
 service control polls and domain consuming completion remain. Terminal capture uses the original preadmitted
-dimension staging and actual administrative coverage; it neither copies a full interim snapshot
+dimension staging and actual metadata/backing coverage; it neither copies a full interim snapshot
 nor restores an earlier counter baseline.
 
 ### Parser Admission and Storage Identity
 
 Format code uses concrete `ParseContext` services. It does not bind work roles, hold numeric
-frames, return completion arrays or borrow physical account capabilities. Private host services
+frames, return completion arrays or borrow raw storage-accounting capabilities. Private host services
 borrow the one operation only for their actual IO, storage, evidence or canonical work; a service
 borrow does not add another parser entry/final checkpoint or rescan quiescent parser frames.
 The registry and terminal owner retain unwind containment, first-cause latching and final control.
@@ -155,7 +163,7 @@ before the next batch. A format must not request an unbounded batch to evade con
 
 `MeteredVec`, `MeteredString`, `MeteredOrderedMap` and `MeteredDecodedText` own payload and capacity
 reservations together. Identity uses the session issuer and terminal latch; containers retain no
-mutable context, numeric work owner or physical account API. Context writers check the issuer
+mutable context, numeric work owner or raw ledger API. Context writers check the issuer
 before allocation or mutation, including capacity-fit operations. Actual backing is admitted before
 allocator entry and reconciled afterward. Reserved writes fill admitted capacity under the caller's
 bounded batch; they neither allocate nor claim additional observed completion. Decoded logical
@@ -188,10 +196,10 @@ The planes are non-interchangeable:
 | --- | --- | --- |
 | Attempted | admitted work or item amount before processing, including parser batches | never decreases |
 | Consumed | host-observed action units that completed, including a completed semantic rejection | never decreases |
-| Live | currently owned temporary or attributable storage | decreases only after verified release |
-| Peak | greatest live amount observed | never decreases |
+| Live (private) | currently owned temporary or attributable new storage in this invocation | decreases only after actual destruction or completion retirement |
+| Peak | greatest invocation live amount observed | never decreases |
 | Scene output | actual accepted replacement: zero or one | derived from the consuming completion's owned output |
-| Domain evidence | actual owned report/remap buffers | derived from concrete payloads, independently of their bytes |
+| Domain evidence | actual owned report/remap buffers and semantic lengths | no resource-count mirror substitutes for the payload |
 
 Attempted and consumed are not reservations. Live storage is not work. A Scene count is not a
 physical allocation owner. Result observations never substitute for the actual retained buffers.
@@ -252,90 +260,99 @@ ceiling to that file length or reject an otherwise legal short-read stream durin
 Live capacity is reserved before allocation or growth, bound to one operation/session owner, and
 resized to the actual admitted capacity. Release occurs only after the owned allocation or evidence
 has been destroyed and owner identity has been verified. `mem::forget`, wrong-owner release,
-uncertain deallocation, or baseline drift fails closed rather than optimistically refunding.
+baseline drift or a surviving alias cannot recover active invocation budget early.
 
 Temporary parser storage uses one `baozi-import`-owned metered-storage module. Format crates may wrap
 it semantically but cannot implement competing reserve/grow/shrink logic. Canonical retained storage
-uses ADR 0044's physical owner and account; the operation ledger records why new retained storage was
-created, not how long every shared allocation remains alive.
+uses ADR 0044's allocation-bound owner; the ledger records simultaneous new storage and work for
+this invocation. Existing source backing is not newly charged to an edit's storage budget.
 
 The same retained mechanism applies to import evidence and resource observations. Actual cache,
-resource and request paths, immutable snapshots and returned records retain their capacity leases
+resource and request paths, immutable snapshots and returned records retain their actual capacity owners
 for their real overlapping lifetimes. Completing observations does not release arrays or strings
 that remain owned during Scene construction. Canonical quotient/transcript/hash and negative-proof
 storage/work no longer exist and receive no accounting dimensions.
 
-Allocation-bound output attribution keeps its original ledger owner and dimension position. The
-central ledger accumulates it in its existing rows while owners retain their physical leases. A weak
-edge to that existing ledger allocation permits exact pre-publication rollback without allocating a
-shared header per payload. No terminal reservation array grows with the maximum resource-relation
-count. Direct completion checks actual temporary storage and work quiescence, then retires operation
-attribution. The immutable terminal snapshot can therefore report zero operation-live
-bytes while retained data remains truthfully charged to its physical account. An early token drop
-without an allocation-bound physical owner is not a transfer.
+Allocation-bound attribution keeps the original ledger identity, dimension position and byte
+envelope. One attribution lives inside each shared allocation through its final actual alias; a
+nonfinal handle drop refunds nothing. The final shared owner frees its header, destroys payload and
+backing, then releases attribution. Inline owners destroy payload before attribution. The same order
+holds during ordinary host unwind. Private live counters may decrease only after real destruction
+while the invocation remains active.
 
-The private physical attribution capability erases only producer labels from that same ledger's
-Arc/Weak edge and positioned release/classification operations. It allocates no Box, ledger,
-shared header or alternate accounting state. Classification keeps its typed owner-mismatch or
-overflow reason. Storage owners remain independent of the producer's vocabulary, with verified
-payload destruction preceding attribution release.
+Retained-output classification replaces the strong edge with a `Weak` edge to the same ledger,
+without refunding active live bytes. Pre-completion rollback upgrades that edge and releases the
+original positioned attribution after destruction. Direct completion checks temporary-storage and
+work quiescence, retires retained attribution, then destroys the original ledger before exposing
+returned owners. Later owner drops free storage without revising completed evidence. No terminal
+reservation array grows with the resource-relation count.
+
+The private attribution capability erases producer labels only. Arc/Weak coercion adds no Box,
+ledger, shared header or alternate accounting state. Classification retains typed owner-mismatch
+and overflow reasons. Actual `CapacityPlan` envelopes, returned-capacity checks, fallible shared
+headers and byte-only reservations remain; binding valid inline storage is infallible. Removed
+physical allocation-count quotas are not replaced by ignored parameters or compatibility accounts.
 
 Import's retained admission registers output attribution before allocating its evidence storage.
 The containing owners keep the same reservations through terminal preparation, so this path does
 not require a second unmetered walk over every diagnostic or resource request at finalization.
-Transient graph/hash storage still uses ordinary reservations and is destroyed before the snapshot.
-An operation-live zero at terminal therefore does not assert that physical evidence has been freed.
+Transient dependency/hash storage still uses ordinary reservations and is destroyed before the
+snapshot. Retained result storage may remain alive after private attribution is retired; there is
+no public terminal-live audit or global retained-memory counter.
 
 ### Terminal Accounting
 
 Ordinary import pre-admits the retained lifetime of its terminal snapshot backing inside the
 caller's hard total. Completion moves the original dense dimension vector into the result; it
-allocates no second snapshot, atomic evidence array, or fallback product. The same operation and physical account own
-execution and completion. After parser scratch and rejected candidates end, final control and
+allocates no second snapshot, atomic evidence array or fallback product. The same original operation
+owns execution and completion. After parser scratch and rejected candidates end, final control and
 control-owner disposal precede generation. Numerical Scene completion preserves its local cause
-without holding the physical-account mutex. Retained output attribution retires independently of physical leases;
-the numerical ledger is destroyed before any returned physical owner may release its weak
+and retires retained attribution without destroying surviving output storage.
+The numerical ledger is destroyed before any returned storage owner may release its weak
 attribution. A safely finalized rejection keeps its actual error storage and commits zero Scenes.
 
-`LedgerSnapshot` is nongeneric and exposes scalar observations plus
+`LedgerSnapshot` is nongeneric and exposes the invocation peak plus
 `dimension(usize) -> Option<&DimensionSnapshot>`, without keyed enumeration or phase queries.
-`ImportLedgerSnapshot` owns the admitted `RetainedStorage<LedgerSnapshot>` and small terminal
-facts, projecting `ImportDimension` to its ordinal position at the private boundary. The vector
-is the original admitted staging, with its physical lifetime admitted under `ScratchBytes` before
+Dimension rows expose `attempted()`, `consumed()` and `peak_live_bytes()`.
+`ImportLedgerSnapshot` owns the admitted `RetainedStorage<LedgerSnapshot>`, projecting
+`ImportDimension` to its ordinal position at the private boundary. The vector
+is the original admitted staging, with its actual capacity admitted under `ScratchBytes` before
 callbacks. Ordinary import has no synthetic `LedgerStorage` or `ScenePublications` dimension;
-the public publication count is the actual
-completed Scene's zero/one fact. Canonical output bytes retain their real storage attribution.
+the actual result owns zero or one Scene. Canonical output bytes retain their real storage attribution.
 
-Edits use that same direct completion implementation. Derived startup obtains a single account
-handle by cloning its existing owner and binds the exact source publication, without
-issuing a destination publication ID. Sequential action and source-bound output loans borrow the
-same coordinator and counters. No output is a successful request in its own right; it still checks
-quiescent work, handled failures, final control and control-owner disposal.
-It reserves neither a generation nor a publication ID. Missing required import output still fails.
+Edits use that same direct completion implementation under their own limits. Core's transaction owns
+the real source borrow and one `DirectStoreOperation` from startup through consuming completion.
+Preparation receives the stored source; private build methods use short request loans and actual
+source/table checks rather than independently pairable source and operation inputs. The candidate's
+private original `LedgerIdentity` rejects a foreign invocation before generation reservation. No-output
+success still checks quiescent work, handled failures, final control and control-owner disposal,
+without reserving a generation. Missing required import output still fails.
 
 The closed edit candidate owns actual tables and complete evidence before terminal completion.
 Selected evidence owns typed target rows, corner origins and face offsets in one allocation-bound
-storage owner. Each real nonempty buffer contributes one evidence member. Space report facts are
-inline and contribute zero. The final generation binds these facts by ownership moves only; no
+storage owner. Remap lengths come from those buffers; Space report facts are inline.
+The final generation binds these facts by ownership moves only; no
 post-completion remap allocation is allowed. The caller constructs its report before swapping its
 Scene root. Every returned failure and unchanged success leaves the original root in place.
 
-Postprocess copies its ten scalar resource observations from the original admitted snapshot,
-then destroys that snapshot through its physical lease. Its administrative and live/peak values
-refer to terminal capture, before that backing was released. Import retains its snapshot because
-its public evidence exposes typed dimension rows and aggregate facts; it has no numerical phase
+Postprocess copies attempted/completed work, invocation peak and `ScratchBytes` peak from the
+original admitted snapshot, then destroys its backing before releasing attribution. Import retains
+its snapshot because public evidence exposes typed dimension rows and the invocation peak; it has no numerical phase
 query. Postprocess's `peak_staging_bytes()` remains the `ScratchBytes` dimension peak, not a
 Planning-phase observation. Neither path publishes a separate numerical record, reserves protected
 work for a synthetic record, or owns a fallback publication graph.
 
-Administrative and physical admission cover actual remaining rows, shared payload and backing
-capacities. A nonempty terminal dimension vector contributes one backing allocation; nonexistent
-phase capacity is not charged. Removing phase state, directories and their enclosing metadata
-changes actual byte observations, exact-limit acceptance and potentially the first exhausted
-limit. Aggregate live, per-dimension work/live, independent evidence-byte and physical-account
-limits retain their meanings. No latency improvement or measured byte saving is established by
-this decision. `LedgerSnapshot`'s `Debug` and equality describe only surviving rows and scalars, so
-they no longer distinguish differences confined to the removed phase projection.
+Public snapshots and resource projections contain no terminal current-live, reservation or
+administrative audits, Scene-output counters or evidence-member mirrors. Their `Debug` and equality
+describe only surviving work and peak facts. Private current-live, reservation, retained-output,
+metadata-coverage and quiescence state still govern real admission and completion.
+
+The independent evidence-storage byte limit remains hard. It bounds actual ledger rows, progress
+state when observed and terminal staging; output snapshot backing is also admitted inside the
+invocation's live-byte total. Remaining headers and backing capacities still use `CapacityPlan` and
+actual-capacity reconciliation. Removing public audit fields removes no private evidence ownership,
+limit or cleanup obligation. Exact byte-limit boundaries describe the actual representation, not
+retired metadata. This decision establishes no latency improvement or measured byte saving.
 
 Terminal cause is sticky under the existing precedence rule: Requested is provisional and can be
 replaced by the first trusted Control, Ledger or ProductGraph cause; later trusted causes cannot
@@ -344,12 +361,12 @@ the owning domain boundary. A handled normal error can request rejection; swallo
 leaving work unresolved or unwinding cannot yield successful no-output completion. Startup and
 local completion failures expose original causes and do not fabricate a normal snapshot.
 
-Physical snapshots contain only actual current/peak/cumulative byte/allocation counters under
-[ADR0044](0044-retained-physical-storage-ownership-and-account-lineage.md). Application quarantine,
-containment event counts/ordinals/domain, action permits and physical fault-evidence products are
-removed. Private callback-free mutex/counter invariants use standard Rust failure semantics.
-`StoreCompletionError<D>` directly preserves publication-ID exhaustion or the original typed local
-Ledger cause. Counter budgets and actual storage ownership remain independent of that local cause.
+Persistent physical accounts, their snapshots and limits, membership, leases and publication-lineage
+IDs are removed under [ADR0044](0044-retained-physical-storage-ownership-and-account-lineage.md).
+Private callback-free ledger invariants retain ordinary Rust failure semantics.
+`StoreCompletionError<D>` directly preserves the original typed local Ledger cause; Core separately
+owns generation exhaustion. Counter budgets and actual storage ownership remain independent of that
+local cause.
 
 ### Closed Ordinal Dimension Rows
 
@@ -379,14 +396,15 @@ resolution directory. `PostProcessInvocationCause` distinguishes Limits, Runtime
 preserving original error sources, cleanup control and preparation counters. There is no catalog
 creation failure, process-local Store key brand, canonical key encoding or generic default tied to
 that removed vocabulary. Core execution capabilities retain typed dimension diagnostics and
-independent progress `PP`/`U`; its immutable Scene tables, source lineage, construction plans,
+independent progress `PP`/`U`; its immutable Scene tables, construction plans,
 candidates and evidence readers carry no accounting labels.
 
 ## Alternatives Considered
 
-### Option A: Independent local limits only
+### Option A: Independent per-resource limits only
 
-This cannot bound aggregate work, repeated dependency attempts, or simultaneous memory. Rejected.
+This cannot bound an invocation's total work, repeated dependency attempts or simultaneous new
+storage. Rejected.
 
 ### Option B: One refundable bytes-used counter
 
@@ -402,11 +420,11 @@ keeping physical allocation ownership separate. Chosen.
 
 Ordinary retained-handle cloning has no independent numerical work protocol. Actual domain loops,
 nonrefundable work/count admissions and control checkpoints bound traversal, acquisition and
-construction. Account membership, physical admission and final-owner lifetime govern each
-actual share. There is no reference-clone/typed-handle plan, completion frame or post-clone numeric
-failure. A
-changed import or edit commits one actual Scene output. A read-only operation commits zero Scene
-outputs. Domain evidence member observations count actual retained buffers, never bytes. Logical
+construction. Core's stored source borrow and private fields govern semantic sharing; Operation
+checkpoints and clones the actual immutable owner. One attribution follows that allocation through
+its last alias. There is no reference-clone/typed-handle plan, completion frame or post-clone numeric
+failure. An accepted import or changed edit yields one actual Scene. A read-only operation yields no
+Scene output. Domain readers expose actual report/remap facts without a resource member-count mirror. Logical
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
 
 Direct geometry sources use the same retained field factory as borrowed slices. Each 32-scalar
@@ -417,14 +435,14 @@ of its one completed work unit. Deleted format staging loops introduce no compen
 semantic counters or credits. Source-specific pre-IO caps remain actual format obligations, while
 the final Scene reports its real cardinalities.
 
-Import and edits consume the same direct mechanism and original numerical invocation/account.
+Import and edits consume the same direct mechanism and their own original numerical invocation.
 The candidate's actual operation identity, work/storage quiescence and final control remain mandatory. Removing generic evidence records removes only their construction
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v28`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v30`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
-construction. Cloning an account or storage handle no longer introduces two numerical micro-actions.
+construction. Cloning a storage handle introduces no numerical micro-actions.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
 topology summary and consume no discovery actions; the deleted per-primitive scan is not charged.
 Eligible indexed Smooth normals publish one row per fully covered vertex instead of repeating
@@ -472,7 +490,7 @@ actual declarations. Deformation keeps globally omitted defaults implicit and ch
 once; actual requirements/uniqueness/palette relations use scoped scratch after Validate. The Scene
 work envelope cumulatively includes construction, sizing, initialization and relations, without a
 central count/work proof or a new ledger. Changed edits narrow the existing work row before
-planning; stricter original limits, byte/commitment policies and terminal-cause precedence remain.
+planning; stricter original work/byte policies and terminal-cause precedence remain.
 A narrowed invocation allowance also covers its subsequent real completion work and is never
 restored to a looser ceiling.
 
@@ -494,11 +512,12 @@ Space retains complete source preflight and actual checked writes under the same
 constructor; repeated six-domain output recomputation and Fresh relation replay are removed.
 Fresh construction retains genuine deferred-target closure. No global validation switch, caller skip flag, inherited
 proof or transported count plan replaces these obligations. Bounded control, generation admission,
-actual shared capacity limits and physical leases retain their existing boundaries.
+invocation live-byte envelopes, actual-capacity checks and final-owner release remain mandatory.
 
 The v14 edit contract additionally removes encoded evidence root words, generic record validation,
-finite publication startup and protected terminal-record construction. Actual account/allocation
-sharing and concrete evidence copying keep their real work units. A successful exact work budget
+finite publication startup and protected terminal-record construction. Actual allocation sharing
+keeps its control checkpoint without a numerical clone unit; concrete evidence copying retains its
+real work units. A successful exact work budget
 covers all actual actions without a hidden terminal-record reserve. Changed construction and any
 remaining relation sizing, initialization and actual relations remain cumulative on the
 original ledger. Structural output count remains at most one per consuming completion.
@@ -508,7 +527,7 @@ original ledger. Structural output count remains at most one per consuming compl
 Positive:
 
 - hostile retries cannot erase attempted or consumed work;
-- current and peak memory remain observable independently of work;
+- invocation peaks remain observable independently of work while private live state enforces limits;
 - failure, panic, and cancellation preserve exact completed prefixes;
 - terminal evidence remains available without unbounded emergency allocation; and
 - physical sharing does not rewrite completed operation evidence.
@@ -517,6 +536,7 @@ Negative:
 
 - every operation owner must supply complete dimension rows in its closed ordinal order;
 - origin-attributed numerical phase bytes and their diagnostic distinctions are unavailable;
+- completed results have no aggregate retained-memory governance across operations;
 - actions must report completion at real semantic boundaries; and
 - closed builders keep partial storage local through cleanup/rollback; arbitrary owning payload or
   escaped-builder quarantine is outside hidden integration.
@@ -531,7 +551,7 @@ Negative:
 | Allocation occurs before budget admission | Critical | reserve and validate ownership before allocation/growth |
 | A container retains the executor or grows through a foreign session | High | retain an independent issuer/latch and require a matching explicit execution for growth |
 | A region leaks work or silently closes a forgotten scope | Critical | use higher-ranked region lifetimes and verify outstanding ownership before region success and terminal freeze |
-| Live bytes are refunded while storage remains reachable | Critical | couple the actual owner and lease; destroy storage before checked release; preserve unresolved construction separately |
+| Active invocation bytes are refunded while an alias remains reachable | Critical | keep one attribution in the shared allocation; free header and payload before final release |
 | Shared retained storage is charged once per Scene | High | separate operation attribution from ADR 0044 physical ownership |
 | Failure reporting allocates after exhausted work | High | admit actual bounded error/snapshot backing before callbacks and move owning facts at finish |
 | Raw ledger keys become public policy | High | expose only domain-owned dimensions and immutable snapshots |
@@ -543,13 +563,13 @@ Negative:
 | Failed admission side effects | zero action calls and zero consumed units | exact-limit and one-short tests |
 | Panic prefix | consumed equals the exact normally returned prefix | caught-panic action tests |
 | Cancellation prefix | last completed chunk is retained and next action is not run | chunk-boundary cancellation tests |
-| Live release | current live and active reservations reach zero after owner drop | allocation/drop-order tests |
+| Live release | private live and reservation state permits reuse only after actual owner destruction | allocation/drop-order tests |
 | Peak accuracy | peak equals the greatest simultaneously owned admitted capacity | staged allocation tests |
 | Semantic envelope | actual consumed work equals the sealed description on success | canonical construction/validation tests |
 | Region ownership | work/control cannot escape or cross threads; session-bound containers can leave a region | compile-fail and compile-pass capability tests |
 | Parser scope completion | forgotten zero/full scopes and incomplete callbacks cannot yield success | parser work and finalization contract tests |
 | Container lifetime | same-session growth remains admitted; foreign-session growth has no allocation side effects; payload drops before reservation | metered-storage identity, growth, and drop tests |
-| Physical/logical separation | shared payload is physically charged once without changing operation evidence | multi-generation lineage tests |
+| Ownership/evidence separation | aliases share one active attribution; completed output keeps no strong ledger or inherited quota | last-alias, weak-lifetime and multi-generation tests |
 | Terminal availability | every finalizable operation moves its admitted snapshot; local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |
 
 ## Acceptance Criteria
@@ -558,14 +578,16 @@ Negative:
 - Numerical phase accounting and reusable work-layout bindings are absent; lifecycle evidence and
   observer progress retain their actual boundaries and control behavior.
 - Terminal completion moves the original admitted dense staging into a nongeneric snapshot,
-  preserves actual metadata/physical coverage, and creates no interim full snapshot or fallback owner.
+  preserves private metadata/backing coverage, and creates no interim full snapshot or fallback owner.
 - Import execution borrows disjoint capabilities from an ordinary admitted state slot, without a
   whole-owner `RefCell`, saved parser host, or second work backend.
-- Direct parser services and retained factories preserve ordered admission, completed prefixes,
+- Direct parser services and retained-storage builders preserve ordered admission, completed prefixes,
   failure precedence and outstanding-work detection without public parent/child execution roles.
 - Containers retain independent session identity and actual reservations, receive the current
   context for growth, and retain no work or control authority.
 - Attempted, consumed, live and peak stay distinct from actual output/evidence observations.
+- Public resource reports retain attempted/completed work and peaks only; removed terminal audits
+  and count mirrors do not remove private live, quiescence or evidence-byte limits.
 - Attempted and consumed counters never decrease; completed work is never refunded.
 - An action consumes only after normal return, including a returned semantic rejection.
 - Live storage is admitted before allocation and released only after verified destruction.
@@ -575,6 +597,9 @@ Negative:
 - Public outcomes expose immutable semantic evidence, not raw ledger or retained-store authority.
 
 ## Amendment History
+
+Entries below describe their source-era interfaces. Current sections supersede terminal audits,
+protected-record work and persistent-account terminology retained in those entries.
 
 ### 2026-11-10: Separate parser admission from observed completion
 

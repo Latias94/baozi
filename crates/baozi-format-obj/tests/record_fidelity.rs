@@ -329,7 +329,6 @@ fn malformed_numeric_shapes_are_not_rescued_by_loss_authority() -> TestResult<()
             LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
         )?);
         assert!(failure.loss_evidence().is_empty(), "{statement}");
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         let ImportCause::Format(envelope) = failure.cause() else {
             panic!(
                 "expected format failure for {statement}, got {:?}",

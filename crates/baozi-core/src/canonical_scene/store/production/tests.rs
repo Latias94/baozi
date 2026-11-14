@@ -322,7 +322,7 @@ fn single_trs_compilation_and_writer_work_are_accounted_exactly() {
     assert_eq!(construction.construction_work(), 16);
     let spatial = empty_spatial(&mut control);
     let before_write = control.work;
-    let (actual, _, _) = construction
+    let (actual, _) = construction
         .build(&spatial, &mut control)
         .expect("the actual node writer must accept the compiled forest");
     assert_eq!(control.work - before_write, construction.build_work());

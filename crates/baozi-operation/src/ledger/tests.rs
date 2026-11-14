@@ -138,7 +138,7 @@ fn dimension_policy_tightening_is_monotonic_and_preserves_existing_evidence() {
         .reserve(BYTES, 4)
         .expect("live state below the tightened bound must remain admitted");
     let before = ledger
-        .dimension_evidence(BYTES)
+        .dimension_state(BYTES)
         .expect("dimension evidence must remain available");
     assert!(matches!(
         ledger.tighten_dimension_policy(BYTES, DimensionPolicy::reservable_bytes(7, 7, 3),),
@@ -151,7 +151,7 @@ fn dimension_policy_tightening_is_monotonic_and_preserves_existing_evidence() {
     ));
     assert_eq!(
         ledger
-            .dimension_evidence(BYTES)
+            .dimension_state(BYTES)
             .expect("failed admission must preserve exact evidence"),
         before,
         "policy tightening must not fabricate a second ledger or rewrite prior evidence"
@@ -175,19 +175,17 @@ fn dimension_policy_tightening_is_monotonic_and_preserves_existing_evidence() {
 }
 
 #[test]
-fn injected_allocator_failure_releases_current_evidence_but_preserves_peak() {
+fn injected_allocator_failure_releases_its_current_evidence_admission() {
     let _guard = EVIDENCE_ALLOCATION_TEST_LOCK
         .lock()
         .expect("allocation test lock");
     let mut values = Vec::<u64>::new();
     let mut current = 0;
-    let mut peak = 0;
     test_set_evidence_allocation_failure(true);
     let error = try_grow_evidence_vec(
         &mut values,
         1,
         &mut current,
-        &mut peak,
         1024,
         LedgerEvidencePurpose::Dimensions,
     )
@@ -201,7 +199,6 @@ fn injected_allocator_failure_releases_current_evidence_but_preserves_peak() {
     ));
     assert_eq!(values.capacity(), 0);
     assert_eq!(current, 0);
-    assert_eq!(peak, 8);
 }
 
 #[test]
@@ -216,14 +213,12 @@ fn injected_over_envelope_failure_preserves_non_empty_local_vec_and_accounting()
     let original_capacity = values.capacity();
     let original_bytes = capacity_bytes(&values).expect("test capacity bytes");
     let mut current = original_bytes;
-    let mut peak = original_bytes;
 
     test_fail_next_evidence_over_envelope();
     let error = try_grow_evidence_vec(
         &mut values,
         original_capacity.saturating_add(1),
         &mut current,
-        &mut peak,
         u64::MAX,
         LedgerEvidencePurpose::Dimensions,
     )
@@ -240,7 +235,6 @@ fn injected_over_envelope_failure_preserves_non_empty_local_vec_and_accounting()
     assert_eq!(values.len(), original_len);
     assert_eq!(values.capacity(), original_capacity);
     assert_eq!(current, original_bytes);
-    assert!(peak > original_bytes);
 }
 
 #[test]
@@ -256,13 +250,30 @@ fn replacement_growth_accounts_the_complete_transient_candidate() {
         .envelope_delta_bytes()
         .expect("replacement envelope bytes");
     let mut current = original_bytes;
-    let mut peak = original_bytes;
 
+    let limit = original_bytes + replacement_envelope_bytes;
+    let error = try_grow_evidence_vec(
+        &mut values,
+        desired_capacity,
+        &mut current,
+        limit - 1,
+        LedgerEvidencePurpose::Dimensions,
+    )
+    .unwrap_err();
+    assert_eq!(
+        error,
+        LedgerEvidenceError::LimitExceeded {
+            purpose: LedgerEvidencePurpose::Dimensions,
+            value: limit,
+            limit: limit - 1,
+        }
+    );
+    assert_eq!(values, original_values);
+    assert_eq!(current, original_bytes);
     try_grow_evidence_vec(
         &mut values,
         desired_capacity,
         &mut current,
-        &mut peak,
         u64::MAX,
         LedgerEvidencePurpose::Dimensions,
     )
@@ -273,11 +284,6 @@ fn replacement_growth_accounts_the_complete_transient_candidate() {
     assert_eq!(
         current,
         capacity_bytes(&values).expect("replacement capacity bytes")
-    );
-    assert_eq!(
-        peak,
-        original_bytes + replacement_envelope_bytes,
-        "the old backing and complete candidate envelope overlap at allocation time"
     );
 }
 
@@ -306,14 +312,8 @@ fn shared_growth_rejects_missing_ownership_and_underreserved_accounting_before_a
                     state.current_administrative_bytes = owned_bytes - 1;
                 } else {
                     state.current_administrative_bytes += owned_bytes;
-                    state.peak_administrative_bytes = state
-                        .peak_administrative_bytes
-                        .max(state.current_administrative_bytes);
                 }
-                (
-                    state.current_administrative_bytes,
-                    state.peak_administrative_bytes,
-                )
+                state.current_administrative_bytes
             };
             test_set_evidence_allocation_failure(true);
             let error = super::evidence::try_grow_selected_evidence_vec(
@@ -347,13 +347,7 @@ fn shared_growth_rejects_missing_ownership_and_underreserved_accounting_before_a
             }
             {
                 let state = ledger.state.read();
-                assert_eq!(
-                    (
-                        state.current_administrative_bytes,
-                        state.peak_administrative_bytes
-                    ),
-                    before
-                );
+                assert_eq!(state.current_administrative_bytes, before);
             }
             assert!(
                 test_evidence_allocation_failure_is_armed(),
@@ -382,12 +376,9 @@ fn zero_sized_shared_storage_preserves_the_existing_ledger_evidence_charge() {
         let original_owner = ledger.state.shared().cloned();
         let before = {
             let state = ledger.state.read();
-            (
-                state.current_administrative_bytes,
-                state.peak_administrative_bytes,
-            )
+            state.current_administrative_bytes
         };
-        assert_eq!(ledger.known_administrative_bytes(0), Some(before.0));
+        assert_eq!(ledger.known_administrative_bytes(0), Some(before));
         let mut values = vec![(), ()];
         let original_pointer = values.as_ptr();
         let original_capacity = values.capacity();
@@ -410,13 +401,7 @@ fn zero_sized_shared_storage_preserves_the_existing_ledger_evidence_charge() {
             assert!(Arc::ptr_eq(ledger.state.shared().unwrap(), &original));
         }
         let state = ledger.state.read();
-        assert_eq!(
-            (
-                state.current_administrative_bytes,
-                state.peak_administrative_bytes
-            ),
-            before
-        );
+        assert_eq!(state.current_administrative_bytes, before);
         assert!(
             test_evidence_allocation_failure_is_armed(),
             "zero-sized growth creates no replacement backing"
@@ -430,7 +415,7 @@ fn reservation_resize_is_atomic_at_both_live_limits_and_keeps_original_owner() {
     let mut ledger = test_ledger(limits());
     let mut reservation = ledger.reserve(BYTES, 8).unwrap();
     let zero = ledger.reserve(BYTES, 0).unwrap();
-    let before = ledger.dimension_evidence(BYTES).unwrap();
+    let before = ledger.dimension_state(BYTES).unwrap();
     let original = Arc::clone(reservation.core.owner.as_ref().unwrap());
     assert!(matches!(
         ledger.resize_reservation(&mut reservation, 17),
@@ -441,7 +426,7 @@ fn reservation_resize_is_atomic_at_both_live_limits_and_keeps_original_owner() {
             limit: 16
         })
     ));
-    assert_eq!(ledger.dimension_evidence(BYTES).unwrap(), before);
+    assert_eq!(ledger.dimension_state(BYTES).unwrap(), before);
     assert_eq!(reservation.bytes(), 8);
     assert_eq!(ledger.state.read().active_reservations, 2);
     ledger.resize_reservation(&mut reservation, 16).unwrap();
@@ -459,10 +444,7 @@ fn reservation_resize_is_atomic_at_both_live_limits_and_keeps_original_owner() {
     drop((reservation, zero));
     assert_eq!(ledger.state.read().current_live_bytes, 0);
     assert_eq!(ledger.state.read().active_reservations, 0);
-    assert_eq!(
-        ledger.dimension_evidence(BYTES).unwrap().peak_live_bytes(),
-        16
-    );
+    assert_eq!(ledger.dimension_state(BYTES).unwrap().peak_live_bytes(), 16);
 }
 
 #[test]
@@ -508,7 +490,7 @@ fn aggregate_limit_rejects_a_second_dimension_without_mutation() {
     .unwrap();
     let first = ledger.reserve(BYTES, 6).unwrap();
     let mut second = ledger.reserve(RECORDS, 4).unwrap();
-    let before = ledger.dimension_evidence(RECORDS).unwrap();
+    let before = ledger.dimension_state(RECORDS).unwrap();
     assert!(matches!(
         ledger.resize_reservation(&mut second, 5),
         Err(LedgerCause::LimitExceeded {
@@ -519,7 +501,7 @@ fn aggregate_limit_rejects_a_second_dimension_without_mutation() {
         })
     ));
     assert_eq!(second.bytes(), 4);
-    assert_eq!(ledger.dimension_evidence(RECORDS).unwrap(), before);
+    assert_eq!(ledger.dimension_state(RECORDS).unwrap(), before);
     drop((first, second));
     assert_eq!(ledger.state.read().current_live_bytes, 0);
 }
@@ -539,15 +521,14 @@ fn finalization_never_enters_the_evidence_allocator() {
         let expected = ledger.known_administrative_bytes(0).unwrap();
         test_set_evidence_allocation_failure(true);
         assert_eq!(
-            ledger
-                .dimension_evidence(BYTES)
-                .unwrap()
-                .current_live_bytes(),
+            ledger.dimension_state(BYTES).unwrap().current_live_bytes(),
             u64::from(retain)
         );
         let (snapshot, cause) = ledger.take_terminal_snapshot(0);
-        assert_eq!(snapshot.current_live_bytes(), u64::from(retain));
-        assert_eq!(snapshot.current_administrative_bytes(), expected);
+        assert_eq!(
+            ledger.known_administrative_bytes(0),
+            Some(expected - snapshot.owned_backing_capacity().unwrap())
+        );
         assert!(test_evidence_allocation_failure_is_armed());
         assert_eq!(cause.is_some(), retain);
         test_set_evidence_allocation_failure(false);
@@ -648,9 +629,7 @@ fn actual_progress_growth_failure_restores_owned_capacity_and_latches_control() 
         }
         assert_eq!(coordinator.poll(), Err(error));
         assert_eq!(coordinator.known_administrative_bytes(), Some(before));
-        let (snapshot, cause) = coordinator.take_terminal_snapshot();
+        let (_snapshot, cause) = coordinator.take_terminal_snapshot();
         assert!(cause.is_none());
-        assert_eq!(snapshot.current_administrative_bytes(), before);
-        assert!(snapshot.peak_administrative_bytes() > before);
     }
 }

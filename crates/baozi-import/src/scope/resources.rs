@@ -15,7 +15,7 @@ pub(crate) struct AuthoringResource<'session> {
 }
 
 pub(crate) struct AuthoringResourceIdentity<'session> {
-    // Release the identity allocation before its physical allowance.
+    // Release the identity allocation before its invocation byte reservation.
     pub(crate) value: ResourceIdentity,
     _storage: MeteredOpaqueAllowance<'session>,
     pub(crate) reason: SessionOpaqueReason,
@@ -194,30 +194,12 @@ mod tests {
     use crate::authoring::{Presence, StaticSceneBuilder};
     use crate::ledger::ImportOperationControl;
     use crate::store::try_import_store_plan;
-    use baozi_operation::{
-        PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-        PhysicalStorageAccountLimits,
-    };
 
     fn with_context(limits: ResourceLimits, action: impl FnOnce(&mut ParseContext<'_, '_>)) {
-        let factory = PhysicalStorageAccountFactory::try_new(
-            PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-        )
-        .unwrap();
-        let physical_account = factory
-            .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
-            .unwrap();
-
         let plan = try_import_store_plan(&limits).unwrap();
-        let mut owner = ImportStoreSessionOwner::try_new(
-            ImportOperationControl::default(),
-            physical_account,
-            plan,
-        )
-        .unwrap();
+        let mut owner =
+            ImportStoreSessionOwner::try_new(ImportOperationControl::default(), plan).unwrap();
         testing::with_context(&mut owner, action);
-        drop(owner);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
@@ -230,7 +212,7 @@ mod tests {
                         let mut reserve = |bytes| {
                             operation
                                 .store
-                                .reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
+                                .reserve_retained(ImportDimension::ScratchBytes, bytes)
                                 .map_err(|cause| operation.abort(cause.into_scope_abort_cause()))
                         };
                         Ok((

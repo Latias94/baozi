@@ -17,7 +17,7 @@ use crate::scene_space::SceneSpace;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals, finish,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes, finish,
 };
 use super::super::spatial::SpatialStorage;
 use super::super::spatial::build::SpatialStorageShape;
@@ -118,7 +118,7 @@ impl<'a> SpatialSpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> BuildResult<(SpatialStorage, u64, u64), C::Error> {
+    ) -> BuildResult<(SpatialStorage, u64), C::Error> {
         let [camera_capacity, light_capacity] = self.capacities();
         let mut cameras = allocate(camera_capacity)?;
         let mut lights = allocate(light_capacity)?;
@@ -155,7 +155,7 @@ impl<'a> SpatialSpacePlan<'a> {
                 })
                 .map_err(TypedStorageBuildError::Control)??;
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&cameras, camera_capacity)?,
             finish(&lights, light_capacity)?,
         ])?;
@@ -166,7 +166,6 @@ impl<'a> SpatialSpacePlan<'a> {
                 lights,
             },
             bytes,
-            allocations,
         ))
     }
 }

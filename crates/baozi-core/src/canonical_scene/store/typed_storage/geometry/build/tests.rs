@@ -76,7 +76,7 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
         .with_source_origin(SourceIdentityLocalId::new(source_index))];
         let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
         let mut operation = fixture_operation();
-        let before = operation.account().snapshot();
+
         let result = operation.with_output_execution(|execution| {
             let construction = GeometryConstruction::measure_with_source_count(
                 input,
@@ -91,10 +91,8 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
             let geometry = result.unwrap();
             assert_eq!(reads.get(), 1);
             assert_eq!(geometry.attributes()[0].source_origin.unwrap().get(), 1);
-            let (geometry, lineage) = finish_output(operation, geometry);
+            let geometry = finish_output(operation, geometry);
             drop(geometry);
-            assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
-            assert_eq!(lineage.account().snapshot().live_retained_allocations(), 0);
         } else {
             assert!(matches!(result, Err(StoreOutputStorageBuildError::Rejected(
                 GeometryConstructionRejection::Semantic(GeometryAuthoringSemanticError::SourceOriginOutOfRange {
@@ -102,12 +100,6 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
                 })
             )) if actual == source_index));
             assert_eq!(reads.get(), 0);
-            let after = operation.account().snapshot();
-            assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-            assert_eq!(
-                after.live_retained_allocations(),
-                before.live_retained_allocations()
-            );
         }
     }
 }
@@ -128,7 +120,7 @@ fn complete_finite_field_uses_bounded_native_copies_and_preserves_literal_bits()
     assert_eq!(shape.payload_work, 3);
     let plans = payload_capacities(payload, shape).unwrap();
     let mut control = Control::default();
-    let (written, _, allocations) = write_payload(plans, payload, 7, &mut control).unwrap();
+    let (written, _) = write_payload(plans, payload, 7, &mut control).unwrap();
     let StoredAttributePayload::DenseF64(values) = written else {
         panic!("dense field changed representation");
     };
@@ -138,7 +130,6 @@ fn complete_finite_field_uses_bounded_native_copies_and_preserves_literal_bits()
     );
     assert_eq!(control.completed, 3);
     assert_eq!(control.bounded_costs, [64, 64, 4]);
-    assert_eq!(allocations, 1);
 }
 
 #[test]
@@ -365,7 +356,7 @@ fn complete_projected_field_keeps_selector_order_and_original_scalar_bits() {
     let shape = attribute_shape(7, payload).unwrap();
     let plans = payload_capacities(payload, shape).unwrap();
     let mut control = Control::default();
-    let (written, bytes, allocations) = write_payload(plans, payload, 7, &mut control).unwrap();
+    let (written, bytes) = write_payload(plans, payload, 7, &mut control).unwrap();
     let StoredAttributePayload::DenseF32(values) = written else {
         panic!("projected field changed scalar representation");
     };
@@ -392,7 +383,6 @@ fn complete_projected_field_keeps_selector_order_and_original_scalar_bits() {
         bytes,
         (values.capacity() * std::mem::size_of::<f32>()) as u64
     );
-    assert_eq!(allocations, 1);
 }
 
 #[test]
@@ -410,7 +400,7 @@ fn complete_sparse_field_retains_native_precision_and_all_three_actual_backings(
     let shape = attribute_shape(7, payload).unwrap();
     let plans = payload_capacities(payload, shape).unwrap();
     let mut control = Control::default();
-    let (written, bytes, allocations) = write_payload(plans, payload, 7, &mut control).unwrap();
+    let (written, bytes) = write_payload(plans, payload, 7, &mut control).unwrap();
     let StoredAttributePayload::SparseF64 {
         indices,
         values,
@@ -441,7 +431,6 @@ fn complete_sparse_field_retains_native_precision_and_all_three_actual_backings(
             + (values.capacity() + written_default.capacity()) * std::mem::size_of::<f64>())
             as u64,
     );
-    assert_eq!(allocations, 3);
 }
 
 #[test]
@@ -486,7 +475,7 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
                 construction.retain(execution, &[])
             })
             .unwrap();
-        let (geometry, lineage) = finish_output(operation, geometry);
+        let geometry = finish_output(operation, geometry);
         let primitive = &geometry.primitives()[0];
         assert_eq!(primitive.indices(), expected_indices);
         assert_eq!(primitive.polygon_face_sizes(), expected_polygons);
@@ -494,11 +483,8 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
             primitive.topology_payload().is_some(),
             expected_indices.is_some() || expected_polygons.is_some(),
         );
-        assert!(lineage.account().snapshot().live_retained_bytes() > 0);
+
         drop(geometry);
-        let released = lineage.account().snapshot();
-        assert_eq!(released.live_retained_bytes(), 0);
-        assert_eq!(released.live_retained_allocations(), 0);
     }
 }
 
@@ -528,7 +514,7 @@ fn discarded_nonfinite_source_rejection_releases_the_root_and_previous_field() {
     ];
     let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let mut operation = fixture_operation();
-    let before = operation.account().snapshot();
+
     let rejected = operation.with_output_execution(|execution| {
         let construction = GeometryConstruction::measure(
             input,
@@ -549,13 +535,6 @@ fn discarded_nonfinite_source_rejection_releases_the_root_and_previous_field() {
             ),
         )),
     ));
-    let after = operation.account().snapshot();
-    assert!(after.total_admitted_retained_bytes() > before.total_admitted_retained_bytes());
-    assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-    assert_eq!(
-        after.live_retained_allocations(),
-        before.live_retained_allocations()
-    );
 }
 
 #[test]
@@ -577,7 +556,7 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
     let shape = attribute_shape(0, payload).unwrap();
     assert_eq!(shape.payload_work, 3 + 3);
     let mut operation = fixture_operation();
-    let before = operation.account().snapshot();
+
     let result = operation.with_output_execution(|execution| {
         execution.tighten_remaining_work(shape.payload_work - 1)?;
         retain_payload(payload, 0, shape, execution).map_err(map_geometry_build)
@@ -589,10 +568,4 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
         ))
     ));
     assert_eq!(reads.get(), 0);
-    let after = operation.account().snapshot();
-    assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-    assert_eq!(
-        after.live_retained_allocations(),
-        before.live_retained_allocations()
-    );
 }

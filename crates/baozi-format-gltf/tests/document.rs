@@ -40,7 +40,6 @@ fn indexed_unknown_values_keep_exact_extras_and_escaped_names_keep_presence() ->
         assert_eq!(media_type, "application/json");
         assert_eq!(payload, extras);
         assert!(report.loss_evidence().is_empty());
-        assert_eq!(report.ledger().current_live_bytes(), 0);
     }
     Ok(())
 }
@@ -101,7 +100,6 @@ fn shared_image_texture_and_sampler_names_keep_their_own_metadata_owners() -> Te
         });
         assert_eq!(actual, expected);
     }
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     Ok(())
 }
 
@@ -136,7 +134,6 @@ fn document_and_escaped_string_storage_obey_the_measured_live_boundary() -> Test
     let (report, diagnostics) = import_assets(SOURCE, [(SOURCE, document.clone())], exact)?;
     assert!(diagnostics.is_empty());
     assert_eq!(report.ledger().peak_live_bytes(), peak);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     drop(report);
 
     let mut below = GltfTestOptions::memory();
@@ -144,7 +141,6 @@ fn document_and_escaped_string_storage_obey_the_measured_live_boundary() -> Test
     let (result, _) = import_assets_result(SOURCE, [(SOURCE, document)], below)?;
     let failure = expected_error(result)?;
     assert_resource_limit(&failure, "max_live_bytes");
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }
 
@@ -178,7 +174,6 @@ fn cancellation_releases_indexed_unknown_values_typed_rows_and_decoded_names() -
             matches!(failure.cause(),ImportCause::Scope(abort) if matches!(abort.cause(),ScopeAbortCause::Control(ControlCause::Cancelled { origin: CancellationOrigin::Signal })))
         );
         assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
     Ok(())
 }
@@ -219,7 +214,6 @@ fn omitted_core_rows_still_validate_references_hooks_and_unused_samplers() -> Te
                     .attempted(),
                 0
             );
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
         }
     }
     Ok(())

@@ -96,7 +96,7 @@ impl<
             self.parts.ordinary.failure,
             self.parts
                 .work
-                .dimension_evidence(&self.parts.ordinary.storage, dimension),
+                .dimension_state(&self.parts.ordinary.storage, dimension),
         )?;
         Ok(RetainedStoreDimensionState {
             attempted: snapshot.attempted(),
@@ -142,7 +142,6 @@ impl<
 
         dimension: usize,
         bytes: u64,
-        allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreInvocationError<D>> {
         runtime_ledger(
             self.context.parts.ordinary.failure,
@@ -154,7 +153,7 @@ impl<
         )?;
         self.context.running()?;
         self.context.checkpoint()?;
-        self.context.retain_backing(dimension, bytes, allocations)
+        self.context.retain_backing(dimension, bytes)
     }
 
     pub fn resize(

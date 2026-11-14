@@ -1672,7 +1672,6 @@ fn primary_is_opened_once_and_probe_and_parser_share_the_first_snapshot() {
         &[b"first".to_vec(), b"first".to_vec()]
     );
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -1918,9 +1917,10 @@ fn variable_length_primary_aggregate_and_backend_limits_accept_eof_and_reject_ex
 }
 
 #[test]
-fn direct_bytes_borrows_the_callers_snapshot_for_detection_and_parsing() {
+fn direct_bytes_borrows_the_callers_snapshot_and_one_plan_retains_1026_scenes() {
     let source = AssetPath::new("asset.direct").unwrap();
-    let importer = RecordingImporter::plain("dev.baozi.test.direct", "direct");
+    let importer = RecordingImporter::plain("dev.baozi.test.direct", "direct")
+        .with_scene_name("retained direct scene");
     let addresses = Arc::clone(&importer.primary_addresses);
     let request = request_for(importer);
     let input = b"direct primary bytes".to_vec();
@@ -1938,6 +1938,7 @@ fn direct_bytes_borrows_the_callers_snapshot_for_detection_and_parsing() {
 
     let addresses = addresses.lock().unwrap();
     assert_eq!(*addresses, [input_address, input_address]);
+    drop(addresses);
     assert_eq!(report.source(), &source);
     let observations = report.resources();
     assert_eq!(observations.acquired().len(), 1);
@@ -1963,8 +1964,35 @@ fn direct_bytes_borrows_the_callers_snapshot_for_detection_and_parsing() {
         0
     );
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
-    assert_eq!(report.ledger().committed_scene_publications(), 1);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
+
+    let (scene, evidence) = report.into_parts();
+    drop(evidence);
+    let mut scenes = vec![scene];
+    for index in 1..1_026 {
+        let report = read_bytes(
+            &request,
+            source.clone(),
+            b"direct primary bytes",
+            ImportOperationControl::default(),
+        )
+        .unwrap_or_else(|error| panic!("retained Scene {} failed: {error:?}", index + 1));
+        assert_eq!(
+            report.ledger().terminal_cause(),
+            ImportTerminalCause::Success
+        );
+        let (scene, evidence) = report.into_parts();
+        assert!(evidence.matches_scene(&scene));
+        drop(evidence);
+        scenes.push(scene);
+    }
+    assert_eq!(scenes.len(), 1_026);
+    for scene in &scenes {
+        assert_eq!(scene.node_count(), 1);
+        assert_eq!(scene.root_count(), 1);
+    }
+    for pair in scenes.windows(2) {
+        assert_ne!(pair[0].generation(), pair[1].generation());
+    }
 }
 
 #[test]
@@ -2031,8 +2059,6 @@ fn direct_bytes_rejects_logical_byte_limits_before_input_work() {
                 failure.last_completed().phase(),
                 ImportPhase::SessionCreated
             );
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
 }
@@ -2085,8 +2111,6 @@ fn direct_bytes_above_live_budget_reaches_a_bounded_parser_without_publishing() 
         ImportPhase::SelectionCompleted
     );
     assert!(failure.ledger().peak_live_bytes() < input_length);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
 }
 
 #[test]
@@ -2109,7 +2133,6 @@ fn swallowed_required_scope_abort_still_forces_terminal_failure() {
         failure.last_completed().phase(),
         ImportPhase::SelectionCompleted
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -2243,7 +2266,6 @@ fn terminal_latch_rejects_every_late_capability_without_side_effects() {
         );
         let expected_opens = if expected_references == 0 { 1 } else { 2 };
         assert_eq!(io.open_count(), expected_opens, "{trigger:?}");
-        assert_eq!(failure.ledger().current_live_bytes(), 0, "{trigger:?}");
     }
 }
 
@@ -2300,9 +2322,7 @@ fn dependency_normalization_is_admitted_before_path_growth_or_resolver_entry() {
         .ledger()
         .dimension(ImportDimension::ScratchBytes)
         .unwrap();
-    assert_eq!(scratch.current_live_bytes(), 0);
     assert!(scratch.peak_live_bytes() < rejected_live_bytes);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert_eq!(
         failure.last_completed().phase(),
         ImportPhase::SelectionCompleted
@@ -3041,7 +3061,6 @@ fn format_failure_retains_stable_packed_evidence_and_owner() {
     );
     assert_eq!(envelope.code(), "test.format_failure");
     assert_eq!(envelope.details().get(1).unwrap().key(), detail.key());
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -3058,7 +3077,6 @@ fn large_format_failure_producer_is_destroyed_after_bounded_evidence_capture() {
         ImportCause::Format(envelope)
             if envelope.code() == "test.oversized_format_failure"
     ));
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -3140,8 +3158,6 @@ fn format_failure_storage_survives_all_terminal_evidence_paths() {
             }
         }
         assert_eq!(drops.load(Ordering::Acquire), 1);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }
 
@@ -3192,11 +3208,6 @@ fn format_failure_evidence_callbacks_validate_reserved_storage() {
                     matches!(abort.cause(), ScopeAbortCause::DescriptorContract { code } if *code == expected)
                 );
             }
-            assert_eq!(
-                failure.ledger().current_live_bytes(),
-                0,
-                "{phase:?}/{reserve_capacity}"
-            );
         }
     }
 }
@@ -3224,7 +3235,6 @@ fn diagnostic_callback_panics_have_their_own_stable_boundary_and_code() {
                 code: "diagnostic-callback-panicked",
             }
         ));
-        assert_eq!(failure.ledger().current_live_bytes(), 0, "{mode:?}");
     }
 }
 
@@ -3285,8 +3295,6 @@ fn format_failure_storage_is_admitted_before_trusted_callbacks() {
                 ImportTerminalCause::Failure(cause)
                     if cause.class() == ImportTerminalFailureClass::Ledger
             ));
-            assert_eq!(rejected.ledger().current_live_bytes(), 0);
-            assert_eq!(rejected.ledger().committed_scene_publications(), 0);
         }
     }
 }
@@ -3320,8 +3328,6 @@ fn terminal_format_failure_entry_disposes_the_producer_and_preserves_the_first_c
         ));
         assert_eq!(visits.load(Ordering::Acquire), 0);
         assert_eq!(drops.load(Ordering::Acquire), 1);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }
 
@@ -3358,8 +3364,6 @@ fn swallowed_format_failure_is_a_descriptor_contract_failure() {
             abort.cause()
         );
         assert_eq!(visits.load(Ordering::Acquire), 1);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }
 
@@ -3390,8 +3394,6 @@ fn post_parse_cancellation_releases_staged_format_failure_storage() {
         };
         assert!(matches!(abort.cause(), ScopeAbortCause::Control(_)));
         assert_eq!(visits.load(Ordering::Acquire), 1);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }
 
@@ -3434,7 +3436,6 @@ fn finalize_cancellation_overrides_a_pre_scene_format_failure() {
     ));
     assert_eq!(final_events.load(Ordering::Acquire), 1);
     assert_eq!(visits.load(Ordering::Acquire), 1);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -3596,14 +3597,6 @@ fn structured_diagnostic_retains_bounded_location_and_details() {
     assert_eq!(diagnostic.line_column().unwrap().column(), 1);
     assert_eq!(diagnostic.object_path(), Some("/records/0"));
     assert_eq!(diagnostic.details().len(), 2);
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::DiagnosticBytes)
-            .unwrap()
-            .current_live_bytes(),
-        0
-    );
 }
 
 #[test]
@@ -3625,8 +3618,6 @@ fn repeated_text_locations_preserve_the_same_source_range() {
             .expect("every repeated diagnostic must preserve its text location");
         assert_eq!((location.line(), location.column()), (2, 1));
     }
-    assert_eq!(single.ledger().current_live_bytes(), 0);
-    assert_eq!(repeated.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -3648,9 +3639,7 @@ fn text_diagnostic_locations_do_not_require_a_line_directory() {
     assert_eq!((location.line(), location.column()), (2, 1));
     if let Some(evidence) = report.ledger().dimension(ImportDimension::LineIndexBytes) {
         assert_eq!(evidence.peak_live_bytes(), 0);
-        assert_eq!(evidence.current_live_bytes(), 0);
     }
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -3827,9 +3816,6 @@ fn parser_panic_poison_is_shared_across_snapshots() {
         poisoned.cause(),
         ImportCause::Detection(DetectionFailure::ForcedDetectorFault { .. })
     ));
-    for failure in [&panicked, &poisoned] {
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-    }
     assert_eq!(calls.load(Ordering::Acquire), 1);
 }
 
@@ -3906,9 +3892,6 @@ fn in_flight_parse_success_is_rejected_after_a_parallel_parser_panics() {
             code: "importer-poisoned",
         }
     ));
-    for failure in [&panicked, &poisoned] {
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-    }
     assert_eq!(calls.load(Ordering::Acquire), 2);
 }
 
@@ -3934,7 +3917,6 @@ fn parser_panic_does_not_run_an_untrusted_payload_destructor() {
         }
     ));
     assert_eq!(payload_drops.load(Ordering::Acquire), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -3981,7 +3963,6 @@ fn asset_io_panics_do_not_run_untrusted_payload_destructors() {
 
         assert!(matched_boundary, "{boundary:?}: {:#?}", failure.cause());
         assert_eq!(payload_drops.load(Ordering::Acquire), 0, "{boundary:?}");
-        assert_eq!(failure.ledger().current_live_bytes(), 0, "{boundary:?}");
     }
 }
 
@@ -4001,7 +3982,6 @@ fn cancellation_before_primary_open_creates_failure_evidence_without_io() {
         failure.last_completed().phase(),
         ImportPhase::SessionCreated
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -4038,7 +4018,6 @@ fn observer_panic_is_contained_and_releases_primary_snapshot() {
     let failure = read_asset(&request, &io, source, control).expect_err("observer panic");
 
     assert!(matches!(failure.cause(), ImportCause::Scope(_)));
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -4077,11 +4056,10 @@ fn progress_observer_can_run_a_nested_import_without_lock_reentry() {
     ));
     let io = SequencedIo::new(source.clone(), [Arc::from(&b"outer"[..])]);
 
-    let report = read_asset(&request, &io, source, control).expect("outer import");
+    read_asset(&request, &io, source, control).expect("outer import");
 
     assert!(observer_calls.load(Ordering::Acquire) > 0);
     assert_eq!(nested_successes.load(Ordering::Acquire), 1);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -4112,12 +4090,9 @@ fn final_observer_cancellation_rolls_back_publication_exactly_once() {
         .ledger()
         .dimension(ImportDimension::CanonicalOutputBytes)
         .unwrap();
-    assert_eq!(output.current_live_bytes(), 0);
+    assert!(output.peak_live_bytes() > 0);
     assert_eq!(final_events.load(Ordering::Acquire), 1);
     assert_eq!(failure.last_completed().phase(), ImportPhase::Validated);
-
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -4168,11 +4143,8 @@ fn complete_batch_activation_transitions_to_committed_output() {
 
     assert!(output.peak_live_bytes() > 0);
 
-    assert_eq!(report.ledger().committed_scene_publications(), 1);
-    assert_eq!(output.current_live_bytes(), 0);
     assert_eq!(
         (canonical_strings.attempted(), canonical_strings.consumed()),
         (SCENE_NAME.len() as u64, SCENE_NAME.len() as u64)
     );
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }

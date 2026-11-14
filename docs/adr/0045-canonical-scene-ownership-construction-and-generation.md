@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-14
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -46,8 +46,9 @@ related:
 semantic profile DAG storage, all-owner coverage and accumulated edit-history
 clauses in this document. Profile construction retains actual resources,
 sources, sparse direct origins and metadata; actual relations validate only
-those supplied records. Physical account/publication lineage, generation,
-table validity, cancellation and edit correspondence remain unchanged.
+those supplied records. ADR 0044 replaces persistent accounts and publication
+lineage with invocation-local attribution and final-owner release. Generation,
+table validity, cancellation and edit correspondence remain mandatory.
 
 ## Status and Authority
 
@@ -124,8 +125,8 @@ actual private tables are written. Once all owners exist, a real Validate event 
 relation sizing, exact scratch admission and destination closure. The private candidate then owns
 those accepted tables; no detached validation proof, duplicate generation or retained count/work
 plan exists. It carries an opaque origin from the original numerical operation, whose identity is
-never reused. An unrelated operation cannot publish that candidate, even with the same physical
-account and identical table counts.
+never reused. An unrelated operation cannot publish that candidate, even for the same source
+generation and identical table counts.
 
 Core borrows `StoreOutputExecution<'op, O, PP, U, D>` from the original
 `DirectStoreOperation<O, PP, U, D>`. `PP` and `U` retain progress phases and units; `D` retains
@@ -136,11 +137,11 @@ remain independent of accounting parameters. A rejection after actual table cons
 
 The import session retains the candidate until parser acceptance and complete body/storage cleanup.
 `SceneCandidate::complete_direct` consumes the original direct operation, observes final control,
-and closes its owners before Core reserves one generation. Operation completes its original ledger
-without an account mutex, commits one actual Scene, retires numerical retained attribution,
-and moves the admitted snapshot backing. The final move binds that generation to the actual Scene owner and performs no new allocation,
-control callback or semantic validation. Failure returns zero Scenes
-and the original terminal numbers without constructing a retained fallback product. The former
+and closes its owners before Core reserves one generation. Operation completes its original ledger,
+retires retained attribution and moves the admitted snapshot backing. It destroys the original ledger
+before exposing owners with weak attribution edges. The final move binds that generation to the
+actual Scene owner without allocation, control callback or semantic validation. Failure returns
+zero Scenes and the original work and peak facts without constructing a retained fallback product. The former
 candidate/assembly `publish` API and its publication-result wrappers are removed.
 
 `SceneDirectCompletion` and `SceneEditDirectCompletion` are nongeneric. Each carries its actual
@@ -166,7 +167,7 @@ direct completion.
 
 Geometry input may borrow slices or a `GeometryValueSource<T, E>`. The latter supplies bounded
 scalar reads to the existing checked writer, avoiding a complete transport-only numerical vector.
-The field factory admits its full read/write work and physical allocation before the first read;
+The field factory admits its full read/write work and actual storage envelope before the first read;
 Core keeps final finite, index and relation checks. Byte interpretation and source-specific rules
 remain in the format. E is Copy at the retained factory boundary and may borrow producer data;
 only the synchronous authoring/construction values carry it. Final tables and candidates carry
@@ -203,15 +204,28 @@ those constructor or publication guarantees.
 `ValidatedScene` is the opaque owner of one centrally validated canonical generation. It owns the
 retained storage transitively, exposes only bounded semantic observation, and releases its ownership
 when dropped. Public code cannot name raw retained blocks, mutable tables, internal validation
-members, or physical-account authority.
+members, or raw allocation/accounting authority.
 
 ### Immutability and Edits
 
-A published Scene is immutable. A mutation request uses one source-bound transaction against an exact
-source generation. `build_direct_scene_edit` constructs the real tables and complete evidence through
-short loans of the original `DirectStoreOperation`. Its private `SceneEditCandidate` owns those
-tables, the original operation origin and typed evidence without source or scratch borrows.
-`complete_direct` consumes that same operation; a foreign operation cannot publish the candidate.
+A published Scene is immutable. `SceneEditTransaction<'scene, O, PP, U, D>` owns the exact source
+borrow and one original `DirectStoreOperation` from startup through completion. Its private fields
+cannot be replaced or extracted. `try_new(input, control, limits, policy)` starts that operation
+under independent invocation limits. `with_action_execution` lends the stored source and a short
+action execution capability; it exposes no raw operation or mutable transaction.
+
+`build_geometry` and `build_space` construct actual tables and complete evidence through short
+request, mapping and execution loans. They accept no separate Scene or operation. A resolved Space
+request must name the actual stored `SceneStorage` before traversal or construction; mismatch returns
+`Compile(InvalidSource)` and stops the output region. Generation-qualified targets and actual
+geometry/plan/table checks remain. Equal generation values or counts cannot replace those checks.
+
+The private `SceneEditCandidate` owns its tables, original operation origin and typed evidence,
+without source, request or scratch borrows. Transaction methods `complete_direct(candidate, progress)`
+and `finish_without_output(requested, progress)` consume the owner. The private original
+`LedgerIdentity` comparison rejects a foreign candidate before generation reservation, including
+two transactions borrowing the same source. No freely pairable build function, raw-operation
+accessor, replacement source token or retained lineage receipt participates in this interface.
 
 The private `graph::construct_scene_edit` constructor owns the actual `GeometrySelectionPlan`
 writes for every multi-target Selected topology, Normal and Tangent edit. It preserves mesh
@@ -233,20 +247,23 @@ No global validation switch, caller skip flag, inherited proof or transported co
 these obligations.
 
 Final control and control-owner disposal precede generation reservation and local numerical
-completion. Changed success binds one accepted generation and lineage by moving the actual
-owners. Postprocess forms its complete owning report before swapping the caller's Scene once.
-Returned errors preserve the original root and generation. Canonical execution that discovers no
-change uses `finish_without_output`, still checking work, cleanup and control while
-issuing no generation or lineage. The earlier lean selection path consumes read-only control without
+completion. Mapping storage, replacement descriptors and prepared scratch end before the transaction
+is consumed. Changed success binds one accepted generation by moving actual owners. Consuming
+completion releases the stored source borrow and returns only owned results. Postprocess forms its
+complete owning report before swapping the caller's Scene once. Returned errors, cancellation,
+generation exhaustion and unwind preserve the original root and generation. Canonical execution
+that discovers no change uses `finish_without_output`, still checking work, cleanup and control
+without issuing a generation. The earlier lean selection path consumes read-only control without
 starting a canonical operation.
 
 Selected evidence owns admitted typed target rows, Corner origins and Face offsets, with checked
-ranges from the same source mapping. Counts include only nonempty real buffers. Space facts remain
-inline and contribute zero retained evidence members. Selected source projection/precision checks
-belong to its closed writer; Space's complete preflight and actual writers own its conversion.
+ranges from the same source mapping. Their lengths describe the actual remap; resource reports
+retain no evidence-member or publication-count mirror. Space facts remain inline. Selected source
+projection/precision checks belong to its closed writer; Space's complete preflight and actual
+writers own its conversion.
 Only newly introduced destination references need closure. No retained proof, encoded root, assembly, fallback or detached permit
 authorizes completion. ADR 0032 owns operation-specific remaps, invalidation and reports; ADR 0044
-owns lineage and storage-first final release.
+owns invocation attribution, immutable sharing and final-owner release.
 
 ### Private Typed Storage
 
@@ -326,10 +343,10 @@ owner. If the converted row bits are unchanged, both owners are shared. The appe
 has zero payload-copy work and zero rebuilt name-byte charge; actual destination relations and an
 explicit semantic snapshot retain their own metered observation work.
 
-Core defines the row layout and exact `CapacityPlan` values. Operation owns admission, the physical
-account, retained leases, shared ownership, and storage-first release. A core builder runs only inside
+Core defines the row layout and exact `CapacityPlan` values. Operation owns invocation byte admission,
+allocation-bound attribution, shared ownership and final-owner release. A core builder runs only inside
 that central admission. It verifies the observed Vec capacities before returning its complete owner.
-Core must not create an independent allocator, lease, or ledger protocol.
+Core must not create an independent allocator, quota or ledger protocol.
 
 Canonical-byte admission for migrated domains counts their initialized typed storage header, rows,
 and used scalar/name elements under the target ABI. Matrix and TRS variants occupy the same node
@@ -337,8 +354,8 @@ row width; sparse payloads count their retained indices, explicit values, and de
 extension names and digests are included once. There is no Scene record directory or serialized
 count mirror to add to these contributions. Retired record/reference/transform leaf formulas and an
 empty-geometry-directory placeholder have no role in typed domain limits.
-Unused backing capacity and additional physical shared-header infrastructure remain in operation's
-separate physical admission. Inline retained handles included in a domain's header formula retain
+Unused backing capacity and actual shared-header infrastructure remain in the creating operation's
+live-byte admission. Inline retained handles included in a domain's header formula retain
 their full target-ABI size in canonical bytes.
 These canonical-byte counters do not describe allocator overhead or process RSS.
 
@@ -361,16 +378,17 @@ Even an empty appearance domain includes these three data headers. A candidate s
 used pools in its canonical footprint when it shares them with an ancestor. This is a logical
 initialized-data limit, not the incremental physical allocation cost of that edit.
 
-Physical retention instead admits two independent owners, each with one shared-header allocation
+Invocation storage admission instead covers two independent owners, each with one shared-header allocation
 and its qualified Vec backing allocations. Each shared header contains the corresponding data
-header and private ownership/account infrastructure. The inline root belongs to the containing
+header and private ownership/attribution infrastructure. The inline root belongs to the containing
 Scene allocation and does not create a third shared-header allocation. The physical owner headers
 already contain `AppearanceRows` or `AppearancePayloads`; their sizes must not be added a second
-time. Spare capacity and the separately allocated ownership infrastructure count only toward physical admission. Each
-shared owner keeps one live physical charge until its own final handle drops; sharing the existing
-payload owner creates neither a duplicate payload charge nor a new name-byte charge. These physical
-counters still do not measure allocator-private overhead or RSS. ADR 0044 remains the authority for
-admission, account lineage, and storage-first release.
+time. Spare capacity and the ownership infrastructure count toward invocation live-byte admission.
+One attribution follows each new allocation through its final alias while the creating invocation
+is active. Sharing an existing payload owner creates neither a duplicate allocation charge nor a
+new name-byte charge. After completion, actual ownership persists without a quota inherited by later
+edits. These byte observations do not measure allocator-private overhead or RSS. ADR 0044 owns
+admission, weak attribution and final-owner release.
 
 Typed table owners use operation's final-owner-backed `SharedRetainedStorage<T>`, with one centrally
 admitted and charged shared header per table owner; inline evidence and path storage retain their
@@ -506,7 +524,7 @@ explicit selections keep their actual discovery and policy checks.
 
 A node-transform edit replaces its node table and shares the unchanged geometry, spatial,
 deformation, and animation owners and both appearance children.
-Geometry tables and their payload pools retain their original addresses and one physical charge
+Geometry tables and their payload pools retain their original addresses and actual shared owners
 across source and destination generations. No generic geometry-record rebuild or dynamic payload-slot scan is part
 of that edit. Spatial declarations and camera/light definitions retain their original owner while
 node placement references remain centrally checked. A Matrix/TRS width change does not change the
@@ -536,31 +554,35 @@ other domains. Dropping either generation first leaves shared geometry, spatial,
 deformation, and animation data available to the survivor. Each appearance child has its own final
 handle and releases its storage before its charge; an old row owner can end while its payload owner
 remains shared by another generation. A refused build action drops partially initialized vectors
-before the central admission is released. Each retained owner keeps its buffers and physical lease
-inseparable; public code cannot detach rows, pools, or accounting authority.
+before the central admission is released. Each retained owner keeps its buffers and allocation-bound
+attribution inseparable; public code cannot detach rows, pools or accounting authority. Final shared
+release frees the header, destroys payload/backing, then releases attribution; inline owners destroy
+payload before attribution.
 
-All semantic domains use these typed owners under the same Scene root. The root retains one inline
-operation-owned publication-lineage receipt for its account and exact source identity. It contains
-no record directory, serialized count mirror, canonical slot map, or second owner registry. Sharing
-uses that receipt together with the sealed source borrow and the actual closed table fields. Account
-equality alone does not authorize a different source generation.
+All semantic domains use these typed owners under the same Scene root. The root retains actual tables
+and its generation, without an account handle, publication-lineage receipt, record directory,
+serialized count mirror, canonical slot map or second owner registry. Sharing uses the transaction's
+sealed source borrow and actual closed table fields. Published storage retains no strong ledger or
+control edge. Completed Scenes and reports may together exceed any one invocation's budget; Baozi
+provides no aggregate retained-memory ceiling across operations.
 
 Successful construction yields one actual Scene output. Edit evidence owns its real target rows and
 Corner/Face origin buffers, or inline Space facts; fresh import creates no evidence record repeating
 Scene counts. Changed and no-output completion use the same direct operation and original numerical
 ledger. Requested semantic rejection remains provisional under the first trusted runtime cause.
-Completion retires retained attribution, destroys the common ledger before returned physical owners
+Completion retires retained attribution, destroys the common ledger before returned storage owners
 can drop weak attribution edges, and moves the originally admitted snapshot backing. Postprocess
 copies scalar resource facts and releases that snapshot owner immediately; table and evidence backing
-remain charged until their last real owners release storage. Startup or completion failure retains its original typed cause without fabricating a terminal
-snapshot. `StoreCompletionError<D>` carries publication-ID exhaustion or the exact local Ledger
-cause; it does not quarantine sibling physical owners.
+remain owned until their last real owners release storage. Startup or completion failure retains its
+original typed cause without fabricating a terminal snapshot. `StoreCompletionError<D>` carries the
+exact local Ledger cause. Core separately preserves generation exhaustion; neither failure
+quarantines sibling storage.
 
 The revision-2 semantic snapshot uses the core-owned encoder consumed through `ValidatedScene`.
 It retains assignment presence, material groups/emission, lights, tangent conventions, exact source
 identities, optional direct origins and metadata. The direct UV index keeps its kind-zero and
-set-value encoding. Snapshot revision 2 removes the retired semantic derivation graph; physical
-account/publication lineage remains an internal ownership mechanism.
+set-value encoding. Snapshot revision 2 removes the retired semantic derivation graph. Allocation
+topology and invocation attribution remain outside canonical semantics.
 
 Profile has three actual retained owners: immutable resource/source/text payloads, sparse direct
 source-origin and metadata descriptors, and typed metadata payloads. Text remains valid UTF-8
@@ -608,8 +630,8 @@ the cutover is reported as accepted; the storage design and this ADR alone are n
 | Pending canonical candidate | `baozi-import` session with actual accepted tables | Keeps unpublished ownership private and separate from parser acceptance |
 | Validated Scene | `baozi-core` | Owns one immutable, centrally validated generation |
 | Import orchestration | ADR 0046 | Holds the sole outcome owner and reconciles `ParseResult<()>` before consuming direct completion |
-| Ledger accounting | ADR 0047 | Admits and records work, temporary storage, and committed output |
-| Physical retained storage | ADR 0044 | Owns allocation lifetime and cross-generation lineage |
+| Ledger accounting | ADR 0047 | Admits invocation work and storage; records completed work and peaks |
+| Retained storage | ADR 0044 | Couples invocation attribution to actual allocation lifetime and final-owner release |
 
 ## Alternatives Considered
 
@@ -653,7 +675,7 @@ Negative:
 | Necessary qualification becomes optional | Critical | keep candidates private to Fresh checked construction/actual relations or source-bound checked edits |
 | Generation is burned on ordinary rejection | High | reserve only after validation and preserve zero-publication failure paths |
 | Public inspection leaks raw storage | High | expose bounded semantic methods and typed views, never retained blocks |
-| Shared storage outlives its final owner incorrectly | Critical | delegate allocation lifetime and lineage to ADR 0044 |
+| Shared storage outlives its final owner incorrectly | Critical | delegate allocation lifetime and final-alias release to ADR 0044 |
 
 ## Success Metrics
 
@@ -665,7 +687,7 @@ Negative:
 | Candidate pairing | a candidate from another numerical operation publishes zero Scenes | core construction and handoff tests |
 | Failure generation use | ordinary pre-publication failures commit zero generations | generation and terminal evidence tests |
 | Raw storage exposure | zero public retained-block or mutable-table type | rustdoc and packaged-consumer checks |
-| Drop correctness | all retained live storage reaches zero after final owner drop | account and multi-generation lifetime tests |
+| Drop correctness | active invocation budget is reusable only after actual final-owner destruction; published owners retain no strong ledger | last-alias, weak-lifetime and multi-generation tests |
 
 ## Acceptance Criteria
 
@@ -677,12 +699,14 @@ Negative:
 - `ValidatedScene` is immutable, owns one generation, and exposes no raw retained storage.
 - Failure or containment exposes no partial Scene and cannot be relabeled as success.
 - Edits publish a new generation transactionally and never mutate the source generation.
+- The edit transaction owns source and operation together; build and completion cannot substitute
+  another source or raw operation. Completed results inherit no persistent quota.
 - Format, import, facade, snapshot, fuzz, and postprocess consumers use this same Scene model.
 
 ## Amendment History
 
-Entries below retain their source-era terminology. Directory, retained-proof and freeze/handoff
-descriptions are superseded by the current concrete-owner/direct-completion sections above. Historical
+Entries below retain their source-era terminology. Directory, retained-proof, account/lineage,
+publication-count and freeze/handoff descriptions are superseded by the current sections above. Historical
 qualification statements do not establish compilation, correctness or performance of the S5 source.
 
 ### 2026-11-02: Rebase the typed directory and current snapshot to draft v1

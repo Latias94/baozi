@@ -338,9 +338,9 @@ fn reflection_units_and_axis_exchange_preserve_all_seventeen_buffers_and_exact_w
     let observed = allocation_counter::measure(|| {
         built = Some(plan.materialize(&mut build).unwrap());
     });
-    let (output, bytes, allocations) = built.unwrap();
+    let (output, bytes) = built.unwrap();
     assert_eq!(bytes, u64::try_from(observed.bytes_current).unwrap());
-    assert_eq!(allocations, u64::try_from(observed.count_current).unwrap());
+
     assert_eq!(build.completed, 72);
     assert_eq!(build.strings, 6);
     assert_matrix_bits(output.inverse_bind_matrices[0], singular_expected());

@@ -1,8 +1,5 @@
 use crate::canonical_scene::store::production::CanonicalMetadataOwner;
-use baozi_operation::{
-    CancellationToken, PhysicalStorageAccount, PhysicalStorageAccountFactory,
-    PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
-};
+use baozi_operation::CancellationToken;
 
 mod face_attributes;
 mod public_deformation;
@@ -353,38 +350,16 @@ fn inspect_single_node_profile(
         .expect("complete metadata semantic traversal");
 }
 
-fn factory() -> PhysicalStorageAccountFactory {
-    PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 16)
-            .expect("snapshot test factory limits"),
-    )
-    .expect("snapshot test factory")
-}
-
-fn account(factory: &PhysicalStorageAccountFactory) -> PhysicalStorageAccount {
-    factory
-        .try_create_account(
-            PhysicalStorageAccountLimits::new(u64::MAX, 512).expect("snapshot test account limits"),
-        )
-        .expect("snapshot test account")
-}
-
-fn build_scene(
-    account: PhysicalStorageAccount,
-    roots: &[NodeLocalId],
-    nodes: &[NodeAuthoringNode],
-) -> NodeSceneSuccessParts {
-    build_scene_with_geometry(account, roots, nodes, GeometryAuthoringBatch::empty())
+fn build_scene(roots: &[NodeLocalId], nodes: &[NodeAuthoringNode]) -> NodeSceneSuccessParts {
+    build_scene_with_geometry(roots, nodes, GeometryAuthoringBatch::empty())
 }
 
 fn build_scene_with_geometry<'input>(
-    account: PhysicalStorageAccount,
     roots: &'input [NodeLocalId],
     nodes: &'input [NodeAuthoringNode],
     geometry: GeometryAuthoringBatch<'input>,
 ) -> NodeSceneSuccessParts {
     build_scene_with_appearance_and_geometry(
-        account,
         roots,
         nodes,
         AppearanceAuthoringBatch::empty(),
@@ -393,14 +368,12 @@ fn build_scene_with_geometry<'input>(
 }
 
 fn build_scene_with_appearance_and_geometry<'input>(
-    account: PhysicalStorageAccount,
     roots: &'input [NodeLocalId],
     nodes: &'input [NodeAuthoringNode],
     appearance: AppearanceAuthoringBatch<'input>,
     geometry: GeometryAuthoringBatch<'input>,
 ) -> NodeSceneSuccessParts {
     build_scene_with_spatial_appearance_and_geometry(
-        account,
         roots,
         nodes,
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
@@ -410,7 +383,6 @@ fn build_scene_with_appearance_and_geometry<'input>(
 }
 
 fn build_scene_with_spatial_appearance_and_geometry<'input>(
-    account: PhysicalStorageAccount,
     roots: &'input [NodeLocalId],
     nodes: &'input [NodeAuthoringNode],
     spatial: SpatialAuthoringBatch<'input>,
@@ -418,7 +390,6 @@ fn build_scene_with_spatial_appearance_and_geometry<'input>(
     geometry: GeometryAuthoringBatch<'input>,
 ) -> NodeSceneSuccessParts {
     build_scene_with_spatial_appearance_geometry_and_metadata(
-        account,
         roots,
         nodes,
         spatial,
@@ -429,13 +400,11 @@ fn build_scene_with_spatial_appearance_and_geometry<'input>(
 }
 
 fn build_scene_with_metadata<'input>(
-    account: PhysicalStorageAccount,
     roots: &'input [NodeLocalId],
     nodes: &'input [NodeAuthoringNode],
     metadata: MetadataAuthoringBatch<'input>,
 ) -> NodeSceneSuccessParts {
     build_scene_with_spatial_appearance_geometry_and_metadata(
-        account,
         roots,
         nodes,
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
@@ -446,7 +415,6 @@ fn build_scene_with_metadata<'input>(
 }
 
 fn build_scene_with_spatial_appearance_geometry_and_metadata<'input>(
-    account: PhysicalStorageAccount,
     roots: &'input [NodeLocalId],
     nodes: &'input [NodeAuthoringNode],
     spatial: SpatialAuthoringBatch<'input>,
@@ -485,15 +453,11 @@ fn build_scene_with_spatial_appearance_geometry_and_metadata<'input>(
         animations,
         ProfileAuthoringBatch::empty().with_metadata(metadata),
     );
-    publish_scene_input(account, input)
+    publish_scene_input(input)
 }
 
-fn publish_scene_input(
-    account: PhysicalStorageAccount,
-    input: SceneAuthoringBatch<'_>,
-) -> NodeSceneSuccessParts {
-    let build = NodeSceneTestTransaction::with_account(
-        account,
+fn publish_scene_input(input: SceneAuthoringBatch<'_>) -> NodeSceneSuccessParts {
+    let build = NodeSceneTestTransaction::try_new(
         operation_limits(),
         input,
         SceneValidationLimits::default(),
@@ -514,8 +478,6 @@ fn publish_scene_input(
 
 #[test]
 fn structural_source_snapshot_encodes_original_location_and_parent_presence() {
-    let factory = factory();
-
     let resource = ResourceIdentity::new("fixtures/source.glb").expect("resource identity");
     let format = FormatId::new("org.baozi.fixture").expect("format identity");
     let resources = [ObservedResourceAuthoring::session_opaque(
@@ -558,18 +520,15 @@ fn structural_source_snapshot_encodes_original_location_and_parent_presence() {
             &format,
             &locator,
         )];
-        let parts = publish_scene_input(
-            account(&factory),
-            SceneAuthoringBatch::new(
-                SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
-                NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
-                AppearanceAuthoringBatch::empty(),
-                GeometryAuthoringBatch::empty(),
-                DeformationAuthoringBatch::empty(),
-                AnimationAuthoringBatch::empty(),
-                ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty()),
-            ),
-        );
+        let parts = publish_scene_input(SceneAuthoringBatch::new(
+            SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+            NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
+            AppearanceAuthoringBatch::empty(),
+            GeometryAuthoringBatch::empty(),
+            DeformationAuthoringBatch::empty(),
+            AnimationAuthoringBatch::empty(),
+            ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty()),
+        ));
         let (snapshot, transcript) =
             capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(4096, 64), None)
                 .expect("structural source snapshot");
@@ -593,15 +552,13 @@ fn structural_source_snapshot_encodes_original_location_and_parent_presence() {
 }
 
 fn direct_source_scene(
-    account: PhysicalStorageAccount,
     origins: &[SourceOriginAuthoring],
     digest: ContentDigest,
 ) -> NodeSceneSuccessParts {
-    direct_source_scene_with_geometry(account, origins, digest, GeometryAuthoringBatch::empty())
+    direct_source_scene_with_geometry(origins, digest, GeometryAuthoringBatch::empty())
 }
 
 fn direct_source_scene_with_geometry(
-    account: PhysicalStorageAccount,
     origins: &[SourceOriginAuthoring],
     digest: ContentDigest,
     geometry: GeometryAuthoringBatch<'_>,
@@ -650,34 +607,26 @@ fn direct_source_scene_with_geometry(
             MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent);
             geometry.mesh_instances().len()
         ];
-    publish_scene_input(
-        account,
-        SceneAuthoringBatch::new(
-            SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
-            NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-            AppearanceAuthoringBatch::empty(),
-            geometry,
-            DeformationAuthoringBatch::new(
-                &[],
-                &[],
-                &logical_morphs,
-                &primitive_deformations,
-                &instance_deformations,
-            ),
-            AnimationAuthoringBatch::empty(),
-            ProfileAuthoringBatch::new(
-                &resources,
-                &sources,
-                MetadataAuthoringBatch::new(&metadata),
-            )
-            .with_source_origins(origins),
+    publish_scene_input(SceneAuthoringBatch::new(
+        SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+        AppearanceAuthoringBatch::empty(),
+        geometry,
+        DeformationAuthoringBatch::new(
+            &[],
+            &[],
+            &logical_morphs,
+            &primitive_deformations,
+            &instance_deformations,
         ),
-    )
+        AnimationAuthoringBatch::empty(),
+        ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&metadata))
+            .with_source_origins(origins),
+    ))
 }
 
 #[test]
 fn attribute_origins_merge_between_primitive_and_instance_and_resume_after_rejected_read() {
-    let factory = factory();
     let attributes = [
         GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
@@ -725,7 +674,6 @@ fn attribute_origins_merge_between_primitive_and_instance_and_resume_after_rejec
         SourceOriginAuthoring::new(ProfileOwner::Primitive(0), SourceIdentityLocalId::new(0)),
     ];
     let parts = direct_source_scene_with_geometry(
-        account(&factory),
         &origins,
         ContentDigest::sha256([0x42; 32]),
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
@@ -771,12 +719,10 @@ fn attribute_origins_merge_between_primitive_and_instance_and_resume_after_rejec
     let snapshot = capture_node_scene(&parts.scene, snapshot_limits(8192, 64), None).unwrap();
     assert_eq!(snapshot.totals.profile_origin_count, 4);
     drop(parts);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn direct_source_snapshot_pins_sparse_origins_and_source_metadata() {
-    let factory = factory();
     let mut snapshots = Vec::new();
     for (source, expected_origins) in [
         (None, "c9cc07ce00cf0000000000000000"),
@@ -792,11 +738,7 @@ fn direct_source_snapshot_pins_sparse_origins_and_source_metadata() {
         let origins = source.map(|source| {
             SourceOriginAuthoring::new(ProfileOwner::Node(NodeLocalId::new(0)), source)
         });
-        let parts = direct_source_scene(
-            account(&factory),
-            origins.as_slice(),
-            ContentDigest::sha256([0x42; 32]),
-        );
+        let parts = direct_source_scene(origins.as_slice(), ContentDigest::sha256([0x42; 32]));
         let (snapshot, transcript) =
             capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(8_192, 64), None)
                 .expect("direct source snapshot");
@@ -827,19 +769,17 @@ fn direct_source_snapshot_pins_sparse_origins_and_source_metadata() {
     assert_ne!(snapshots[0].digest, snapshots[1].digest);
     assert_ne!(snapshots[1].digest, snapshots[2].digest);
     assert_eq!(snapshots[1].totals, snapshots[2].totals);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn source_content_digest_algorithm_and_bytes_are_snapshot_semantics() {
-    let factory = factory();
     let mut digests = Vec::new();
     for content_digest in [
         ContentDigest::sha256([0x42; 32]),
         ContentDigest::blake3([0x42; 32]),
         ContentDigest::sha256([0x43; 32]),
     ] {
-        let parts = direct_source_scene(account(&factory), &[], content_digest);
+        let parts = direct_source_scene(&[], content_digest);
         let snapshot = capture_node_scene(&parts.scene, snapshot_limits(0, 0), None)
             .expect("source content digest snapshot");
         assert_eq!(snapshot.totals.profile_source_digest_bytes, 32);
@@ -847,12 +787,10 @@ fn source_content_digest_algorithm_and_bytes_are_snapshot_semantics() {
     }
     assert_ne!(digests[0], digests[1]);
     assert_ne!(digests[0], digests[2]);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn implicit_default_sampler_flag_changes_snapshot_with_identical_state() {
-    let factory = factory();
     let mut snapshots = Vec::new();
     for (sampler, implicit, expected_row) in [
         (
@@ -868,7 +806,6 @@ fn implicit_default_sampler_flag_changes_snapshot_with_identical_state() {
     ] {
         let samplers = [sampler];
         let parts = build_scene_with_appearance_and_geometry(
-            account(&factory),
             &[],
             &[],
             AppearanceAuthoringBatch::new(&[], &samplers, &[], &[], &[]),
@@ -900,21 +837,15 @@ fn implicit_default_sampler_flag_changes_snapshot_with_identical_state() {
     }
     assert_eq!(snapshots[0].totals, snapshots[1].totals);
     assert_ne!(snapshots[0].digest, snapshots[1].digest);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn profile_cursor_allows_interleaved_direct_source_facts() {
-    let factory = factory();
     let origins = [SourceOriginAuthoring::new(
         ProfileOwner::Node(NodeLocalId::new(0)),
         SourceIdentityLocalId::new(0),
     )];
-    let parts = direct_source_scene(
-        account(&factory),
-        &origins,
-        ContentDigest::sha256([0x42; 32]),
-    );
+    let parts = direct_source_scene(&origins, ContentDigest::sha256([0x42; 32]));
     inspect_single_node_profile(&parts.scene, |profile| {
         let origin = profile
             .next_origin(|| Ok::<(), std::convert::Infallible>(()))
@@ -977,21 +908,15 @@ fn profile_cursor_allows_interleaved_direct_source_facts() {
         );
     });
     drop(parts);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn profile_cursor_finish_rejects_each_unconsumed_real_table() {
-    let factory = factory();
     let origins = [SourceOriginAuthoring::new(
         ProfileOwner::Node(NodeLocalId::new(0)),
         SourceIdentityLocalId::new(0),
     )];
-    let parts = direct_source_scene(
-        account(&factory),
-        &origins,
-        ContentDigest::sha256([0x42; 32]),
-    );
+    let parts = direct_source_scene(&origins, ContentDigest::sha256([0x42; 32]));
     for incomplete_table in 0..4 {
         let view = parts.scene.semantic_view().expect("profile semantic view");
         let mut cursor = view.into_cursor().expect("profile semantic cursor");
@@ -1044,7 +969,6 @@ fn profile_cursor_finish_rejects_each_unconsumed_real_table() {
         );
     }
     drop(parts);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 fn parent(node: u32, ordinal: u32) -> Presence<NodeParent> {
@@ -1120,7 +1044,6 @@ fn white_emission(intensity: f32) -> LightEmission {
 }
 
 fn capture_spatial_scene(
-    account: PhysicalStorageAccount,
     roots: &[NodeLocalId],
     nodes: &[NodeAuthoringNode],
     scene_space: &SceneSpace,
@@ -1128,7 +1051,6 @@ fn capture_spatial_scene(
     lights: &[LightDefinition],
 ) -> NodeSceneSnapshot {
     let parts = build_scene_with_spatial_appearance_and_geometry(
-        account,
         roots,
         nodes,
         SpatialAuthoringBatch::new(scene_space, cameras, lights),
@@ -1140,7 +1062,6 @@ fn capture_spatial_scene(
 }
 
 fn capture_single_spatial_digest(
-    account: PhysicalStorageAccount,
     scene_space: &SceneSpace,
     projection: CameraProjection,
     light_kind: LightKind,
@@ -1159,17 +1080,14 @@ fn capture_single_spatial_digest(
         LocalAxes::STANDARD,
         emission,
     )];
-    capture_spatial_scene(account, &roots, &nodes, scene_space, &cameras, &lights).digest
+    capture_spatial_scene(&roots, &nodes, scene_space, &cameras, &lights).digest
 }
 
 fn assert_digest_mutation(label: &str, baseline: [u8; 32], mutation: [u8; 32]) {
     assert_ne!(baseline, mutation, "{label} was absent from the digest");
 }
 
-fn single_root_scene(
-    account: PhysicalStorageAccount,
-    transform: AuthoredTransform,
-) -> NodeSceneSuccessParts {
+fn single_root_scene(transform: AuthoredTransform) -> NodeSceneSuccessParts {
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -1177,13 +1095,10 @@ fn single_root_scene(
         Presence::Absent,
         Presence::Absent,
     )];
-    build_scene(account, &roots, &nodes)
+    build_scene(&roots, &nodes)
 }
 
-fn point_geometry_scene(
-    account: PhysicalStorageAccount,
-    positions: &[f32],
-) -> NodeSceneSuccessParts {
+fn point_geometry_scene(positions: &[f32]) -> NodeSceneSuccessParts {
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -1218,7 +1133,6 @@ fn point_geometry_scene(
         material_semantics,
     )];
     build_scene_with_appearance_and_geometry(
-        account,
         &roots,
         &nodes,
         AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
@@ -1226,11 +1140,7 @@ fn point_geometry_scene(
     )
 }
 
-fn f64_custom_geometry_scene(
-    account: PhysicalStorageAccount,
-    domain: AttributeDomain,
-    values: &[f64],
-) -> NodeSceneSuccessParts {
+fn f64_custom_geometry_scene(domain: AttributeDomain, values: &[f64]) -> NodeSceneSuccessParts {
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -1262,7 +1172,6 @@ fn f64_custom_geometry_scene(
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     build_scene_with_geometry(
-        account,
         &roots,
         &nodes,
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
@@ -1270,13 +1179,11 @@ fn f64_custom_geometry_scene(
 }
 
 fn named_point_geometry_scene(
-    account: PhysicalStorageAccount,
     node_name: Option<&str>,
     logical_mesh_name: Option<&str>,
     material_name: Option<&str>,
 ) -> NodeSceneSuccessParts {
     named_point_geometry_scene_with_shading(
-        account,
         node_name,
         logical_mesh_name,
         material_name,
@@ -1285,7 +1192,6 @@ fn named_point_geometry_scene(
 }
 
 fn named_point_geometry_scene_with_shading(
-    account: PhysicalStorageAccount,
     node_name: Option<&str>,
     logical_mesh_name: Option<&str>,
     material_name: Option<&str>,
@@ -1335,7 +1241,6 @@ fn named_point_geometry_scene_with_shading(
     }];
 
     build_scene_with_appearance_and_geometry(
-        account,
         &roots,
         &nodes,
         AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
@@ -1343,10 +1248,7 @@ fn named_point_geometry_scene_with_shading(
     )
 }
 
-fn point_index_presence_scene(
-    account: PhysicalStorageAccount,
-    indices_present: bool,
-) -> NodeSceneSuccessParts {
+fn point_index_presence_scene(indices_present: bool) -> NodeSceneSuccessParts {
     let roots = [];
     let nodes = [];
     let positions = [0.0_f32, 0.0, 0.0];
@@ -1371,7 +1273,6 @@ fn point_index_presence_scene(
     )];
     let logical_meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     build_scene_with_geometry(
-        account,
         &roots,
         &nodes,
         GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &[]),
@@ -1379,7 +1280,6 @@ fn point_index_presence_scene(
 }
 
 fn corner_normal_scene<'input>(
-    account: PhysicalStorageAccount,
     normal_values: &'input [f32],
     normal_source_indices: Presence<&'input [u32]>,
 ) -> NodeSceneSuccessParts {
@@ -1410,14 +1310,13 @@ fn corner_normal_scene<'input>(
     )];
     let logical_meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     build_scene_with_geometry(
-        account,
         &roots,
         &nodes,
         GeometryAuthoringBatch::new(&logical_meshes, &primitives, &attributes, &[]),
     )
 }
 
-fn all_attribute_payload_kinds_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessParts {
+fn all_attribute_payload_kinds_scene() -> NodeSceneSuccessParts {
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -1539,7 +1438,6 @@ fn all_attribute_payload_kinds_scene(account: PhysicalStorageAccount) -> NodeSce
         material_semantics,
     )];
     build_scene_with_appearance_and_geometry(
-        account,
         &roots,
         &nodes,
         AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
@@ -1549,9 +1447,7 @@ fn all_attribute_payload_kinds_scene(account: PhysicalStorageAccount) -> NodeSce
 
 #[test]
 fn known_vector_is_stable_and_human_reviewable() {
-    let factory = factory();
-
-    let parts = single_root_scene(account(&factory), AuthoredTransform::identity_trs());
+    let parts = single_root_scene(AuthoredTransform::identity_trs());
 
     let (snapshot, transcript) =
         capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(4_096, 64), None)
@@ -1613,14 +1509,11 @@ fn known_vector_is_stable_and_human_reviewable() {
     assert!(!snapshot.preview.items_truncated);
 
     drop(parts);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn node_name_publishes_as_canonical_semantics() {
-    let factory = factory();
-
-    let parts = named_point_geometry_scene(account(&factory), Some("Root"), None, None);
+    let parts = named_point_geometry_scene(Some("Root"), None, None);
     let snapshot = capture_node_scene(&parts.scene, snapshot_limits(16_384, 64), None)
         .expect("node-name snapshot");
     assert!(snapshot.preview.text.contains("Root"));
@@ -1628,9 +1521,7 @@ fn node_name_publishes_as_canonical_semantics() {
 
 #[test]
 fn logical_mesh_name_publishes_as_canonical_semantics() {
-    let factory = factory();
-
-    let parts = named_point_geometry_scene(account(&factory), None, Some("Solid"), None);
+    let parts = named_point_geometry_scene(None, Some("Solid"), None);
     let snapshot = capture_node_scene(&parts.scene, snapshot_limits(16_384, 64), None)
         .expect("logical-mesh-name snapshot");
     assert!(snapshot.preview.text.contains("Solid"));
@@ -1638,10 +1529,7 @@ fn logical_mesh_name_publishes_as_canonical_semantics() {
 
 #[test]
 fn material_name_publishes_as_canonical_semantics() {
-    let factory = factory();
-
-    let parts =
-        named_point_geometry_scene(account(&factory), None, None, Some("STL Default Material"));
+    let parts = named_point_geometry_scene(None, None, Some("STL Default Material"));
     let snapshot = capture_node_scene(&parts.scene, snapshot_limits(16_384, 64), None)
         .expect("material-name snapshot");
     assert!(snapshot.preview.text.contains("STL Default Material"));
@@ -1649,17 +1537,13 @@ fn material_name_publishes_as_canonical_semantics() {
 
 #[test]
 fn stl_unspecified_shading_remains_unspecified_in_canonical_semantics() {
-    let factory = factory();
-
     let parts = named_point_geometry_scene_with_shading(
-        account(&factory),
         None,
         None,
         Some("STL Default Material"),
         ShadingModel::Unspecified,
     );
     let unlit = named_point_geometry_scene_with_shading(
-        account(&factory),
         None,
         None,
         Some("STL Default Material"),
@@ -1707,7 +1591,6 @@ fn stl_unspecified_shading_remains_unspecified_in_canonical_semantics() {
 }
 
 fn image_scene<'input>(
-    account: PhysicalStorageAccount,
     image: ImageAuthoring<'input>,
     resource_snapshots: &'input [ResourceSnapshotAuthoring<'input>],
 ) -> NodeSceneSuccessParts {
@@ -1730,39 +1613,28 @@ fn image_scene<'input>(
         &resource,
         SessionOpaqueReason::CallerLabel,
     )];
-    publish_scene_input(
-        account,
-        SceneAuthoringBatch::new(
-            spatial,
-            nodes,
-            appearance,
-            geometry,
-            deformation,
-            animations,
-            ProfileAuthoringBatch::new(&resources, &[], MetadataAuthoringBatch::empty())
-                .with_resource_snapshots(resource_snapshots),
-        ),
-    )
+    publish_scene_input(SceneAuthoringBatch::new(
+        spatial,
+        nodes,
+        appearance,
+        geometry,
+        deformation,
+        animations,
+        ProfileAuthoringBatch::new(&resources, &[], MetadataAuthoringBatch::empty())
+            .with_resource_snapshots(resource_snapshots),
+    ))
 }
 
-fn session_resource_image_scene(
-    account: PhysicalStorageAccount,
-    snapshotted_bytes: &[u8],
-) -> NodeSceneSuccessParts {
+fn session_resource_image_scene(snapshotted_bytes: &[u8]) -> NodeSceneSuccessParts {
     let resource_snapshots = [ResourceSnapshotAuthoring::snapshotted(snapshotted_bytes)];
     image_scene(
-        account,
         ImageAuthoring::session_resource(ResourceIdentityLocalId::new(0), Presence::Absent),
         &resource_snapshots,
     )
 }
 
-fn inline_image_scene(
-    account: PhysicalStorageAccount,
-    encoded_bytes: &[u8],
-) -> NodeSceneSuccessParts {
+fn inline_image_scene(encoded_bytes: &[u8]) -> NodeSceneSuccessParts {
     image_scene(
-        account,
         ImageAuthoring::encoded(encoded_bytes, Presence::Absent),
         &[],
     )
@@ -1770,13 +1642,11 @@ fn inline_image_scene(
 
 #[test]
 fn session_resource_image_publishes_only_snapshotted_bytes() {
-    let factory = factory();
-
     let first_payload = [0x89, b'P', b'N', b'G', 1];
     let second_payload = [0x89, b'P', b'N', b'G', 2];
-    let first = session_resource_image_scene(account(&factory), &first_payload);
-    let second = session_resource_image_scene(account(&factory), &second_payload);
-    let inline = inline_image_scene(account(&factory), &first_payload);
+    let first = session_resource_image_scene(&first_payload);
+    let second = session_resource_image_scene(&second_payload);
+    let inline = inline_image_scene(&first_payload);
 
     {
         let view = first.scene.semantic_view().expect("resource image view");
@@ -1819,32 +1689,20 @@ fn session_resource_image_publishes_only_snapshotted_bytes() {
 
 #[test]
 fn entity_names_are_canonical_snapshot_semantics() {
-    let factory = factory();
-
-    let baseline = named_point_geometry_scene(
-        account(&factory),
-        Some("Root"),
-        Some("Solid"),
-        Some("STL Default Material"),
-    );
+    let baseline =
+        named_point_geometry_scene(Some("Root"), Some("Solid"), Some("STL Default Material"));
     let node_mutation = named_point_geometry_scene(
-        account(&factory),
         Some("Renamed Root"),
         Some("Solid"),
         Some("STL Default Material"),
     );
     let mesh_mutation = named_point_geometry_scene(
-        account(&factory),
         Some("Root"),
         Some("Renamed Solid"),
         Some("STL Default Material"),
     );
-    let material_mutation = named_point_geometry_scene(
-        account(&factory),
-        Some("Root"),
-        Some("Solid"),
-        Some("Renamed Material"),
-    );
+    let material_mutation =
+        named_point_geometry_scene(Some("Root"), Some("Solid"), Some("Renamed Material"));
 
     let baseline = capture_node_scene(&baseline.scene, snapshot_limits(16_384, 64), None)
         .expect("named canonical Scene snapshot");
@@ -1866,8 +1724,6 @@ fn entity_names_are_canonical_snapshot_semantics() {
 
 #[test]
 fn generic_metadata_round_trips_every_value_kind_without_source_origins() {
-    let factory = factory();
-
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -1943,12 +1799,7 @@ fn generic_metadata_round_trips_every_value_kind_without_source_origins() {
             ExtensionValueRef::DenseArray(ExtensionArrayRef::Vec3(&empty_vec3)),
         ),
     ];
-    let parts = build_scene_with_metadata(
-        account(&factory),
-        &roots,
-        &nodes,
-        MetadataAuthoringBatch::new(&metadata),
-    );
+    let parts = build_scene_with_metadata(&roots, &nodes, MetadataAuthoringBatch::new(&metadata));
 
     inspect_single_node_profile(&parts.scene, |profile| {
         assert!(matches!(
@@ -2065,13 +1916,10 @@ fn generic_metadata_round_trips_every_value_kind_without_source_origins() {
     assert!(!snapshot.preview.items_truncated);
 
     drop(parts);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn spatial_known_vector_pins_scene_space_cameras_lights_and_attachments() {
-    let factory = factory();
-
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -2093,7 +1941,6 @@ fn spatial_known_vector_pins_scene_space_cameras_lights_and_attachments() {
         emission,
     )];
     let parts = build_scene_with_spatial_appearance_and_geometry(
-        account(&factory),
         &roots,
         &nodes,
         SpatialAuthoringBatch::new(&scene_space, &cameras, &lights),
@@ -2177,8 +2024,6 @@ fn spatial_known_vector_pins_scene_space_cameras_lights_and_attachments() {
 
 #[test]
 fn scene_space_field_mutation_vectors_are_digest_visible() {
-    let factory = factory();
-
     let baseline = spatial_scene_space();
     let projection =
         CameraProjection::perspective(LocalAxes::STANDARD, 1.0, Some(1.5), 0.1, Some(100.0))
@@ -2186,13 +2031,7 @@ fn scene_space_field_mutation_vectors_are_digest_visible() {
     let light_kind = LightKind::spot(Some(50.0), 0.25, 0.75).expect("SceneSpace mutation light");
     let emission = white_emission(10.0);
     let digest = |scene_space: &SceneSpace| {
-        capture_single_spatial_digest(
-            account(&factory),
-            scene_space,
-            projection,
-            light_kind,
-            emission,
-        )
+        capture_single_spatial_digest(scene_space, projection, light_kind, emission)
     };
     let baseline_digest = digest(&baseline);
     let mutations = [
@@ -2254,8 +2093,6 @@ fn scene_space_field_mutation_vectors_are_digest_visible() {
 
 #[test]
 fn tangent_attribute_convention_mutation_vectors_are_digest_visible() {
-    let factory = factory();
-
     let baseline = namespaced_tangent_conventions();
     let positions = [0.0_f32, 0.0, 0.0];
     let tangents = [1.0_f32, 0.0, 0.0, 1.0];
@@ -2285,7 +2122,6 @@ fn tangent_attribute_convention_mutation_vectors_are_digest_visible() {
             .with_tangent_conventions(conventions.clone()),
         ];
         let parts = build_scene_with_geometry(
-            account(&factory),
             &[],
             &[],
             GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
@@ -2389,8 +2225,6 @@ fn tangent_attribute_convention_mutation_vectors_are_digest_visible() {
 
 #[test]
 fn camera_and_light_field_mutation_vectors_are_digest_visible() {
-    let factory = factory();
-
     let scene_space = spatial_scene_space();
     let baseline_projection =
         CameraProjection::perspective(LocalAxes::STANDARD, 1.0, Some(1.5), 0.1, Some(100.0))
@@ -2398,13 +2232,7 @@ fn camera_and_light_field_mutation_vectors_are_digest_visible() {
     let baseline_kind = LightKind::spot(Some(50.0), 0.25, 0.75).expect("light mutation baseline");
     let baseline_emission = white_emission(10.0);
     let camera_digest = |projection| {
-        capture_single_spatial_digest(
-            account(&factory),
-            &scene_space,
-            projection,
-            baseline_kind,
-            baseline_emission,
-        )
+        capture_single_spatial_digest(&scene_space, projection, baseline_kind, baseline_emission)
     };
     let camera_baseline_digest = camera_digest(baseline_projection);
     let axis_mutations = [
@@ -2516,14 +2344,8 @@ fn camera_and_light_field_mutation_vectors_are_digest_visible() {
         LocalAxes::STANDARD,
         baseline_emission,
     )];
-    let orthographic_snapshot = capture_spatial_scene(
-        account(&factory),
-        &roots,
-        &nodes,
-        &scene_space,
-        &cameras,
-        &lights,
-    );
+    let orthographic_snapshot =
+        capture_spatial_scene(&roots, &nodes, &scene_space, &cameras, &lights);
     assert!(orthographic_snapshot.preview.text.contains(concat!(
         "camera[0] right_axis=positive_x up_axis=positive_y forward_axis=negative_z ",
         "projection=orthographic horizontal_half_extent=0x40000000 ",
@@ -2532,26 +2354,13 @@ fn camera_and_light_field_mutation_vectors_are_digest_visible() {
     )));
 
     let light_digest = |kind, emission| {
-        capture_single_spatial_digest(
-            account(&factory),
-            &scene_space,
-            baseline_projection,
-            kind,
-            emission,
-        )
+        capture_single_spatial_digest(&scene_space, baseline_projection, kind, emission)
     };
     let light_baseline_digest = light_digest(baseline_kind, baseline_emission);
     let cameras = [baseline_projection];
     for (label, axes) in axis_mutations {
         let lights = [LightDefinition::new(baseline_kind, axes, baseline_emission)];
-        let snapshot = capture_spatial_scene(
-            account(&factory),
-            &roots,
-            &nodes,
-            &scene_space,
-            &cameras,
-            &lights,
-        );
+        let snapshot = capture_spatial_scene(&roots, &nodes, &scene_space, &cameras, &lights);
         assert_digest_mutation(label, light_baseline_digest, snapshot.digest);
     }
     for (label, mutation) in [
@@ -2615,8 +2424,6 @@ fn camera_and_light_field_mutation_vectors_are_digest_visible() {
 
 #[test]
 fn spatial_attachment_presence_and_reference_mutations_are_digest_visible() {
-    let factory = factory();
-
     let scene_space = spatial_scene_space();
     let projection =
         CameraProjection::perspective(LocalAxes::STANDARD, 1.0, Some(1.5), 0.1, Some(100.0))
@@ -2644,15 +2451,8 @@ fn spatial_attachment_presence_and_reference_mutations_are_digest_visible() {
             Presence::Present(LightLocalId::new(0)),
         ),
     ];
-    let presence_baseline = capture_spatial_scene(
-        account(&factory),
-        &roots,
-        &both_attached,
-        &scene_space,
-        &cameras,
-        &lights,
-    )
-    .digest;
+    let presence_baseline =
+        capture_spatial_scene(&roots, &both_attached, &scene_space, &cameras, &lights).digest;
     let camera_absent = [
         both_attached[0],
         NodeAuthoringNode::new(
@@ -2665,15 +2465,7 @@ fn spatial_attachment_presence_and_reference_mutations_are_digest_visible() {
     assert_digest_mutation(
         "camera attachment presence",
         presence_baseline,
-        capture_spatial_scene(
-            account(&factory),
-            &roots,
-            &camera_absent,
-            &scene_space,
-            &cameras,
-            &lights,
-        )
-        .digest,
+        capture_spatial_scene(&roots, &camera_absent, &scene_space, &cameras, &lights).digest,
     );
     let light_absent = [
         both_attached[0],
@@ -2687,15 +2479,7 @@ fn spatial_attachment_presence_and_reference_mutations_are_digest_visible() {
     assert_digest_mutation(
         "light attachment presence",
         presence_baseline,
-        capture_spatial_scene(
-            account(&factory),
-            &roots,
-            &light_absent,
-            &scene_space,
-            &cameras,
-            &lights,
-        )
-        .digest,
+        capture_spatial_scene(&roots, &light_absent, &scene_space, &cameras, &lights).digest,
     );
 
     let two_cameras = [projection, projection];
@@ -2718,7 +2502,6 @@ fn spatial_attachment_presence_and_reference_mutations_are_digest_visible() {
         ),
     ];
     let reference_baseline = capture_spatial_scene(
-        account(&factory),
         &roots,
         &reference_baseline_nodes,
         &scene_space,
@@ -2744,7 +2527,6 @@ fn spatial_attachment_presence_and_reference_mutations_are_digest_visible() {
         "camera attachment reference",
         reference_baseline,
         capture_spatial_scene(
-            account(&factory),
             &roots,
             &swapped_camera_references,
             &scene_space,
@@ -2771,7 +2553,6 @@ fn spatial_attachment_presence_and_reference_mutations_are_digest_visible() {
         "light attachment reference",
         reference_baseline,
         capture_spatial_scene(
-            account(&factory),
             &roots,
             &swapped_light_references,
             &scene_space,
@@ -2784,8 +2565,6 @@ fn spatial_attachment_presence_and_reference_mutations_are_digest_visible() {
 
 #[test]
 fn matrix_and_child_known_vector_pins_node_framing_and_empty_domains() {
-    let factory = factory();
-
     let roots = [NodeLocalId::new(0)];
     let nodes = [
         NodeAuthoringNode::new(
@@ -2796,7 +2575,7 @@ fn matrix_and_child_known_vector_pins_node_framing_and_empty_domains() {
         ),
         NodeAuthoringNode::new(parent(0, 0), trs(8.0), Presence::Absent, Presence::Absent),
     ];
-    let parts = build_scene(account(&factory), &roots, &nodes);
+    let parts = build_scene(&roots, &nodes);
 
     let (snapshot, transcript) =
         capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(8_192, 64), None)
@@ -2823,10 +2602,8 @@ fn matrix_and_child_known_vector_pins_node_framing_and_empty_domains() {
 
 #[test]
 fn point_geometry_known_vector_pins_complete_scene_framing() {
-    let factory = factory();
-
     let positions = [1.0_f32, 2.0, 3.0];
-    let parts = point_geometry_scene(account(&factory), &positions);
+    let parts = point_geometry_scene(&positions);
 
     let (snapshot, transcript) =
         capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(8_192, 64), None)
@@ -2886,15 +2663,13 @@ fn f64_custom_geometry_retains_exact_bits_in_every_primitive_domain() {
         NodeSceneGeometryAttributePayload, NodeSceneGeometryScalarKind,
     };
 
-    let factory = factory();
-
     for domain in [
         AttributeDomain::Vertex,
         AttributeDomain::Corner,
         AttributeDomain::Face,
     ] {
         let mut authored = [16_777_217.0_f64, f64::MAX, -0.0, f64::from_bits(1)];
-        let parts = f64_custom_geometry_scene(account(&factory), domain, &authored);
+        let parts = f64_custom_geometry_scene(domain, &authored);
         authored.fill(42.0);
 
         let view = parts.scene.semantic_view().expect("F64 semantic view");
@@ -2957,10 +2732,7 @@ fn f64_custom_geometry_retains_exact_bits_in_every_primitive_domain() {
 
 #[test]
 fn f64_geometry_snapshot_pins_eight_byte_bits_and_distinguishes_f32_collisions() {
-    let factory = factory();
-
-    let parts =
-        f64_custom_geometry_scene(account(&factory), AttributeDomain::Vertex, &[16_777_217.0]);
+    let parts = f64_custom_geometry_scene(AttributeDomain::Vertex, &[16_777_217.0]);
     let (snapshot, transcript) =
         capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(32_768, 64), None)
             .expect("complete F64 transcript");
@@ -2976,17 +2748,14 @@ fn f64_geometry_snapshot_pins_eight_byte_bits_and_distinguishes_f32_collisions()
             .any(|window| window == expected)
     );
 
-    let rounded =
-        f64_custom_geometry_scene(account(&factory), AttributeDomain::Vertex, &[16_777_216.0]);
+    let rounded = f64_custom_geometry_scene(AttributeDomain::Vertex, &[16_777_216.0]);
     assert_eq!(16_777_216.0_f64 as f32, 16_777_217.0_f64 as f32);
     let rounded_snapshot =
         capture_node_scene(&rounded.scene, snapshot_limits(32_768, 64), None).unwrap();
     assert_ne!(snapshot.digest, rounded_snapshot.digest);
 
-    let positive_zero =
-        f64_custom_geometry_scene(account(&factory), AttributeDomain::Vertex, &[0.0]);
-    let negative_zero =
-        f64_custom_geometry_scene(account(&factory), AttributeDomain::Vertex, &[-0.0]);
+    let positive_zero = f64_custom_geometry_scene(AttributeDomain::Vertex, &[0.0]);
+    let negative_zero = f64_custom_geometry_scene(AttributeDomain::Vertex, &[-0.0]);
     let positive = capture_node_scene(&positive_zero.scene, snapshot_limits(1, 0), None).unwrap();
     let negative = capture_node_scene(&negative_zero.scene, snapshot_limits(1, 0), None).unwrap();
     assert_ne!(positive.digest, negative.digest);
@@ -2994,10 +2763,7 @@ fn f64_geometry_snapshot_pins_eight_byte_bits_and_distinguishes_f32_collisions()
 
 #[test]
 fn f64_geometry_snapshot_honors_exact_work_limit_and_empty_payloads() {
-    let factory = factory();
-
-    let parts =
-        f64_custom_geometry_scene(account(&factory), AttributeDomain::Vertex, &[1.0, 2.0, 3.0]);
+    let parts = f64_custom_geometry_scene(AttributeDomain::Vertex, &[1.0, 2.0, 3.0]);
     let snapshot = capture_node_scene(&parts.scene, snapshot_limits(32_768, 64), None).unwrap();
     let exact = NodeSceneSnapshotLimits::try_new(32_768, 64, snapshot.totals.work_units).unwrap();
     assert_eq!(
@@ -3015,7 +2781,7 @@ fn f64_geometry_snapshot_honors_exact_work_limit_and_empty_payloads() {
         Err(NodeSceneSnapshotError::WorkBudgetExceeded { .. })
     ));
 
-    let empty = f64_custom_geometry_scene(account(&factory), AttributeDomain::Vertex, &[]);
+    let empty = f64_custom_geometry_scene(AttributeDomain::Vertex, &[]);
     let snapshot = capture_node_scene(&empty.scene, snapshot_limits(32_768, 64), None).unwrap();
     assert_eq!(snapshot.totals.f64_scalar_count, 0);
     assert!(snapshot.preview.text.contains("scalar=f64 lanes=1"));
@@ -3024,8 +2790,6 @@ fn f64_geometry_snapshot_honors_exact_work_limit_and_empty_payloads() {
 
 #[test]
 fn collection_framing_distinguishes_root_child_partitions() {
-    let factory = factory();
-
     let first_roots = [NodeLocalId::new(0)];
     let first_nodes = [
         NodeAuthoringNode::new(
@@ -3050,8 +2814,8 @@ fn collection_framing_distinguishes_root_child_partitions() {
         NodeAuthoringNode::new(parent(1, 0), trs(2.0), Presence::Absent, Presence::Absent),
         NodeAuthoringNode::new(parent(1, 1), trs(3.0), Presence::Absent, Presence::Absent),
     ];
-    let first = build_scene(account(&factory), &first_roots, &first_nodes);
-    let second = build_scene(account(&factory), &second_roots, &second_nodes);
+    let first = build_scene(&first_roots, &first_nodes);
+    let second = build_scene(&second_roots, &second_nodes);
     let limits = snapshot_limits(16_384, 64);
 
     let first_snapshot =
@@ -3068,11 +2832,8 @@ fn collection_framing_distinguishes_root_child_partitions() {
 
 #[test]
 fn empty_scene_snapshot_is_complete_and_deterministic() {
-    let factory = factory();
-    let first_account = account(&factory);
-    let second_account = account(&factory);
-    let first = build_scene(first_account, &[], &[]);
-    let second = build_scene(second_account, &[], &[]);
+    let first = build_scene(&[], &[]);
+    let second = build_scene(&[], &[]);
     let limits = snapshot_limits(4_096, 64);
 
     let (first_snapshot, transcript) =
@@ -3126,9 +2887,7 @@ fn empty_scene_snapshot_is_complete_and_deterministic() {
 
 #[test]
 fn geometry_tables_payload_kinds_and_totals_are_complete() {
-    let factory = factory();
-
-    let parts = all_attribute_payload_kinds_scene(account(&factory));
+    let parts = all_attribute_payload_kinds_scene();
 
     let snapshot = capture_node_scene(&parts.scene, snapshot_limits(32_768, 64), None)
         .expect("complete geometry snapshot");
@@ -3177,10 +2936,8 @@ fn geometry_tables_payload_kinds_and_totals_are_complete() {
 
 #[test]
 fn absent_and_present_empty_geometry_leaves_remain_distinct() {
-    let factory = factory();
-
-    let absent = point_index_presence_scene(account(&factory), false);
-    let present_empty = point_index_presence_scene(account(&factory), true);
+    let absent = point_index_presence_scene(false);
+    let present_empty = point_index_presence_scene(true);
     let limits = snapshot_limits(16_384, 64);
 
     let absent_snapshot =
@@ -3206,17 +2963,11 @@ fn absent_and_present_empty_geometry_leaves_remain_distinct() {
 
 #[test]
 fn projected_and_expanded_attributes_have_the_same_canonical_snapshot() {
-    let factory = factory();
-
     let projected_values = [0.0_f32, 0.0, 1.0, 0.0, 1.0, 0.0];
     let projection = [0_u32, 1, 0];
     let expanded_values = [0.0_f32, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    let projected = corner_normal_scene(
-        account(&factory),
-        &projected_values,
-        Presence::Present(&projection),
-    );
-    let expanded = corner_normal_scene(account(&factory), &expanded_values, Presence::Absent);
+    let projected = corner_normal_scene(&projected_values, Presence::Present(&projection));
+    let expanded = corner_normal_scene(&expanded_values, Presence::Absent);
     let limits = snapshot_limits(16_384, 64);
 
     let projected_snapshot =
@@ -3233,12 +2984,10 @@ fn projected_and_expanded_attributes_have_the_same_canonical_snapshot() {
 
 #[test]
 fn geometry_mutation_after_preview_boundary_changes_complete_digest() {
-    let factory = factory();
-
     let left_positions = [1.0_f32, 2.0, 3.0];
     let right_positions = [1.0_f32, 2.0, 4.0];
-    let left = point_geometry_scene(account(&factory), &left_positions);
-    let right = point_geometry_scene(account(&factory), &right_positions);
+    let left = point_geometry_scene(&left_positions);
+    let right = point_geometry_scene(&right_positions);
     let limits = snapshot_limits(8_192, 1);
 
     let left_snapshot =
@@ -3254,10 +3003,8 @@ fn geometry_mutation_after_preview_boundary_changes_complete_digest() {
 
 #[test]
 fn geometry_capture_honors_cancellation_and_exact_work_bounds() {
-    let factory = factory();
+    let parts = all_attribute_payload_kinds_scene();
 
-    let parts = all_attribute_payload_kinds_scene(account(&factory));
-    let retained = parts.scene.account().snapshot();
     let cancellation = CancellationToken::new();
     cancellation.cancel();
 
@@ -3288,16 +3035,13 @@ fn geometry_capture_honors_cancellation_and_exact_work_bounds() {
         capture_node_scene(&parts.scene, one_short, None),
         Err(NodeSceneSnapshotError::WorkBudgetExceeded { .. })
     ));
-    assert_eq!(parts.scene.account().snapshot(), retained);
 }
 
 #[test]
 fn geometry_collection_fault_fails_before_a_snapshot_can_be_published() {
-    let factory = factory();
-
     let positions = [1.0_f32, 2.0, 3.0];
-    let parts = point_geometry_scene(account(&factory), &positions);
-    let retained = parts.scene.account().snapshot();
+    let parts = point_geometry_scene(&positions);
+
     let source = parts.scene.semantic_view().expect("point semantic view");
     let mut nodes = source.into_cursor().expect("point semantic cursor");
     let mut roots = nodes.take_roots().expect("point roots");
@@ -3370,13 +3114,10 @@ fn geometry_collection_fault_fails_before_a_snapshot_can_be_published() {
             reason: "logical-mesh collection ended before declared total"
         })
     ));
-    assert_eq!(parts.scene.account().snapshot(), retained);
 }
 
 #[test]
 fn mutation_after_preview_boundary_changes_only_the_complete_digest() {
-    let factory = factory();
-
     let roots = [NodeLocalId::new(0), NodeLocalId::new(1)];
     let left_nodes = [
         NodeAuthoringNode::new(
@@ -3406,8 +3147,8 @@ fn mutation_after_preview_boundary_changes_only_the_complete_digest() {
             Presence::Absent,
         ),
     ];
-    let left = build_scene(account(&factory), &roots, &left_nodes);
-    let right = build_scene(account(&factory), &roots, &right_nodes);
+    let left = build_scene(&roots, &left_nodes);
+    let right = build_scene(&roots, &right_nodes);
     let limits = snapshot_limits(4_096, 1);
 
     let left_snapshot =
@@ -3427,10 +3168,6 @@ fn mutation_after_preview_boundary_changes_only_the_complete_digest() {
 
 #[test]
 fn equivalent_semantics_ignore_local_indices_account_and_generation() {
-    let factory = factory();
-    let first_account = account(&factory);
-    let second_account = account(&factory);
-
     let first_roots = [NodeLocalId::new(0)];
     let first_nodes = [
         NodeAuthoringNode::new(
@@ -3451,15 +3188,9 @@ fn equivalent_semantics_ignore_local_indices_account_and_generation() {
             Presence::Absent,
         ),
     ];
-    let first = build_scene(first_account, &first_roots, &first_nodes);
-    let second = build_scene(second_account, &second_roots, &second_nodes);
+    let first = build_scene(&first_roots, &first_nodes);
+    let second = build_scene(&second_roots, &second_nodes);
 
-    assert!(
-        !first
-            .scene
-            .account()
-            .is_same_account(second.scene.account())
-    );
     assert_ne!(first.scene.generation(), second.scene.generation());
     let first_snapshot = capture_node_scene(&first.scene, snapshot_limits(8_192, 64), None)
         .expect("first equivalent snapshot");
@@ -3473,8 +3204,6 @@ fn equivalent_semantics_ignore_local_indices_account_and_generation() {
 
 #[test]
 fn sibling_order_representation_and_signed_zero_are_semantic() {
-    let factory = factory();
-
     let roots = [NodeLocalId::new(0)];
     let ordered_nodes = [
         NodeAuthoringNode::new(
@@ -3496,12 +3225,12 @@ fn sibling_order_representation_and_signed_zero_are_semantic() {
         NodeAuthoringNode::new(parent(0, 1), trs(1.0), Presence::Absent, Presence::Absent),
         NodeAuthoringNode::new(parent(0, 0), trs(2.0), Presence::Absent, Presence::Absent),
     ];
-    let ordered = build_scene(account(&factory), &roots, &ordered_nodes);
-    let swapped = build_scene(account(&factory), &roots, &swapped_nodes);
-    let positive_zero = single_root_scene(account(&factory), trs(0.0));
-    let negative_zero = single_root_scene(account(&factory), trs(-0.0));
-    let matrix_identity = single_root_scene(account(&factory), matrix(0.0));
-    let trs_identity = single_root_scene(account(&factory), AuthoredTransform::identity_trs());
+    let ordered = build_scene(&roots, &ordered_nodes);
+    let swapped = build_scene(&roots, &swapped_nodes);
+    let positive_zero = single_root_scene(trs(0.0));
+    let negative_zero = single_root_scene(trs(-0.0));
+    let matrix_identity = single_root_scene(matrix(0.0));
+    let trs_identity = single_root_scene(AuthoredTransform::identity_trs());
     let limits = snapshot_limits(16_384, 64);
 
     let digest = |parts: &NodeSceneSuccessParts| {
@@ -3516,8 +3245,6 @@ fn sibling_order_representation_and_signed_zero_are_semantic() {
 
 #[test]
 fn mid_traversal_read_failures_do_not_publish_partial_snapshots() {
-    let factory = factory();
-
     let roots = [NodeLocalId::new(0)];
     let nodes = [
         NodeAuthoringNode::new(
@@ -3528,18 +3255,14 @@ fn mid_traversal_read_failures_do_not_publish_partial_snapshots() {
         ),
         NodeAuthoringNode::new(parent(0, 0), trs(1.0), Presence::Absent, Presence::Absent),
     ];
-    let mut child_read_failure = build_scene(account(&factory), &roots, &nodes);
+    let mut child_read_failure = build_scene(&roots, &nodes);
     child_read_failure
         .scene
         .install_child_reference_read_fault_for_test(1);
-    let mut transform_read_failure = build_scene(account(&factory), &roots, &nodes);
+    let mut transform_read_failure = build_scene(&roots, &nodes);
     transform_read_failure
         .scene
         .install_authored_transform_read_fault_for_test(1);
-    let retained = [
-        child_read_failure.scene.account().snapshot(),
-        transform_read_failure.scene.account().snapshot(),
-    ];
 
     assert!(matches!(
         capture_node_scene(&child_read_failure.scene, snapshot_limits(4_096, 64), None),
@@ -3557,18 +3280,10 @@ fn mid_traversal_read_failures_do_not_publish_partial_snapshots() {
             reason: "injected authored-transform read failure"
         })
     ));
-
-    assert_eq!(
-        [
-            child_read_failure.scene.account().snapshot(),
-            transform_read_failure.scene.account().snapshot()
-        ],
-        retained
-    );
 }
 
 #[test]
-fn limits_cancellation_and_capture_leave_physical_state_unchanged() {
+fn limits_cancellation_and_capture_preserve_the_source() {
     assert!(matches!(
         NodeSceneSnapshotLimits::try_new(MAX_PREVIEW_BYTES + 1, 1, 1),
         Err(NodeSceneSnapshotError::InvalidLimit {
@@ -3591,10 +3306,7 @@ fn limits_cancellation_and_capture_leave_physical_state_unchanged() {
         })
     ));
 
-    let factory = factory();
-
-    let parts = single_root_scene(account(&factory), AuthoredTransform::identity_trs());
-    let retained = parts.scene.account().snapshot();
+    let parts = single_root_scene(AuthoredTransform::identity_trs());
 
     let cancellation = CancellationToken::new();
     cancellation.cancel();
@@ -3641,12 +3353,10 @@ fn limits_cancellation_and_capture_leave_physical_state_unchanged() {
     assert!(zero_preview.preview.text.is_empty());
     assert!(zero_preview.preview.bytes_truncated);
     assert!(zero_preview.preview.items_truncated);
-    assert_eq!(parts.scene.account().snapshot(), retained);
 
     let full =
         capture_node_scene(&parts.scene, snapshot_limits(4_096, 64), None).expect("full snapshot");
     assert_eq!(full.digest, KNOWN_SINGLE_TRS_DIGEST);
-    assert_eq!(parts.scene.account().snapshot(), retained);
 
     let exact_work = NodeSceneSnapshotLimits::try_new(4_096, 64, full.totals.work_units)
         .expect("exact work configuration");
@@ -3682,8 +3392,6 @@ fn work_meter_observes_cancellation_at_the_bounded_poll_interval() {
 
 #[test]
 fn traversal_scales_linearly_while_preview_stays_bounded() {
-    let factory = factory();
-
     let mut observed = Vec::new();
 
     for node_count in [1_usize, 10, 100, 1_000] {
@@ -3703,7 +3411,7 @@ fn traversal_scales_linearly_while_preview_stays_bounded() {
                 )
             })
             .collect::<Vec<_>>();
-        let parts = build_scene(account(&factory), &roots, &nodes);
+        let parts = build_scene(&roots, &nodes);
         let mut captured = None;
         let allocations = allocation_counter::measure(|| {
             captured = Some(capture_node_scene(

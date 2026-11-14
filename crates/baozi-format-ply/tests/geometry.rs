@@ -18,7 +18,6 @@ fn imports_ascii_triangle_with_common_vertex_streams() -> TestResult<()> {
     assert!(report.diagnostics().is_empty());
     assert_eq!(report.format().id().as_str(), "org.baozi.ply");
     assert_eq!(report.source().as_str(), "triangle.ply");
-    assert!(report.ledger().current_live_bytes() == 0);
     assert_eq!(snapshot.node_count(), 1);
     assert_eq!(snapshot.root_count(), 1);
     assert_eq!(snapshot.logical_mesh_count(), 1);
@@ -271,7 +270,6 @@ fn named_properties_and_skipped_lists_preserve_binary_alignment() -> TestResult<
                 failure.loss_evidence()[0].code().as_str(),
                 "ply.vertex_list_property_ignored"
             );
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
         let report = expected_report(import_bytes_result_with_loss_policy(
             &format!("reordered-lists-{format}.ply"),

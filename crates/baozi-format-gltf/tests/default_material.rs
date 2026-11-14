@@ -128,7 +128,6 @@ fn missing_bindings_share_one_default_only_within_selected_geometry() -> TestRes
                         .attempted(),
                     0
                 );
-                assert_eq!(report.ledger().current_live_bytes(), 0);
             }
         }
     }
@@ -205,7 +204,6 @@ fn authored_empty_materials_keep_source_order_and_stay_distinct_from_the_default
                         MaterialAssignment::ImplicitDefault(material) if material.id() == default.id()));
                 }
             }
-            assert_eq!(report.ledger().current_live_bytes(), 0);
         }
     }
     Ok(())
@@ -230,7 +228,6 @@ fn generated_material_storage_and_semantics_fit_the_exact_live_memory_budget() -
     let (report, diagnostics) = import_assets(SOURCE, [(SOURCE, document.clone())], options)?;
     assert!(diagnostics.is_empty());
     assert_eq!(report.ledger().peak_live_bytes(), peak);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     drop(report);
 
     let mut options = GltfTestOptions::memory();
@@ -239,6 +236,5 @@ fn generated_material_storage_and_semantics_fit_the_exact_live_memory_budget() -
     assert!(diagnostics.is_empty());
     let failure = expected_error(result)?;
     assert_resource_limit(&failure, "max_live_bytes");
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }

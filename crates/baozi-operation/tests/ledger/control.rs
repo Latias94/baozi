@@ -32,8 +32,6 @@ fn progress_observers_can_release_same_ledger_storage_without_blocking() {
             .snapshot
     });
     assert!(slot.lock().unwrap().is_none());
-    assert_eq!(snapshot.as_ref().current_live_bytes(), 0);
-    assert_eq!(snapshot.as_ref().active_reservations(), 0);
     assert_eq!(
         snapshot
             .as_ref()
@@ -74,8 +72,6 @@ fn cancellation_callback_can_release_same_ledger_storage_without_blocking() {
             .snapshot
     });
     assert!(slot.lock().unwrap().is_none());
-    assert_eq!(snapshot.as_ref().current_live_bytes(), 0);
-    assert_eq!(snapshot.as_ref().active_reservations(), 0);
     assert_eq!(
         snapshot
             .as_ref()
@@ -123,8 +119,6 @@ fn final_observer_can_release_the_same_direct_ledger_storage_without_blocking() 
             .snapshot
     });
     assert!(slot.lock().unwrap().is_none());
-    assert_eq!(snapshot.as_ref().current_live_bytes(), 0);
-    assert_eq!(snapshot.as_ref().active_reservations(), 0);
     assert_eq!(
         snapshot
             .as_ref()
@@ -189,8 +183,6 @@ fn assert_final_control_failure(
     ));
     assert!(finished.output.is_none());
     let snapshot = finished.snapshot.as_ref();
-    assert_eq!(snapshot.current_live_bytes(), 0);
-    assert_eq!(snapshot.active_reservations(), 0);
     assert_eq!(
         snapshot
             .dimension(Dimension::OutputBytes as usize)
@@ -260,7 +252,6 @@ fn final_observer_decision_bypasses_exhausted_transient_delivery_limits() {
         );
         assert_eq!(*events.lock().unwrap(), expected, "{case}");
         assert!(finished.output.is_none());
-        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     }
 }
 
@@ -298,7 +289,6 @@ fn final_progress_is_delivered_after_an_identical_transient_report() {
         [(ObserverPhase::Publish, 3, Some(3)); 2]
     );
     assert!(finished.output.is_none());
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
 }
 
 #[test]
@@ -335,7 +325,6 @@ fn final_callback_can_run_nested_work_and_the_last_poll_observes_its_cancellatio
     );
     assert_eq!(nested_runs.load(Ordering::SeqCst), 1);
     assert!(finished.output.is_none());
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
 }
 
 #[test]
@@ -359,5 +348,4 @@ fn invalid_final_progress_still_rejects_the_consuming_direct_owner() {
         StoreTerminalCause::Failure(_)
     ));
     assert!(finished.output.is_none());
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
 }

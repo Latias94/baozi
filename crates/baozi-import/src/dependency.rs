@@ -275,13 +275,9 @@ impl DependencyFailureContext {
                 .ok_or_else(|| capacity_error(CapacityPlanError::CapacityOverflow))?;
         }
         // One terminal-failure owner retains every backing allocation, including paths. Admission
-        // precedes allocation and the lease moves with the actual terminal cause.
+        // precedes allocation and its reservation moves with the actual terminal cause.
         let mut reservation = exec
-            .reserve_retained(
-                ImportDimension::ScratchBytes,
-                envelope,
-                1 + text.iter().filter(|text| !text.is_empty()).count() as u64,
-            )
+            .reserve_retained(ImportDimension::ScratchBytes, envelope)
             .map_err(|cause| cause.into_scope_abort_cause())?;
         let mut details = Vec::new();
         details
@@ -1602,11 +1598,7 @@ mod tests {
     use baozi_io::{
         AssetOpenError, AssetOpenStage, AssetReadContractViolation, AssetReadError, MemoryAssetIo,
     };
-    use baozi_operation::{
-        CancellationSignal, ControlCause, CounterClass, DimensionPolicy,
-        PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-        PhysicalStorageAccountLimits,
-    };
+    use baozi_operation::{CancellationSignal, ControlCause, CounterClass, DimensionPolicy};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct CancelOnPoll {
@@ -1622,33 +1614,17 @@ mod tests {
 
     struct StoreHarness {
         owner: ImportStoreSessionOwner,
-        factory: PhysicalStorageAccountFactory,
     }
 
     impl StoreHarness {
         fn with_control(control: ImportOperationControl) -> Self {
             let limits = ResourceLimits::default();
             let plan = try_import_store_plan(&limits).expect("test import store plan is valid");
-            let factory = PhysicalStorageAccountFactory::try_new(
-                PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
-                    .expect("test factory limits are valid"),
-            )
-            .expect("test account factory must allocate");
-            let physical_account = factory
-                .try_create_account(
-                    PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX)
-                        .expect("test factory limits are valid"),
-                )
-                .expect("test physical account must allocate");
 
-            let owner = ImportStoreSessionOwner::try_new(control, physical_account, plan)
+            let owner = ImportStoreSessionOwner::try_new(control, plan)
                 .expect("test import store owner must start");
-            Self { owner, factory }
+            Self { owner }
         }
-    }
-
-    fn assert_store_released(factory: PhysicalStorageAccountFactory) {
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     fn with_store_body(
@@ -1656,26 +1632,18 @@ mod tests {
         body: impl for<'op> FnOnce(&mut ImportRootExecution<'_, 'op>),
     ) {
         let mut store = StoreHarness::with_control(control);
-        let physical_baseline = store.owner.account().snapshot();
         store
             .owner
             .with_root_execution(|exec| {
+                let baseline = ImportDimension::ALL
+                    .map(|dimension| exec.dimension_state(dimension).unwrap().live_bytes());
                 body(exec);
+                let after = ImportDimension::ALL
+                    .map(|dimension| exec.dimension_state(dimension).unwrap().live_bytes());
+                assert_eq!(after, baseline);
                 Ok::<_, crate::store::ImportStoreHostError>(())
             })
             .unwrap();
-        let physical_after = store.owner.account().snapshot();
-        assert_eq!(
-            physical_after.live_retained_bytes(),
-            physical_baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            physical_after.live_retained_allocations(),
-            physical_baseline.live_retained_allocations()
-        );
-        let StoreHarness { owner, factory } = store;
-        drop(owner);
-        assert_store_released(factory);
     }
 
     fn reserve_scratch(

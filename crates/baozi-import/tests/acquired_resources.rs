@@ -369,11 +369,6 @@ fn run(mode: Mode) -> (ImportResult<ImportReport>, Arc<Observation>) {
     (result, observation)
 }
 
-fn assert_released(report: &ImportReport) {
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
-}
-
 #[test]
 fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
     let (report, observation) = run(Mode::Default);
@@ -439,7 +434,6 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
             .unwrap();
         assert_eq!(resource.byte_length(), image.encoded_bytes().len() as u64);
     }
-    assert_released(&report);
     let (scene, evidence) = report.into_parts();
     drop(evidence);
     let bytes = scene.images().nth(1).unwrap().encoded_bytes().to_vec();
@@ -470,8 +464,6 @@ fn repeated_registration_reuses_one_resource_identity_and_snapshot() {
             .consumed(),
         "registration reuses the acquired snapshot without additional parser work"
     );
-    assert_released(&once);
-    assert_released(&repeated);
 }
 
 #[test]
@@ -489,8 +481,6 @@ fn bulk_and_convenience_authoring_complete_the_same_acquired_resources() {
             .digest(),
         bulk.scene().capture_snapshot(limits).unwrap().digest(),
     );
-    assert_released(&convenience);
-    assert_released(&bulk);
 }
 
 #[test]
@@ -522,7 +512,6 @@ fn supplied_image_source_and_owner_ids_survive_host_resource_completion() {
     assert_eq!(metadata.len(), 1);
     assert_eq!(metadata[0].key(), "fixture:temperature");
     assert_eq!(metadata[0].value(), baozi_core::MetadataValueRef::U64(23));
-    assert_released(&report);
 }
 
 #[test]
@@ -551,7 +540,6 @@ fn automatic_resource_labels_are_generated_dense_ordinals() {
             .unwrap()
             .identity()
     );
-    assert_released(&report);
 }
 
 #[test]
@@ -563,9 +551,6 @@ fn registered_and_explicit_resource_tables_cannot_be_mixed_or_renumbered() {
             matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::DescriptorContract { code: "authoring-resource-tables-mixed" }))
         );
         assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
 }
 
@@ -582,9 +567,6 @@ fn resource_completion_does_not_make_invalid_source_metadata_valid() {
     assert!(matches!(failure.cause(), ImportCause::SceneValidation(error) if *error == expected));
     assert_eq!(failure.cause().owner(), CauseOwner::Core);
     assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -622,8 +604,5 @@ fn registered_resources_cannot_erase_failure_latches_or_publish_after_submit_fai
             observation.submitted.load(Ordering::SeqCst),
             usize::from(mode == Mode::SubmitThenFail)
         );
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
 }

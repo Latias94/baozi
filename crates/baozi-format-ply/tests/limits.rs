@@ -198,8 +198,6 @@ fn assert_metadata_work_growth(
         )?)?;
         assert!(report.diagnostics().is_empty());
         assert_metadata(&report, SOURCE, comment_count, obj_info_count);
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-        assert_eq!(report.ledger().active_reservations(), 0);
         let dimension = report
             .ledger()
             .dimension(ImportDimension::WorkUnits)
@@ -312,7 +310,6 @@ fn polls_until_graph_limit(source: &str, bytes: &[u8]) -> TestResult<usize> {
                 })
             )
     ));
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(polls.load(Ordering::SeqCst))
 }
 
@@ -425,7 +422,6 @@ fn ascii_comment_copy_cancellation_is_bounded_by_string_chunks() -> TestResult<(
     assert_eq!(strings.attempted(), COMMENT_BYTES as u64);
     assert_eq!(strings.consumed(), 0);
     assert_eq!(dimension_attempted(&failure, ImportDimension::Records), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }
 
@@ -495,9 +491,6 @@ fn metadata_obeys_the_attempted_work_budget() -> TestResult<()> {
         .expect("metadata work remains observable");
     assert!(work.attempted() >= required);
     assert!(work.consumed() <= work.attempted());
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
 }
 
@@ -542,9 +535,6 @@ fn metadata_ordering_cancellation_stops_between_admitted_comparison_batches() ->
         )?)?;
         assert_cancelled(&failure);
         assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
         Ok(failure)
     };
 

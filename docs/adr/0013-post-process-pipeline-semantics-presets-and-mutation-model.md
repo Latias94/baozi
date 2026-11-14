@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-11-11
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -28,7 +28,7 @@ repair, derivation, and renderer-oriented lowering. The previous pipeline repres
 unit enum flags, silently reordered them through one fixed global list, and mutated an owned `Scene`
 directly. That model could not express parameters, loss policy, conflicts, remaps, cancellation, or
 derived-data invalidation. It also made validation look like an optional pipeline step even though a
-successful scene must already carry a validation proof.
+successful Scene must already have passed checked construction and actual relation validation.
 
 Triangulation is the first operation that makes those defects unsafe. A triangle fan is wrong for
 concave polygons, and an unchecked tessellator can silently accept self-intersection, non-finite
@@ -190,7 +190,7 @@ its own concrete report requirements alongside its implementation.
 generation and `SpaceConversionOptions`; it does not manufacture a single-primitive target. Known
 source declarations and explicit assumptions resolve before collection traversal. The same closed
 Scene-edit transaction then prepares one exact-source plan for nodes, geometry, deformation,
-animation, spatial declarations, and owner provenance.
+animation and spatial declarations, preserving direct source and metadata references.
 The changed report owns centrally validated source/target facts, actual assumption fields, and
 triangle-lane reversal evidence independently of either Scene. An already satisfied target with no
 assumed source fields is `Unchanged`; filling unknown declarations is a canonical change even when
@@ -241,46 +241,54 @@ must not advertise future behavior, multiple quality names must not alias the sa
 subset, and expansion changes require snapshot and integration-test updates. Callers may edit the
 expanded requests before compilation.
 
-### First F Increment: One Primitive
+### Direct Single-Primitive Triangulation
 
-The concrete entry point is
-`triangulate_primitive(input: ValidatedScene, target: PrimitiveId, control)`. It targets every face of
-one `Polygons` primitive, including the target's exact generation and logical-mesh owner. Other
-primitive topologies are rejected; an existing `TriangleList` or an empty polygon primitive returns
-the original Scene as `Unchanged`. Selecting or scheduling multiple primitives is outside this
-increment.
+`triangulate_primitive` borrows `&mut ValidatedScene` and selects one `PrimitiveId`, including its
+exact generation and logical-mesh owner. It lowers Polygons, TriangleStrip or TriangleFan to
+TriangleList; an existing TriangleList is an exact no-op. ADR 0032 owns the supported source domains,
+origin relation and selected-engine behavior.
 
-Postprocess starts one operation against the input's existing physical account before inspecting
-the target or constructing scratch and origins. It owns the runtime, polygon checks, and report.
-Core extends its closed `SceneEdit` program with a typed geometry replacement, validates the actual
-candidate and retained origin relation, and uses the existing joint generation/freeze/handoff
-boundary. The operation does not re-author the input through fresh Scene construction or maintain a
-second canonical Scene representation.
+Canonical execution starts Core's transaction with the actual source borrow and one original
+`DirectStoreOperation` under the edit's own limits. Preparation receives that stored source; build
+and consuming completion accept no independent Scene/operation pair. Generation-qualified targets,
+actual source/table checks and the candidate's private original-ledger identity prevent substitution.
+The selected writer qualifies actual replacements and retained origins through the same sealed
+construction boundary. Read-only discovery may finish unchanged before canonical startup, retaining
+its real bounded work and final control checks under ADR 0032.
 
-A changed report owns the actual rooted origin relation, not a reconstruction from diagnostics:
+Work, simultaneous new-storage and private evidence-byte limits remain hard. Existing source
+backing acquires no new charge. Attribution follows the final shared alias: release frees the header,
+destroys payload/backing, then releases attribution. Inline owners destroy payload first. Published
+owners keep no strong ledger or control edge. Completed Scenes and reports inherit no import quota; aggregate retained memory across
+operations is outside Baozi's resource guarantee. ADRs 0044 and 0047 own these resource rules.
+
+A changed report owns the actual origin relation:
 one source-corner ordinal per output corner and source-face output-triangle prefix offsets.
-ADR 0032 defines its ownership, endpoint qualification, and independent lifetime. The failure value
-returns the exact original immutable `ValidatedScene`, including on startup rejection, cancellation,
-resource failure, or containment. A failure publishes no candidate Scene or successful remap;
-containment remains distinct from an ordinary rich failure or minimal fallback.
+ADR 0032 defines its ownership, endpoint qualification and independent lifetime. Accepted changed
+completion reserves one generation after final control and control-owner disposal. Consuming completion
+releases the source borrow; the caller constructs the complete owning report before swapping its root once. Startup
+rejection, cancellation, resource/generation failure, unchanged completion and unwind preserve the
+original Scene and generation. Failure exposes no candidate Scene or successful remap, and an
+invocation error without a qualified snapshot fabricates no resource evidence. Requested remains
+provisional under the first trusted Control, Ledger or ProductGraph cause.
 
 Authored normals and tangents are source fields. Vertex values retain their identity and order;
 Corner/Face fields follow the explicit origins without recomputation. Preserving those values
 does not claim that geometric normals or tangents were generated for the new triangles.
 
-The direct triangulation increment does not implement general scheduling, cross-invocation replay,
+Direct triangulation does not implement general scheduling, cross-invocation replay,
 coordinate/unit conversion, or unification of corner attributes into application vertex tuples.
-Triangulation alone does not complete plan F or promise a GPU-ready vertex/index layout.
+Triangulation alone does not promise a GPU-ready vertex/index layout.
 
 `generate_normals` provides typed Flat/Smooth, authored-normal preservation/replacement, and
 tangent rejection/removal policies. It shares the same geometry
 publication transaction rather than introducing a scheduler or a second Scene representation.
-ADR 0032 defines its attribute-owner mapping, metadata deletion, provenance parents, and retained
+ADR 0032 defines its attribute-owner mapping, metadata deletion, direct source origins and retained
 operation-specific report evidence. Normal generation remains an explicit caller operation after
 triangulation; importers do not perform it silently.
 
 `generate_tangents` selects explicit Vertex/Corner Normal and Texcoord set/domain keys and
-generates dense Corner F32x4 with attribute-owned `TriangleUvDerivative` and `SignInW`.
+generates dense Corner F32x4 or F64x4 with attribute-owned `TriangleUvDerivative` and `SignInW`.
 The private Triangle UV Derivative v1 kernel does not weld or smooth across faces and makes no
 MikkTSpace compatibility claim. Authored Tangents are preserved by default; replacement requires
 one stream. Degenerate frames and authored morph deltas on the target reject atomically. It

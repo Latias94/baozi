@@ -436,7 +436,7 @@ impl fmt::Debug for ImportEvidence {
     }
 }
 
-/// One failure cause coupled to the lease for its captured detail storage.
+/// One failure cause coupled to the reservation for its captured detail storage.
 ///
 /// This same owner moves through finalization into rich or minimal failure. Replacing a cause
 /// destroys its old payload before releasing its charge, including during ordinary host unwind.
@@ -653,18 +653,6 @@ mod tests {
             .downcast_ref::<baozi_operation::LedgerCause<ImportDimension>>()
             .expect("completion keeps the original detailed Ledger cause");
         assert_eq!(ledger, &cause);
-    }
-
-    #[test]
-    fn publication_identity_exhaustion_retains_its_completion_cause() {
-        let run_error = ImportRunError::finalization(StoreCompletionError::PublicationIdExhausted);
-        let completion = std::error::Error::source(&run_error)
-            .unwrap()
-            .downcast_ref::<StoreCompletionError<ImportDimension>>()
-            .expect("identity exhaustion remains a typed completion failure");
-        assert_eq!(completion, &StoreCompletionError::PublicationIdExhausted);
-        assert!(std::error::Error::source(completion).is_none());
-        assert!(run_error.operation_failure().is_none());
     }
 
     #[test]

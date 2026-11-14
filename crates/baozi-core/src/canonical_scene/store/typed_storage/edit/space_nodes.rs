@@ -5,7 +5,7 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
-    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_totals, finish,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes, finish,
 };
 use super::super::node::build::NodeStorageShape;
 use super::super::{NodeStorage, StoredNode, StoredTransform};
@@ -86,7 +86,7 @@ impl<'a> NodeSpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> Result<(NodeStorage, u64, u64), TypedStorageBuildError<C::Error>> {
+    ) -> Result<(NodeStorage, u64), TypedStorageBuildError<C::Error>> {
         let [node_capacity, child_capacity, name_capacity] = self.capacities();
         let mut nodes = allocate(node_capacity)?;
         let mut children = allocate(child_capacity)?;
@@ -132,7 +132,7 @@ impl<'a> NodeSpacePlan<'a> {
                 .run_string_unit(|| names.push(byte))
                 .map_err(TypedStorageBuildError::Control)?;
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&nodes, node_capacity)?,
             finish(&children, child_capacity)?,
             finish(&names, name_capacity)?,
@@ -144,7 +144,6 @@ impl<'a> NodeSpacePlan<'a> {
                 names,
             },
             bytes,
-            allocations,
         ))
     }
 }

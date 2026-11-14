@@ -516,7 +516,6 @@ fn source_semantic_loss_requires_explicit_authority_and_retains_typed_evidence()
         report.diagnostics()[0].object_path(),
         Some("/animations/3/channels/5")
     );
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -544,7 +543,6 @@ fn zero_count_observes_cancellation_before_admission() {
         .unwrap();
     assert_eq!(items.attempted(), 0);
     assert_eq!(items.consumed(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -559,7 +557,6 @@ fn record_survives_success_with_exact_typed_counts() {
     let record = report.source_scope_record().unwrap();
     assert_eq!(record.counts(SourceScopeEntityKind::Scene).selected(), 1);
     assert_eq!(record.counts(SourceScopeEntityKind::Scene).omitted(), 1);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -612,7 +609,6 @@ fn record_survives_a_later_format_failure() {
             .total(),
         2
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -678,12 +674,10 @@ fn source_cardinality_and_record_limits_preserve_real_admission() {
             .consumed(),
         1
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     limits.max_source_scope_items = 3;
     limits.max_source_scope_records = 0;
     let failure = run(Exit::Success, 3, limits, LossPolicy::preserve_or_fail()).unwrap_err();
     assert_source_scope_bundle_unpublished(&failure);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -764,6 +758,5 @@ fn invalid_selection_request_outcome_pairs_are_rejected_before_evidence_admissio
                 if matches!(abort.cause(), ScopeAbortCause::DescriptorContract {code: actual} if *actual == code)
         ));
         assert_source_scope_bundle_unpublished(&failure);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
 }

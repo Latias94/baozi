@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-11-02
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -10,7 +10,7 @@ depends_on:
   - docs/adr/0016-import-options-presets-and-configuration-precedence.md
   - docs/adr/0023-material-and-custom-attribute-extension-model.md
   - docs/adr/0029-format-detection-stable-input-and-failure-contract.md
-  - docs/adr/0036-source-identity-provenance-and-metadata.md
+  - docs/adr/0048-direct-source-facts-without-derivation-graphs.md
 related:
   - docs/adr/0006-public-api-versioning-and-crate-stability-policy.md
   - docs/adr/0007-workspace-crate-graph-feature-flags-msrv-and-ci-gates.md
@@ -154,11 +154,18 @@ Every submitted target must compile before session creation or IO, even if selec
 another format. With no submitted layer, selection reuses the exact shared default invocation;
 planning neither scans nor invokes unsubmitted option compilers.
 
-The resulting immutable `ImportPlan` owns the snapshot, resolved configuration, prepared overrides,
-stable override order, and storage-account factory. Its own `read_bytes`, `read_asset`, and
+The resulting immutable `ImportPlan` owns the snapshot, resolved configuration, prepared overrides
+and stable override order. Its own `read_bytes`, `read_asset`, and
 `read_asset_with_resolver` methods execute that snapshot, without another importer/plan pairing API.
-Clones share prepared invocations and live-account admission limits. A plan holds no input, active
-work, or mutable operation control; each read creates a fresh session under ADR 0046.
+Clones share the original snapshot, frozen configuration and prepared invocations. A plan holds no
+input, active work or mutable operation control; each read creates a fresh, independently limited
+session under ADR 0046. No storage-account factory or plan-family retained-result cap remains.
+
+Completed Scenes and reports retain actual storage owners, without a strong invocation-ledger or
+control edge and without inheriting an import quota. Their aggregate retained memory across
+operations is no longer governed by Baozi. Invocation limits and private evidence admission remain
+mandatory under ADRs 0044 and 0047. Registry-build and option-compilation budgets, schema ownership,
+shared registration health and permanent poison retain their existing contracts.
 
 ### Registered Callable and Health Boundary
 
@@ -386,7 +393,7 @@ Negative:
 | Shared importer leaks state across sessions | Critical | Require semantic reentrancy, immutable selected options, concurrent-versus-serial conformance tests, and no hidden first-party serialization mutex. |
 | Panicked plugin instance is invoked again | Critical | Require `RefUnwindSafe`, atomically poison the registration after an unwind, and return stable `ExtensionPoisoned` without reinvocation. |
 | Planning reconstructs unsubmitted defaults | High | Build prepared overrides only for submitted targets; instrument zero option-compilation calls for a no-envelope plan. |
-| A plan executes with a foreign registry or resets clone admission | High | Execute through the plan's own snapshot and share the storage-account factory across clones. |
+| A plan executes with a foreign registry or different frozen configuration | High | Share the original snapshot, configuration and prepared invocations; enforce invocation limits independently for each read. |
 | Registry health wrapper reinterprets a domain result | Critical | Contain unwind and reject success after observed poison without interpreting domain error content, constructing an outcome, or converting ordinary errors into poison. |
 | External ID collides with a Baozi-owned ID | Medium | Qualified namespaces plus deterministic duplicate rejection; no caller-asserted first-party registration path. |
 | Plugin removal changes schema meaning for an existing scene | High | Scenes retain only immutable Baozi-owned declarative schema data; plugin code remains with live registration and prepared-invocation owners. |
@@ -417,7 +424,7 @@ Negative:
 | Compilation completion | Both scopes enforce aggregate/per-registration or per-target budgets, result bytes, and release of every live reservation, including zero-byte tokens; repeated `finish` is rejected. |
 | Common configuration | Starting from the same frozen snapshot, changing only common import overlays invokes no format-option compiler. |
 | Stable ordering | All builder insertion permutations produce equal descriptor enumeration and detection evidence. |
-| Executable plans | Plan read methods use their owned snapshot and create independent sessions without importer/plan pairing; clones share prepared invocations and live-account admission capacity. |
+| Executable plans | Plan read methods use their owned snapshot and create independently limited sessions without importer/plan pairing; clones preserve frozen configuration and prepared invocations without a factory or retained-result cap. |
 | Snapshot and unload | Builder removal cannot affect an existing snapshot/plan/session; after all registration/invocation owners drop, an imported scene still validates and remaps typed descriptors without plugin code. |
 | Capability limits | Registry API-shape tests expose no mutation, health-latch, poison-reset, another format's options, public option downcast, or domain failure/outcome constructor through a registered callable slot. |
 | Invocation pass-through | Integration proves the wrapper passes the owner-supplied context unchanged, adds no coordinator, and preserves domain errors while rejecting success after observed poison. |

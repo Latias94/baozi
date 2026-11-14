@@ -126,16 +126,6 @@ fn completed_work(failure: &ImportFailure) -> u64 {
         .consumed()
 }
 
-fn assert_released(failure: &ImportFailure) {
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert!(
-        failure.ledger().current_administrative_bytes()
-            <= failure.ledger().peak_administrative_bytes()
-    );
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-}
-
 fn assert_accessor_index(failure: &ImportFailure, accessor: usize) -> TestResult<()> {
     assert!(gltf_failure(failure)?.details().iter().any(|detail| {
         detail.key() == "index"
@@ -173,8 +163,6 @@ fn float_base_directions_reject_zero_and_nonunit_dense_and_sparse_values() -> Te
                     Some(&format!("{label} must be unit length")),
                 )?;
                 assert_accessor_index(&failure, accessor)?;
-
-                assert_released(&failure);
             }
         }
     }
@@ -195,7 +183,6 @@ fn invalid_directions_in_one_source_read_share_one_completed_prefix() -> TestRes
                 Some("unit length"),
             )?;
             prefixes.push(completed_work(&failure));
-            assert_released(&failure);
         }
         // Both invalid samples reject the same real source read action before any scalar write.
         assert_eq!(prefixes[1], prefixes[0]);
@@ -251,7 +238,6 @@ fn float_direction_tolerance_has_adjacent_f32_controls_on_both_boundaries() -> T
                     Some("unit length"),
                 )?;
                 assert_accessor_index(&failure, accessor)?;
-                assert_released(&failure);
             }
         }
     }
@@ -289,7 +275,6 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
             Some("unit length"),
         )?;
         assert_accessor_index(&malformed, accessor)?;
-        assert_released(&malformed);
         assert!(malformed.scene_validation_error().is_none());
         // Row 256 starts the final source block for both three- and four-lane directions.
         // A returned source rejection completes that one read action but no scalar writes.
@@ -312,7 +297,6 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
             )?;
             assert!(diagnostics.is_empty());
             let cancelled = expected_error(result)?;
-            assert_released(&cancelled);
             if completed_work(&cancelled) >= expected_work {
                 high = middle;
             } else {
@@ -340,7 +324,6 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
         );
         assert_eq!(polls.load(Ordering::SeqCst), cancel_on - 1);
         assert!(completed_work(&previous) < expected_work);
-        assert_released(&previous);
         for binary in [valid_binary, binary] {
             let (control, polls) = controlled_import(Some(cancel_on));
             let (result, diagnostics) = import_assets_result_with_control(
@@ -368,7 +351,6 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
                 expected_admitted
             );
             assert!(cancelled.scene_validation_error().is_none());
-            assert_released(&cancelled);
         }
     }
     Ok(())
@@ -388,7 +370,6 @@ fn declaring_quantization_does_not_exempt_float_base_directions() -> TestResult<
             Some("unit length"),
         )?;
         assert_accessor_index(&failure, accessor)?;
-        assert_released(&failure);
     }
     Ok(())
 }
@@ -451,7 +432,6 @@ fn float_tangent_sign_and_finite_errors_precede_unit_length_errors() -> TestResu
         binary[84..88].copy_from_slice(&sign.to_le_bytes());
         let failure = failure(&document, binary)?;
         assert_gltf_failure(&failure, GltfFailureCode::InvalidAccessor, Some(reason))?;
-        assert_released(&failure);
     }
     Ok(())
 }

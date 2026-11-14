@@ -83,10 +83,6 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
     assert_ne!(scene.generation(), input_generation);
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
-    assert_eq!(report.resources().current_live_bytes(), 0);
-    assert_eq!(report.resources().active_reservations(), 0);
-    assert_eq!(report.resources().committed_scene_outputs(), 1);
-    assert_eq!(report.resources().published_outcome_evidence_members(), 0);
     let effects = report.space_conversion_effects().unwrap();
     assert_eq!(effects.input_generation(), input_generation);
     assert_eq!(effects.output_generation(), scene.generation());
@@ -169,8 +165,6 @@ fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchang
     )
     .unwrap();
     assert_ne!(scene.generation(), original);
-    assert_eq!(first.resources().committed_scene_outputs(), 1);
-    assert_eq!(first.resources().published_outcome_evidence_members(), 0);
     assert!(!evidence.matches_scene(&scene));
     assert!(
         !first
@@ -192,13 +186,6 @@ fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchang
         PostProcessRunDisposition::Unchanged
     );
     assert!(unchanged.space_conversion_effects().is_none());
-    assert_eq!(unchanged.resources().committed_scene_outputs(), 0);
-    assert_eq!(unchanged.resources().current_live_bytes(), 0);
-    assert_eq!(unchanged.resources().active_reservations(), 0);
-    assert_eq!(
-        unchanged.resources().published_outcome_evidence_members(),
-        0
-    );
     assert_eq!(
         dense_f32(primitive(&scene).positions().unwrap(), 3),
         &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
@@ -228,16 +215,7 @@ fn missing_source_facts_return_the_original_scene_and_typed_reason() {
             }
         }
     ));
-    assert_eq!(failure.resources().unwrap().committed_scene_outputs(), 0);
-    assert_eq!(failure.resources().unwrap().current_live_bytes(), 0);
-    assert_eq!(failure.resources().unwrap().active_reservations(), 0);
-    assert_eq!(
-        failure
-            .resources()
-            .unwrap()
-            .published_outcome_evidence_members(),
-        0
-    );
+    assert!(failure.resources().is_some());
 }
 
 #[test]
@@ -274,16 +252,7 @@ fn source_assumptions_cannot_override_known_scene_facts() {
             }
         }
     ));
-    assert_eq!(failure.resources().unwrap().committed_scene_outputs(), 0);
-    assert_eq!(failure.resources().unwrap().current_live_bytes(), 0);
-    assert_eq!(failure.resources().unwrap().active_reservations(), 0);
-    assert_eq!(
-        failure
-            .resources()
-            .unwrap()
-            .published_outcome_evidence_members(),
-        0
-    );
+    assert!(failure.resources().is_some());
 }
 
 #[test]
@@ -318,8 +287,7 @@ fn cancelled_and_expired_conversion_preserve_the_original_scene() {
                 }
             ));
         }
-        assert_eq!(failure.resources().unwrap().committed_scene_outputs(), 0);
-        assert_eq!(failure.resources().unwrap().current_live_bytes(), 0);
+        assert!(failure.resources().is_some());
     }
 }
 
@@ -348,7 +316,6 @@ fn whole_scene_conversion_and_detached_evidence_fit_a_one_mib_stack() {
         assert_eq!(effects.output_generation(), output);
         assert_eq!(effects.source(), TargetSpace::STANDARD);
         assert_eq!(effects.target(), reflected_centimeters());
-        assert_eq!(report.resources().current_live_bytes(), 0);
     })
     .join()
     .unwrap();

@@ -1,7 +1,6 @@
 //! Typed storage construction and source-bound execution on the original operation.
 
 use super::*;
-use crate::retained::StoreOutputLineage;
 use std::convert::Infallible;
 
 /// Concrete numerical roles. The domain retains its own closed tables and validation result.
@@ -37,7 +36,7 @@ impl<D> StoreOutputStorageBuildError<Infallible, D> {
     }
 }
 
-/// Binds a core-owned candidate to its original numeric invocation and immutable account.
+/// Binds a core-owned candidate to its original numeric invocation.
 #[derive(Debug)]
 pub struct StoreOutputOrigin {
     pub(in crate::concrete_store) identity: crate::ledger::LedgerIdentity,
@@ -54,30 +53,6 @@ impl<
         &mut self,
         body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
-        self.with_output_execution_source(None, body)
-    }
-
-    /// Lends typed output execution only for the operation's exact bound source.
-    pub fn with_output_execution_from<R, E: From<StoreRuntimeError<D>>>(
-        &mut self,
-        source: &StoreOutputLineage,
-        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, D>) -> Result<R, E>,
-    ) -> Result<R, E> {
-        self.with_output_execution_source(Some(source), body)
-    }
-
-    fn with_output_execution_source<R, E: From<StoreRuntimeError<D>>>(
-        &mut self,
-        source: Option<&StoreOutputLineage>,
-        body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, D>) -> Result<R, E>,
-    ) -> Result<R, E> {
-        if let Some(source) = source {
-            self.raw
-                .as_mut()
-                .expect("live direct operation")
-                .bind_output_source(source)
-                .map_err(|cause| map_writer_error(&cause))?;
-        }
         let origin = StoreOutputOrigin {
             identity: self.raw.as_ref().expect("live direct operation").identity(),
         };
@@ -87,7 +62,7 @@ impl<
             .expect("live direct operation")
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_output_parts(parts, self.policy, source, origin, body)
+        execution::execute_store_output_parts(parts, self.policy, origin, body)
     }
 }
 

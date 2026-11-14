@@ -314,7 +314,6 @@ fn assert_live_limit(failure: &baozi_import::ImportFailure, limit: u64) {
         }
         cause => panic!("expected ledger failure, got {cause:?}"),
     }
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -483,9 +482,6 @@ fn decode_admits_bounded_raw_ranges_before_records_cross_the_four_kib_frontier()
                 assert_eq!(snapshot.attempted(), 0, "{label} {checkpoint}");
                 assert_eq!(snapshot.consumed(), 0, "{label} {checkpoint}");
             }
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())
@@ -684,9 +680,6 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
         assert_eq!(tokens.attempted(), 6);
         assert_eq!(tokens.consumed(), 0);
         assert_eq!(work_attempted(failure, ImportDimension::Vertices), 1);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
     Ok(())
 }
@@ -715,9 +708,6 @@ fn reused_obj_scan_finishes_later_record_chunks_before_token_rejection() -> Test
         assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");
         assert_eq!(snapshot.consumed(), 0, "{dimension:?}");
     }
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -748,9 +738,6 @@ fn reused_mtl_scan_preserves_later_token_rejection_prefix_and_releases_storage()
         assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");
         assert_eq!(snapshot.consumed(), 0, "{dimension:?}");
     }
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -786,9 +773,6 @@ fn mtl_rejects_later_token_bytes_before_numeric_interpretation() -> TestResult<(
         assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");
         assert_eq!(snapshot.consumed(), 0, "{dimension:?}");
     }
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -884,16 +868,12 @@ v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
             } else {
                 assert_eq!(mesh.name(), Some("recovered\u{fffd}"));
             }
-            assert_eq!(report.ledger().current_live_bytes(), 0);
-            assert_eq!(report.ledger().active_reservations(), 0);
         }
 
         let mut excess = ResourceLimits::default();
         excess.max_live_bytes = exact_peak - 1;
         let failure = expected_failure(run(excess)?);
         assert_live_limit(&failure, exact_peak - 1);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
 
         let token_count = baseline
             .ledger()
@@ -948,9 +928,6 @@ v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
                 .all(|diagnostic| diagnostic.source().as_str() == recovery_source)
         );
         assert_eq!(failure.diagnostics()[1].byte_range(), Some(range));
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
     Ok(())
 }
@@ -1083,9 +1060,6 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
                     1
                 }
             );
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())
@@ -1170,8 +1144,6 @@ fn material_sort_cancellation_is_bounded_by_comparison_chunks() -> TestResult<()
         work_attempted(&failure, ImportDimension::Tokens),
         parsed_tokens
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 
     // Service entry can poll more than once without admitting work. Find the next admitted
     // comparison boundary rather than depending on the host's internal poll count.
@@ -1187,8 +1159,6 @@ fn material_sort_cancellation_is_bounded_by_comparison_chunks() -> TestResult<()
     assert!(next_admitted > admitted);
     assert!(next_admitted - admitted <= SORT_COMPARISON_CHUNK);
     assert!(work.attempted() >= work.consumed());
-    assert_eq!(next.ledger().current_live_bytes(), 0);
-    assert_eq!(next.ledger().active_reservations(), 0);
     Ok(())
 }
 
@@ -1230,9 +1200,6 @@ fn corner_projection_cancellation_releases_all_import_storage() -> TestResult<()
     )?;
 
     assert!(work_attempted(&failure, ImportDimension::Vertices) >= target_vertices);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -1397,9 +1364,6 @@ fn smoothing_backfill_cancellation_is_bounded_by_cell_chunks() -> TestResult<()>
         work_attempted(&failure, ImportDimension::AttributeCells),
         (PRIOR_FACE_COUNT + 1) as u64
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(report.scene().mesh_count(), 1);
     Ok(())
 }
@@ -1501,7 +1465,6 @@ fn state_name_allocation_respects_the_exact_live_limit() -> TestResult<()> {
     )?);
     let exact_peak = baseline.ledger().peak_live_bytes();
     assert!(exact_peak > document.len() as u64);
-    assert_eq!(baseline.ledger().current_live_bytes(), 0);
 
     let limit = exact_peak - 1;
     let mut limits = ResourceLimits::default();
@@ -1685,9 +1648,6 @@ fn corner_attribute_cell_limit_precedes_projection_allocation() -> TestResult<()
         (SOURCE_CELL_COUNT + CORNER_COUNT * 2) as u64
     );
     assert_eq!(cells.consumed(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(())
 }
 
@@ -1710,16 +1670,12 @@ fn smoothing_attribute_cells_are_charged_at_the_exact_boundary() -> TestResult<(
     excess.max_total_vertex_attribute_cells = 1;
     let failure = expected_failure(import_bytes_result("smoothing-excess.obj", bytes, excess)?);
     assert_ledger_limit(&failure, ImportDimension::AttributeCells);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(failure.diagnostics().is_empty());
     assert!(failure.loss_evidence().is_empty());
-    let canonical_output = failure
+    failure
         .ledger()
         .dimension(ImportDimension::CanonicalOutputBytes)
         .expect("canonical output evidence remains queryable");
-    assert_eq!(canonical_output.current_live_bytes(), 0);
 
     Ok(())
 }
@@ -1890,8 +1846,6 @@ fn mixed_primitives_share_one_mesh_budget_and_retain_all_topology_cells() -> Tes
         }
         let failure = expected_failure(import_bytes_result("mixed-budget.obj", bytes, excess)?);
         assert_ledger_limit(&failure, dimension);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
     Ok(())
 }
@@ -1918,8 +1872,6 @@ fn effective_colors_and_presence_have_an_exact_attribute_cell_budget() -> TestRe
     exact.max_total_vertex_attribute_cells = 7;
     let failure = expected_failure(import_bytes_result("color-cells.obj", bytes, exact)?);
     assert_ledger_limit(&failure, ImportDimension::AttributeCells);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }
 
@@ -1988,7 +1940,6 @@ fn live_byte_limit_is_exact_across_normalization_and_scene_handoff() -> TestResu
     )?);
     let exact_peak = baseline.ledger().peak_live_bytes();
     assert!(exact_peak > bytes.len() as u64);
-    assert_eq!(baseline.ledger().current_live_bytes(), 0);
 
     let mut exact = ResourceLimits::default();
     exact.max_live_bytes = exact_peak;

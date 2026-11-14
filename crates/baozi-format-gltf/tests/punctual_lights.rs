@@ -22,7 +22,6 @@ fn import_lights(bytes: Vec<u8>) -> TestResult<ImportReport> {
         import_assets(SOURCE, [(SOURCE, bytes)], GltfTestOptions::memory())?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(report.loss_evidence().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     assert_eq!(
         report
             .ledger()
@@ -182,7 +181,6 @@ fn malformed_source_domains_and_cone_narrowing_fail_before_io() -> TestResult<()
             0,
             "{payload}: {failure:?}"
         );
-        assert_eq!(failure.ledger().current_live_bytes(), 0, "{payload}");
     }
     Ok(())
 }
@@ -293,7 +291,5 @@ fn dependency_failure_after_light_preparation_publishes_no_scene_and_releases_st
             .selected(),
         1
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
 }

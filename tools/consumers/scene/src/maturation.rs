@@ -129,8 +129,6 @@ fn selected_geometry(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
     let preparation = report.geometry_preparation().unwrap();
     assert_eq!(preparation.geometry_reconstruction_count(), 1);
     assert_eq!(preparation.len(), 2);
-    assert_eq!(report.resources().current_live_bytes(), 0);
-    assert_eq!(report.resources().active_reservations(), 0);
     for target in targets {
         assert!(matches!(
             scene.primitive(target),

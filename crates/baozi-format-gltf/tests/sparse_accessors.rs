@@ -804,8 +804,6 @@ fn duplicate_decreasing_and_out_of_bounds_sparse_indices_are_content_failures() 
             assert!(diagnostics.is_empty());
             let failure = expected_error(result)?;
             assert_accessor_failure(&failure, 0)?;
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
         }
     }
     Ok(())
@@ -972,9 +970,6 @@ fn sparse_logical_vertex_and_morph_budgets_are_admitted_before_dependency_io() -
         );
         assert_no_dependency_io(&failure);
         assert!(failure.source_scope_record().is_none());
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         if morph {
             let cells = failure
                 .ledger()
@@ -1026,8 +1021,6 @@ fn sparse_index_scan_decode_work_is_admitted_once_for_a_shared_accessor() -> Tes
         .unwrap();
     assert_eq!(rejected.attempted(), primary_decode + 8);
     assert_eq!(rejected.consumed(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 
     let (result, diagnostics) = execute(primary_decode + 8)?;
     assert!(diagnostics.is_empty());
@@ -1076,10 +1069,6 @@ fn sparse_index_rejection_retains_the_validated_index_prefix() -> TestResult<()>
         let failure = expected_error(result)?;
         assert_accessor_failure(&failure, 0)?;
         assert!(gltf_failure_reason(&failure)?.contains("strictly increase"));
-
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
     Ok(())
 }

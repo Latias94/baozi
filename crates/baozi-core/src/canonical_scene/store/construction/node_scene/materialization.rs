@@ -68,7 +68,7 @@ where
     Source(E),
 }
 
-/// Semantic, source or physical rejection of the concrete Scene construction.
+/// Semantic, source or resource rejection of the concrete Scene construction.
 #[derive(Debug)]
 pub struct SceneConstructionRejection<D, E = Infallible>(SceneConstructionFailure<D, E>)
 where

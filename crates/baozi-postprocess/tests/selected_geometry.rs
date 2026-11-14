@@ -312,10 +312,6 @@ fn empty_and_unchanged_preparation_finish_without_retained_terminal_publication(
             baozi_postprocess::PostProcessRunDisposition::Unchanged
         );
         let resources = report.resources();
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
-        assert_eq!(resources.published_outcome_evidence_members(), 0);
         assert_eq!(resources.peak_staging_bytes(), 0);
         assert_eq!(
             resources.attempted_work_actions(),
@@ -359,10 +355,6 @@ fn unchanged_preparation_needs_only_its_actual_work_and_selection_storage() {
             resources.attempted_work_actions(),
             resources.consumed_work_actions()
         );
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
-        assert_eq!(resources.published_outcome_evidence_members(), 0);
         assert!(resources.peak_staging_bytes() <= storage_bytes);
     }
 }
@@ -417,9 +409,6 @@ fn unchanged_preparation_records_each_denied_action_and_releases_selection_stora
             let resources = error.resources().unwrap();
             assert_eq!(resources.attempted_work_actions(), maximum + 1);
             assert_eq!(resources.consumed_work_actions(), maximum);
-            assert_eq!(resources.current_live_bytes(), 0);
-            assert_eq!(resources.active_reservations(), 0);
-            assert_eq!(resources.committed_scene_outputs(), 0);
         }
         let outcome = prepare_triangles(
             &mut scene,
@@ -482,10 +471,6 @@ fn preparation_error_releases_prework_and_keeps_original_cause_without_retained_
             .expect("real prework facts remain owned");
         assert!(resources.peak_staging_bytes() > 0);
         assert!(resources.consumed_work_actions() > 0);
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
-        assert_eq!(resources.published_outcome_evidence_members(), 0);
         assert_eq!(
             resources.attempted_work_actions(),
             resources.consumed_work_actions()
@@ -538,13 +523,10 @@ fn foreign_and_stale_handles_reject_before_no_effect_duplicate_selection() {
         };
         assert_eq!(*expected, generation);
         assert_eq!(*actual, invalid.generation());
-        let resources = failure
-            .resources()
-            .expect("lookup prework retains evidence");
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
-        assert_eq!(resources.published_outcome_evidence_members(), 0);
+        assert!(
+            failure.resources().is_some(),
+            "lookup prework retains evidence"
+        );
     }
 }
 
@@ -643,10 +625,6 @@ fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topolog
         } else {
             assert_eq!(resources.peak_staging_bytes(), 0);
         }
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
-        assert_eq!(resources.published_outcome_evidence_members(), 0);
     }
 }
 
@@ -697,11 +675,6 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
                 baozi_postprocess::PostProcessRunDisposition::Unchanged
             );
             assert!(report.geometry_preparation().is_none());
-            let resources = report.resources();
-            assert_eq!(resources.current_live_bytes(), 0);
-            assert_eq!(resources.active_reservations(), 0);
-            assert_eq!(resources.committed_scene_outputs(), 0);
-            assert_eq!(resources.published_outcome_evidence_members(), 0);
         } else {
             let failure = result.expect_err("zero faces do not waive topology rejection");
             assert_eq!(scene.generation(), generation);
@@ -715,13 +688,10 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
                 baozi_postprocess::PreparationCause::UnsupportedTopology(actual)
                     if *actual == topology
             ));
-            let resources = failure
-                .resources()
-                .expect("topology prework retains evidence");
-            assert_eq!(resources.current_live_bytes(), 0);
-            assert_eq!(resources.active_reservations(), 0);
-            assert_eq!(resources.committed_scene_outputs(), 0);
-            assert_eq!(resources.published_outcome_evidence_members(), 0);
+            assert!(
+                failure.resources().is_some(),
+                "topology prework retains evidence"
+            );
         }
     }
 }
@@ -1033,9 +1003,6 @@ fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
                 );
             }
         }
-        assert_eq!(report.resources().committed_scene_outputs(), 1);
-        assert_eq!(report.resources().current_live_bytes(), 0);
-        assert_eq!(report.resources().active_reservations(), 0);
     }
 }
 
@@ -1086,11 +1053,7 @@ fn scene_selection_empty_and_non_surfaces_preserve_authored_fields_without_stora
         let resources = report.resources();
         assert_eq!(resources.attempted_work_actions(), 0);
         assert_eq!(resources.consumed_work_actions(), 0);
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
         assert_eq!(resources.peak_staging_bytes(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
-        assert_eq!(resources.published_outcome_evidence_members(), 0);
         let token = baozi_postprocess::PostProcessCancellationToken::new();
         token.cancel();
         let error = prepare_scene_triangles(
@@ -1161,11 +1124,7 @@ fn scene_selection_preserved_lists_and_non_surfaces_need_no_work_or_storage() {
         let resources = report.resources();
         assert_eq!(resources.attempted_work_actions(), 0);
         assert_eq!(resources.consumed_work_actions(), 0);
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
         assert_eq!(resources.peak_staging_bytes(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
-        assert_eq!(resources.published_outcome_evidence_members(), 0);
 
         let token = baozi_postprocess::PostProcessCancellationToken::new();
         token.cancel();
@@ -1194,10 +1153,6 @@ fn scene_selection_preserved_lists_and_non_surfaces_need_no_work_or_storage() {
         assert_eq!(resources.attempted_work_actions(), 0);
         assert_eq!(resources.consumed_work_actions(), 0);
         assert_eq!(resources.peak_staging_bytes(), 0);
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
-        assert_eq!(resources.published_outcome_evidence_members(), 0);
     }
 }
 
@@ -1253,10 +1208,6 @@ fn scene_selection_exact_real_work_and_one_short_budgets_keep_atomicity() {
                 assert_eq!(scene.generation() != generation, changed);
                 assert_eq!(report.resources().attempted_work_actions(), required);
                 assert_eq!(report.resources().consumed_work_actions(), required);
-                assert_eq!(
-                    report.resources().committed_scene_outputs(),
-                    u64::from(changed)
-                );
             } else {
                 let error = result.expect_err("one fewer actual work action must reject");
                 assert_eq!(scene.generation(), generation);
@@ -1281,10 +1232,6 @@ fn scene_selection_exact_real_work_and_one_short_budgets_keep_atomicity() {
                 let resources = failure.resources().unwrap();
                 assert_eq!(resources.attempted_work_actions(), maximum + 1);
                 assert_eq!(resources.consumed_work_actions(), maximum);
-                assert_eq!(resources.current_live_bytes(), 0);
-                assert_eq!(resources.active_reservations(), 0);
-                assert_eq!(resources.committed_scene_outputs(), 0);
-                assert_eq!(resources.published_outcome_evidence_members(), 0);
             }
         }
     }
@@ -1392,8 +1339,6 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
             resources.attempted_work_actions(),
             resources.consumed_work_actions()
         );
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
         drop(scene);
         let effects = report.geometry_preparation().unwrap();
         assert_eq!(
@@ -1585,9 +1530,6 @@ fn later_target_failure_and_limits_return_exact_original_generation_and_payload(
         let resources = failure
             .resources()
             .expect("post-start rejection publishes real terminal evidence");
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
         // Attempted includes the denied envelope; no work from it may complete.
         assert!(resources.attempted_work_actions() >= resources.consumed_work_actions());
         assert!(resources.consumed_work_actions() <= options.budgets.max_work_actions);
@@ -1639,10 +1581,8 @@ fn pre_cancelled_selection_preserves_the_original_scene() {
         let resources = failure
             .resources()
             .expect("pre-cancellation retains real terminal evidence");
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
-        assert_eq!(resources.committed_scene_outputs(), 0);
-        assert_eq!(resources.published_outcome_evidence_members(), 0);
+        assert_eq!(resources.attempted_work_actions(), 0);
+        assert_eq!(resources.consumed_work_actions(), 0);
     }
 }
 

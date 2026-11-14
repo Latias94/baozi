@@ -116,7 +116,7 @@ where
 
     fn reserve_scratch(&mut self, bytes: u64) -> Result<Self::Reservation, Self::Error> {
         self.execution
-            .reserve(bytes, 0)
+            .reserve(bytes)
             .map_err(StoreRuntimeError::from)
     }
 

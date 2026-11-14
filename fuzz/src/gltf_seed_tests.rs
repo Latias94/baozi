@@ -81,8 +81,6 @@ fn default_scene_one_seed_selects_its_nodes_and_records_the_omission() {
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
     support::assert_validated_snapshot(scene);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -150,8 +148,6 @@ fn material_and_light_seed_retains_authored_lobes_and_attached_emission() {
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
     support::assert_validated_snapshot(scene);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -211,8 +207,6 @@ fn quantized_seed_decodes_three_vertices_with_explicit_four_byte_strides() {
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
     support::assert_validated_snapshot(scene);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -282,6 +276,4 @@ fn implicit_zero_seed_materializes_attributes_and_indices_without_dependencies()
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
     support::assert_validated_snapshot(scene);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
 }

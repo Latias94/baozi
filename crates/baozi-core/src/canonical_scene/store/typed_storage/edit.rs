@@ -98,7 +98,7 @@ mod tests {
     use super::*;
     use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
     use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-        GeometryFixtureData, GeometryFixtures, derived, finish_output,
+        GeometryFixtureData, GeometryFixtures, finish_output, fixture_operation,
     };
     use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
     use crate::canonical_scene::store::typed_storage::tests::{
@@ -322,11 +322,11 @@ mod tests {
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+            .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let (output, _lineage) = finish_output(operation, output);
+        let output = finish_output(operation, output);
         let output = &output;
         let mut validation = Control::default();
         assert_eq!(
@@ -507,11 +507,11 @@ mod tests {
                 &mut Control::default(),
             )
             .unwrap();
-            let mut operation = derived(&source.lineage);
+            let mut operation = fixture_operation();
             let output = operation
-                .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+                .with_output_execution(|execution| plan.retain(execution))
                 .unwrap();
-            let (output, _lineage) = finish_output(operation, output);
+            let output = finish_output(operation, output);
             let output = &output;
             let mut validation = Control::default();
             assert_eq!(
@@ -735,11 +735,11 @@ mod tests {
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+            .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let (output, _lineage) = finish_output(operation, output);
+        let output = finish_output(operation, output);
         let output = &output;
         assert_eq!(output.attributes()[1].element_count, 6);
         assert_eq!(output.attributes()[1].tangent_conventions, declarations);

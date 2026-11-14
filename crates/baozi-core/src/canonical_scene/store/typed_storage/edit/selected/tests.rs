@@ -8,7 +8,6 @@ use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::identity::{LogicalMeshId, SceneGenerationId};
-use baozi_operation::__retained_store_integration::authority::StoreOutputLineage;
 
 #[derive(Default)]
 struct Control {
@@ -109,17 +108,14 @@ fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
         .collect()
 }
 
-// Retention work counts directory and payload writes. Sharing account or storage handles
-// adds no numerical work, including during derived-operation startup.
-fn retain(
-    plan: GeometrySelectionPlan<'_>,
-    lineage: &StoreOutputLineage,
-) -> (GeometryStorage, StoreOutputLineage, u64) {
-    let mut operation = fixtures::derived(lineage);
+// Retention work counts directory and payload writes. Sharing immutable storage handles
+// adds no numerical work, including during invocation startup.
+fn retain(plan: GeometrySelectionPlan<'_>) -> (GeometryStorage, u64) {
+    let mut operation = fixtures::fixture_operation();
     let (output, work) = operation
-        .with_output_execution_from(lineage, |execution| {
+        .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
-            assert_eq!(before, 0, "derived startup must not charge work");
+            assert_eq!(before, 0, "invocation startup must not charge work");
             let output = plan.retain(execution)?;
             Ok::<_, StoreRuntimeError<fixtures::Dimension>>((
                 output,
@@ -127,8 +123,8 @@ fn retain(
             ))
         })
         .unwrap();
-    let (output, lineage) = fixtures::finish_output(operation, output);
-    (output, lineage, work)
+    let output = fixtures::finish_output(operation, output);
+    (output, work)
 }
 
 fn check_relations(output: &GeometryStorage) {
@@ -181,7 +177,7 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
         plan.work(),
         CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 3
     );
-    let (retained, _lineage, work) = retain(plan, &source.lineage);
+    let (retained, work) = retain(plan);
     let output = &retained;
     // New directory and Normal owners; shared Position and topology storage handles.
     assert_eq!(work, plan.work());
@@ -260,7 +256,7 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     assert_eq!(plan.output_attribute(1), Some(1));
     assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
     assert_eq!(plan.work(), 4);
-    let (retained, lineage, work) = retain(plan, &source.lineage);
+    let (retained, work) = retain(plan);
     let output = &retained;
     assert_eq!(work, plan.work());
     assert!(std::ptr::eq(
@@ -313,8 +309,6 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     }
     check_relations(output);
     drop(retained);
-    assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
-    assert_eq!(lineage.account().snapshot().live_retained_allocations(), 0);
 }
 
 #[test]
@@ -358,7 +352,7 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
             &mut Control::default(),
         )
         .unwrap();
-        let (retained, _lineage, work) = retain(plan, &source.lineage);
+        let (retained, work) = retain(plan);
         let output = &retained;
         assert_eq!(work, plan.work());
         assert_eq!(output.primitives()[0].topology, TopologyKind::TriangleList);
@@ -390,7 +384,7 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
     data.primitives[0] = fixtures.primitive(data.primitives[0].view(), Some(&[3, 0, 2, 1]), None);
     let source = fixtures.finish(data);
-    let baseline = source.lineage.account().snapshot();
+
     let normals = [[0.0_f64, 0.0, 1.0]; 6];
     let tangents = [[1.0_f64, 0.0, 0.0, 1.0]; 6];
     for (domain, count, tangent_count) in [
@@ -423,12 +417,7 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
             ),
             Err(TypedStorageBuildError::Invariant)
         ));
-        let after = source.lineage.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
-        assert_eq!(
-            after.live_retained_allocations(),
-            baseline.live_retained_allocations()
-        );
+
         assert_eq!(source.primitives()[0].vertex_count, 4);
         assert_eq!(source.primitives()[0].corner_count, 4);
         assert_eq!(source.primitives()[0].indices(), Some(&[3, 0, 2, 1][..]));
@@ -455,7 +444,7 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         });
         assert_eq!(allocations.count_total, 0);
         let plan = plan.unwrap();
-        let (retained, _lineage, work) = retain(plan, &source.lineage);
+        let (retained, work) = retain(plan);
         let output = &retained;
         // One new directory owner, count Normal owners, and count shared Position handles.
         assert_eq!(work, plan.work());
@@ -510,7 +499,7 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             &mut Control::default(),
         )
         .unwrap();
-        let (retained, _lineage, work) = retain(plan, &source.lineage);
+        let (retained, work) = retain(plan);
         let output = &retained;
         // New directory and index-topology owners; one shared Position handle.
         assert_eq!(work, plan.work());
@@ -575,10 +564,9 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
             &mut Control::default(),
         )
         .unwrap();
-        let baseline = source.lineage.account().snapshot();
-        let mut operation = fixtures::derived(&source.lineage);
-        let output = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution));
+
+        let mut operation = fixtures::fixture_operation();
+        let output = operation.with_output_execution(|execution| plan.retain(execution));
         if corrupted_vertex_count.is_some() {
             assert!(matches!(
                 output,
@@ -594,12 +582,6 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
         }
         drop(operation);
         assert_eq!(source.primitives()[0].indices(), Some(&[3, 0, 2, 1][..]));
-        let after = source.lineage.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
-        assert_eq!(
-            after.live_retained_allocations(),
-            baseline.live_retained_allocations()
-        );
     }
 }
 
@@ -670,7 +652,7 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
         &mut Control::default(),
     )
     .unwrap();
-    let baseline = source.lineage.account().snapshot();
+
     let attempt = |stop_at: Option<u64>| {
         let seen = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicU64::new(u64::MAX));
@@ -678,11 +660,10 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
             seen: Arc::clone(&seen),
             stop: Arc::clone(&stop),
         });
-        let mut operation = fixtures::derived_with_control(&source.lineage, control);
+        let mut operation = fixtures::fixture_operation_with_control(control);
         seen.store(0, Ordering::SeqCst);
         stop.store(stop_at.unwrap_or(u64::MAX), Ordering::SeqCst);
-        let result = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution));
+        let result = operation.with_output_execution(|execution| plan.retain(execution));
         if stop_at.is_some() {
             assert!(matches!(
                 &result,
@@ -696,12 +677,7 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
         let polls = seen.load(Ordering::SeqCst);
         drop(result);
         drop(operation);
-        let after = source.lineage.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
-        assert_eq!(
-            after.live_retained_allocations(),
-            baseline.live_retained_allocations()
-        );
+
         polls
     };
     let successful_polls = attempt(None);
@@ -753,10 +729,9 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                 &mut Control::default(),
             )
             .unwrap();
-            let baseline = source.lineage.account().snapshot();
-            let mut operation = fixtures::derived(&source.lineage);
-            let result = operation
-                .with_output_execution_from(&source.lineage, |execution| plan.retain(execution));
+
+            let mut operation = fixtures::fixture_operation();
+            let result = operation.with_output_execution(|execution| plan.retain(execution));
             if invalid.is_some() {
                 assert!(matches!(
                     result,
@@ -784,12 +759,6 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                 );
             }
             drop(operation);
-            let after = source.lineage.account().snapshot();
-            assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
-            assert_eq!(
-                after.live_retained_allocations(),
-                baseline.live_retained_allocations()
-            );
         }
     }
 }
@@ -898,7 +867,7 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
             &mut Control::default(),
         )
         .unwrap();
-        let (retained, lineage, work) = retain(plan, &source.lineage);
+        let (retained, work) = retain(plan);
         let output = &retained;
         // One new directory owner; Position and any present topology share storage handles.
         assert_eq!(work, plan.work());
@@ -916,8 +885,6 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
         assert_eq!(output.primitives()[0].indices(), indices);
         assert_eq!(output.primitives()[0].polygon_face_sizes(), sizes);
         drop(retained);
-        assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
-        assert_eq!(lineage.account().snapshot().live_retained_allocations(), 0);
     }
 }
 
@@ -979,7 +946,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         assert_eq!(plan.mapping(0).normal, Some(normal));
         assert_eq!(plan.output_attribute(normal), Some(normal));
         assert_eq!(plan.mapping(0).output_tangent, Some(4));
-        let (retained, _lineage, work) = retain(plan, &source.lineage);
+        let (retained, work) = retain(plan);
         let output = &retained;
         // New directory and Tangent owners; Position, three Normals, and UV share five handles.
         assert_eq!(work, plan.work());
@@ -1063,7 +1030,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         &mut Control::default(),
     )
     .unwrap();
-    let (retained, lineage, work) = retain(plan, &source.lineage);
+    let (retained, work) = retain(plan);
     let output = &retained;
     // New directory, topology, and three projected payload owners; two Vertex fields share handles.
     assert_eq!(work, plan.work());
@@ -1127,7 +1094,6 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
     assert_eq!(output.attributes()[2].element_count, 6);
     assert_eq!(values[0].to_bits(), (-0.0_f64).to_bits());
     drop(retained);
-    assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
 }
 
 #[test]
@@ -1158,7 +1124,7 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     )
     .unwrap();
     assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
-    let (first, first_lineage, _) = retain(plan, &source.lineage);
+    let (first, _) = retain(plan);
     assert!(!std::ptr::eq(
         first.attributes()[1].payload.as_ref(),
         source.attributes()[1].payload.as_ref()
@@ -1172,13 +1138,8 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         source.directory.as_ref()
     ));
     assert!(!std::ptr::eq(first.fields.as_ref(), source.fields.as_ref()));
-    let before = first_lineage.account().snapshot();
+
     drop(source);
-    let after = first_lineage.account().snapshot();
-    assert_eq!(
-        before.live_retained_allocations() - after.live_retained_allocations(),
-        5
-    );
 
     edits[0].normals = Some(VectorValues::F64(&[[1.0, 0.0, 0.0]; 3]));
     let mut mappings = Vec::with_capacity(1);
@@ -1189,20 +1150,17 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         &mut Control::default(),
     )
     .unwrap();
-    let (second, second_lineage, _) = retain(plan, &first_lineage);
+    let (second, _) = retain(plan);
     assert!(std::ptr::eq(
         second.directory.as_ref(),
         first.directory.as_ref()
     ));
     assert!(!std::ptr::eq(second.fields.as_ref(), first.fields.as_ref()));
-    let before = second_lineage.account().snapshot();
+
     drop(first);
-    let after = second_lineage.account().snapshot();
+
     // The old fields header/two backings and Normal header/backing die; directory/Position stay.
-    assert_eq!(
-        before.live_retained_allocations() - after.live_retained_allocations(),
-        5
-    );
+
     let Payload::DenseF64(position) = second.attributes()[0].payload.as_ref() else {
         panic!()
     };
@@ -1212,12 +1170,4 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     };
     assert_eq!(&normals[..], &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
     drop(second);
-    assert_eq!(second_lineage.account().snapshot().live_retained_bytes(), 0);
-    assert_eq!(
-        second_lineage
-            .account()
-            .snapshot()
-            .live_retained_allocations(),
-        0
-    );
 }

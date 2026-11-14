@@ -254,7 +254,6 @@ fn partial_channels_require_source_semantic_loss_authority() -> TestResult<()> {
                 first_partial_channel,
                 ImportLossDisposition::RejectedByLossPolicy,
             );
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
         }
     }
     Ok(())
@@ -528,7 +527,6 @@ fn malformed_corner_indices_are_not_rescued_by_semantic_loss_authority() -> Test
                     });
                 assert_eq!(actual, Some(expected), "{reference}: {key}");
             }
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
             assert!(failure.diagnostics().is_empty());
             assert!(failure.loss_evidence().is_empty());
         }

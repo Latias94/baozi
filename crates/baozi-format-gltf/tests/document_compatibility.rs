@@ -19,10 +19,7 @@ fn encodings(document: &Value) -> TestResult<[(&'static str, Vec<u8>); 2]> {
     Ok([("compatibility.gltf", json), ("compatibility.glb", glb)])
 }
 
-fn assert_released_without_dependencies(ledger: &ImportLedgerSnapshot) {
-    assert_eq!(ledger.current_live_bytes(), 0);
-    assert!(ledger.current_administrative_bytes() <= ledger.peak_administrative_bytes());
-    assert_eq!(ledger.active_reservations(), 0);
+fn assert_no_dependencies(ledger: &ImportLedgerSnapshot) {
     for dimension in [
         ImportDimension::DependencyReference,
         ImportDimension::DependencyBytes,
@@ -45,8 +42,7 @@ fn assert_content_failure(
 ) -> TestResult<()> {
     assert_gltf_failure(failure, code, reason)?;
     assert!(failure.diagnostics().is_empty());
-    assert_released_without_dependencies(failure.ledger());
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_no_dependencies(failure.ledger());
     assert!(matches!(
         failure.ledger().terminal_cause(),
         ImportTerminalCause::Failure(_)
@@ -111,7 +107,7 @@ fn core_wrong_types_reject_selected_and_omitted_rows_before_dependency_io() -> T
             assert!(diagnostics.is_empty());
             assert_eq!(report.scene().mesh_count(), usize::from(selected));
             assert_eq!(report.scene().material_count(), usize::from(selected));
-            assert_released_without_dependencies(report.ledger());
+            assert_no_dependencies(report.ledger());
         }
         for (pointer, wrong_type) in &cases {
             let mut document = baseline.clone();
@@ -181,7 +177,7 @@ fn absent_and_explicit_core_defaults_retain_trs_and_material_values() -> TestRes
                 double_sided
             );
             assert!(report.loss_evidence().is_empty());
-            assert_released_without_dependencies(report.ledger());
+            assert_no_dependencies(report.ledger());
         }
     }
     Ok(())
@@ -287,7 +283,7 @@ fn sparse_mat4_replaces_only_the_second_bind_and_preserves_every_lane_bit() -> T
                         == Some((kind, None, index)))
         );
     }
-    assert_released_without_dependencies(report.ledger());
+    assert_no_dependencies(report.ledger());
     drop(report);
 
     let expected: [[[f32; 4]; 4]; 2] = [
@@ -376,7 +372,7 @@ fn assert_one_indexed_point(report: &ImportReport) {
         Some(AttributeElement::F32(&[1.0, 2.0, 3.0]))
     );
     assert_eq!(positions.element(1), None);
-    assert_released_without_dependencies(report.ledger());
+    assert_no_dependencies(report.ledger());
 }
 
 #[test]

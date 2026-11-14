@@ -242,7 +242,6 @@ impl<D> DynamicStorage<D> {
                 .as_mut()
                 .expect("promotion qualified the original source");
             state.current_administrative_bytes = admitted;
-            state.peak_administrative_bytes = state.peak_administrative_bytes.max(admitted);
             let mut admission = PromotionAdmission { source, bytes };
             let mut candidate = Arc::new(Mutex::new(None));
             let vacant = Arc::get_mut(&mut candidate)

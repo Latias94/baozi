@@ -4,15 +4,13 @@ use std::convert::Infallible;
 use std::ops::Deref;
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, SharedRetainedStorage, StoreExecutionPolicy, StoreOutputLineage,
+    DirectStoreOperation, SharedRetainedStorage, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, OperationControl,
-    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, StoreRuntimeError,
+    CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, StoreRuntimeError,
 };
 
-use super::super::build::{allocate, backing_totals, capacity, finish};
+use super::super::build::{allocate, backing_bytes, capacity, finish};
 use super::super::finite::FiniteScalarPool;
 use super::super::indices::{GeometryU32Pool, StoredPrimitive, StoredTopologyPayload};
 use super::super::{
@@ -69,31 +67,19 @@ fn policy() -> StoreExecutionPolicy {
 }
 
 pub(in crate::canonical_scene::store) fn fixture_operation() -> FixtureOperation {
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    let account = factory
-        .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
-        .unwrap();
-    DirectStoreOperation::try_new(OperationControl::default(), limits(), account, policy()).unwrap()
+    fixture_operation_with_control(OperationControl::default())
 }
 
-pub(in crate::canonical_scene::store) fn derived(source: &StoreOutputLineage) -> FixtureOperation {
-    derived_with_control(source, OperationControl::default())
-}
-
-pub(in crate::canonical_scene::store) fn derived_with_control(
-    source: &StoreOutputLineage,
+pub(in crate::canonical_scene::store) fn fixture_operation_with_control(
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> FixtureOperation {
-    DirectStoreOperation::try_new_derived(control, limits(), source, policy()).unwrap()
+    DirectStoreOperation::try_new(control, limits(), policy()).unwrap()
 }
 
 pub(in crate::canonical_scene::store) fn finish_output<T>(
     mut operation: FixtureOperation,
     value: T,
-) -> (T, StoreOutputLineage) {
+) -> T {
     let origin = operation
         .with_output_execution::<_, StoreRuntimeError<Dimension>>(
             |execution| Ok(execution.origin()),
@@ -111,13 +97,12 @@ pub(in crate::canonical_scene::store) fn finish_output<T>(
             || Ok(()),
         )
         .unwrap();
-    let (value, (), lineage) = finished.output.expect("valid fixture storage publishes");
-    (value, lineage)
+    let (value, ()) = finished.output.expect("valid fixture storage publishes");
+    value
 }
 
 pub(in crate::canonical_scene::store) struct GeometryFixture {
     pub(in crate::canonical_scene::store) data: GeometryStorage,
-    pub(in crate::canonical_scene::store) lineage: StoreOutputLineage,
 }
 
 pub(in crate::canonical_scene::store) struct GeometryFixtureData {
@@ -264,8 +249,8 @@ impl GeometryFixtures {
                             default: default.clone(),
                         },
                     };
-                    let (bytes, allocations) = payload_backing(&value, plans);
-                    Ok((value, bytes, allocations))
+                    let bytes = payload_backing(&value, plans);
+                    Ok((value, bytes))
                 })
             })
             .unwrap()
@@ -305,8 +290,7 @@ impl GeometryFixtures {
                                     )
                                     .unwrap()
                             });
-                            let (bytes, allocations) =
-                                finish::<u32, Infallible>(&values, plan).unwrap();
+                            let bytes = finish::<u32, Infallible>(&values, plan).unwrap();
                             Ok((
                                 StoredTopologyPayload {
                                     values,
@@ -314,7 +298,6 @@ impl GeometryFixtures {
                                     polygon_boundaries,
                                 },
                                 bytes,
-                                allocations,
                             ))
                         },
                     )
@@ -354,7 +337,7 @@ impl GeometryFixtures {
                     directory.logical_meshes.extend(data.logical_meshes);
                     directory.mesh_instances.extend(data.mesh_instances);
                     directory.names.extend(data.names);
-                    let (bytes, allocations) = backing_totals::<Infallible, 3>([
+                    let bytes = backing_bytes::<Infallible, 3>([
                         finish::<_, Infallible>(&directory.logical_meshes, directory_plans[0])
                             .unwrap(),
                         finish::<_, Infallible>(&directory.mesh_instances, directory_plans[1])
@@ -362,7 +345,7 @@ impl GeometryFixtures {
                         finish::<_, Infallible>(&directory.names, directory_plans[2]).unwrap(),
                     ])
                     .unwrap();
-                    Ok((directory, bytes, allocations))
+                    Ok((directory, bytes))
                 })
             })
             .unwrap();
@@ -383,12 +366,12 @@ impl GeometryFixtures {
                         fields.primitives.push(primitive);
                     }
                     fields.attributes.extend(data.attributes);
-                    let (bytes, allocations) = backing_totals::<Infallible, 2>([
+                    let bytes = backing_bytes::<Infallible, 2>([
                         finish::<_, Infallible>(&fields.primitives, field_plans[0]).unwrap(),
                         finish::<_, Infallible>(&fields.attributes, field_plans[1]).unwrap(),
                     ])
                     .unwrap();
-                    Ok((fields, bytes, allocations))
+                    Ok((fields, bytes))
                 })
             })
             .unwrap();
@@ -400,19 +383,16 @@ impl GeometryFixtures {
         data: GeometryFixtureData,
     ) -> GeometryFixture {
         let data = self.storage(data);
-        let (data, lineage) = finish_output(self.operation, data);
-        GeometryFixture { data, lineage }
+        let data = finish_output(self.operation, data);
+        GeometryFixture { data }
     }
 
-    pub(in crate::canonical_scene::store) fn finish_value<T>(
-        self,
-        value: T,
-    ) -> (T, StoreOutputLineage) {
+    pub(in crate::canonical_scene::store) fn finish_value<T>(self, value: T) -> T {
         finish_output(self.operation, value)
     }
 }
 
-fn payload_backing(value: &StoredAttributePayload, plans: [CapacityPlan; 3]) -> (u64, u64) {
+fn payload_backing(value: &StoredAttributePayload, plans: [CapacityPlan; 3]) -> u64 {
     use StoredAttributePayload as P;
     match value {
         P::DenseF32(v) => v.finish::<Infallible>(plans[0]).unwrap(),
@@ -423,7 +403,7 @@ fn payload_backing(value: &StoredAttributePayload, plans: [CapacityPlan; 3]) -> 
             indices,
             values,
             default,
-        } => backing_totals::<Infallible, 3>([
+        } => backing_bytes::<Infallible, 3>([
             finish::<_, Infallible>(indices, plans[0]).unwrap(),
             values.finish::<Infallible>(plans[1]).unwrap(),
             default.finish::<Infallible>(plans[2]).unwrap(),
@@ -433,7 +413,7 @@ fn payload_backing(value: &StoredAttributePayload, plans: [CapacityPlan; 3]) -> 
             indices,
             values,
             default,
-        } => backing_totals::<Infallible, 3>([
+        } => backing_bytes::<Infallible, 3>([
             finish::<_, Infallible>(indices, plans[0]).unwrap(),
             values.finish::<Infallible>(plans[1]).unwrap(),
             default.finish::<Infallible>(plans[2]).unwrap(),
@@ -443,7 +423,7 @@ fn payload_backing(value: &StoredAttributePayload, plans: [CapacityPlan; 3]) -> 
             indices,
             values,
             default,
-        } => backing_totals::<Infallible, 3>([
+        } => backing_bytes::<Infallible, 3>([
             finish::<_, Infallible>(indices, plans[0]).unwrap(),
             finish::<_, Infallible>(values, plans[1]).unwrap(),
             finish::<_, Infallible>(default, plans[2]).unwrap(),
@@ -453,7 +433,7 @@ fn payload_backing(value: &StoredAttributePayload, plans: [CapacityPlan; 3]) -> 
             indices,
             values,
             default,
-        } => backing_totals::<Infallible, 3>([
+        } => backing_bytes::<Infallible, 3>([
             finish::<_, Infallible>(indices, plans[0]).unwrap(),
             finish::<_, Infallible>(values, plans[1]).unwrap(),
             finish::<_, Infallible>(default, plans[2]).unwrap(),

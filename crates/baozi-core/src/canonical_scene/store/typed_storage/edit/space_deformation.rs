@@ -15,8 +15,8 @@ use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::TableRange;
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
-    backing_totals, finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes,
+    finish, push,
 };
 use super::super::deformation::build::DeformationStorageShape;
 use super::super::deformation::{DeformationStorage, StoredMorphDeltaPayload, StoredSkin};
@@ -192,7 +192,7 @@ impl<'a> DeformationSpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> BuildResult<(DeformationStorage, u64, u64), C::Error> {
+    ) -> BuildResult<(DeformationStorage, u64), C::Error> {
         let p = self
             .capacities()
             .map_err(|_| TypedStorageBuildError::Invariant)?;
@@ -217,7 +217,7 @@ impl<'a> DeformationSpacePlan<'a> {
             morph_values: allocate(p[15])?,
             morph_sparse_indices: allocate(p[16])?,
         };
-        let mut backing = [(0_u64, 0_u64); 17];
+        let mut backing = [0_u64; 17];
         macro_rules! copy {
             ($field:ident, $index:literal) => {
                 append(&mut output.$field, p[$index], &self.source.$field, control)?;
@@ -276,8 +276,8 @@ impl<'a> DeformationSpacePlan<'a> {
         copy!(influence_source_orders, 13);
         copy!(morph_weights, 14);
         copy!(morph_sparse_indices, 16);
-        let (bytes, allocations) = backing_totals(backing)?;
-        Ok((output, bytes, allocations))
+        let bytes = backing_bytes(backing)?;
+        Ok((output, bytes))
     }
 }
 

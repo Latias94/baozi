@@ -131,7 +131,7 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
     .unwrap();
     let plan = construction.metadata_plan();
     let mut control = Control::default();
-    let (payloads, _, _) = plan.build(&construction, &mut control).unwrap();
+    let (payloads, _) = plan.build(&construction, &mut control).unwrap();
     assert_eq!(
         payloads
             .f64s

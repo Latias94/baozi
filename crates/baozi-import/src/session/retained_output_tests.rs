@@ -11,10 +11,7 @@ use crate::{
     RegistryBuildScope, RegistryBuilder, SourceScopeDisposition, SourceScopeEntityKind,
     SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
-use baozi_operation::{
-    CancellationOrigin, CancellationToken, PhysicalStorageAccountFactory,
-    PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits, ProgressDecision,
-};
+use baozi_operation::{CancellationOrigin, CancellationToken, ProgressDecision};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -141,70 +138,32 @@ fn request_for(importer: impl Format + 'static) -> ImportPlan {
         .unwrap()
 }
 
-fn run(
-    request: &ImportPlan,
-) -> (
-    crate::ImportResult<ImportReport>,
-    PhysicalStorageAccountFactory,
-) {
-    run_with_control(request, ImportOperationControl::default())
-}
-
-fn run_with_control(
-    request: &ImportPlan,
-    control: ImportOperationControl,
-) -> (
-    crate::ImportResult<ImportReport>,
-    PhysicalStorageAccountFactory,
-) {
-    let authority = DirectBytesAuthority::new();
-    let source = AssetPath::new(format!(
+fn retained_source() -> AssetPath {
+    AssetPath::new(format!(
         "models/{}scene.retained",
         "long-directory/".repeat(24),
     ))
-    .unwrap();
-    let mut data = ImportSessionData::new(request, source);
-    let (store, factory) = start_store_with_control(request, control);
-    let finish = {
-        let mut session = ImportSession::new(
-            request,
-            &authority,
-            ResolverBinding::custom(&DenyDependencies),
-            &mut data,
-            store,
-        );
-        let execution = session.execute_bytes(b"immutable-input");
-        let (store, outcome) = session.stage(execution);
-        store.into_finish(outcome)
-    };
-    (data.finish(finish), factory)
+    .unwrap()
 }
 
-fn start_store(request: &ImportPlan) -> (ImportStoreSessionOwner, PhysicalStorageAccountFactory) {
-    start_store_with_control(request, ImportOperationControl::default())
-}
-
-fn start_store_with_control(
-    request: &ImportPlan,
-    control: ImportOperationControl,
-) -> (ImportStoreSessionOwner, PhysicalStorageAccountFactory) {
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    let physical_account = factory
-        .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
-        .unwrap();
-
+fn start_store(request: &ImportPlan) -> ImportStoreSessionOwner {
     let plan = try_import_store_plan(request.limits()).unwrap();
-    let store = ImportStoreSessionOwner::try_new(control, physical_account, plan).unwrap();
-    (store, factory)
+    ImportStoreSessionOwner::try_new(ImportOperationControl::default(), plan).unwrap()
 }
 
 #[test]
-fn successful_observations_and_evidence_keep_their_physical_storage_after_scene_drop() {
-    let (result, factory) = run(&request(false));
+fn successful_observations_and_evidence_survive_scene_drop() {
+    let observer = Arc::new(());
+    let observer_lifetime = Arc::downgrade(&observer);
+    let control = ImportOperationControl::default().with_progress_observer(
+        move |_: baozi_operation::ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+            let _observer = &observer;
+            ProgressDecision::Continue
+        },
+    );
+    let result = request(false).read_bytes(retained_source(), b"immutable-input", control);
     let report = result.unwrap();
+    assert!(observer_lifetime.upgrade().is_none());
     assert!(!report.optional_dependency_evidence().is_empty());
     assert!(!report.loss_evidence().is_empty());
     assert!(!report.diagnostics().is_empty());
@@ -223,8 +182,6 @@ fn successful_observations_and_evidence_keep_their_physical_storage_after_scene_
         1,
     );
     let (scene, evidence) = report.into_parts();
-    assert_eq!(evidence.ledger().current_live_bytes(), 0);
-    assert_eq!(evidence.ledger().active_reservations(), 0);
     let source = evidence.source().as_str();
     assert!(source.len() > 300);
     assert!(
@@ -234,9 +191,7 @@ fn successful_observations_and_evidence_keep_their_physical_storage_after_scene_
             .iter()
             .any(|node| node.identity().value().as_str() == source)
     );
-    assert_eq!(factory.snapshot().live_accounts(), 1);
     drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
     let loss = evidence
         .loss_evidence()
         .first()
@@ -258,48 +213,48 @@ fn successful_observations_and_evidence_keep_their_physical_storage_after_scene_
             > 300
     );
     drop(evidence);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
-fn required_dependency_context_and_other_failure_evidence_release_on_host_unwind() {
-    let (result, factory) = run(&request(true));
+fn required_dependency_context_and_other_failure_evidence_survive_until_host_unwind() {
+    let result = request(true).read_bytes(
+        retained_source(),
+        b"immutable-input",
+        ImportOperationControl::default(),
+    );
     let failure = result.unwrap_err().into_operation_failure().unwrap();
     let context = failure.cause().dependency_context().unwrap();
     assert_eq!(context.role().as_str(), "retained.payload");
     assert!(context.origin().path().as_str().len() > 300);
     assert!(!failure.diagnostics().is_empty());
     assert!(failure.source_scope_record().is_some());
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
     let unwind = catch_unwind(AssertUnwindSafe(move || {
         let _failure = failure;
         panic!("ordinary host unwind while retaining failed import evidence");
     }));
     assert!(unwind.is_err());
     drop(unwind);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn evidence_drop_before_scene_preserves_the_published_generation() {
-    let (result, factory) = run(&request(false));
+    let result = request(false).read_bytes(
+        retained_source(),
+        b"immutable-input",
+        ImportOperationControl::default(),
+    );
     let (scene, evidence) = result.unwrap().into_parts();
-    assert_eq!(factory.snapshot().live_accounts(), 1);
     drop(evidence);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
     assert_eq!(scene.node_count(), 1);
     assert!(scene.nodes().next().is_some());
     drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn replacing_an_accounted_error_releases_its_detail_before_terminal_publication() {
     let request = request(true);
-    let (finish, factory) = {
-        let (mut store, started_account) = start_store(&request);
-        let baseline = store.account().snapshot();
+    let finish = {
+        let mut store = start_store(&request);
         let scratch_baseline = store
             .with_root_execution(|exec| exec.dimension_state(ImportDimension::ScratchBytes))
             .unwrap()
@@ -327,18 +282,16 @@ fn replacing_an_accounted_error_releases_its_detail_before_terminal_publication(
             )),
             Some(storage),
         );
-        assert!(store.account().snapshot().live_retained_bytes() > baseline.live_retained_bytes());
+        assert!(
+            store
+                .with_root_execution(|exec| exec.dimension_state(ImportDimension::ScratchBytes))
+                .unwrap()
+                .live_bytes()
+                > scratch_baseline
+        );
         assert!(error.cause().dependency_context().is_some());
         error.replace_cause(ImportCause::UnsupportedFormat);
         assert!(matches!(error.cause(), ImportCause::UnsupportedFormat));
-        assert_eq!(
-            store.account().snapshot().live_retained_bytes(),
-            baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            store.account().snapshot().live_retained_allocations(),
-            baseline.live_retained_allocations()
-        );
         assert_eq!(
             store
                 .with_root_execution(|exec| exec.dimension_state(ImportDimension::ScratchBytes))
@@ -347,26 +300,20 @@ fn replacing_an_accounted_error_releases_its_detail_before_terminal_publication(
             scratch_baseline
         );
         drop(error);
-        (
-            store.into_finish(ImportParserOutcome::Rejected),
-            started_account,
-        )
+        store.into_finish(ImportParserOutcome::Rejected)
     };
     let terminal = finish_scene(finish).unwrap();
-    let evidence = match &terminal {
-        ImportStoreTerminalOutcome::Success { evidence, .. }
-        | ImportStoreTerminalOutcome::Failure { evidence, .. } => evidence,
-    };
-    assert_eq!(evidence.current_live_bytes(), 0);
-    drop(terminal);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+    assert!(matches!(
+        terminal,
+        ImportStoreTerminalOutcome::Failure { .. }
+    ));
 }
 
 #[test]
 fn ambiguous_candidate_handle_retains_its_actual_storage_after_terminal_drop() {
     let request = request(false);
-    let (finish, factory, candidates) = {
-        let (mut store, started_account) = start_store(&request);
+    let (finish, candidates) = {
+        let mut store = start_store(&request);
         let mut identities = AccountedVec::new();
         identities
             .try_reserve(2, "test-ambiguous-identities", |bytes| {
@@ -388,18 +335,12 @@ fn ambiguous_candidate_handle_retains_its_actual_storage_after_terminal_drop() {
             })
             .unwrap();
         assert_eq!(candidates.as_slice().as_ptr(), identity_pointer);
-        (
-            store.into_finish(ImportParserOutcome::Rejected),
-            started_account,
-            candidates,
-        )
+        (store.into_finish(ImportParserOutcome::Rejected), candidates)
     };
     drop(finish_scene(finish).unwrap());
-    assert_eq!(factory.snapshot().live_accounts(), 1);
     assert_eq!(candidates[0].as_str(), "dev.baozi.test.first");
     assert_eq!(candidates[1].as_str(), "dev.baozi.test.second");
     drop(candidates);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 struct RetainedFormatFailure;
@@ -453,17 +394,19 @@ impl Format for EscapingFailureImporter {
 }
 
 #[test]
-fn format_failure_retained_by_an_extension_keeps_its_lease_after_session_drop() {
+fn format_failure_retained_by_an_extension_keeps_its_storage_after_session_drop() {
     let escaped = Arc::new(Mutex::new(None));
     let request = request_for(EscapingFailureImporter {
         escaped: Arc::clone(&escaped),
     });
-    let (result, factory) = run(&request);
+    let result = request.read_bytes(
+        retained_source(),
+        b"immutable-input",
+        ImportOperationControl::default(),
+    );
     let failure = result.unwrap_err().into_operation_failure().unwrap();
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert!(matches!(failure.cause(), ImportCause::Scope(_)));
     drop(failure);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
     let escaped = escaped.lock().unwrap().take().unwrap();
     let ParseFailureKind::Format(envelope) = escaped.into_kind() else {
         panic!("the escaped transport must retain its original format evidence");
@@ -472,7 +415,6 @@ fn format_failure_retained_by_an_extension_keeps_its_lease_after_session_drop() 
     assert_eq!(envelope.details().len(), 1);
     assert!(envelope.has_storage());
     drop(envelope);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[derive(Clone, Copy)]
@@ -547,7 +489,11 @@ fn parser_acceptance_requires_submission_and_preserves_rejection_after_a_candida
         ParserCompletion::PanicAfterSubmission,
         ParserCompletion::SwallowedFailure,
     ] {
-        let (result, factory) = run(&request_for(completion));
+        let result = request_for(completion).read_bytes(
+            retained_source(),
+            b"immutable-input",
+            ImportOperationControl::default(),
+        );
         let failure = result.unwrap_err().into_operation_failure().unwrap();
         match completion {
             ParserCompletion::WithoutSubmission => {
@@ -583,10 +529,7 @@ fn parser_acceptance_requires_submission_and_preserves_rejection_after_a_candida
                 })));
             }
         }
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
         drop(failure);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
@@ -626,8 +569,9 @@ fn candidate_format_failure_yields_to_freeze_first_control() {
                     ProgressDecision::Continue
                 },
             );
-        let (result, factory) = run_with_control(
-            &request_for(ParserCompletion::FailureAfterSubmission),
+        let result = request_for(ParserCompletion::FailureAfterSubmission).read_bytes(
+            retained_source(),
+            b"immutable-input",
             control,
         );
         let failure = result.unwrap_err().into_operation_failure().unwrap();
@@ -674,11 +618,7 @@ fn candidate_format_failure_yields_to_freeze_first_control() {
             .ledger()
             .dimension(ImportDimension::CanonicalOutputBytes)
             .unwrap();
-        assert_eq!(output.current_live_bytes(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
+        assert!(output.peak_live_bytes() > 0, "{mode:?}");
         drop(failure);
-        assert_eq!(factory.snapshot().live_accounts(), 0, "{mode:?}");
     }
 }

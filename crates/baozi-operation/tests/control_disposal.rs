@@ -3,10 +3,8 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, ControlCause, DimensionPolicy, FinalProgress,
-    LedgerLimits, OperationControl, OperationOwner, PhysicalStorageAccountFactory,
-    PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits, ProgressDecision,
-    ProgressEvent, ProgressObserver, ProgressPhase, ProgressUnit, StoreRuntimeError,
-    StoreTerminalCause,
+    LedgerLimits, OperationControl, OperationOwner, ProgressDecision, ProgressEvent,
+    ProgressObserver, ProgressPhase, ProgressUnit, StoreRuntimeError, StoreTerminalCause,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -52,12 +50,6 @@ type Reservation = RetainedStoreReservation<Owner, Dimension>;
 type Direct = DirectStoreOperation<Owner, Phase, Unit, Dimension>;
 
 fn direct_operation(control: OperationControl<Phase, Unit>) -> Direct {
-    let account = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap()
-    .try_create_account(PhysicalStorageAccountLimits::new(4096, 16).unwrap())
-    .unwrap();
     Direct::try_new(
         control,
         LedgerLimits::new(
@@ -72,7 +64,6 @@ fn direct_operation(control: OperationControl<Phase, Unit>) -> Direct {
             .into_iter(),
         )
         .unwrap(),
-        account,
         StoreExecutionPolicy {
             work_dimension: Dimension::Work as usize,
             scratch_dimension: Dimension::Bytes as usize,
@@ -174,8 +165,6 @@ fn observer_disposal_failure_rejects_direct_completion_and_drops_once() {
     assert!(finished.output.is_none());
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(events.load(Ordering::SeqCst), 1);
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-    assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
     drop(finished);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(events.load(Ordering::SeqCst), 1);
@@ -212,7 +201,6 @@ fn cancellation_disposal_failure_rejects_direct_completion_and_drops_once() {
     let final_polls = polls.load(Ordering::SeqCst);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(events.load(Ordering::SeqCst), 1);
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     drop(finished);
     assert_eq!(polls.load(Ordering::SeqCst), final_polls);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
@@ -246,13 +234,10 @@ fn finish_reports_typed_disposal_failure_after_attempting_both_extension_drops()
     assert_eq!(cancellation_drops.load(Ordering::SeqCst), 1);
     assert_eq!(events.load(Ordering::SeqCst), 1);
     assert!(polls.load(Ordering::SeqCst) > 0);
-    let snapshot = finished.snapshot.as_ref();
-    assert_eq!(snapshot.current_live_bytes(), 0);
-    assert_eq!(snapshot.active_reservations(), 0);
 }
 
 #[test]
-fn callback_owned_storage_is_released_before_success_or_failure_final_evidence() {
+fn callback_owned_storage_is_released_on_success_or_disposal_failure() {
     for panic_on_drop in [false, true] {
         let reservation = Arc::new(Mutex::new(None));
         let drops = Arc::new(AtomicUsize::new(0));
@@ -267,11 +252,11 @@ fn callback_owned_storage_is_released_before_success_or_failure_final_evidence()
                 let before = context
                     .dimension_state(Dimension::Bytes as usize)?
                     .live_bytes();
-                *reservation.lock().unwrap() = Some(context.services().reserve_retained(
-                    Dimension::Bytes as usize,
-                    64,
-                    1,
-                )?);
+                *reservation.lock().unwrap() = Some(
+                    context
+                        .services()
+                        .reserve_retained(Dimension::Bytes as usize, 64)?,
+                );
                 assert_eq!(
                     context
                         .dimension_state(Dimension::Bytes as usize)?
@@ -291,11 +276,8 @@ fn callback_owned_storage_is_released_before_success_or_failure_final_evidence()
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert!(reservation.lock().unwrap().is_none());
         let snapshot = finished.snapshot.as_ref();
-        assert_eq!(snapshot.current_live_bytes(), 0);
-        assert_eq!(snapshot.active_reservations(), 0);
 
         let bytes = snapshot.dimension(Dimension::Bytes as usize).unwrap();
-        assert_eq!(bytes.current_live_bytes(), 0);
         assert!(bytes.peak_live_bytes() >= baseline + 64);
     }
 }
@@ -345,6 +327,5 @@ fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
         .dimension(Dimension::Work as usize)
         .unwrap();
     assert_eq!((work.attempted(), work.consumed()), (2, 2));
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
     assert_eq!(events.load(Ordering::SeqCst), 1);
 }

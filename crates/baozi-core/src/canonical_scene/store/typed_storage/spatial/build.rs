@@ -3,7 +3,7 @@
 use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::typed_storage::build::{
-    TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals, capacity,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes, capacity,
     count_work, finish, push,
 };
 use crate::entity::{CameraProjection, LightDefinition};
@@ -96,7 +96,7 @@ impl SpatialConstruction<'_> {
     pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         self,
         mut control: C,
-    ) -> Result<(SpatialStorage, u64, u64), SpatialStorageBuildError<C::Error>> {
+    ) -> Result<(SpatialStorage, u64), SpatialStorageBuildError<C::Error>> {
         let shape = self.storage_shape();
         let mut cameras = allocate(shape.cameras)?;
         let mut lights = allocate(shape.lights)?;
@@ -115,7 +115,7 @@ impl SpatialConstruction<'_> {
         for &light in self.input.lights() {
             push(&mut lights, shape.lights, light, &mut control)?;
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&cameras, shape.cameras)?,
             finish(&lights, shape.lights)?,
         ])?;
@@ -126,7 +126,6 @@ impl SpatialConstruction<'_> {
                 lights,
             },
             bytes,
-            allocations,
         ))
     }
 }

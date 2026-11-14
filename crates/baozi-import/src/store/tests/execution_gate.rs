@@ -56,7 +56,7 @@ impl<'session, T> SessionVec<'session, T> {
         self.values
             .try_reserve_capacity(required_capacity, "p4-execution-gate", |bytes| {
                 let raw = services
-                    .reserve_retained(dimension as usize, bytes, 1)
+                    .reserve_retained(dimension as usize, bytes)
                     .expect("the same invocation must admit the real retained backing");
                 Ok(ImportStoreReservation {
                     raw: Some(raw),
@@ -69,11 +69,11 @@ impl<'session, T> SessionVec<'session, T> {
 
 #[test]
 fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission() {
-    let (prepared, account) = run_scene_body(
+    let prepared = run_scene_body(
         ResourceLimits::default(),
         ImportOperationControl::default(),
         ImportParserOutcome::Accepted,
-        |owner, _account| {
+        |owner| {
             let issuer = DependencyOriginIssuer::new();
             let storage_dimension = ImportDimension::ScratchBytes;
             let (times, values) = with_execution(owner, |exec| {
@@ -162,5 +162,4 @@ fn staged_animation_descriptors_borrow_outer_payloads_before_complete_submission
     assert_eq!(channel.key_times(), &[0.0, 1.0]);
     assert_eq!(channel.values(), &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0]);
     drop(terminal);
-    assert_eq!(account.snapshot().live_accounts(), 0);
 }

@@ -54,7 +54,6 @@ fn import_with_binary(document: Vec<u8>, binary: Vec<u8>) -> TestResult<ImportRe
     )?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(report.loss_evidence().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     Ok(report)
 }
 
@@ -81,7 +80,6 @@ fn reject_before_dependencies(document: Vec<u8>, allow_loss: bool) -> TestResult
         "clearcoat rejection must precede sidecar IO: {failure:?}",
     );
     assert!(failure.loss_evidence().is_empty());
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(failure)
 }
 

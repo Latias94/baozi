@@ -8,7 +8,7 @@ use crate::canonical_scene::store::typed_storage::edit::selected::{
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixtureData, GeometryFixtures, derived, finish_output,
+    GeometryFixtureData, GeometryFixtures, finish_output, fixture_operation,
 };
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
@@ -383,11 +383,11 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
     )
     .unwrap();
     assert_eq!(plan.name_bytes(), original_names.len());
-    let mut operation = derived(&source.lineage);
+    let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+        .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let (output, _lineage) = finish_output(operation, output);
+    let output = finish_output(operation, output);
     let output = &output;
     assert!(!std::ptr::eq(
         output.directory.as_ref(),
@@ -544,11 +544,11 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
         Some(retained_attribute)
     );
     assert_eq!(plan.name_bytes(), source.names().len() - removed_name_bytes);
-    let mut operation = derived(&source.lineage);
+    let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+        .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let (output, _lineage) = finish_output(operation, output);
+    let output = finish_output(operation, output);
     let output = &output;
     assert_eq!(output.names(), expected_names);
     assert!(
@@ -656,11 +656,11 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             if tangent {
                 assert_eq!(plan.output_attribute(if normal { 3 } else { 2 }), None);
             }
-            let mut operation = derived(&source.lineage);
+            let mut operation = fixture_operation();
             let output = operation
-                .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+                .with_output_execution(|execution| plan.retain(execution))
                 .unwrap();
-            let (output, _lineage) = finish_output(operation, output);
+            let output = finish_output(operation, output);
             let output = &output;
             assert_eq!(
                 plan.output_attribute_count(),
@@ -923,11 +923,11 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
         )
         .unwrap();
         let normal_row = plan.mapping(0).output_normal.unwrap() as usize;
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+            .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let (output, _lineage) = finish_output(operation, output);
+        let output = finish_output(operation, output);
         let output = &output;
         assert_eq!(
             output.validate_relations(
@@ -988,10 +988,9 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         assert!(matches!(
-            operation
-                .with_output_execution_from(&source.lineage, |execution| plan.retain(execution)),
+            operation.with_output_execution(|execution| plan.retain(execution)),
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         let Payload::SparseF32 {
@@ -1022,11 +1021,11 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+            .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let (_output, _lineage) = finish_output(operation, output);
+        let _output = finish_output(operation, output);
     }
 }
 
@@ -1077,11 +1076,11 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
             super::source_attribute_for_output(plan, output_row as u32),
             Some(source_row as u32)
         );
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+            .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let (output, _lineage) = finish_output(operation, output);
+        let output = finish_output(operation, output);
         let output = &output;
         assert!(std::ptr::eq(
             output.attributes()[output_row].payload.as_ref(),
@@ -1143,11 +1142,11 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     assert_eq!(mapping.output_normal, Some(1));
     assert_eq!(super::source_attribute_for_output(plan, 1), None);
     assert_eq!(plan.output_attribute(1), Some(2));
-    let mut operation = derived(&source.lineage);
+    let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+        .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let (output, _lineage) = finish_output(operation, output);
+    let output = finish_output(operation, output);
     let output = &output;
     assert!(output.primitives()[0].indices().is_none());
     assert_eq!(output.primitives()[1].attributes.start(), 2);
@@ -1254,10 +1253,9 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         assert!(matches!(
-            operation
-                .with_output_execution_from(&source.lineage, |execution| plan.retain(execution)),
+            operation.with_output_execution(|execution| plan.retain(execution)),
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         assert_eq!(source.primitives()[1].corner_count, 6);
@@ -1276,9 +1274,9 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
         &mut Control::default(),
     )
     .unwrap();
-    let mut operation = derived(&source.lineage);
+    let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+        .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let (_output, _lineage) = finish_output(operation, output);
+    let _output = finish_output(operation, output);
 }

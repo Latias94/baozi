@@ -5,7 +5,7 @@ use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::edit::tests::publish_selected_edit;
 use crate::canonical_scene::store::construction::node_scene::edit::transaction::SceneGeometryReplacement;
 use crate::canonical_scene::store::construction::node_scene::tests::{
-    single_trs_batch, successful_parts, test_account, test_factory, test_limits,
+    single_trs_batch, successful_parts, test_limits,
 };
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneSuccessParts, NodeSceneTestTransaction,
@@ -18,10 +18,9 @@ use crate::namespaced::NamespacedName;
 use crate::provenance::{ResourceIdentity, SourceObjectKind, SourceObjectLocator};
 use crate::scene_space::SceneSpace;
 use crate::{FormatId, SceneValidationLimits};
-use baozi_operation::PhysicalStorageAccount;
 
 const TANGENTS: [[f32; 4]; 6] = [[1.0, 0.0, 0.0, 1.0]; 6];
-fn source_scene(account: PhysicalStorageAccount, had_tangent: bool) -> NodeSceneSuccessParts {
+fn source_scene(had_tangent: bool) -> NodeSceneSuccessParts {
     let positions = [0.0; 12];
     let second_positions = [0.0; 9];
     let vertex_normals = [0.0, 0.0, 1.0].repeat(4);
@@ -151,15 +150,11 @@ fn source_scene(account: PhysicalStorageAccount, had_tangent: bool) -> NodeScene
         AnimationAuthoringBatch::empty(),
         profile,
     );
-    let draft = NodeSceneTestTransaction::with_account(
-        account,
-        test_limits(),
-        input,
-        SceneValidationLimits::default(),
-    )
-    .unwrap()
-    .finish_draft()
-    .unwrap();
+    let draft =
+        NodeSceneTestTransaction::try_new(test_limits(), input, SceneValidationLimits::default())
+            .unwrap()
+            .finish_draft()
+            .unwrap();
     successful_parts(
         draft
             .complete_with_generation_source_for_test(SceneGenerationId::reserve)
@@ -170,8 +165,7 @@ fn source_scene(account: PhysicalStorageAccount, had_tangent: bool) -> NodeScene
 #[test]
 fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
     for had_tangent in [false, true] {
-        let factory = test_factory();
-        let source = source_scene(test_account(&factory, 1024), had_tangent);
+        let source = source_scene(had_tangent);
         let input = ValidatedScene::from_node_scene(source.scene);
         let mut replacement = SceneGeometryReplacement::new(
             input
@@ -240,6 +234,5 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
         assert_eq!(output.scene.source_identity_count(), 1);
         assert!(profile.state.as_ref().source_origins.is_empty());
         drop(output);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }

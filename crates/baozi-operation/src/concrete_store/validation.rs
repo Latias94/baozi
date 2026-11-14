@@ -3,7 +3,7 @@
 use super::StorePlanError;
 use crate::control::ControlCause;
 use crate::ledger::LedgerCause;
-use crate::retained::{RetainedAllocationError, RetainedWriterError};
+use crate::retained::RetainedAllocationError;
 use std::fmt;
 
 /// Failure issued by one borrowed operation-work capability.
@@ -89,24 +89,11 @@ pub enum StoreRuntimeError<D> {
     Control(ControlCause),
     Ledger(LedgerCause<D>),
     AccountingOverflow,
-    PhysicalByteLimit {
-        requested: u64,
-        limit: u64,
-    },
-    PhysicalAllocationLimit {
-        requested: u64,
-        limit: u64,
-    },
     BuilderPanicked,
     /// Trusted retained-store construction violated a prequalified internal invariant.
     ConstructionInvariantUnverified,
     AllocationFailed,
-    InvalidSourceSlot,
-    ForeignAccount,
-    MembershipExhausted,
     InvalidStoragePlan,
-    /// The retained source or attribution does not match its original operation.
-    OwnershipUnverified,
     /// A controlled callback rejected the success path while preserving evidence publication.
     SuccessOutcomeRejected,
     /// Another producer observed-work owner is still unresolved.
@@ -132,14 +119,6 @@ impl<D: fmt::Debug> fmt::Display for StoreRuntimeError<D> {
                 write!(formatter, "retained store ledger rejected action: {cause}")
             }
             Self::AccountingOverflow => formatter.write_str("retained store accounting overflowed"),
-            Self::PhysicalByteLimit { requested, limit } => write!(
-                formatter,
-                "retained store requested {requested} physical bytes above limit {limit}"
-            ),
-            Self::PhysicalAllocationLimit { requested, limit } => write!(
-                formatter,
-                "retained store requested {requested} allocations above limit {limit}"
-            ),
             Self::BuilderPanicked => formatter.write_str("retained store builder panicked"),
             Self::ConstructionInvariantUnverified => {
                 formatter.write_str("retained store construction violated a qualified invariant")
@@ -147,16 +126,8 @@ impl<D: fmt::Debug> fmt::Display for StoreRuntimeError<D> {
             Self::AllocationFailed => {
                 formatter.write_str("retained store allocation failed before payload construction")
             }
-            Self::InvalidSourceSlot => formatter.write_str("retained source reference is invalid"),
-            Self::ForeignAccount => formatter.write_str("retained source uses a foreign account"),
-            Self::MembershipExhausted => {
-                formatter.write_str("retained publication identity space is exhausted")
-            }
             Self::InvalidStoragePlan => {
                 formatter.write_str("retained storage plan is inconsistent")
-            }
-            Self::OwnershipUnverified => {
-                formatter.write_str("retained ownership could not be verified")
             }
             Self::SuccessOutcomeRejected => {
                 formatter.write_str("retained store success outcome was already rejected")
@@ -192,30 +163,6 @@ pub(super) fn map_allocation_error<D>(error: &RetainedAllocationError) -> StoreR
             StoreRuntimeError::InvalidStoragePlan
         }
         RetainedAllocationError::AccountingOverflow => StoreRuntimeError::AccountingOverflow,
-        RetainedAllocationError::ByteLimitExceeded { requested, limit } => {
-            StoreRuntimeError::PhysicalByteLimit {
-                requested: *requested,
-                limit: *limit,
-            }
-        }
-        RetainedAllocationError::AllocationLimitExceeded { requested, limit } => {
-            StoreRuntimeError::PhysicalAllocationLimit {
-                requested: *requested,
-                limit: *limit,
-            }
-        }
-        RetainedAllocationError::ConstructionInvariantUnverified => {
-            StoreRuntimeError::ConstructionInvariantUnverified
-        }
         RetainedAllocationError::AllocationFailed => StoreRuntimeError::AllocationFailed,
-    }
-}
-
-pub(super) fn map_writer_error<D: Clone>(error: &RetainedWriterError<D>) -> StoreRuntimeError<D> {
-    match error {
-        RetainedWriterError::Ledger(cause) => StoreRuntimeError::Ledger(cause.clone()),
-        RetainedWriterError::Physical(cause) => map_allocation_error(cause),
-        RetainedWriterError::ForeignAccount => StoreRuntimeError::ForeignAccount,
-        RetainedWriterError::OwnershipUnverified => StoreRuntimeError::OwnershipUnverified,
     }
 }

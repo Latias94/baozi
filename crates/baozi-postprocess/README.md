@@ -62,9 +62,9 @@ lets empty and point/line-only Scenes return unchanged between initial and final
 with zero work actions, allocation or canonical publication.
 On error, the original target IDs remain valid for the preserved Scene. Selected evidence owns typed
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
-evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
-backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
-count zero. The current work contract is `typed-scene-preparation-actions/v30`.
+evidence copies attempted/completed work and live/staging storage peaks from the original admitted
+ledger snapshot, then releases its backing. Dispositions, generations and remap slices describe
+the actual result. The current work contract is `typed-scene-preparation-actions/v30`.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares
@@ -93,33 +93,38 @@ Corner/Face fields from actual origins while sharing Vertex fields. Replaced num
 not retained through an ancestor geometry root. Import and Space use the same field storage and
 ordinary typed slices.
 
-Canonical execution uses one source-bound `DirectStoreOperation` for construction, evidence copying
-and completion. Scratch is released before final control and generation admission.
-A discovered unchanged result consumes the same operation without output; the earlier
-lean selection route consumes read-only control without a canonical invocation. There is no
+Canonical execution uses one `SceneEditTransaction` that owns the actual source borrow and its
+original operation for construction, evidence copying and consuming completion. Action callbacks
+receive that source; construction and completion use the stored source and original operation.
+Scratch is released before final control and generation admission.
+A discovered unchanged result consumes the same transaction without output or a new generation;
+the earlier lean selection route consumes read-only control without a canonical invocation. There is no
 bind/attach assembly, fallback, encoded evidence root or detached publication proof. Bounded
 cancellation, source precision, first trusted runtime cause and storage-first physical release
 remain part of the same completion contract.
 
 Accounting uses four fixed rows on the original operation, in
 `PostProcessDimension::{Work, ScratchBytes, SceneOutput, OutcomeEvidence}` order. Work records attempted
-and consumed semantic actions, including delegated Core work. Sharing retained storage or account
-handles adds no work actions. ScratchBytes owns staging, mapping,
+and consumed semantic actions, including delegated Core work. Sharing retained storage
+adds no work actions. ScratchBytes owns staging, mapping,
 execution scratch and the terminal snapshot; SceneOutput owns retained Scene storage; OutcomeEvidence
 owns retained outcome buffers. Internal calls use row positions, and typed diagnostics retain the
 public dimension labels.
 
-The shared physical account tracks live, peak and cumulative admitted byte and allocation counts.
-Expected overflow and capacity rejections remain typed; unused reservations roll back once after
-their storage is destroyed. Private counter invariant failures use native Rust panic and mutex
-semantics. Publication identity exhaustion, generation failure and local Ledger completion failures
-reject the current output while leaving independent Scenes on the account usable under its shared
-limits. Unexpected generation panics unwind normally and destroy the private candidate.
+Each edit admits simultaneous staging, new Scene output and outcome evidence under its own byte
+budget, alongside its work limit. Published Scenes and reports retain their storage independently;
+later edits use their own budgets without inheriting the original import quota. Aggregate retention
+across completed results belongs to the application. Shared allocations keep their invocation charge
+until their final actual alias drops. Expected overflow and capacity rejections remain typed;
+unused reservations roll back once after their storage is destroyed. Private counter invariant
+failures use native Rust panic and mutex semantics. Generation failure and local Ledger completion
+failures reject the current output and preserve the caller's original Scene. Unexpected generation
+panics unwind normally and destroy the private candidate.
 
 `PostProcessRunError::Invocation` owns the original `PostProcessInvocationCause`: limits
 (`LedgerLimitsError<PostProcessDimension>`), runtime (`StoreRuntimeError<PostProcessDimension>`)
-or completion (`StoreCompletionError<PostProcessDimension>`). Completion retains either
-`PublicationIdExhausted` or the original `Ledger(LedgerCause<PostProcessDimension>)`.
+or completion (`StoreCompletionError<PostProcessDimension>`). Completion retains the original
+`Ledger(LedgerCause<PostProcessDimension>)`.
 Typed source chains, available detailed `control_cause()` and any real `preparation_resources()`
 prefix survive source/runtime drop. Startup and completion errors have no terminal resource snapshot.
 No performance improvement is claimed here.

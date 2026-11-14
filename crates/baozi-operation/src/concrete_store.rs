@@ -8,7 +8,6 @@ use crate::control::{ControlCause, OperationControl, ProgressPhase, ProgressUnit
 use crate::coordinator::FinalProgress;
 use crate::ledger::{DimensionPolicy, LedgerCause, LiveReservation};
 use crate::owner::OperationOwner;
-use crate::retained::{PhysicalStorageAccount, RetainedWriterError};
 
 mod direct;
 mod execution;
@@ -24,7 +23,7 @@ pub use execution::{
 };
 pub use output::{StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError};
 pub use terminal::{StorePreparationFailure, StorePreparationFailureClass, StoreTerminalCause};
-use validation::map_writer_error;
+use validation::map_allocation_error;
 pub use validation::{StoreRuntimeError, StoreWorkError};
 
 /// A concrete store plan is invalid before accounting or allocator entry.
@@ -75,7 +74,7 @@ where
     D: Copy,
 {
     raw: LiveReservation<O, D>,
-    physical: Option<crate::retained::RetainedStorageLease>,
+    capacity_ceiling: Option<u64>,
 }
 
 /// Borrowed positional storage observation on the original invocation.
@@ -98,56 +97,37 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
     fn live(raw: LiveReservation<O, D>) -> Self {
         Self {
             raw,
-            physical: None,
+            capacity_ceiling: None,
         }
     }
 
-    /// Registers actual retained output without ending either storage lifetime.
-    pub fn prepare_retained_output(&mut self) -> Result<(), StoreRuntimeError<D>> {
-        if self.raw.bytes() != 0 && self.physical.is_none() {
-            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+    fn admitted(raw: LiveReservation<O, D>, bytes: u64) -> Self {
+        Self {
+            raw,
+            capacity_ceiling: Some(bytes),
         }
+    }
+
+    /// Classifies the original reservation without detaching its live storage lifetime.
+    pub fn prepare_retained_output(&mut self) -> Result<(), StoreRuntimeError<D>> {
         self.raw
             .retain_for_output()
             .map_err(StoreRuntimeError::Ledger)
     }
 
-    /// Releases host-owned storage before either physical or operation accounting.
-    /// Arbitrary payload destructor containment is not part of this integration contract.
-    pub fn release_storage<T>(mut self, value: T) {
-        if let Some(physical) = self.physical.take() {
-            crate::retained::release_owned_storage(physical, value);
-        } else {
-            drop(value);
-        }
+    /// Destroys actual host-owned backing before releasing its original reservation.
+    pub fn release_storage<T>(self, value: T) {
+        drop(value);
+        drop(self);
     }
 
-    /// Binds pre-admitted backing storage without allocating another owner header.
-    ///
-    /// Trusted adapters must consume the same qualified capacity plans used for this admission.
-    /// Payloads are Baozi's concrete storage fields; owning plugin values and destructor quarantine
-    /// are outside this internal adapter contract.
-    pub fn bind_storage<T>(
-        mut self,
-        value: T,
-    ) -> Result<crate::retained::RetainedStorage<T>, StoreRuntimeError<D>>
+    /// Couples the already-admitted inline payload to its original reservation.
+    /// This handoff performs no allocation and cannot fail.
+    pub fn bind_storage<T>(mut self, value: T) -> crate::retained::RetainedStorage<T>
     where
         D: Send + Sync + 'static,
     {
-        let physical = self
-            .physical
-            .take()
-            .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-        let storage = physical.bind(value);
-        Ok(storage.with_attribution(self.raw.take_storage_owner()))
-    }
-}
-
-impl<O: OperationOwner, D: Copy> Drop for RetainedStoreReservation<O, D> {
-    fn drop(&mut self) {
-        // The closed adapter's partial payload has ended before this unused admission.
-        // Physical rollback precedes the raw operation reservation's field destruction.
-        drop(self.physical.take());
+        crate::retained::RetainedStorage::new(value, self.raw.take_storage_owner())
     }
 }
 
@@ -182,16 +162,12 @@ impl RetainedStoreDimensionState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StoreCompletionError<D> {
-    PublicationIdExhausted,
     Ledger(LedgerCause<D>),
 }
 
 impl<D: fmt::Debug> fmt::Display for StoreCompletionError<D> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::PublicationIdExhausted => {
-                formatter.write_str("retained publication identity space is exhausted")
-            }
             Self::Ledger(cause) => cause.fmt(formatter),
         }
     }
@@ -200,7 +176,6 @@ impl<D: fmt::Debug> fmt::Display for StoreCompletionError<D> {
 impl<D: fmt::Debug + 'static> std::error::Error for StoreCompletionError<D> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::PublicationIdExhausted => None,
             Self::Ledger(cause) => Some(cause),
         }
     }

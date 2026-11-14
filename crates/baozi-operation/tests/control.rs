@@ -3,9 +3,10 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{
     CancellationOrigin, CancellationToken, ControlCause, DimensionPolicy, FinalProgress,
-    LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimits, OperationControl, OperationOwner,
-    ProgressDecision, ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressPhase,
-    ProgressStorageError, ProgressUnit, ProgressViolation, StoreRuntimeError,
+    LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError,
+    OperationControl, OperationOwner, ProgressDecision, ProgressDeliveryLimits, ProgressEvent,
+    ProgressObserver, ProgressPhase, ProgressStorageError, ProgressUnit, ProgressViolation,
+    StoreRuntimeError,
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -203,25 +204,29 @@ fn operation_with_evidence_limit(
     control: OperationControl<Phase, Unit>,
     evidence_limit: u64,
 ) -> Operation {
-    let account = baozi_operation::PhysicalStorageAccountFactory::try_new(
-        baozi_operation::PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
+    try_operation_with_evidence_limit(control, evidence_limit).expect("operation evidence fits")
+}
+
+fn try_operation_with_evidence_limit(
+    control: OperationControl<Phase, Unit>,
+    evidence_limit: u64,
+) -> Result<Operation, LedgerEvidenceError> {
+    let limits = LedgerLimits::with_evidence_byte_limit(
+        u64::MAX,
+        evidence_limit,
+        [
+            (0, DimensionPolicy::reservable_bytes(0, 0, u64::MAX)),
+            (1, DimensionPolicy::counter(u64::MAX, u64::MAX)),
+        ]
+        .into_iter(),
     )
-    .unwrap()
-    .try_create_account(baozi_operation::PhysicalStorageAccountLimits::new(u64::MAX, 128).unwrap())
-    .unwrap();
+    .map_err(|cause| match cause {
+        LedgerLimitsError::Evidence { cause } => cause,
+        other => panic!("unexpected ledger limits failure: {other:?}"),
+    })?;
     Operation::try_new(
         control,
-        LedgerLimits::with_evidence_byte_limit(
-            u64::MAX,
-            evidence_limit,
-            [
-                (0, DimensionPolicy::reservable_bytes(0, 0, u64::MAX)),
-                (1, DimensionPolicy::counter(u64::MAX, u64::MAX)),
-            ]
-            .into_iter(),
-        )
-        .unwrap(),
-        account,
+        limits,
         StoreExecutionPolicy {
             work_dimension: 1,
             scratch_dimension: 0,
@@ -229,7 +234,54 @@ fn operation_with_evidence_limit(
             semantic_bytes_dimension: None,
         },
     )
-    .unwrap()
+    .map_err(|cause| match cause {
+        StoreRuntimeError::Ledger(LedgerCause::Evidence { cause }) => cause,
+        other => panic!("unexpected operation startup failure: {other:?}"),
+    })
+}
+
+const PROGRESS_STATES: [(Phase, Unit); 5] = [
+    (Phase::Acquire, Unit::Bytes),
+    (Phase::Acquire, Unit::Records),
+    (Phase::Acquire, Unit::Nodes),
+    (Phase::Parse, Unit::Bytes),
+    (Phase::Parse, Unit::Records),
+];
+
+fn evidence_limit_for_progress_states(count: usize) -> u64 {
+    // Find an admission boundary through typed refusals, without inspecting terminal audits.
+    let mut limit = 0;
+    loop {
+        let error = match try_operation_with_evidence_limit(
+            OperationControl::default()
+                .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue),
+            limit,
+        ) {
+            Ok(mut owner) => {
+                let error = PROGRESS_STATES[..count]
+                    .iter()
+                    .find_map(|&(phase, unit)| report(&mut owner, phase, unit, 1, None).err());
+                match error {
+                    None => return limit,
+                    Some(ControlCause::ProgressStorage {
+                        cause: ProgressStorageError::Evidence { cause },
+                    }) => cause,
+                    Some(other) => panic!("unexpected progress failure: {other:?}"),
+                }
+            }
+            Err(cause) => cause,
+        };
+        match error {
+            LedgerEvidenceError::LimitExceeded { value, .. } => {
+                assert!(
+                    value > limit,
+                    "evidence refusal must identify additional capacity"
+                );
+                limit = value;
+            }
+            other => panic!("unexpected evidence failure: {other:?}"),
+        }
+    }
 }
 
 fn control_error(cause: StoreRuntimeError<u8>) -> ControlCause {
@@ -300,17 +352,7 @@ fn run_parallel_progress_workers(
 #[test]
 fn absent_control_is_a_no_op() {
     let limits = ProgressDeliveryLimits::new(0, 0, u64::MAX).with_max_states(1);
-    let calibration = operation(OperationControl::default().with_progress_limits(limits))
-        .finish_without_output(None, final_progress())
-        .unwrap();
-    let evidence_limit = calibration.snapshot.as_ref().current_administrative_bytes();
-    drop(calibration);
-    let baseline = operation_with_evidence_limit(
-        OperationControl::default().with_progress_limits(limits),
-        evidence_limit,
-    )
-    .finish_without_output(None, final_progress())
-    .unwrap();
+    let evidence_limit = evidence_limit_for_progress_states(0);
     let mut coordinator = operation_with_evidence_limit(
         OperationControl::default().with_progress_limits(limits),
         evidence_limit,
@@ -331,8 +373,8 @@ fn absent_control_is_a_no_op() {
         .unwrap();
     assert_eq!(finished.control_cause, None);
     assert_eq!(
-        finished.snapshot.as_ref().current_administrative_bytes(),
-        baseline.snapshot.as_ref().current_administrative_bytes()
+        finished.terminal_cause,
+        baozi_operation::StoreTerminalCause::Success
     );
 }
 
@@ -358,11 +400,7 @@ fn semantic_progress_state_count_is_fallibly_bounded_and_latched() {
 
 #[test]
 fn semantic_progress_capacity_obeys_the_evidence_limit_and_latches() {
-    let baseline = operation(OperationControl::default())
-        .finish_without_output(None, final_progress())
-        .unwrap();
-    let evidence_limit = baseline.snapshot.as_ref().current_administrative_bytes();
-    drop(baseline);
+    let evidence_limit = evidence_limit_for_progress_states(0);
     let mut owner = operation_with_evidence_limit(
         OperationControl::default()
             .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue),
@@ -379,25 +417,6 @@ fn semantic_progress_capacity_obeys_the_evidence_limit_and_latches() {
     assert_eq!(poll(&mut owner), Err(error.clone()));
     let finished = owner.finish_without_output(None, final_progress()).unwrap();
     assert_eq!(finished.control_cause, Some(error));
-}
-
-#[test]
-fn semantic_progress_capacity_contributes_to_evidence_peak_and_final_capture() {
-    let baseline = operation(OperationControl::default())
-        .finish_without_output(None, final_progress())
-        .unwrap();
-    let baseline_bytes = baseline.snapshot.as_ref().current_administrative_bytes();
-    drop(baseline);
-    let mut owner = operation(
-        OperationControl::default()
-            .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue),
-    );
-    report(&mut owner, Phase::Acquire, Unit::Bytes, 1, None).unwrap();
-    report(&mut owner, Phase::Acquire, Unit::Records, 1, None).unwrap();
-    let finished = owner.finish_without_output(None, final_progress()).unwrap();
-    let snapshot = finished.snapshot.as_ref();
-    assert!(snapshot.current_administrative_bytes() > baseline_bytes);
-    assert!(snapshot.peak_administrative_bytes() >= snapshot.current_administrative_bytes());
 }
 
 #[test]
@@ -825,11 +844,7 @@ impl baozi_operation::CancellationSignal for CountingCancellation {
 
 #[test]
 fn terminal_progress_delivers_and_observes_both_control_frontiers_without_evidence_headroom() {
-    let baseline = operation(OperationControl::default())
-        .finish_without_output(None, final_progress())
-        .unwrap();
-    let evidence_limit = baseline.snapshot.as_ref().current_administrative_bytes();
-    drop(baseline);
+    let evidence_limit = evidence_limit_for_progress_states(0);
     for mode in 0..3 {
         let polls = Arc::new(AtomicUsize::new(0));
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -881,8 +896,6 @@ fn terminal_progress_delivers_and_observes_both_control_frontiers_without_eviden
             ),
             (10, Some(10), 0)
         );
-        let snapshot = finished.snapshot.as_ref();
-        assert_eq!(snapshot.current_administrative_bytes(), evidence_limit);
     }
 }
 
@@ -949,30 +962,32 @@ fn terminal_progress_checks_existing_history_before_delivery() {
 }
 
 #[test]
-fn fifth_progress_row_keeps_its_real_capacity_in_the_terminal_owner() {
-    let mut retained_bytes = [0; 2];
-    for (case, count) in [4, 5].into_iter().enumerate() {
-        let mut owner = operation(
-            OperationControl::default()
-                .with_progress_observer(|_: ProgressEvent<Phase, Unit>| ProgressDecision::Continue),
-        );
-        for (phase, unit) in [
-            (Phase::Acquire, Unit::Bytes),
-            (Phase::Acquire, Unit::Records),
-            (Phase::Acquire, Unit::Nodes),
-            (Phase::Parse, Unit::Bytes),
-            (Phase::Parse, Unit::Records),
-        ]
-        .into_iter()
-        .take(count)
-        {
-            report(&mut owner, phase, unit, 1, None).unwrap();
-        }
-        let finished = owner.finish_without_output(None, final_progress()).unwrap();
-        let snapshot = finished.snapshot.as_ref();
-
-        retained_bytes[case] = snapshot.current_administrative_bytes();
-        assert!(snapshot.peak_administrative_bytes() >= retained_bytes[case]);
+fn fifth_progress_state_requires_additional_evidence_headroom() {
+    let evidence_limit = evidence_limit_for_progress_states(4);
+    let events = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&events);
+    let mut owner = operation_with_evidence_limit(
+        OperationControl::default().with_progress_observer(move |_: ProgressEvent<Phase, Unit>| {
+            observed.fetch_add(1, Ordering::SeqCst);
+            ProgressDecision::Continue
+        }),
+        evidence_limit,
+    );
+    for (phase, unit) in PROGRESS_STATES[..4].iter().copied() {
+        report(&mut owner, phase, unit, 1, None).expect("four progress states fit");
     }
-    assert!(retained_bytes[1] > retained_bytes[0]);
+    assert_eq!(events.load(Ordering::SeqCst), 4);
+    let (phase, unit) = PROGRESS_STATES[4];
+    let error = report(&mut owner, phase, unit, 1, None).unwrap_err();
+    assert!(matches!(error, ControlCause::ProgressStorage {
+        cause: ProgressStorageError::Evidence {
+            cause: LedgerEvidenceError::LimitExceeded {
+                purpose: LedgerEvidencePurpose::Progress, value, limit,
+            },
+        },
+    } if value > limit && limit == evidence_limit));
+    assert_eq!(poll(&mut owner), Err(error.clone()));
+    assert_eq!(events.load(Ordering::SeqCst), 4);
+    let finished = owner.finish_without_output(None, final_progress()).unwrap();
+    assert_eq!(finished.control_cause, Some(error));
 }

@@ -810,10 +810,7 @@ mod tests {
     use crate::store::ImportParserOutcome;
     use crate::store::{ImportStoreHostError, ImportStoreSessionOwner, try_import_store_plan};
     use baozi_io::AssetPath;
-    use baozi_operation::{
-        LedgerCause, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-        PhysicalStorageAccountLimits,
-    };
+    use baozi_operation::LedgerCause;
     use std::cell::RefCell;
     use std::num::NonZeroU32;
     use std::sync::atomic::AtomicUsize;
@@ -1059,18 +1056,7 @@ mod tests {
         let limits = ResourceLimits::default();
         let plan = try_import_store_plan(&limits)
             .expect("the detection test retained-store plan must be valid");
-        let factory = PhysicalStorageAccountFactory::try_new(
-            PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
-                .expect("the detection test factory limits must be valid"),
-        )
-        .expect("the detection test account factory must allocate");
-        let physical_account = factory
-            .try_create_account(
-                PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX)
-                    .expect("the detection test account limits must be valid"),
-            )
-            .expect("the detection test account must allocate");
-        ImportStoreSessionOwner::try_new(ImportOperationControl::default(), physical_account, plan)
+        ImportStoreSessionOwner::try_new(ImportOperationControl::default(), plan)
             .expect("the detection test retained-store owner must start")
     }
 

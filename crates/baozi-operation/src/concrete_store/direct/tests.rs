@@ -1,6 +1,6 @@
 use super::*;
 use crate::LedgerLimits;
-use crate::concrete_store::tests::{TestOwner, TestProgress, TestUnit, test_account, test_factory};
+use crate::concrete_store::tests::{TestOwner, TestProgress, TestUnit};
 use crate::retained::PreparationFailureCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,32 +14,17 @@ enum TestDimension {
 
 type TestOperation = DirectStoreOperation<TestOwner, TestProgress, TestUnit, TestDimension>;
 
-fn operation(
-    control: OperationControl<TestProgress, TestUnit>,
-) -> (
-    crate::PhysicalStorageAccountFactory,
-    TestOperation,
-    usize,
-    usize,
-) {
-    let factory = test_factory();
-    let (operation, bytes, work) = try_operation(control, &factory, 4096).unwrap();
-    (factory, operation, bytes, work)
+fn operation(control: OperationControl<TestProgress, TestUnit>) -> (TestOperation, usize, usize) {
+    try_operation(control, 4096).unwrap()
 }
 
 fn try_operation(
     control: OperationControl<TestProgress, TestUnit>,
-    factory: &crate::PhysicalStorageAccountFactory,
     retained_byte_limit: u64,
 ) -> Result<(TestOperation, usize, usize), StoreRuntimeError<TestDimension>> {
     let bytes = TestDimension::ScratchBytes as usize;
     let work = TestDimension::Work as usize;
-    let operation = TestOperation::try_new(
-        control,
-        limits(retained_byte_limit),
-        test_account(factory),
-        policy(),
-    )?;
+    let operation = TestOperation::try_new(control, limits(retained_byte_limit), policy())?;
     Ok((operation, bytes, work))
 }
 
@@ -71,20 +56,13 @@ fn policy() -> StoreExecutionPolicy {
     }
 }
 
-fn derived_operation(
-    source: &crate::retained::StoreOutputLineage,
-    control: OperationControl<TestProgress, TestUnit>,
-) -> TestOperation {
-    TestOperation::try_new_derived(control, limits(4096), source, policy()).unwrap()
-}
-
 fn progress() -> crate::FinalProgress<TestProgress, TestUnit> {
     crate::FinalProgress::new(TestProgress::Build, TestUnit::Items, 1)
 }
 
 #[test]
 fn narrowing_remaining_work_uses_the_original_counter_and_cannot_reopen_it() {
-    let (factory, mut operation, _, work) = operation(OperationControl::default());
+    let (mut operation, _, work) = operation(OperationControl::default());
     let started = std::cell::Cell::new(0_u64);
     let actions = std::cell::Cell::new(0_u64);
     let result =
@@ -120,7 +98,6 @@ fn narrowing_remaining_work_uses_the_original_counter_and_cannot_reopen_it() {
         if code.class() == StorePreparationFailureClass::Ledger)
     );
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -134,11 +111,10 @@ fn startup_admits_failure_storage_before_polling_cancellation() {
         }
     }
 
-    let factory = test_factory();
     let polls = Arc::new(AtomicUsize::new(0));
     let control =
         OperationControl::default().with_cancellation(AlreadyCancelled(Arc::clone(&polls)));
-    let (operation, bytes, _) = try_operation(control, &factory, 4096).unwrap();
+    let (operation, bytes, _) = try_operation(control, 4096).unwrap();
     assert_eq!(polls.load(Ordering::Relaxed), 0);
     let finished = operation
         .finish_output::<(), ()>(None, Some(17), progress(), || {
@@ -161,16 +137,13 @@ fn startup_admits_failure_storage_before_polling_cancellation() {
             > 0
     );
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
-    let factory = test_factory();
     let cancellation = crate::CancellationToken::new();
     let (mut operation, _, work) = try_operation(
         OperationControl::default().with_cancellation(cancellation.clone()),
-        &factory,
         0,
     )
     .unwrap();
@@ -179,7 +152,8 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
             Ok(execution.origin())
         })
         .unwrap();
-    let before = operation.account().snapshot();
+    let retained = TestDimension::RetainedBytes as usize;
+    let before = operation.dimension_state(retained).unwrap().live_bytes();
     let initial_work = operation.dimension_state(work).unwrap();
     let mut built = false;
     let denied =
@@ -187,7 +161,7 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
             execution
                 .try_retain_storage::<_, u8, 0>([], 1, 0, |_control| {
                     built = true;
-                    Ok(((), 0, 0))
+                    Ok(((), 0))
                 })
                 .map_err(|cause| match cause {
                     StoreOutputStorageBuildError::Runtime(cause) => cause,
@@ -204,7 +178,10 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
         })) if value > 0
     ));
     assert!(!built);
-    assert_eq!(operation.account().snapshot(), before);
+    assert_eq!(
+        operation.dimension_state(retained).unwrap().live_bytes(),
+        before
+    );
     let after_work = operation.dimension_state(work).unwrap();
     assert_eq!(
         (after_work.attempted(), after_work.consumed()),
@@ -231,15 +208,13 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
         Some(crate::ControlCause::Cancelled { .. })
     ));
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn direct_startup_and_execution_need_no_retained_fallback_product() {
-    let (_factory, mut operation, _, work) = operation(OperationControl::default());
-    let backing = operation.account().snapshot();
-    assert!(backing.live_retained_bytes() > 0);
-    assert_eq!(backing.live_retained_allocations(), 1);
+    let (mut operation, bytes, work) = operation(OperationControl::default());
+    let backing = operation.dimension_state(bytes).unwrap().live_bytes();
+    assert!(backing > 0);
     let initial = operation.dimension_state(work).unwrap();
     let counters = operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -254,18 +229,19 @@ fn direct_startup_and_execution_need_no_retained_fallback_product() {
         (initial.attempted() + 3, initial.consumed() + 3)
     );
     assert_eq!(
-        operation.account().snapshot().live_retained_allocations(),
-        1
+        operation.dimension_state(bytes).unwrap().live_bytes(),
+        backing
     );
 }
 
 #[test]
 fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier() {
     let cancellation = crate::CancellationToken::new();
-    let (_factory, mut operation, _, work) =
+    let (mut operation, _, work) =
         operation(OperationControl::default().with_cancellation(cancellation.clone()));
     let completed = std::cell::Cell::new(0_u64);
-    let before = operation.account().snapshot();
+    let retained = TestDimension::RetainedBytes as usize;
+    let before = operation.dimension_state(retained).unwrap().live_bytes();
     let initial_work = operation.dimension_state(work).unwrap();
     let result =
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -279,7 +255,7 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
                             cancellation.cancel();
                         })?;
                     }
-                    Ok(((), 0, 0))
+                    Ok(((), 0))
                 })
                 .map_err(|cause| match cause {
                     StoreOutputStorageBuildError::Runtime(cause) => cause,
@@ -292,13 +268,10 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
     let attempted = after_work.attempted() - initial_work.attempted();
     let consumed = after_work.consumed() - initial_work.consumed();
     assert_eq!((attempted, consumed), (9, 8));
-    let after = operation.account().snapshot();
-    assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
     assert_eq!(
-        after.live_retained_allocations(),
-        before.live_retained_allocations()
+        operation.dimension_state(retained).unwrap().live_bytes(),
+        before
     );
-    assert!(after.peak_retained_bytes() > before.peak_retained_bytes());
     let finished = operation
         .finish_output::<(), ()>(None, Some(17), progress(), || {
             panic!("cancelled source qualification cannot reserve a generation")
@@ -309,13 +282,22 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
         finished.control_cause,
         Some(crate::ControlCause::Cancelled { .. })
     ));
+    assert!(
+        finished
+            .snapshot
+            .as_ref()
+            .dimension(retained)
+            .unwrap()
+            .peak_live_bytes()
+            > before
+    );
 }
 
 #[test]
 fn output_bounded_actions_forward_captured_cost_and_preserve_the_completed_prefix() {
     for (max_cost, expected_writes) in [(94_u16, &[0, 1, 2][..]), (0, &[0][..]), (257, &[0][..])] {
         let cancellation = crate::CancellationToken::new();
-        let (factory, mut operation, _, work) =
+        let (mut operation, _, work) =
             operation(OperationControl::default().with_cancellation(cancellation.clone()));
         let initial = operation.dimension_state(work).unwrap();
         let mut writes = Vec::new();
@@ -354,17 +336,16 @@ fn output_bounded_actions_forward_captured_cost_and_preserve_the_completed_prefi
         let state = finished.snapshot.as_ref().dimension(work).unwrap();
         assert_eq!(state.attempted(), initial.attempted() + completed);
         assert_eq!(state.consumed(), initial.consumed() + completed);
-        drop(finished);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
 #[test]
 fn direct_execution_observes_cancellation_before_the_action() {
     let cancellation = crate::CancellationToken::new();
-    let (_factory, mut operation, _, work) =
+    let (mut operation, _, work) =
         operation(OperationControl::default().with_cancellation(cancellation.clone()));
     cancellation.cancel();
+    let before_work = operation.dimension_state(work).unwrap();
     let mut called = false;
     let result =
         operation.with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -373,48 +354,53 @@ fn direct_execution_observes_cancellation_before_the_action() {
         });
     assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
     assert!(!called);
-    assert_eq!(
-        operation.account().snapshot().live_retained_allocations(),
-        1
-    );
+    assert_eq!(operation.dimension_state(work).unwrap(), before_work);
 }
 
 #[test]
-fn direct_storage_uses_the_existing_physical_owner_after_execution_ends() {
-    let (factory, mut operation, bytes, _) = operation(OperationControl::default());
+fn direct_storage_survives_the_execution_and_operation_owners() {
+    let (mut operation, bytes, _) = operation(OperationControl::default());
     let storage = operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution.allocate_bytes(bytes, 4)
         })
         .unwrap();
     assert!(storage.as_ref().is_empty());
-    assert!(storage.as_ref().capacity() >= 4);
-    assert!(operation.account().snapshot().live_retained_bytes() >= 4);
+    let capacity = storage.as_ref().capacity();
+    assert!(capacity >= 4);
+    assert!(
+        operation.dimension_state(bytes).unwrap().live_bytes() >= u64::try_from(capacity).unwrap()
+    );
     drop(operation);
-    assert!(storage.as_ref().capacity() >= 4);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
-    drop(storage);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+    assert_eq!(storage.as_ref().capacity(), capacity);
+    assert!(storage.as_ref().is_empty());
 }
 
 #[test]
-fn direct_output_and_typed_snapshot_keep_the_original_account_until_the_last_owner() {
+fn direct_output_and_typed_snapshot_drop_independently_without_retaining_the_ledger() {
+    struct Payload(Arc<AtomicUsize>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     for snapshot_first in [false, true] {
-        let (factory, mut operation, _, _) = operation(OperationControl::default());
+        let (mut operation, _, work) = operation(OperationControl::default());
+        let drops = Arc::new(AtomicUsize::new(0));
         let (candidate, origin) = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 let candidate = execution
-                    .try_retain_storage::<_, u8, 0>([], 1, 0, |control| {
-                        control.run_unit(|| ())?;
-                        Ok(((), 0, 0))
+                    .try_retain_storage::<_, std::convert::Infallible, 0>([], 1, 0, |control| {
+                        let value = control.run_unit(|| Payload(Arc::clone(&drops)))?;
+                        Ok((value, 0))
                     })
-                    .map_err(|cause| match cause {
-                        StoreOutputStorageBuildError::Runtime(cause) => cause,
-                        StoreOutputStorageBuildError::Rejected(_) => unreachable!(),
-                    })?;
+                    .map_err(StoreOutputStorageBuildError::into_runtime)?;
                 Ok((candidate, execution.origin()))
             })
             .unwrap();
+        let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        assert!(probe.is_available());
         let generations = AtomicUsize::new(0);
         let finished = operation
             .finish_output(Some((origin, candidate)), None, progress(), || {
@@ -423,23 +409,25 @@ fn direct_output_and_typed_snapshot_keep_the_original_account_until_the_last_own
             })
             .unwrap();
         assert_eq!(generations.load(Ordering::Relaxed), 1);
-        assert_eq!(u64::from(finished.output.is_some()), 1);
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         assert_eq!(finished.control_cause, None);
+        assert!(!probe.is_available());
         let snapshot: crate::retained::RetainedStorage<crate::LedgerSnapshot> = finished.snapshot;
-        let (candidate, generation, lineage) = finished.output.unwrap();
+        let (candidate, generation) = finished.output.unwrap();
         assert_eq!(generation, 29);
-        let output = (candidate, lineage);
+        assert_eq!(drops.load(Ordering::Relaxed), 0);
         if snapshot_first {
             drop(snapshot);
-            assert_eq!(factory.snapshot().live_accounts(), 1);
-            drop(output);
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
+            drop(candidate);
         } else {
-            drop(output);
-            assert_eq!(factory.snapshot().live_accounts(), 1);
+            drop(candidate);
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+            let work = snapshot.as_ref().dimension(work).unwrap();
+            assert_eq!((work.attempted(), work.consumed()), (1, 1));
             drop(snapshot);
         }
-        assert_eq!(factory.snapshot().live_accounts(), 0);
+        assert_eq!(drops.load(Ordering::Relaxed), 1);
     }
 }
 
@@ -453,18 +441,7 @@ fn consuming_failure_releases_terminal_storage_after_escaped_scratch() {
     }
 
     for unwind in [false, true] {
-        let (factory, mut source, bytes, _) = operation(OperationControl::default());
-        let origin = source
-            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-                Ok(execution.origin())
-            })
-            .unwrap();
-        let source = source
-            .finish_output(Some((origin, ())), None, progress(), || Ok(1))
-            .unwrap();
-        let (_, _, lineage) = source.output.unwrap();
-        drop(source.snapshot);
-        let mut operation = derived_operation(&lineage, OperationControl::default());
+        let (mut operation, bytes, _) = operation(OperationControl::default());
         let origin = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 Ok(execution.origin())
@@ -477,6 +454,8 @@ fn consuming_failure_releases_terminal_storage_after_escaped_scratch() {
             .unwrap();
         let scratch_bytes = u64::try_from(scratch.as_ref().capacity()).unwrap();
         assert!(scratch_bytes >= 4);
+        let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        assert!(probe.terminal_backing_capacity() > 0);
         let generations = AtomicUsize::new(0);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             operation.finish_output(
@@ -508,31 +487,17 @@ fn consuming_failure_releases_terminal_storage_after_escaped_scratch() {
             u64::try_from(scratch.as_ref().capacity()).unwrap(),
             scratch_bytes
         );
-        let after = lineage.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), scratch_bytes);
-        assert_eq!(after.live_retained_allocations(), 1);
-        let sibling = derived_operation(&lineage, OperationControl::default());
-        assert!(sibling.account().is_same_account(lineage.account()));
-        let finished = sibling.finish_without_output(None, progress()).unwrap();
-        assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
-        drop(finished);
-        assert_eq!(
-            lineage.account().snapshot().live_retained_bytes(),
-            scratch_bytes
-        );
-        assert_eq!(lineage.account().snapshot().live_retained_allocations(), 1);
-        drop(lineage);
-        assert_eq!(factory.snapshot().live_accounts(), 1);
+        assert!(probe.is_available());
+        assert_eq!(probe.terminal_backing_capacity(), 0);
+        assert_eq!(probe.current_live_bytes(), scratch_bytes);
         drop(scratch);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
+        assert!(!probe.is_available());
     }
 }
 
 #[test]
 fn caught_extension_panic_rejects_a_previously_staged_candidate() {
-    let (factory, mut operation, _, work) = operation(OperationControl::default());
+    let (mut operation, _, work) = operation(OperationControl::default());
     let origin = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok(execution.origin())
@@ -563,107 +528,58 @@ fn caught_extension_panic_rejects_a_previously_staged_candidate() {
             if cause.class() == StorePreparationFailureClass::ProductGraph
     ));
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
-fn derived_output_shares_the_original_storage_and_keeps_its_real_account_alive() {
-    let (factory, mut source, _, work) = operation(OperationControl::default());
+fn independent_output_shares_the_original_storage_without_charging_new_work_or_bytes() {
+    let (mut source, _, work) = operation(OperationControl::default());
     let (storage, origin) = source
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let storage = execution
                 .try_retain_storage::<_, std::convert::Infallible, 0>([], 1, 0, |control| {
                     let value = control.run_unit(|| 37_u64)?;
-                    Ok((value, 0, 0))
+                    Ok((value, 0))
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?;
             Ok((storage, execution.origin()))
         })
         .unwrap();
+    let source_probe = source.raw.as_ref().unwrap().test_shared_probe();
     let finished = source
         .finish_output(Some((origin, storage)), None, progress(), || Ok(11))
         .unwrap();
-    let (storage, _, lineage) = finished.output.unwrap();
+    let (storage, generation) = finished.output.unwrap();
+    assert_eq!(generation, 11);
+    assert!(!source_probe.is_available());
     drop(finished.snapshot);
-    let mut derived = derived_operation(&lineage, OperationControl::default());
-    assert!(derived.account().is_same_account(lineage.account()));
-    let initial = derived.dimension_state(work).unwrap();
-    let (shared, origin) = derived
-        .with_output_execution_from::<_, StoreRuntimeError<TestDimension>>(&lineage, |execution| {
+    let (mut target, _, _) = operation(OperationControl::default());
+    let retained = TestDimension::RetainedBytes as usize;
+    let before = target.dimension_state(retained).unwrap().live_bytes();
+    let (shared, origin) = target
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok((execution.try_share_storage(&storage)?, execution.origin()))
         })
         .unwrap();
     assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
-    let shared_work = derived.dimension_state(work).unwrap();
-    assert_eq!((initial.attempted(), initial.consumed()), (0, 0));
+    let shared_work = target.dimension_state(work).unwrap();
     assert_eq!((shared_work.attempted(), shared_work.consumed()), (0, 0));
-    let finished = derived
+    assert_eq!(
+        target.dimension_state(retained).unwrap().live_bytes(),
+        before
+    );
+    let finished = target
         .finish_output(Some((origin, shared)), None, progress(), || Ok(12))
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-    let (shared, generation, derived_lineage) = finished.output.unwrap();
+    let (shared, generation) = finished.output.unwrap();
     assert_eq!(generation, 12);
-    assert!(!lineage.is_same_publication(&derived_lineage));
-    assert!(lineage.account().is_same_account(derived_lineage.account()));
-    drop((lineage, storage, finished.snapshot));
+    drop((storage, finished.snapshot));
     assert_eq!(*shared.as_ref(), 37);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
-    drop(derived_lineage);
-    assert_eq!(*shared.as_ref(), 37);
-    drop(shared);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-}
-
-#[test]
-fn derived_output_rejects_another_publication_on_the_same_account_before_the_body() {
-    let (factory, mut source, _, _) = operation(OperationControl::default());
-    let origin = source
-        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            Ok(execution.origin())
-        })
-        .unwrap();
-    let finished = source
-        .finish_output(Some((origin, ())), None, progress(), || Ok(1))
-        .unwrap();
-    let (_, _, lineage) = finished.output.unwrap();
-    drop(finished.snapshot);
-    let mut sibling = derived_operation(&lineage, OperationControl::default());
-    let origin = sibling
-        .with_output_execution_from::<_, StoreRuntimeError<TestDimension>>(&lineage, |execution| {
-            Ok(execution.origin())
-        })
-        .unwrap();
-    let finished = sibling
-        .finish_output(Some((origin, ())), None, progress(), || Ok(2))
-        .unwrap();
-    let (_, _, sibling_lineage) = finished.output.unwrap();
-    drop(finished.snapshot);
-    let mut derived = derived_operation(&lineage, OperationControl::default());
-    let before = derived.account().snapshot();
-    let mut called = false;
-    let result = derived.with_output_execution_from::<_, StoreRuntimeError<TestDimension>>(
-        &sibling_lineage,
-        |_| {
-            called = true;
-            Ok(())
-        },
-    );
-    assert_eq!(result, Err(StoreRuntimeError::OwnershipUnverified));
-    assert!(!called);
-    assert_eq!(derived.account().snapshot(), before);
-    let finished = derived.finish_without_output(None, progress()).unwrap();
-    assert!(finished.output.is_none());
-    assert!(
-        matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
-        if cause.class() == StorePreparationFailureClass::ProductGraph)
-    );
-    drop((lineage, sibling_lineage, finished));
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn output_required_completion_still_rejects_a_missing_candidate_without_generation() {
-    let (factory, operation, _, _) = operation(OperationControl::default());
+    let (operation, _, _) = operation(OperationControl::default());
     let generations = AtomicUsize::new(0);
     let finished = operation
         .finish_output::<(), ()>(None, None, progress(), || {
@@ -678,12 +594,11 @@ fn output_required_completion_still_rejects_a_missing_candidate_without_generati
         if cause.class() == StorePreparationFailureClass::Requested)
     );
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn no_output_success_settles_action_work_and_retains_only_the_admitted_snapshot() {
-    let (factory, mut operation, _, work) = operation(OperationControl::default());
+    let (mut operation, _, work) = operation(OperationControl::default());
     let initial = operation.dimension_state(work).unwrap();
     operation
         .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|actions| {
@@ -698,15 +613,13 @@ fn no_output_success_settles_action_work_and_retains_only_the_admitted_snapshot(
     let work = finished.snapshot.as_ref().dimension(work).unwrap();
     assert_eq!(work.attempted(), initial.attempted() + 1);
     assert_eq!(work.consumed(), initial.consumed() + 1);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn no_output_rejects_an_unfinished_action_and_a_swallowed_body_error() {
     for pending in [false, true] {
-        let (factory, mut operation, _, _) = operation(OperationControl::default());
+        let (mut operation, _, _) = operation(OperationControl::default());
         let result =
             operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(|actions| {
                 if pending {
@@ -723,15 +636,13 @@ fn no_output_rejects_an_unfinished_action_and_a_swallowed_body_error() {
             matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
             if cause.class() == StorePreparationFailureClass::ProductGraph)
         );
-        drop(finished);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
 #[test]
 fn no_output_preserves_a_swallowed_ledger_cause_over_requested_and_final_control() {
     let cancellation = crate::CancellationToken::new();
-    let (factory, mut operation, _, work) =
+    let (mut operation, _, work) =
         operation(OperationControl::default().with_cancellation(cancellation.clone()));
     let result =
         operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(|actions| {
@@ -759,7 +670,6 @@ fn no_output_preserves_a_swallowed_ledger_cause_over_requested_and_final_control
         Some(crate::ControlCause::Cancelled { .. })
     ));
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -767,16 +677,16 @@ fn no_output_keeps_requested_failure_provisional_until_final_control() {
     for cancelled in [false, true] {
         let observed = Arc::new(AtomicUsize::new(0));
         let observer_calls = Arc::clone(&observed);
-        let (factory, operation, _, _) = operation(
-            OperationControl::default().with_progress_observer(move |_| {
+        let (operation, _, _) = operation(OperationControl::default().with_progress_observer(
+            move |_| {
                 observer_calls.fetch_add(1, Ordering::Relaxed);
                 if cancelled {
                     crate::ProgressDecision::Cancel
                 } else {
                     crate::ProgressDecision::Continue
                 }
-            }),
-        );
+            },
+        ));
         let finished = operation
             .finish_without_output(Some(17), progress())
             .unwrap();
@@ -798,7 +708,5 @@ fn no_output_keeps_requested_failure_provisional_until_final_control() {
             );
             assert_eq!(finished.control_cause, None);
         }
-        drop(finished);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }

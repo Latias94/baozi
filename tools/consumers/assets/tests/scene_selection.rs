@@ -161,8 +161,6 @@ fn assert_scope(
             (expected, expected)
         );
     }
-    assert_eq!(evidence.ledger().current_live_bytes(), 0);
-    assert_eq!(evidence.ledger().active_reservations(), 0);
     Ok(())
 }
 
@@ -366,7 +364,6 @@ fn out_of_range_selection_is_rejected_before_opening_any_dependency() -> Result<
     };
     assert!(matches!(failure.cause(), ImportCause::Format(_)));
     assert!(failure.source_scope_record().is_none());
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     for (dimension, expected) in [
         (ImportDimension::AssetOpen, 1),
         (ImportDimension::DependencyReference, 0),

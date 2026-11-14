@@ -409,11 +409,11 @@ fn execute_selected(
     invocation_error: &mut Option<crate::operation::runtime::EditInvocationError>,
     body_cause: &mut Option<PreparationCause>,
 ) -> Result<EditTerminal, EditFailure> {
-    let mut operation = match plan.start(source, control) {
-        Ok(operation) => operation,
+    let mut transaction = match plan.start(source, control) {
+        Ok(transaction) => transaction,
         Err(cause) => return Err(EditFailure::invocation(cause, invocation_error)),
     };
-    let prepared = operation.with_action_execution(|runtime| {
+    let prepared = transaction.with_action_execution(|source, runtime| {
         let prepared = input::prepare(source, selection, options, runtime)?;
         #[cfg(test)]
         cleanup_tests::preparation_returned(&prepared);
@@ -430,20 +430,20 @@ fn execute_selected(
                 }
                 Ok(input::PreparedSelection::Prepared(_)) => unreachable!(),
             };
-            return crate::scene_edit::finish_read_only(operation, requested, invocation_error);
+            return crate::scene_edit::finish_read_only(transaction, requested, invocation_error);
         }
     };
-    let mut replacements = match operation
-        .with_action_execution(|runtime| ScratchVec::new(runtime, prepared.values().len()))
+    let mut replacements = match transaction
+        .with_action_execution(|_, runtime| ScratchVec::new(runtime, prepared.values().len()))
     {
         Ok(replacements) => replacements,
         Err(cause) => {
             drop(prepared);
             *body_cause = Some(cause.into());
-            return reject_operation(operation, invocation_error);
+            return reject_operation(transaction, invocation_error);
         }
     };
-    let append_result = operation.with_action_execution(|runtime| {
+    let append_result = transaction.with_action_execution(|_, runtime| {
         for p in prepared.values() {
             let mut edit = SceneGeometryReplacement::new(p.target);
             edit.origins = p.origins.as_ref().map(|o| SceneTriangleOrigins {
@@ -467,9 +467,9 @@ fn execute_selected(
         drop(replacements);
         drop(prepared);
         *body_cause = Some(cause.into());
-        return reject_operation(operation, invocation_error);
+        return reject_operation(transaction, invocation_error);
     }
-    let mappings = match operation.with_action_execution(|runtime| {
+    let mappings = match transaction.with_action_execution(|_, runtime| {
         baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
             runtime,
             PostProcessDimension::ScratchBytes as usize,
@@ -481,14 +481,13 @@ fn execute_selected(
             drop(replacements);
             drop(prepared);
             *body_cause = Some(cause.into());
-            return reject_operation(operation, invocation_error);
+            return reject_operation(transaction, invocation_error);
         }
     };
     #[cfg(test)]
     cleanup_tests::selection_ready(&prepared, replacements.values());
     let candidate = build_changed(
-        source,
-        &mut operation,
+        &mut transaction,
         PreparedEdit::Selection {
             replacements: replacements.values(),
             mappings,
@@ -500,7 +499,7 @@ fn execute_selected(
     );
     drop(replacements);
     drop(prepared);
-    finish_changed(candidate, operation, invocation_error)
+    finish_changed(candidate, transaction, invocation_error)
 }
 
 // Build the public result after materialization releases its nested stack frames.
@@ -789,8 +788,6 @@ mod work_budget_tests {
             result.disposition(),
             crate::PostProcessRunDisposition::Unchanged
         );
-        assert_eq!(result.resources().current_live_bytes(), 0);
-        assert_eq!(result.resources().active_reservations(), 0);
     }
 
     #[test]
@@ -828,14 +825,11 @@ mod work_budget_tests {
             );
             assert_eq!(result.geometry_preparation().unwrap().len(), 1);
             let resources = result.resources();
-            assert_eq!(resources.current_live_bytes(), 0);
-            assert_eq!(resources.active_reservations(), 0);
             assert!(
                 resources.attempted_work_actions()
                     <= PostProcessBudgets::default().max_work_actions
             );
             assert!(resources.consumed_work_actions() <= resources.attempted_work_actions());
-            assert!(resources.published_outcome_evidence_members() > 0);
         }
     }
 
@@ -894,8 +888,6 @@ mod work_budget_tests {
                 assert!(actual.matches_scene(&scene));
                 assert_eq!(actual.resources().attempted_work_actions(), completed_work);
                 assert_eq!(actual.resources().consumed_work_actions(), completed_work);
-                assert_eq!(actual.resources().committed_scene_outputs(), 1);
-                assert_eq!(actual.resources().published_outcome_evidence_members(), 3);
                 let expected = report.geometry_preparation().unwrap().target(0).unwrap();
                 let actual = actual.geometry_preparation().unwrap().target(0).unwrap();
                 assert_eq!(
@@ -925,10 +917,6 @@ mod work_budget_tests {
                 assert_eq!(*value, limit + 1);
                 let resources = failure.resources().unwrap();
                 assert_eq!(*dimension, PostProcessDimension::Work);
-                assert_eq!(resources.committed_scene_outputs(), 0);
-                assert_eq!(resources.published_outcome_evidence_members(), 0);
-                assert_eq!(resources.current_live_bytes(), 0);
-                assert_eq!(resources.active_reservations(), 0);
                 assert_eq!(resources.consumed_work_actions(), maximum);
                 assert_eq!(resources.attempted_work_actions(), maximum + 1);
                 assert!(std::error::Error::source(failure.cause()).is_some());
@@ -988,8 +976,6 @@ mod work_budget_tests {
         assert!(std::error::Error::source(failure.cause()).is_some());
         assert_eq!(resources.attempted_work_actions(), 7);
         assert_eq!(resources.consumed_work_actions(), 6);
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
     }
 }
 

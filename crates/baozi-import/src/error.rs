@@ -57,7 +57,6 @@ impl DetectionCandidates {
             .reserve_retained(
                 ImportDimension::ScratchBytes,
                 plan.envelope_delta_bytes().map_err(capacity_error)?,
-                1,
             )
             .map_err(|cause| cause.into_scope_abort_cause())?;
         let mut owned = Vec::new();
@@ -958,7 +957,7 @@ pub struct FormatFailureEnvelope {
 struct OwnedFormatFailureEvidence {
     evidence: FormatFailureEvidence,
     // The envelope can outlive its parse context. It releases all three backing allocations before
-    // refunding this lease, including the cell allocation that contains the lease itself.
+    // refunding this reservation, including the cell allocation that contains the reservation itself.
     storage: Option<crate::store::ImportStoreReservation>,
 }
 

@@ -91,8 +91,6 @@ fn assert_geometry(json: &str) -> TestResult<()> {
             );
         }
         assert_eq!(positions.element(3), None);
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-        assert_eq!(report.ledger().active_reservations(), 0);
     }
     Ok(())
 }
@@ -114,8 +112,6 @@ fn assert_rejected(json: &str, code: GltfFailureCode, reason: Option<&str>) -> T
             0,
             "{source}"
         );
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
     Ok(())
 }
@@ -247,8 +243,6 @@ fn an_absent_view_and_offset_remain_valid_for_an_implicit_zero_accessor() -> Tes
                 Some(AttributeElement::F32(&[0.0, 0.0, 0.0]))
             );
         }
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-        assert_eq!(report.ledger().active_reservations(), 0);
     }
     Ok(())
 }

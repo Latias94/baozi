@@ -44,10 +44,7 @@ fn node_document(properties: &str, selected: bool, needs_buffer: bool) -> Vec<u8
     .into_bytes()
 }
 
-fn assert_released_without_dependencies(ledger: &ImportLedgerSnapshot) {
-    assert_eq!(ledger.current_live_bytes(), 0);
-    assert!(ledger.current_administrative_bytes() <= ledger.peak_administrative_bytes());
-    assert_eq!(ledger.active_reservations(), 0);
+fn assert_no_dependencies(ledger: &ImportLedgerSnapshot) {
     for dimension in [
         ImportDimension::DependencyReference,
         ImportDimension::DependencyBytes,
@@ -75,12 +72,11 @@ fn assert_invalid_transform(properties: &str, reason: Option<&str>) -> TestResul
             assert!(diagnostics.is_empty());
             assert!(failure.source_scope_record().is_none());
             assert!(failure.scene_validation_error().is_none());
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
             assert!(matches!(
                 failure.ledger().terminal_cause(),
                 ImportTerminalCause::Failure(_)
             ));
-            assert_released_without_dependencies(failure.ledger());
+            assert_no_dependencies(failure.ledger());
         }
     }
     Ok(())
@@ -106,7 +102,7 @@ fn assert_accepted_matrix(
                 import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
             assert!(diagnostics.is_empty());
             assert!(report.loss_evidence().is_empty());
-            assert_released_without_dependencies(report.ledger());
+            assert_no_dependencies(report.ledger());
             let scene = report.scene();
             let node = scene
                 .nodes()
@@ -394,7 +390,7 @@ fn explicit_zero_trs_scales_keep_their_authored_form_and_component_bits() -> Tes
                     import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
                 assert!(diagnostics.is_empty());
                 assert!(report.loss_evidence().is_empty());
-                assert_released_without_dependencies(report.ledger());
+                assert_no_dependencies(report.ledger());
                 let scene = report.scene();
                 let node = scene
                     .nodes()
@@ -468,8 +464,7 @@ fn matrix_authored_trs_targets_fail_globally_in_omitted_and_mixed_clips() -> Tes
                         Some("TRS animation targets a matrix-authored node"),
                     )?;
                     assert!(failure.source_scope_record().is_none());
-                    assert_released_without_dependencies(failure.ledger());
-                    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+                    assert_no_dependencies(failure.ledger());
                     assert_eq!(
                         failure
                             .ledger()

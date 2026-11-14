@@ -26,8 +26,20 @@ aspiration remains a diagnostic ambition. Product acceptance, a green scoped tes
 run or an improvement on selected paths cannot complete that broader goal while
 any required current path still exceeds 3x. Keep the precision, source, control,
 budget and ownership requirements intact. Historical product-priority updates
-below do not turn an unachieved gate into a pass. The current runtime has sixteen
-repeatable timing failures against that gate.
+below do not turn an unachieved gate into a pass. The latest invocation-local runtime has four
+repeatable timing failures against that gate (four/six individual breaches across its two rounds).
+
+**Current invocation-local storage qualification, 2026-11-15:** The
+[completed resource-contract replacement](../reviews/2026-11-15-invocation-local-storage.md)
+removes persistent account quotas, slots, leases, lineage and terminal audit mirrors while
+retaining actual per-invocation limits and final-alias attribution. One plan retains 1,026
+Scenes, and 512 edit reports fit independent edit budgets without inheriting the import cap.
+Workspace 2,873 tests, 29 docs, independent consumers, strict checks and ten actual archives
+pass. Paired ordinary Import/Prepare/Pipeline has no repeated change; paired extraction has
+18 repeated gains and no regression. Both complete 110-path rounds pass every oracle;
+38/40 exceed 1.2x and 4/6 exceed 3x, with four repeated identities. Five current same-method
+RSS comparisons pass. Small OBJ preparation and STL import remain unresolved. Reports below
+retain their historical source-specific counts and do not supersede this current measurement.
 
 **Product priority update, 2026-11-13:** The user clarifies that performance is a diagnostic
 indicator; the objective is a model-loading library that is more useful and easier to extend than

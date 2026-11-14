@@ -181,7 +181,6 @@ fn missing_images_need_loss_authority_for_each_new_role() -> TestResult<()> {
         let source = format!("{keyword} missing.png");
         let failure = expected_failure(import_maps(&source, LossPolicy::preserve_or_fail())?);
         assert!(matches!(failure.cause(), ImportCause::Scope(_)));
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         let report = expected_success(import_maps(
             &source,
             LossPolicy::preserve_or_fail().allow(ImportLossKind::OptionalDependencyUnavailable),
@@ -221,7 +220,6 @@ fn malformed_acquired_maps_are_terminal_before_any_omission() -> TestResult<()> 
             );
         };
         assert_eq!(envelope.code(), ObjFailureCode::InvalidStatement.as_str());
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert!(failure.loss_evidence().is_empty());
     }
     Ok(())

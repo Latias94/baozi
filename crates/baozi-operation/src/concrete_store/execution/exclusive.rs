@@ -104,10 +104,8 @@ impl<
 
         dimension: usize,
         bytes: u64,
-        allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreInvocationError<D>> {
-        self.context
-            .reserve_failure_storage(dimension, bytes, allocations)
+        self.context.reserve_failure_storage(dimension, bytes)
     }
     pub fn resize(
         &self,
@@ -472,7 +470,7 @@ impl<
         )
     }
 
-    /// Actual Vec allocation with logical capacity reservation and a physical lease.
+    /// Actual Vec allocation with admission on the original invocation.
     /// The returned owner remains live scratch; this method never classifies it as output.
     pub fn allocate_bytes(
         &mut self,
@@ -491,7 +489,7 @@ impl<
             .envelope_delta_bytes()
             .map_err(|_| self.reject(StoreRuntimeError::AccountingOverflow))?;
         self.checkpoint()?;
-        let mut reservation = self.reserve_backing(dimension, bytes, u64::from(bytes != 0))?;
+        let mut reservation = self.reserve_backing(dimension, bytes)?;
         let failure = self.parts.ordinary.failure;
         let mut values = Vec::new();
         if values
@@ -510,20 +508,12 @@ impl<
                 return Err(StoreRuntimeError::Plan(cause.into()));
             }
         };
-        let resize = self
-            .parts
-            .ordinary
-            .storage
-            .resize(&mut reservation.raw, actual_bytes)
-            .map_err(StoreRuntimeError::Ledger)
-            .and_then(|()| {
-                reservation
-                    .physical
-                    .as_mut()
-                    .expect("live allocation admission")
-                    .shrink_to(actual_bytes)
-                    .map_err(|cause| map_writer_error(&RetainedWriterError::Physical(cause)))
-            });
+        let resize = resize_store_reservation(
+            &self.parts.ordinary.storage,
+            failure,
+            &mut reservation,
+            actual_bytes,
+        );
         if let Err(cause) = resize {
             record(failure, PreparationFailureCode::ledger());
             reservation.release_storage(values);
@@ -535,9 +525,7 @@ impl<
             reservation.release_storage(values);
             return Err(cause);
         }
-        reservation.bind_storage(values).inspect_err(|_| {
-            record(failure, PreparationFailureCode::product_graph(0x5354_4f52));
-        })
+        Ok(reservation.bind_storage(values))
     }
 
     fn reserve_backing(
@@ -545,28 +533,13 @@ impl<
 
         dimension: usize,
         bytes: u64,
-        allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
         let failure = self.parts.ordinary.failure;
-        let result = crate::retained::reserve_exclusive_backing(
-            &mut self.parts.ordinary.storage,
-            self.parts.account,
-            dimension,
-            bytes,
-            allocations,
-        );
-        let (raw, physical) = result.map_err(|cause| {
-            let code = match &cause {
-                RetainedWriterError::Ledger(_) => PreparationFailureCode::ledger(),
-                _ => PreparationFailureCode::product_graph(0x5354_4f52),
-            };
-            record(failure, code);
-            map_writer_error(&cause)
-        })?;
-        Ok(RetainedStoreReservation {
-            raw,
-            physical: Some(physical),
-        })
+        let raw = runtime_ledger(
+            failure,
+            self.parts.ordinary.storage.reserve(dimension, bytes),
+        )?;
+        Ok(RetainedStoreReservation::admitted(raw, bytes))
     }
 
     /// Trusted error construction retains its original storage and control authority.
@@ -576,7 +549,6 @@ impl<
 
         dimension: usize,
         bytes: u64,
-        allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreInvocationError<D>> {
         crate::retained::check_failure_storage_state(
             self.parts.ordinary.failure,
@@ -596,7 +568,7 @@ impl<
             StoreRuntimeError::Control(cause)
         })?;
         self.parts.ordinary.debt.set(0);
-        self.retain_backing(dimension, bytes, allocations)
+        self.retain_backing(dimension, bytes)
     }
 
     fn retain_backing(
@@ -604,9 +576,8 @@ impl<
 
         dimension: usize,
         bytes: u64,
-        allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreInvocationError<D>> {
-        let mut reservation = self.reserve_backing(dimension, bytes, allocations)?;
+        let mut reservation = self.reserve_backing(dimension, bytes)?;
         if let Err(cause) = runtime_ledger(
             self.parts.ordinary.failure,
             reservation.raw.retain_for_output(),
@@ -617,7 +588,7 @@ impl<
         Ok(reservation)
     }
 
-    /// Reconciles the actual retained envelope using the same logical and physical authorities.
+    /// Reconciles the actual retained envelope using the original live reservation and admitted envelope.
     pub fn resize_failure_storage(
         &self,
         reservation: &mut RetainedStoreReservation<O, D>,
@@ -701,7 +672,6 @@ impl<
 
         dimension: usize,
         bytes: u64,
-        allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
         let parts = self
             .raw
@@ -714,7 +684,7 @@ impl<
             context.parts.ordinary.failure,
             context.parts.ordinary.storage.validate_position(dimension),
         )?;
-        context.retain_backing(dimension, bytes, allocations)
+        context.retain_backing(dimension, bytes)
     }
 
     /// Lends the existing numeric execution without constructing a publication baseline.

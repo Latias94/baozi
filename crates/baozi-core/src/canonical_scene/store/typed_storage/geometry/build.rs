@@ -28,7 +28,7 @@ use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidati
 
 use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
-    backing_totals, capacity, finish, push,
+    backing_bytes, capacity, finish, push,
 };
 use super::super::finite::{FiniteScalar, FiniteScalarPool, FiniteWriteError};
 use super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
@@ -730,18 +730,18 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)??;
         }
-        let (directory_bytes, directory_allocations) = backing_totals([
+        let directory_bytes = backing_bytes([
             finish(&directory.logical_meshes, plans[MESHES])?,
             finish(&directory.mesh_instances, plans[INSTANCES])?,
             finish(&directory.names, plans[NAMES])?,
         ])?;
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&storage.primitives, plans[PRIMITIVES])?,
             finish(&storage.attributes, plans[ATTRIBUTES])?,
         ])?;
         Ok(BuiltGeometry {
-            directory: Some((directory, directory_bytes, directory_allocations)),
-            fields: (storage, bytes, allocations),
+            directory: Some((directory, directory_bytes)),
+            fields: (storage, bytes),
         })
     }
 }
@@ -1593,7 +1593,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
     payload: GeometryAttributePayloadAuthoring<'_, E>,
     attribute: usize,
     control: &mut C,
-) -> GeometryConstructionResult<(StoredAttributePayload, u64, u64), C::Error, E> {
+) -> GeometryConstructionResult<(StoredAttributePayload, u64), C::Error, E> {
     use GeometryAttributePayloadAuthoring as Payload;
     let written = match payload {
         Payload::DenseF32 {
@@ -1828,7 +1828,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
             }
         }
     };
-    let (bytes, allocations) = match &written {
+    let bytes = match &written {
         StoredAttributePayload::DenseF32(values) => values.finish(plans[0])?,
         StoredAttributePayload::DenseF64(values) => values.finish(plans[0])?,
         StoredAttributePayload::DenseU32(values) => finish(values, plans[0])?,
@@ -1837,7 +1837,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
             indices,
             values,
             default,
-        } => backing_totals([
+        } => backing_bytes([
             finish(indices, plans[0])?,
             values.finish(plans[1])?,
             default.finish(plans[2])?,
@@ -1846,7 +1846,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
             indices,
             values,
             default,
-        } => backing_totals([
+        } => backing_bytes([
             finish(indices, plans[0])?,
             values.finish(plans[1])?,
             default.finish(plans[2])?,
@@ -1855,7 +1855,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
             indices,
             values,
             default,
-        } => backing_totals([
+        } => backing_bytes([
             finish(indices, plans[0])?,
             finish(values, plans[1])?,
             finish(default, plans[2])?,
@@ -1864,13 +1864,13 @@ fn write_payload<C: TypedStorageBuildControl, E>(
             indices,
             values,
             default,
-        } => backing_totals([
+        } => backing_bytes([
             finish(indices, plans[0])?,
             finish(values, plans[1])?,
             finish(default, plans[2])?,
         ])?,
     };
-    Ok((written, bytes, allocations))
+    Ok((written, bytes))
 }
 
 struct RetainedPrimitiveTopology {
@@ -1975,7 +1975,7 @@ where
                         )?)
                     }
                 };
-                let (bytes, allocations) = finish(&values, plan)?;
+                let bytes = finish(&values, plan)?;
                 Ok((
                     StoredTopologyPayload {
                         values,
@@ -1983,7 +1983,6 @@ where
                         polygon_boundaries,
                     },
                     bytes,
-                    allocations,
                 ))
             })();
             built.map_err(map_geometry_build)

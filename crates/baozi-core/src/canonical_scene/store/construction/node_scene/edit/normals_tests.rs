@@ -10,13 +10,13 @@ mod source_metadata_tests;
 use std::convert::Infallible;
 use std::sync::atomic::AtomicU64;
 
-use baozi_operation::{OperationControl, PhysicalStorageAccount, StoreRuntimeError};
+use baozi_operation::{OperationControl, StoreRuntimeError};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::edit::graph::construct_scene_edit;
 use crate::canonical_scene::store::construction::node_scene::edit::plan::BoundPendingNodeSceneEdit;
 use crate::canonical_scene::store::construction::node_scene::tests::{
-    single_trs_batch, successful_parts, test_account, test_factory, test_limits,
+    single_trs_batch, successful_parts, test_limits,
 };
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneSuccessParts, NodeSceneTestTransaction, SceneDirectCompletion, SceneStorage,
@@ -85,19 +85,13 @@ impl TypedStorageValidationControl for Control {
     }
 }
 
-fn source_scene(
-    account: PhysicalStorageAccount,
-    generation: &AtomicU64,
-    normal: bool,
-    tangent: bool,
-) -> NodeSceneSuccessParts {
-    source_scene_with_reservation(account, normal, tangent, || {
+fn source_scene(generation: &AtomicU64, normal: bool, tangent: bool) -> NodeSceneSuccessParts {
+    source_scene_with_reservation(normal, tangent, || {
         SceneGenerationId::reserve_from(generation)
     })
 }
 
 fn source_scene_with_reservation(
-    account: PhysicalStorageAccount,
     normal: bool,
     tangent: bool,
     reserve: impl FnOnce() -> Result<
@@ -278,15 +272,11 @@ fn source_scene_with_reservation(
         AnimationAuthoringBatch::empty(),
         profile,
     );
-    let draft = NodeSceneTestTransaction::with_account(
-        account,
-        test_limits(),
-        input,
-        SceneValidationLimits::default(),
-    )
-    .expect("normals source admission")
-    .finish_draft()
-    .expect("normals source construction");
+    let draft =
+        NodeSceneTestTransaction::try_new(test_limits(), input, SceneValidationLimits::default())
+            .expect("normals source admission")
+            .finish_draft()
+            .expect("normals source construction");
     successful_parts(
         draft
             .complete_with_generation_source_for_test(reserve)
@@ -382,10 +372,9 @@ fn retain_controlled_edit(
         retained_dimension: dimension,
         semantic_bytes_dimension: None,
     };
-    let mut operation =
-        SceneDirectOperation::try_new_derived(control, ledger, pending.input.lineage(), policy)
-            .expect("source-bound direct edit startup");
-    let built = operation.with_output_execution_from(pending.input.lineage(), |execution| {
+    let mut operation = SceneDirectOperation::try_new(control, ledger, policy)
+        .expect("source-bound direct edit startup");
+    let built = operation.with_output_execution(|execution| {
         before_retention();
         let work_started = execution.consumed_work()?;
         let candidate = construct_scene_edit(
@@ -408,21 +397,6 @@ fn retain_controlled_edit(
             let completed = candidate
                 .complete_direct_with_generation_source(operation, final_progress(), reserve)
                 .expect("direct edit terminal capture");
-            if let Some(scene) = &completed.scene {
-                assert!(
-                    pending
-                        .input
-                        .lineage()
-                        .account()
-                        .is_same_account(scene.as_node_scene().lineage().account())
-                );
-                assert!(
-                    !pending
-                        .input
-                        .lineage()
-                        .is_same_publication(scene.as_node_scene().lineage())
-                );
-            }
             RetainedEdit {
                 completed,
                 rejection: None,
@@ -597,12 +571,10 @@ fn assert_metadata(profile: &ProfileStorage, normal: bool, uv_owner: u32, second
 
 #[test]
 fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_metadata() {
-    let factory = test_factory();
-    let account = test_account(&factory, 512);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(account, true, true, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(true, true, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
@@ -672,17 +644,14 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     assert_valid_profile(output.output(), validation_facts);
     assert_metadata(&output.output().profile, true, 2, 6);
     drop(output);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_payloads() {
-    let factory = test_factory();
-    let account = test_account(&factory, 512);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(account, false, false, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(false, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
@@ -755,17 +724,14 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     assert_valid_profile(output.output(), validation_facts);
     assert_metadata(&output.output().profile, false, 2, 6);
     drop(output);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
-    let factory = test_factory();
-    let account = test_account(&factory, 512);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(account, true, false, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(true, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
@@ -827,7 +793,6 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     assert_valid_profile(output.output(), validation_facts);
     assert_metadata(&output.output().profile, true, 2, 6);
     drop(output);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -835,12 +800,10 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
     use crate::space_conversion::{SpaceConversion, TargetSpace};
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(account, false, false, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(false, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         Handedness::Right,
@@ -904,19 +867,16 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     drop(output);
     drop(input);
     drop(source_report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::space_conversion::{SpaceConversion, TargetSpace};
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = source_scene_with_reservation(account, false, false, SceneGenerationId::reserve);
+    } = source_scene_with_reservation(false, false, SceneGenerationId::reserve);
     let input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
@@ -973,7 +933,6 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
     drop(output);
     drop(input);
     drop(source_report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -983,12 +942,10 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
     use crate::space_conversion::{SpaceConversion, TargetSpace};
 
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = build_gltf_capability_scene_for_probe(account, &AtomicU64::new(1_000));
+    } = build_gltf_capability_scene_for_probe(&AtomicU64::new(1_000));
     let input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
@@ -1057,7 +1014,6 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
     drop(output);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1071,12 +1027,10 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
         FrontFaceWinding::CounterClockwise,
         FrontFaceWinding::Clockwise,
     ] {
-        let factory = test_factory();
-        let account = test_account(&factory, 1_024);
         let NodeSceneSuccessParts {
             scene,
             report: source_report,
-        } = build_gltf_capability_scene_for_probe(account, &AtomicU64::new(1_000));
+        } = build_gltf_capability_scene_for_probe(&AtomicU64::new(1_000));
         let input = ValidatedScene::from_node_scene(scene);
         let conversion = SpaceConversion::try_new(
             &SceneSpace::UNKNOWN,
@@ -1125,7 +1079,6 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
         drop(output);
         drop(input);
         drop(source_report);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
@@ -1134,9 +1087,7 @@ fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::space_conversion::{SpaceConversion, TargetSpace};
 
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
-    let source = source_scene(account, &AtomicU64::new(1), false, false);
+    let source = source_scene(&AtomicU64::new(1), false, false);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
         TargetSpace::STANDARD,
@@ -1163,19 +1114,7 @@ fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
         .as_ref()
         .expect("actual derived sibling");
     assert_eq!(source.scene.generation(), sibling_scene.generation());
-    assert!(
-        source
-            .scene
-            .lineage()
-            .account()
-            .is_same_account(sibling_scene.as_node_scene().lineage().account())
-    );
-    assert!(
-        !source
-            .scene
-            .lineage()
-            .is_same_publication(sibling_scene.as_node_scene().lineage())
-    );
+
     let space =
         SceneSpacePlan::try_new(&source.scene.tables, conversion, &mut Control::default()).unwrap();
     let mut polls = 0;
@@ -1194,7 +1133,6 @@ fn complete_space_plan_rejects_a_same_generation_sibling_before_profile_work() {
     assert_eq!(polls, 0);
     drop(source);
     drop(sibling);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1218,9 +1156,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         }
     }
 
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
-    let source = build_gltf_capability_scene_for_probe(account, &AtomicU64::new(1));
+    let source = build_gltf_capability_scene_for_probe(&AtomicU64::new(1));
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
         TargetSpace::try_new(
@@ -1234,7 +1170,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         Some(TargetSpace::STANDARD),
     )
     .unwrap();
-    let baseline = source.scene.lineage().account().snapshot();
+
     let source_generation = source.scene.generation();
     let source_space = source.scene.tables.spatial.as_ref().space.clone();
     let run = |at| {
@@ -1278,24 +1214,7 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         }
         assert_eq!(source.scene.generation(), source_generation);
         assert_eq!(source.scene.tables.spatial.as_ref().space, source_space);
-        assert_eq!(
-            source
-                .scene
-                .lineage()
-                .account()
-                .snapshot()
-                .live_retained_allocations(),
-            baseline.live_retained_allocations()
-        );
-        assert_eq!(
-            source
-                .scene
-                .lineage()
-                .account()
-                .snapshot()
-                .live_retained_bytes(),
-            baseline.live_retained_bytes()
-        );
+
         polls.load(Ordering::Relaxed)
     };
     let polls = run(usize::MAX);
@@ -1309,7 +1228,6 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
         run(at);
     }
     drop(source);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1319,12 +1237,10 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
     use crate::space_conversion::{SpaceConversion, TargetSpace};
     use crate::{Axis, FrontFaceWinding, Handedness, LocalAxes};
 
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
-    } = build_populated_spatial_scene(account, &AtomicU64::new(1_000));
+    } = build_populated_spatial_scene(&AtomicU64::new(1_000));
     let input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::STANDARD_TARGET,
@@ -1402,5 +1318,4 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
     drop(source_report);
     assert_valid_profile(output.output(), validation_facts);
     drop(output);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

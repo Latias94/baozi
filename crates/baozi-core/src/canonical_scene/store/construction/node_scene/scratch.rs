@@ -88,7 +88,7 @@ where
     {
         let envelope = envelope_bytes(&capacities)
             .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-        let mut reservation = execution.reserve(envelope, 0)?;
+        let mut reservation = execution.reserve(envelope)?;
         execution.validate_live_owner(&reservation)?;
         let camera_placements = allocate(capacities[0])?;
         let light_placements = allocate(capacities[1])?;

@@ -12,72 +12,75 @@ mod tests;
 
 use std::fmt::Debug;
 
-use super::SceneEditCandidate;
 use super::evidence::{SceneEditEvidenceDraft, SelectionEvidenceBuffers};
 use super::selected::SceneGeometryTargetRow;
+use super::{SceneEditCandidate, SceneEditTransaction};
 use crate::ValidatedScene;
 use crate::identity::{
     PrimitiveId, ReservedSceneGeneration, SceneGenerationError, SceneGenerationId,
 };
 use crate::scene_space::SceneSpaceField;
 use crate::space_conversion::TargetSpace;
-use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStorage,
-};
+use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 use baozi_operation::{
     ControlCause, FinalProgress, LedgerSnapshot, OperationOwner, ProgressPhase, ProgressUnit,
     StoreCompletionError, StoreTerminalCause,
 };
 use thiserror::Error;
 
-impl SceneEditCandidate {
-    /// Consumes the operation that built this candidate after all preparation scratch is gone.
-    pub fn complete_direct<O, PP, U, D>(
+impl<O, PP, U, D> SceneEditTransaction<'_, O, PP, U, D>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    pub fn complete_direct(
         self,
-        operation: DirectStoreOperation<O, PP, U, D>,
+        candidate: SceneEditCandidate,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>>
-    where
-        O: OperationOwner,
-        PP: ProgressPhase,
-        U: ProgressUnit,
-        D: Copy + Debug + Send + Sync + 'static,
-    {
-        self.complete_direct_with_generation_source(operation, progress, SceneGenerationId::reserve)
+    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>> {
+        self.complete_direct_with_generation_source(candidate, progress, SceneGenerationId::reserve)
     }
 
-    fn complete_direct_with_generation_source<O, PP, U, D>(
+    fn complete_direct_with_generation_source(
         self,
-        operation: DirectStoreOperation<O, PP, U, D>,
+        candidate: SceneEditCandidate,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>>
-    where
-        O: OperationOwner,
-        PP: ProgressPhase,
-        U: ProgressUnit,
-        D: Copy + Debug + Send + Sync + 'static,
-    {
-        let Self {
+    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>> {
+        let SceneEditCandidate {
             scene,
             origin,
             evidence,
-        } = self;
-        let finished =
-            operation.finish_output(Some((origin, (scene, evidence))), None, progress, || {
-                reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
-            })?;
-        let output = finished
-            .output
-            .map(|((scene, evidence), generation, lineage)| {
-                let evidence = handoff_evidence(evidence, generation.id());
-                let scene = ValidatedScene::from_node_scene(
-                    scene.into_scene(generation.into_id(), lineage),
-                );
-                (scene, evidence)
-            });
+        } = candidate;
+        let finished = self.operation.finish_output(
+            Some((origin, (scene, evidence))),
+            None,
+            progress,
+            || reserve().map_err(|_| SceneEditGenerationRejection.stable_code()),
+        )?;
+        let output = finished.output.map(|((scene, evidence), generation)| {
+            let evidence = handoff_evidence(evidence, generation.id());
+            let scene = ValidatedScene::from_node_scene(scene.into_scene(generation.into_id()));
+            (scene, evidence)
+        });
         Ok(SceneEditDirectCompletion {
             output,
+            snapshot: finished.snapshot,
+            terminal_cause: finished.terminal_cause,
+            control_cause: finished.control_cause,
+        })
+    }
+
+    pub fn finish_without_output(
+        self,
+        requested: Option<u32>,
+        progress: FinalProgress<PP, U>,
+    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>> {
+        let finished = self.operation.finish_without_output(requested, progress)?;
+        Ok(SceneEditDirectCompletion {
+            output: None,
             snapshot: finished.snapshot,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
@@ -157,17 +160,6 @@ impl SceneSpaceConversionEvidence {
     }
 }
 
-impl SceneEditEvidence {
-    /// Counts actual nonempty target, corner-origin, and face-offset buffers.
-    /// Inline space facts do not retain a buffer.
-    pub fn retained_members(&self) -> u64 {
-        match self {
-            Self::Selection(evidence) => evidence.retained_members(),
-            Self::SpaceConversion(_) => 0,
-        }
-    }
-}
-
 fn handoff_evidence(
     evidence: SceneEditEvidenceDraft,
     generation: SceneGenerationId,
@@ -199,7 +191,7 @@ fn handoff_evidence(
     }
 }
 
-/// Selected target descriptors and remaps with their own admitted physical lifetime.
+/// Selected target descriptors and remaps with their own admitted storage lifetime.
 pub struct SceneGeometrySelectionEvidence {
     buffers: RetainedStorage<SelectionEvidenceBuffers>,
     input_generation: SceneGenerationId,
@@ -227,9 +219,6 @@ impl SceneGeometrySelectionEvidence {
     }
     pub const fn removed_metadata_entries(&self) -> u32 {
         self.removed_metadata
-    }
-    pub fn retained_members(&self) -> u64 {
-        self.buffers.as_ref().retained_members()
     }
     pub fn len(&self) -> usize {
         self.buffers.as_ref().targets.len()

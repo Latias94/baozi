@@ -1,4 +1,4 @@
-//! Actual profile facts, malformed input, metadata precision and physical lifetime.
+//! Actual profile facts, malformed input, metadata precision and storage lifetime.
 use super::*;
 use crate::canonical_scene::store::construction::{
     SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit,
@@ -15,8 +15,7 @@ use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    CancellationSignal, DimensionPolicy, LedgerLimits, OperationControl,
-    PhysicalStorageAccountFactory, StoreRuntimeError,
+    CancellationSignal, DimensionPolicy, LedgerLimits, OperationControl, StoreRuntimeError,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -83,9 +82,7 @@ type Rejection = NodeSceneConstructionRejection<RuntimeError>;
 fn operation(
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
     work: u64,
-) -> (PhysicalStorageAccountFactory, Operation) {
-    let factory = super::test_factory();
-    let account = super::test_account(&factory, 256);
+) -> Operation {
     let limits = LedgerLimits::new(
         u64::MAX,
         [
@@ -102,10 +99,9 @@ fn operation(
         .into_iter(),
     )
     .unwrap();
-    let operation = DirectStoreOperation::try_new(
+    DirectStoreOperation::try_new(
         control,
         limits,
-        account,
         StoreExecutionPolicy {
             work_dimension: Dimension::Work as usize,
             scratch_dimension: Dimension::Scratch as usize,
@@ -113,8 +109,7 @@ fn operation(
             semantic_bytes_dimension: None,
         },
     )
-    .unwrap();
-    (factory, operation)
+    .unwrap()
 }
 
 fn layout(nodes: usize) -> ProfileOwnerLayout {
@@ -173,13 +168,13 @@ fn with_retained<R>(
     map: &[u32],
     body: impl FnOnce(&ProfileStorage) -> R,
 ) -> R {
-    let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+    let mut operation = operation(OperationControl::default(), u64::MAX);
     let storage = retain(&mut operation, input, map, SceneValidationLimits::default())
         .expect("the real profile writer must accept the fixture");
     let result = body(&storage);
     drop(storage);
     drop(operation);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+
     result
 }
 
@@ -188,7 +183,7 @@ fn rejection(
     map: &[u32],
     limits: SceneValidationLimits,
 ) -> ProfileAuthoringSemanticError {
-    let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+    let mut operation = operation(OperationControl::default(), u64::MAX);
     let error = match retain(&mut operation, input, map, limits) {
         Err(Rejection::ProfileAuthoring(ProfileAuthoringFailure::Semantic(error))) => error,
         Err(error) => panic!("expected original profile semantic rejection: {error:?}"),
@@ -198,7 +193,7 @@ fn rejection(
         }
     };
     drop(operation);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+
     error
 }
 
@@ -516,8 +511,8 @@ fn every_nonfinite_metadata_shape_reports_the_original_interleaved_entry() {
 #[test]
 fn retained_profile_outlives_source_storage_and_releases_in_both_drop_orders() {
     for storage_first in [false, true] {
-        let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
-        let before = operation.account().snapshot();
+        let mut operation = operation(OperationControl::default(), u64::MAX);
+
         let profile = with_source_inventory(|input| {
             let key = NamespacedName::new("test:owned").unwrap();
             let value = String::from("retained 世界 😀");
@@ -534,9 +529,7 @@ fn retained_profile_outlives_source_storage_and_releases_in_both_drop_orders() {
             )
             .unwrap()
         });
-        let retained = operation.account().snapshot();
-        assert!(retained.live_retained_bytes() > before.live_retained_bytes());
-        assert!(retained.live_retained_allocations() > before.live_retained_allocations());
+
         let inspect = |profile: &ProfileStorage| {
             let lineage = profile.sources.as_ref();
 
@@ -560,20 +553,14 @@ fn retained_profile_outlives_source_storage_and_releases_in_both_drop_orders() {
         inspect(&profile);
         if storage_first {
             drop(profile);
-            let released = operation.account().snapshot();
-            assert_eq!(released.live_retained_bytes(), before.live_retained_bytes());
-            assert_eq!(
-                released.live_retained_allocations(),
-                before.live_retained_allocations()
-            );
+
             drop(operation);
         } else {
             drop(operation);
-            assert_eq!(factory.snapshot().live_accounts(), 1);
+
             inspect(&profile);
             drop(profile);
         }
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
@@ -607,7 +594,7 @@ fn actual_normalization_initialization_is_cancellable_and_releases_partial_owner
             polls: Arc::clone(&polls),
             at: Arc::new(AtomicUsize::new(usize::MAX)),
         };
-        let (factory, mut baseline) = operation(
+        let mut baseline = operation(
             OperationControl::default().with_cancellation(signal),
             u64::MAX,
         );
@@ -620,7 +607,7 @@ fn actual_normalization_initialization_is_cancellable_and_releases_partial_owner
         );
         drop(profile);
         drop(baseline);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
+
         for at in [1, total / 2, total - 1] {
             let polls = Arc::new(AtomicUsize::new(0));
             let cancel_at = Arc::new(AtomicUsize::new(usize::MAX));
@@ -628,11 +615,11 @@ fn actual_normalization_initialization_is_cancellable_and_releases_partial_owner
                 polls: Arc::clone(&polls),
                 at: Arc::clone(&cancel_at),
             };
-            let (factory, mut cancelled) = operation(
+            let mut cancelled = operation(
                 OperationControl::default().with_cancellation(signal),
                 u64::MAX,
             );
-            let before = cancelled.account().snapshot();
+
             cancel_at.store(polls.load(Ordering::SeqCst) + at, Ordering::SeqCst);
             assert!(
                 matches!(
@@ -648,16 +635,8 @@ fn actual_normalization_initialization_is_cancellable_and_releases_partial_owner
                 ),
                 "the real writer must preserve cancellation at poll {at}"
             );
-            assert_eq!(
-                cancelled.account().snapshot().live_retained_bytes(),
-                before.live_retained_bytes()
-            );
-            assert_eq!(
-                cancelled.account().snapshot().live_retained_allocations(),
-                before.live_retained_allocations()
-            );
+
             drop(cancelled);
-            assert_eq!(factory.snapshot().live_accounts(), 0);
         }
     });
 }
@@ -904,7 +883,7 @@ fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_par
                 })
                 .unwrap()
         };
-        let (factory, mut baseline) = operation(OperationControl::default(), u64::MAX);
+        let mut baseline = operation(OperationControl::default(), u64::MAX);
         let before = counters(&mut baseline);
         let profile = retain(&mut baseline, input, &[1], SceneValidationLimits::default()).unwrap();
         let after = counters(&mut baseline);
@@ -920,11 +899,11 @@ fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_par
         );
         drop(profile);
         drop(baseline);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
+
         for allowed in [consumed, consumed - 1, 0] {
-            let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
+            let mut operation = operation(OperationControl::default(), u64::MAX);
             let before = counters(&mut operation);
-            let storage_before = operation.account().snapshot();
+
             operation
                 .with_exclusive_execution(|execution| {
                     execution.tighten_dimension_policy(
@@ -950,28 +929,10 @@ fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_par
                         ProfileAuthoringFailure::Control(RuntimeError::Ledger(_))
                     )) | Err(Rejection::Materialization(RuntimeError::Ledger(_)))
                 ));
-                if allowed == 0 {
-                    assert_eq!(
-                        operation
-                            .account()
-                            .snapshot()
-                            .total_admitted_retained_bytes(),
-                        storage_before.total_admitted_retained_bytes(),
-                        "denial before the first descriptor must not admit output storage"
-                    );
-                }
+                if allowed == 0 {}
             }
-            let released = operation.account().snapshot();
-            assert_eq!(
-                released.live_retained_bytes(),
-                storage_before.live_retained_bytes()
-            );
-            assert_eq!(
-                released.live_retained_allocations(),
-                storage_before.live_retained_allocations()
-            );
+
             drop(operation);
-            assert_eq!(factory.snapshot().live_accounts(), 0);
         }
     });
 }

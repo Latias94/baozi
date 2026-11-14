@@ -217,7 +217,7 @@ fn ordered_forest_compiles_a_real_breadth_first_map_kept_alive_after_writes() {
     assert_eq!(control.bytes.get(), construction.scratch_bytes());
     assert_eq!(control.live.get(), 1);
     let mut writer = Control::default();
-    let (actual, bytes, allocations) = construction.build(&spatial(), &mut writer).unwrap();
+    let (actual, bytes) = construction.build(&spatial(), &mut writer).unwrap();
     assert_eq!(writer.work, construction.build_work());
     assert_eq!(construction.construction_work(), control.work + writer.work);
     assert_eq!(
@@ -245,7 +245,7 @@ fn ordered_forest_compiles_a_real_breadth_first_map_kept_alive_after_writes() {
         (actual.nodes.capacity() * std::mem::size_of_val(&actual.nodes[0])
             + actual.children.capacity() * std::mem::size_of::<StoredNodeIndex>()) as u64
     );
-    assert_eq!(allocations, 2);
+
     assert_eq!(construction.canonical_index_by_local(), [2, 4, 1, 3, 5]);
     assert_eq!(control.live.get(), 1);
     drop(construction);
@@ -426,7 +426,7 @@ fn writer_preserves_closed_matrix_trs_and_utf8_name_bits() {
     )
     .unwrap();
     let mut control = Control::default();
-    let (actual, _, _) = construction.build(&spatial(), &mut control).unwrap();
+    let (actual, _) = construction.build(&spatial(), &mut control).unwrap();
     assert_eq!(actual.names, "子🙂".as_bytes());
     assert_eq!(actual.nodes[1].name.unwrap().get(&actual.names), Some(""));
     assert_eq!(
@@ -473,7 +473,7 @@ fn explicit_empty_roots_and_synthetic_depth_are_preserved() {
     .unwrap();
     assert_eq!(construction.canonical_node_count(), 1);
     assert_eq!(construction.source_root_count(), 0);
-    let (actual, _, _) = construction
+    let (actual, _) = construction
         .build(&spatial(), &mut Control::default())
         .unwrap();
     assert_eq!(actual.roots().unwrap(), []);

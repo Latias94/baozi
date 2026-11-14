@@ -29,7 +29,7 @@ pub(crate) use reservation::RetainedStorageAttribution;
 pub use reservation::RetainedStorageAttributionError;
 
 pub use snapshot::{DimensionSnapshot, LedgerSnapshot};
-use snapshot::{dimension_snapshot, take_final_snapshot, validate_final_snapshot_shape};
+use snapshot::{take_final_snapshot, validate_final_snapshot_shape};
 
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -334,7 +334,6 @@ pub struct LedgerLimits<D> {
     operation_live_byte_limit: u64,
     evidence_byte_limit: u64,
     current_administrative_bytes: u64,
-    peak_administrative_bytes: u64,
 }
 
 fn validate_dimension_policy<D: Copy>(
@@ -375,7 +374,6 @@ impl<D: Copy> LedgerLimits<D> {
         let mut work_dimensions = Vec::new();
         let mut staging = Vec::new();
         let mut current_administrative_bytes = 0;
-        let mut peak_administrative_bytes = 0;
         // The same owned rows become the ledger. No immutable policy copy is constructed.
         macro_rules! admit {
             ($rows:expr) => {
@@ -383,7 +381,6 @@ impl<D: Copy> LedgerLimits<D> {
                     $rows,
                     count,
                     &mut current_administrative_bytes,
-                    &mut peak_administrative_bytes,
                     evidence_byte_limit,
                     LedgerEvidencePurpose::Dimensions,
                 )
@@ -414,7 +411,6 @@ impl<D: Copy> LedgerLimits<D> {
             operation_live_byte_limit,
             evidence_byte_limit,
             current_administrative_bytes,
-            peak_administrative_bytes,
         })
     }
 
@@ -556,7 +552,7 @@ impl<D: fmt::Debug + 'static> std::error::Error for LedgerCause<D> {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct DimensionState {
+pub(crate) struct DimensionState {
     attempted: u64,
     consumed: u64,
     pending_consumed: u64,
@@ -573,6 +569,20 @@ struct StorageDimensionState {
 }
 
 impl DimensionState {
+    pub(crate) const fn attempted(self) -> u64 {
+        self.attempted
+    }
+    pub(crate) const fn consumed(self) -> u64 {
+        self.consumed
+    }
+    pub(crate) const fn current_live_bytes(self) -> u64 {
+        self.current_live_bytes
+    }
+    #[cfg(test)]
+    pub(crate) const fn peak_live_bytes(self) -> u64 {
+        self.peak_live_bytes
+    }
+
     const fn join(work: WorkDimensionState, storage: StorageDimensionState) -> Self {
         Self {
             attempted: work.attempted,
@@ -601,7 +611,6 @@ pub(crate) struct LedgerHeader {
     retained_output_reservations: u64,
     evidence_byte_limit: u64,
     current_administrative_bytes: u64,
-    peak_administrative_bytes: u64,
     publication: PublicationState,
 }
 
@@ -720,7 +729,6 @@ where
             operation_live_byte_limit,
             evidence_byte_limit,
             current_administrative_bytes,
-            peak_administrative_bytes,
         } = limits;
         let identity = LedgerIdentity::try_new().ok_or(LedgerCause::OwnerIdentityExhausted)?;
         Ok(Self {
@@ -737,7 +745,6 @@ where
                     retained_output_reservations: 0,
                     evidence_byte_limit,
                     current_administrative_bytes,
-                    peak_administrative_bytes,
                     publication: PublicationState::Open,
                 },
             })),
@@ -1040,11 +1047,11 @@ where
 
     /// Copies one dimension's scalar evidence without allocating a full snapshot.
     #[cfg(test)]
-    pub(crate) fn dimension_evidence(
+    pub(crate) fn dimension_state(
         &self,
         position: usize,
-    ) -> Result<DimensionSnapshot, LedgerCause<D>> {
-        self.as_read().dimension_evidence(position)
+    ) -> Result<DimensionState, LedgerCause<D>> {
+        self.as_read().dimension_state(position)
     }
 
     /// Finalizes evidence only after every live reservation and pending transaction is gone.
@@ -1136,26 +1143,6 @@ fn try_grow_evidence_vec<T>(
     values: &mut Vec<T>,
     desired_capacity: usize,
     current_administrative_bytes: &mut u64,
-    peak_administrative_bytes: &mut u64,
-    evidence_byte_limit: u64,
-    purpose: LedgerEvidencePurpose,
-) -> Result<(), LedgerEvidenceError> {
-    try_grow_evidence_vec_impl(
-        values,
-        desired_capacity,
-        current_administrative_bytes,
-        peak_administrative_bytes,
-        evidence_byte_limit,
-        purpose,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn try_grow_evidence_vec_impl<T>(
-    values: &mut Vec<T>,
-    desired_capacity: usize,
-    current_administrative_bytes: &mut u64,
-    peak_administrative_bytes: &mut u64,
     evidence_byte_limit: u64,
     purpose: LedgerEvidencePurpose,
 ) -> Result<(), LedgerEvidenceError> {
@@ -1227,7 +1214,6 @@ fn try_grow_evidence_vec_impl<T>(
         })?;
 
     *current_administrative_bytes = admitted;
-    *peak_administrative_bytes = (*peak_administrative_bytes).max(admitted);
 
     let mut replacement = Vec::new();
     #[cfg(test)]
@@ -1292,8 +1278,8 @@ fn release_evidence(state: &mut LedgerHeader, bytes: u64) {
     state.current_administrative_bytes = state.current_administrative_bytes.saturating_sub(bytes);
 }
 
-/// Retires operation attribution at joint publication; allocation-bound physical leases remain
-/// inside the actual output owners. Classification is accumulated in the existing dimension rows,
+/// Retires output attribution after admissions have closed; real storage stays in its actual
+/// allocation owners. Classification is accumulated in the existing dimension rows,
 /// so terminal storage grows with neither dependency count nor path count.
 fn release_retained_output_attributions<D>(state: &mut StorageViewMut<'_, D>) {
     state.current_live_bytes -= state.retained_output_bytes;

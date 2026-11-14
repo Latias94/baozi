@@ -81,8 +81,7 @@ impl<O: OperationOwner, D: Copy> SceneGeometryPlanStorage<O, D> {
         let bytes = plan
             .envelope_delta_bytes()
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        let mut reservation =
-            operation.reserve_retained(scratch_dimension, bytes, u64::from(bytes != 0))?;
+        let mut reservation = operation.reserve_retained(scratch_dimension, bytes)?;
         let mut mappings = Vec::new();
         if mappings
             .try_reserve_exact(plan.allocator_additional())

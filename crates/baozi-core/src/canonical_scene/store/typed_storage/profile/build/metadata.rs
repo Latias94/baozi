@@ -3,7 +3,7 @@
 use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::typed_storage::build::{
-    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_totals, capacity,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes, capacity,
     count_work, finish, push,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalar;
@@ -61,7 +61,7 @@ impl MetadataStoragePlan {
         self,
         construction: &ProfileConstruction<'_, '_>,
         control: &mut C,
-    ) -> ProfileBuildResult<(MetadataPayloads, u64, u64), C::Error> {
+    ) -> ProfileBuildResult<(MetadataPayloads, u64), C::Error> {
         let p = self.capacities;
         let mut pools = MetadataPayloads {
             text: allocate_text(p[0])?,
@@ -80,7 +80,7 @@ impl MetadataStoragePlan {
             text(&mut pools.text, p[0], entry.key().as_str(), control)?;
             copy_value(&mut pools, p, entry.value(), index, control)?;
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish_text(&pools.text, p[0])?,
             finish(&pools.bytes, p[1])?,
             finish(&pools.bools, p[2])?,
@@ -89,7 +89,7 @@ impl MetadataStoragePlan {
             finish(&pools.f64s, p[5])?,
             finish(&pools.f32s, p[6])?,
         ])?;
-        Ok((pools, bytes, allocations))
+        Ok((pools, bytes))
     }
 }
 

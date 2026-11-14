@@ -13,7 +13,7 @@ exercises this crate against both local dependencies and extracted package archi
 A format implements `Format`, reads through `ParseContext`, and submits `StaticSceneBuilder` or
 `SceneAuthoringBatch`. Start with the data your source actually contains; omitted domains receive
 their final defaults from Core. Scratch vectors collect parse results without exposing a ledger,
-physical account, validation proof or publication token to the format. Keep normal generation,
+raw storage authority, validation proof or publication token to the format. Keep normal generation,
 triangulation and application buffer layout as explicit consumer operations.
 
 | Responsibility | Owner |
@@ -21,9 +21,15 @@ triangulation and application buffer layout as explicit consumer operations.
 | Grammar, encoding, source widths, schema references and facts lost by projection | Format |
 | Source-specific conversions, such as glTF normalized Accessors or PLY property interpretation | Format |
 | Declaring origins and meaningful source locators | Format supplies them; host resolves and records actual resources |
-| Aggregate configured budgets, cancellation, dependency authority/cache and terminal error capture | Import host and its original operation |
+| Invocation-wide configured budgets, cancellation, dependency authority/cache and terminal error capture | Import host and its original operation |
 | Final storage admission, finite values, indices, cardinality and cross-domain relations | Core construction and actual destination checks |
 | Owned Scene lifetime and atomic edit/publication behavior | Host/Core |
+
+Each import enforces its input, entity, work and simultaneous storage limits. Edits use their own
+work and new-storage limits without inheriting the import quota. Completed Scenes and reports may
+together exceed any one invocation's budget; Baozi no longer governs aggregate retained memory
+across operations. Built-in and independent formats use this same host path without account
+configuration, an optional fast mode or a replacement ownership registry.
 
 Implement a shared helper when real adapters need the same capability. A format's private binding
 or conversion does not need a public abstraction merely because it is expensive. Conversely, do
@@ -53,7 +59,8 @@ the public parser interface.
   options declares its `FormatOptionSchema` and compiles the submitted layers against typed defaults
   before any import session or IO begins.
 - Execute a frozen `ImportPlan` directly. The plan retains its registry and compiled invocations;
-  callers do not pair a prepared request with another importer.
+  each read starts an independently limited session. Plan clones share configuration without a
+  retained-result slot cap. Callers do not pair a prepared request with another importer.
 - Use `ParseContext::dependency` and the snapshot's origin for every sidecar. Format crates
   receive no raw `AssetIo` or unrestricted path authority. Resolve nested references from the
   resource that declared them, and reuse the host's immutable dependency snapshots.
@@ -69,7 +76,7 @@ the public parser interface.
   attempted parser-work admissions, not a claim that an unobserved callback completed. Use
   fixed byte/element chunks and `poll` at bounded frontiers. Actual host IO and canonical work
   retain their own completed-work evidence. Parsers do not compose execution lanes, guards,
-  parent/child roles, completion arrays or physical storage accounts.
+  parent/child roles, completion arrays or raw storage accounting.
 - Scratch containers and text/source cursors may retain session input, values and storage
   reservations. Pass the current context when they grow or advance. Their session identity is
   checked even when capacity already fits or a cursor is exhausted; they retain no mutable host.
@@ -98,6 +105,8 @@ the public parser interface.
   No producer or host constructs all-owner provenance or a derivation graph. Return
   `ParseResult<()>`. The session retains the candidate and owns central validation, final control
   reconciliation and publication of `ValidatedScene` by consuming its original direct operation.
+  The real cancellable Validate phase closes actual destination relations. A rejection after all
+  tables exist retains `DraftBuilt`; an incomplete write cannot claim that boundary.
   Formats construct no Store publication assembly, fallback, or terminal numerical product.
   A submission followed by error or panic is
   still a failed import; catching a terminal capability failure cannot restore success.
@@ -116,8 +125,12 @@ the public parser interface.
 - Preserve checks against original source coordinates and widths before projection discards data.
   Core's closed writers qualify local values and actual destination relations; parsers construct no
   retained validation proof or encoded record directory. The original operation owns bounded work,
-  cancellation and cleanup; the physical account owns actual shared limits and allocation lifetimes. Temporary authoring storage ends before its
-  consuming completion; live retained backing stays physically charged until storage-first release.
+  cancellation, live-byte admission and cleanup. Host-owned `CapacityPlan` envelopes admit actual
+  headers and backing before allocation and reconcile returned capacities. Temporary authoring
+  storage ends before consuming completion. One attribution follows each shared allocation through
+  its last real alias. Final shared release frees the header, destroys payload/backing, then releases
+  attribution; inline owners destroy payload first. Published owners retain no strong ledger or
+  control edge. The private evidence-storage byte limit and quiescence checks remain mandatory.
 - Animation submission uses the same checked writer for built-in and independent formats. It
   retains f64 times, f32 samples, exact names and declared time/interpolation/extrapolation values.
   Core checks local values while writing, then actual target, width and uniqueness relations after
@@ -171,11 +184,15 @@ no canonical entity points to them.
 - `cargo bench -p baozi --bench import_baseline --no-run --all-features`
 - If the format needs sidecars, add an in-memory capability/resolver example or test.
 - If the format participates in post-processing, exercise the supported direct operations on its
-  imported Scene. Changed completion constructs an owning report before swapping the Scene once;
+  imported Scene. Core's transaction holds the actual source borrow and original operation together;
+  real source/table checks and private candidate identity reject substitution. Changed completion
+  reserves one generation and constructs an owning report before swapping the Scene once;
   unchanged and returned errors preserve the original root and generation. Selected remaps use
   admitted typed target/Corner/Face buffers, while Space facts are inline. Resource evidence projects
-  the original snapshot scalars and releases its backing; nonempty buffers alone count as evidence
-  members. Use the current `typed-scene-preparation-actions/v30` contract.
+  attempted/completed work, invocation peak and scratch peak from the original snapshot, then
+  releases its backing. Public terminal live/reservation and administrative audits, Scene-publication
+  counts and evidence-member mirrors are removed; dispositions, generations and remap lengths retain
+  their own semantic facts. Use the current `typed-scene-preparation-actions/v30` contract.
   Invocation errors retain their typed vocabulary/limits/runtime/finalization source chain, original
   domain when created, available detailed control and any real preparation prefix.
   Record executed qualification and measurements separately;

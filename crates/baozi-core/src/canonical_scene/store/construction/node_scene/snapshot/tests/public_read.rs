@@ -6,8 +6,6 @@ use crate::{AttributeData, AttributeSemanticRef, ValidatedScene};
 
 #[test]
 fn material_factor_presence_and_strength_have_independent_complete_snapshot_framing() {
-    let factory = factory();
-
     let empty = MaterialFactors::empty();
     let cases = [
         (empty, [0, 0, 0, 0, 0], 0.0_f32, None),
@@ -67,7 +65,6 @@ fn material_factor_presence_and_strength_have_independent_complete_snapshot_fram
             MaterialSemantics::new(ShadingModel::Unlit, AlphaMode::Opaque, false, factors),
         )];
         let parts = build_scene_with_appearance_and_geometry(
-            account(&factory),
             &[],
             &[],
             AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
@@ -152,7 +149,6 @@ fn material_factor_presence_and_strength_have_independent_complete_snapshot_fram
         drop(scene);
         drop(parts.report);
     }
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -166,8 +162,6 @@ fn height_snapshot_encodes_its_own_role_and_exact_strength_bits() {
         TextureLocalId,
     };
     use crate::image::SamplerState;
-
-    let factory = factory();
 
     let images = [ImageAuthoring::encoded(b"height", Presence::Absent)];
     let samplers = [SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT)];
@@ -199,7 +193,6 @@ fn height_snapshot_encodes_its_own_role_and_exact_strength_bits() {
         )
         .unwrap()];
         let parts = build_scene_with_appearance_and_geometry(
-            account(&factory),
             &[],
             &[],
             AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials),
@@ -239,13 +232,9 @@ fn height_snapshot_encodes_its_own_role_and_exact_strength_bits() {
         assert_eq!(binding.role(), TextureRole::Height);
         assert_eq!(binding.strength().get().to_bits(), strength.to_bits());
     }
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
-fn f64_builtin_scene(
-    account: PhysicalStorageAccount,
-    attribute: GeometryAttributeAuthoring<'_>,
-) -> NodeSceneSuccessParts {
+fn f64_builtin_scene(attribute: GeometryAttributeAuthoring<'_>) -> NodeSceneSuccessParts {
     let positions = [0.0_f32; 12];
     let is_position = *attribute.semantic() == AttributeSemantic::Position;
     let attribute = if *attribute.semantic() == AttributeSemantic::Tangent {
@@ -280,7 +269,6 @@ fn f64_builtin_scene(
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     build_scene_with_geometry(
-        account,
         &[],
         &[],
         GeometryAuthoringBatch::new(&meshes, &primitives, attributes, &[]),
@@ -288,8 +276,6 @@ fn f64_builtin_scene(
 }
 
 fn assert_dense_f64_builtin_bits(semantic: AttributeSemantic, domain: AttributeDomain, lanes: u8) {
-    let factory = factory();
-
     let element_count = if domain == AttributeDomain::Vertex {
         4
     } else {
@@ -308,10 +294,12 @@ fn assert_dense_f64_builtin_bits(semantic: AttributeSemantic, domain: AttributeD
     let expected = &expected[..scalar_count];
     let mut authored = [0.0_f64; 24];
     authored[..scalar_count].copy_from_slice(expected);
-    let parts = f64_builtin_scene(
-        account(&factory),
-        GeometryAttributeAuthoring::f64(semantic.clone(), domain, lanes, &authored[..scalar_count]),
-    );
+    let parts = f64_builtin_scene(GeometryAttributeAuthoring::f64(
+        semantic.clone(),
+        domain,
+        lanes,
+        &authored[..scalar_count],
+    ));
     authored.fill(0.0);
 
     let full = capture_node_scene(&parts.scene, snapshot_limits(32_768, 128), None)
@@ -389,10 +377,12 @@ fn assert_dense_f64_builtin_bits(semantic: AttributeSemantic, domain: AttributeD
     authored[..scalar_count].copy_from_slice(expected);
     authored[0] = 16_777_216.0;
     assert_eq!(expected[0] as f32, authored[0] as f32);
-    let rounded = f64_builtin_scene(
-        account(&factory),
-        GeometryAttributeAuthoring::f64(semantic.clone(), domain, lanes, &authored[..scalar_count]),
-    );
+    let rounded = f64_builtin_scene(GeometryAttributeAuthoring::f64(
+        semantic.clone(),
+        domain,
+        lanes,
+        &authored[..scalar_count],
+    ));
     assert_ne!(
         full.digest,
         capture_node_scene(&rounded.scene, snapshot_limits(0, 0), None)
@@ -403,10 +393,12 @@ fn assert_dense_f64_builtin_bits(semantic: AttributeSemantic, domain: AttributeD
 
     authored[..scalar_count].copy_from_slice(expected);
     authored[2] = 0.0;
-    let positive_zero = f64_builtin_scene(
-        account(&factory),
-        GeometryAttributeAuthoring::f64(semantic, domain, lanes, &authored[..scalar_count]),
-    );
+    let positive_zero = f64_builtin_scene(GeometryAttributeAuthoring::f64(
+        semantic,
+        domain,
+        lanes,
+        &authored[..scalar_count],
+    ));
     assert_ne!(
         full.digest,
         capture_node_scene(&positive_zero.scene, snapshot_limits(0, 0), None)
@@ -414,7 +406,6 @@ fn assert_dense_f64_builtin_bits(semantic: AttributeSemantic, domain: AttributeD
             .digest
     );
     drop(positive_zero);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -447,8 +438,6 @@ fn precision_contract_dense_f64_texcoord_retains_one_to_three_lanes_in_both_doma
 
 #[test]
 fn precision_contract_sparse_f64_builtins_preserve_bits_defaults_and_public_borrows() {
-    let factory = factory();
-
     for (semantic, domain, lanes) in [
         (AttributeSemantic::Position, AttributeDomain::Vertex, 3),
         (AttributeSemantic::Normal, AttributeDomain::Vertex, 3),
@@ -482,18 +471,15 @@ fn precision_contract_sparse_f64_builtins_preserve_bits_defaults_and_public_borr
         values[lanes_usize..2 * lanes_usize].copy_from_slice(&second[..lanes_usize]);
         let expected = values;
         let mut authored_default = default;
-        let parts = f64_builtin_scene(
-            account(&factory),
-            GeometryAttributeAuthoring::sparse_f64(
-                semantic.clone(),
-                domain,
-                lanes,
-                count,
-                &indices,
-                &values[..2 * lanes_usize],
-                &authored_default[..lanes_usize],
-            ),
-        );
+        let parts = f64_builtin_scene(GeometryAttributeAuthoring::sparse_f64(
+            semantic.clone(),
+            domain,
+            lanes,
+            count,
+            &indices,
+            &values[..2 * lanes_usize],
+            &authored_default[..lanes_usize],
+        ));
         values.fill(0.0);
         authored_default.fill(0.0);
         let snapshot =
@@ -581,14 +567,11 @@ fn precision_contract_sparse_f64_builtins_preserve_bits_defaults_and_public_borr
         assert_eq!(allocations.bytes_total, 0);
         drop(scene);
         drop(parts.report);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
 #[test]
 fn precision_contract_sparse_f64_snapshot_commits_defaults_and_explicit_presence() {
-    let factory = factory();
-
     let explicit = [-0.0_f64, f64::from_bits(1), 16_777_217.0];
     let mut digests = Vec::new();
     for (indices, values, default) in [
@@ -610,18 +593,15 @@ fn precision_contract_sparse_f64_snapshot_commits_defaults_and_explicit_presence
             &explicit[..],
         ),
     ] {
-        let parts = f64_builtin_scene(
-            account(&factory),
-            GeometryAttributeAuthoring::sparse_f64(
-                AttributeSemantic::Position,
-                AttributeDomain::Vertex,
-                3,
-                4,
-                indices,
-                values,
-                default,
-            ),
-        );
+        let parts = f64_builtin_scene(GeometryAttributeAuthoring::sparse_f64(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            4,
+            indices,
+            values,
+            default,
+        ));
         let (snapshot, transcript) = capture_node_scene_with_test_transcript(
             &parts.scene,
             snapshot_limits(32_768, 128),
@@ -638,14 +618,11 @@ fn precision_contract_sparse_f64_snapshot_commits_defaults_and_explicit_presence
         assert!(!digests.contains(&snapshot.digest));
         digests.push(snapshot.digest);
     }
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn borrowed_readers_preserve_dense_sparse_and_presence_without_allocation() {
-    let factory = factory();
-
-    let parts = all_attribute_payload_kinds_scene(account(&factory));
+    let parts = all_attribute_payload_kinds_scene();
     let scene = ValidatedScene::from_node_scene(parts.scene);
 
     let allocations = allocation_counter::measure(|| {
@@ -753,13 +730,10 @@ fn borrowed_readers_preserve_dense_sparse_and_presence_without_allocation() {
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
     drop(parts.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn material_assignment_public_reads_and_snapshot_preserve_source_presence() {
-    let factory = factory();
-
     let build = |assignment| {
         let attributes = [GeometryAttributeAuthoring::f32(
             AttributeSemantic::Position,
@@ -785,7 +759,6 @@ fn material_assignment_public_reads_and_snapshot_preserve_source_presence() {
             ),
         )];
         build_scene_with_appearance_and_geometry(
-            account(&factory),
             &[],
             &[],
             AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
@@ -832,14 +805,11 @@ fn material_assignment_public_reads_and_snapshot_preserve_source_presence() {
         assert_eq!(allocations.bytes_total, 0);
         drop(scene);
         drop(parts.report);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
 #[test]
 fn attribute_lookup_matches_semantic_and_domain_without_allocation() {
-    let factory = factory();
-
     let positions = [
         [0.0_f32, 0.0, 0.0],
         [1.0, 0.0, 0.0],
@@ -896,7 +866,6 @@ fn attribute_lookup_matches_semantic_and_domain_without_allocation() {
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let parts = build_scene_with_geometry(
-        account(&factory),
         &[],
         &[],
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
@@ -977,15 +946,12 @@ fn attribute_lookup_matches_semantic_and_domain_without_allocation() {
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
     drop(parts.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn index_absence_and_authored_emptiness_are_distinct_in_public_views() {
-    let factory = factory();
-
     for present in [false, true] {
-        let parts = point_index_presence_scene(account(&factory), present);
+        let parts = point_index_presence_scene(present);
         let scene = ValidatedScene::from_node_scene(parts.scene);
         let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
         assert_eq!(primitive.indices(), present.then_some(&[][..]));
@@ -993,13 +959,10 @@ fn index_absence_and_authored_emptiness_are_distinct_in_public_views() {
         drop(scene);
         drop(parts.report);
     }
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn spatial_readers_follow_node_attachments_and_preserve_unknowns() {
-    let factory = factory();
-
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
         Presence::Absent,
@@ -1041,7 +1004,6 @@ fn spatial_readers_follow_node_attachments_and_preserve_unknowns() {
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let parts = build_scene_with_spatial_appearance_and_geometry(
-        account(&factory),
         &roots,
         &nodes,
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &cameras, &lights),
@@ -1092,13 +1054,10 @@ fn spatial_readers_follow_node_attachments_and_preserve_unknowns() {
     assert_eq!(conventions.encoding, crate::TangentEncodingRef::Unknown);
     drop(scene);
     drop(parts.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn spatial_and_tangent_readers_borrow_retained_values_after_authoring_storage_is_dropped() {
-    let factory = factory();
-
     let reflected_axes =
         LocalAxes::try_new(Axis::NegativeX, Axis::PositiveY, Axis::NegativeZ).unwrap();
     let rotated_axes =
@@ -1161,7 +1120,6 @@ fn spatial_and_tangent_readers_borrow_retained_values_after_authoring_storage_is
         )];
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
         build_scene_with_spatial_appearance_and_geometry(
-            account(&factory),
             &roots,
             &nodes,
             SpatialAuthoringBatch::new(&space, &cameras, &lights),
@@ -1229,5 +1187,4 @@ fn spatial_and_tangent_readers_borrow_retained_values_after_authoring_storage_is
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
     drop(parts.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

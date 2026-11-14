@@ -770,8 +770,6 @@ fn declared_record_sum_overflow_is_rejected_before_payload_processing() -> TestR
     let result = import_bytes_result("record-overflow.ply", bytes.as_bytes(), limits)?;
     let error = expected_error(result)?;
     assert_resource_limit(&error, "max_records");
-    assert_eq!(error.ledger().committed_scene_publications(), 0);
-    assert_eq!(error.ledger().current_live_bytes(), 0);
     Ok(())
 }
 

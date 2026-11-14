@@ -422,19 +422,6 @@ impl DiagnosticAdmission {
         self.payload_capacity_envelope
     }
 
-    pub(crate) fn payload_allocation_count(&self) -> u64 {
-        self.capacity_plans.map_or(0, |plans| {
-            u64::from(plans.source.desired_capacity() != 0)
-                + u64::from(plans.message.desired_capacity() != 0)
-                + u64::from(
-                    plans
-                        .object_path
-                        .is_some_and(|plan| plan.desired_capacity() != 0),
-                )
-                + MAX_DIAGNOSTIC_DETAILS as u64
-        })
-    }
-
     pub(crate) const fn structural_capacity_envelope(&self) -> u64 {
         self.structural_capacity_envelope
     }

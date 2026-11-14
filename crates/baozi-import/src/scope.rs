@@ -782,11 +782,10 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         &mut self,
         storage: ImportStorageClass,
         bytes: u64,
-        allocations: u64,
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
         let dimension = storage.dimension();
         self.store
-            .reserve_retained(dimension, bytes, allocations)
+            .reserve_retained(dimension, bytes)
             .map_err(|cause| cause.into_scope_abort_cause())
     }
 
@@ -1048,11 +1047,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
             .map_err(|cause| self.capacity_plan_error("loss-evidence-source", cause))?;
         let mut reservation = self
             .store
-            .reserve_retained(
-                ImportDimension::LossEvidenceBytes,
-                source_envelope,
-                u64::from(source_envelope != 0),
-            )
+            .reserve_retained(ImportDimension::LossEvidenceBytes, source_envelope)
             .map_err(|cause| self.abort(cause.into_scope_abort_cause()))?;
 
         let retained_source = source
@@ -1077,11 +1072,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
             let prior_capacity_bytes = evidence.capacity_bytes();
             let result = evidence.try_reserve(1, "loss-evidence-capacity", |capacity_bytes| {
                 self.store
-                    .reserve_retained(
-                        ImportDimension::LossEvidenceBytes,
-                        capacity_bytes,
-                        u64::from(capacity_bytes != 0),
-                    )
+                    .reserve_retained(ImportDimension::LossEvidenceBytes, capacity_bytes)
                     .map_err(|cause| cause.into_scope_abort_cause())
             });
             (prior_capacity_bytes, result)
@@ -1335,7 +1326,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
                     .reserve_retained(
                         ImportDimension::DiagnosticBytes,
                         admission.payload_capacity_envelope(),
-                        admission.payload_allocation_count(),
                     )
                     .map_err(|cause| self.abort(cause.into_scope_abort_cause()))?,
             )
@@ -1345,7 +1335,6 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
                 self.reserve_retained_storage_cause(
                     ImportStorageClass::FormatNormalization,
                     admission.structural_capacity_envelope(),
-                    u64::from(admission.structural_capacity_envelope() != 0),
                 )
                 .map_err(|cause| self.abort(cause))?,
             )
@@ -1503,11 +1492,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         capacity_bytes: u64,
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
         self.store
-            .reserve_retained(
-                ImportDimension::ScratchBytes,
-                capacity_bytes,
-                u64::from(capacity_bytes != 0),
-            )
+            .reserve_retained(ImportDimension::ScratchBytes, capacity_bytes)
             .map_err(|cause| cause.into_scope_abort_cause())
     }
 }
@@ -2611,7 +2596,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         })();
         match captured {
             Ok(Some((context, reservation))) => {
-                // The single failure slot keeps this physical lease coupled to the cause until
+                // The single failure slot keeps this reservation coupled to the cause until
                 // the terminal owner destroys it, including rich and minimal outcomes.
                 format_failure_storage.borrow_mut().reservation = Some(reservation);
                 *dependency_failure_context.borrow_mut() = Some(context);
@@ -2732,7 +2717,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         bytes: u64,
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
         self.store
-            .reserve_retained(ImportDimension::ScratchBytes, bytes, u64::from(bytes != 0))
+            .reserve_retained(ImportDimension::ScratchBytes, bytes)
             .map_err(|cause| cause.into_scope_abort_cause())
     }
 
@@ -3884,20 +3869,12 @@ mod tests {
     };
     use baozi_io::AssetPath;
     use baozi_io::{AssetLength, AuthorityDomain};
-    use baozi_operation::{
-        DimensionPolicy, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-        PhysicalStorageAccountLimits,
-    };
+    use baozi_operation::DimensionPolicy;
     use std::io::Cursor;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     struct TestStore {
         owner: ImportStoreSessionOwner,
-        factory: PhysicalStorageAccountFactory,
-    }
-
-    fn assert_store_released(factory: PhysicalStorageAccountFactory) {
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     fn test_store_with_control(
@@ -3905,21 +3882,10 @@ mod tests {
         control: ImportOperationControl,
     ) -> TestStore {
         let plan = try_import_store_plan(limits).expect("test import store plan must be valid");
-        let factory = PhysicalStorageAccountFactory::try_new(
-            PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
-                .expect("test factory limits are valid"),
-        )
-        .expect("test account factory must allocate");
-        let physical_account = factory
-            .try_create_account(
-                PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX)
-                    .expect("test factory limits are valid"),
-            )
-            .expect("test physical account must allocate");
 
-        let owner = ImportStoreSessionOwner::try_new(control, physical_account, plan)
+        let owner = ImportStoreSessionOwner::try_new(control, plan)
             .expect("test import store owner must start");
-        TestStore { owner, factory }
+        TestStore { owner }
     }
 
     fn with_store_body(
@@ -3928,20 +3894,7 @@ mod tests {
         body: impl FnOnce(&mut TestStore),
     ) {
         let mut store = test_store_with_control(&limits, control);
-        let physical_baseline = store.owner.account().snapshot();
         body(&mut store);
-        let physical_after = store.owner.account().snapshot();
-        assert_eq!(
-            physical_after.live_retained_bytes(),
-            physical_baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            physical_after.live_retained_allocations(),
-            physical_baseline.live_retained_allocations()
-        );
-        let TestStore { owner, factory } = store;
-        drop(owner);
-        assert_store_released(factory);
     }
 
     fn with_store_root_body(
@@ -3953,7 +3906,9 @@ mod tests {
             store
                 .owner
                 .with_root_execution(|root| {
+                    let baseline = current_live_bytes(root);
                     body(root);
+                    assert_eq!(current_live_bytes(root), baseline);
                     Ok::<_, ImportStoreHostError>(())
                 })
                 .expect("test root execution must be available");
@@ -4174,7 +4129,6 @@ mod tests {
                 limits.max_dependency_acquisition_work = 0;
             }
             with_store_body(limits.clone(), ImportOperationControl::default(), |store| {
-                let baseline = store.owner.account().snapshot().live_retained_bytes();
                 {
                     let io = baozi_io::MemoryAssetIo::new();
                     let dependency_path = AssetPath::new("dependency.bin").unwrap();
@@ -4461,10 +4415,6 @@ mod tests {
                     drop(context);
                     assert!(store.owner.completed_scene_boundary().is_none());
                 }
-                assert_eq!(
-                    store.owner.account().snapshot().live_retained_bytes(),
-                    baseline
-                );
             });
         }
     }
@@ -4885,7 +4835,7 @@ mod tests {
                             assert_eq!(values.capacity.as_ref().unwrap().bytes(), capacity_bytes);
                             let retained = exec
                                 .services()?
-                                .reserve_retained_storage_cause(values.class, capacity_bytes, 1)
+                                .reserve_retained_storage_cause(values.class, capacity_bytes)
                                 .unwrap();
                             drop(values.capacity.replace(retained));
                             let expected_live_bytes = baseline + capacity_bytes;
@@ -4955,7 +4905,7 @@ mod tests {
                             assert_eq!(values.capacity.as_ref().unwrap().bytes(), capacity_bytes);
                             let retained = exec
                                 .services()?
-                                .reserve_retained_storage_cause(values.class, capacity_bytes, 1)
+                                .reserve_retained_storage_cause(values.class, capacity_bytes)
                                 .unwrap();
                             drop(values.capacity.replace(retained));
                             let expected_live_bytes = baseline + capacity_bytes;

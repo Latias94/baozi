@@ -536,8 +536,6 @@ fn assert_requested_failure(failure: &ImportFailure) {
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
     assert_eq!(failure.cause().owner(), CauseOwner::Core);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     assert!(failure.terminal_control_cause().is_none());
 }
 
@@ -575,9 +573,6 @@ fn numerical_source_failure_keeps_original_format_detail_without_a_built_draft()
                 && terminal.code() == 0x5343_1110
     ));
     assert!(failure.terminal_control_cause().is_none());
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -597,9 +592,6 @@ fn numerical_source_panic_is_contained_before_any_scene_is_published() {
         failure.last_completed().phase(),
         ImportPhase::SelectionCompleted
     );
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -873,7 +865,6 @@ fn terminal_cancellation_preserves_the_primary_semantic_rule() {
         failure.terminal_control_cause(),
         Some(ControlCause::Cancelled { .. })
     ));
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -913,13 +904,11 @@ fn animation_relation_rejections_keep_original_coordinates_and_built_draft() {
             ImportPhase::DraftBuilt,
             "{input:?}"
         );
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         let scratch = failure
             .ledger()
             .dimension(ImportDimension::ScratchBytes)
             .unwrap();
         assert!(scratch.peak_live_bytes() > 0);
-        assert_eq!(scratch.current_live_bytes(), 0);
         assert_requested_failure(&failure);
     }
 }
@@ -938,7 +927,6 @@ fn animation_local_write_rejection_cannot_claim_a_built_draft() {
             "{input:?}"
         );
         assert!(failure.scene_validation_error().is_some());
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         assert_requested_failure(&failure);
     }
 }
@@ -955,7 +943,6 @@ fn geometry_material_relation_rejection_preserves_built_draft_and_original_mater
         })
     );
     assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_requested_failure(&failure);
 }
 
@@ -971,6 +958,5 @@ fn geometry_instance_mesh_relation_is_not_masked_by_deformation_preparation() {
         })
     );
     assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_requested_failure(&failure);
 }

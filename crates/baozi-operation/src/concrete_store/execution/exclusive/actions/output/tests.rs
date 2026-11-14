@@ -1,10 +1,11 @@
 use super::*;
 use crate::concrete_store::tests::{
-    TestDimension, TestOperation, TestOwner, TestProgress, TestUnit, direct_limits,
-    direct_operation, execution_policy, test_account, test_factory, test_final_progress,
+    TestDimension, TestOperation, TestOwner, TestProgress, TestUnit, direct_operation,
+    test_final_progress,
 };
+use crate::ledger::LedgerTestProbe;
 use crate::{
-    CancellationSignal, CancellationToken, CapacityPlan, OperationControl, PhysicalStorageAccount,
+    CancellationSignal, CancellationToken, CapacityPlan, OperationControl,
     StorePreparationFailureClass, StoreTerminalCause,
 };
 use std::convert::Infallible;
@@ -37,35 +38,14 @@ fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
                     .map_err(|_| StoreRuntimeError::AllocationFailed)?;
                 let actual = capacity.finish(bytes.len(), bytes.capacity()).unwrap();
                 control.run_unit(|| bytes.push(7))?;
-                Ok((bytes, actual, 1))
+                Ok((bytes, actual))
             })
             .map_err(StoreOutputStorageBuildError::into_runtime)
     }
 
     for release_alias_before_retry in [false, true] {
-        let factory = test_factory();
-        let (mut source, keys) =
-            direct_operation(OperationControl::default(), test_account(&factory), 8);
-        let output = source
-            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-                Ok((execution.origin(), build(execution)?))
-            })
-            .unwrap();
-        let published = source
-            .finish_output(Some(output), None, test_final_progress(), || Ok(()))
-            .unwrap();
-        let (source_storage, (), lineage) = published.output.unwrap();
-        drop(published.snapshot);
-        let mut operation = TestOperation::try_new_derived(
-            OperationControl::default(),
-            direct_limits(8),
-            &lineage,
-            execution_policy(keys),
-        )
-        .unwrap();
-        let storage = operation
-            .with_output_execution_from(&lineage, build)
-            .unwrap();
+        let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
+        let storage = operation.with_output_execution(build).unwrap();
         let bytes = live(&mut operation, keys.retained_dimension);
         assert!(bytes > 128);
         operation
@@ -77,10 +57,9 @@ fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
             })
             .unwrap();
         let alias = operation
-            .with_output_execution_from::<_, StoreRuntimeError<TestDimension>>(
-                &lineage,
-                |execution| execution.try_share_storage(&storage),
-            )
+            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                execution.try_share_storage(&storage)
+            })
             .unwrap();
         assert!(std::ptr::eq(storage.as_ref(), alias.as_ref()));
         drop(storage);
@@ -93,36 +72,82 @@ fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
         if release_alias_before_retry {
             drop(alias);
             assert_eq!(live(&mut operation, keys.retained_dimension), 0);
-            let replacement = operation
-                .with_output_execution_from(&lineage, build)
-                .unwrap();
+            let replacement = operation.with_output_execution(build).unwrap();
             assert_eq!(replacement.as_ref().as_slice(), &[7]);
+            assert_eq!(live(&mut operation, keys.retained_dimension), bytes);
             drop(replacement);
             assert_eq!(live(&mut operation, keys.retained_dimension), 0);
         } else {
-            let result = operation.with_output_execution_from(&lineage, build);
-            let error = result
+            let before_work = operation
+                .raw
+                .as_ref()
+                .unwrap()
+                .dimension(keys.work_dimension);
+            let error = operation
+                .with_output_execution(build)
                 .err()
                 .expect("a live alias exhausts the output budget");
             assert!(
                 matches!(error, StoreRuntimeError::Ledger(
-                crate::LedgerCause::LimitExceeded {
-                    dimension: TestDimension::RetainedBytes,
-                    class: crate::CounterClass::Live,
-                    value,
-                    limit,
-                }
-            ) if value == bytes * 2 && limit == bytes),
+                    crate::LedgerCause::LimitExceeded {
+                        dimension: TestDimension::RetainedBytes,
+                        class: crate::CounterClass::Live,
+                        value,
+                        limit,
+                    }
+                ) if value == bytes * 2 && limit == bytes),
                 "{error:?}"
             );
+            assert_eq!(
+                operation
+                    .raw
+                    .as_ref()
+                    .unwrap()
+                    .dimension(keys.work_dimension),
+                before_work
+            );
             assert_eq!(alias.as_ref().as_slice(), &[7]);
+            assert_eq!(
+                operation
+                    .raw
+                    .as_ref()
+                    .unwrap()
+                    .dimension(keys.retained_dimension)
+                    .unwrap()
+                    .current_live_bytes(),
+                bytes
+            );
             drop(alias);
+            assert_eq!(
+                operation
+                    .raw
+                    .as_ref()
+                    .unwrap()
+                    .dimension(keys.retained_dimension)
+                    .unwrap()
+                    .current_live_bytes(),
+                0
+            );
         }
         let finished = operation
             .finish_without_output(None, test_final_progress())
             .unwrap();
-        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+        let retained = finished
+            .snapshot
+            .as_ref()
+            .dimension(keys.retained_dimension)
+            .unwrap();
+        assert_eq!(retained.peak_live_bytes(), bytes);
+        let work = finished
+            .snapshot
+            .as_ref()
+            .dimension(keys.work_dimension)
+            .unwrap();
+        let expected_work = if release_alias_before_retry { 2 } else { 1 };
+        assert_eq!(
+            (work.attempted(), work.consumed()),
+            (expected_work, expected_work)
+        );
         if release_alias_before_retry {
             assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         } else {
@@ -131,29 +156,81 @@ fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
                 if cause.class() == StorePreparationFailureClass::Ledger)
             );
         }
-        drop((finished, source_storage, lineage));
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
-fn run_factory_case(
+#[test]
+fn output_reservations_cannot_grow_above_their_current_admitted_shape() {
+    for shrink_first in [false, true] {
+        let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
+        let result =
+            operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                let observation = execution
+                    .actions
+                    .context
+                    .storage_observation(keys.dimension)?;
+                let baseline = observation.live_bytes(&execution.actions.context);
+                let mut reservation = execution.reserve(8)?;
+                let admitted = if shrink_first {
+                    execution.resize(&mut reservation, 4)?;
+                    4
+                } else {
+                    8
+                };
+                let growth = if shrink_first { 8 } else { 9 };
+                let rejected = execution
+                    .resize(&mut reservation, growth)
+                    .map_err(StoreRuntimeError::from);
+                assert_eq!(
+                    rejected,
+                    Err(StoreRuntimeError::ConstructionInvariantUnverified)
+                );
+                assert_eq!(reservation.raw.bytes(), admitted);
+                assert_eq!(
+                    observation.live_bytes(&execution.actions.context),
+                    baseline + admitted
+                );
+                reservation.release_storage(());
+                assert_eq!(observation.live_bytes(&execution.actions.context), baseline);
+                rejected
+            });
+        assert_eq!(
+            result,
+            Err(StoreRuntimeError::ConstructionInvariantUnverified)
+        );
+        let finished = operation
+            .finish_without_output(None, test_final_progress())
+            .unwrap();
+        let work = finished
+            .snapshot
+            .as_ref()
+            .dimension(keys.work_dimension)
+            .unwrap();
+        assert_eq!((work.attempted(), work.consumed()), (0, 0));
+        assert!(
+            matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::Ledger)
+        );
+    }
+}
+
+fn run_builder_case(
     work_limit: u64,
     control: OperationControl<TestProgress, TestUnit>,
     body: impl FnOnce(
         &mut Execution<'_>,
-        &PhysicalStorageAccount,
+        &LedgerTestProbe<TestDimension>,
     ) -> Result<(), StoreRuntimeError<TestDimension>>,
 ) -> (
     Result<(), StoreRuntimeError<TestDimension>>,
     (u64, u64, u64),
 ) {
-    let factory = test_factory();
-    let (mut operation, keys) = direct_operation(control, test_account(&factory), work_limit);
-    let before = operation.account().snapshot();
+    let (mut operation, keys) = direct_operation(control, work_limit);
+    let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+    let before = probe.current_live_bytes();
     let mut counters = (0, 0, 0);
     let result = operation.with_output_execution(|execution| {
-        let account = execution.actions.context.parts.account;
-        let result = body(execution, account);
+        let result = body(execution, &probe);
         counters = execution
             .actions
             .context
@@ -167,37 +244,31 @@ fn run_factory_case(
             .parts
             .work
             .check_quiescent()
-            .expect("the factory must resolve its original producer envelope");
+            .expect("the builder must resolve its original producer envelope");
         result
     });
-    let after = operation.account().snapshot();
-    assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-    assert_eq!(
-        after.live_retained_allocations(),
-        before.live_retained_allocations()
-    );
+    assert_eq!(probe.current_live_bytes(), before);
     drop(operation);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+    assert!(!probe.is_available());
     (result, counters)
 }
 
 #[test]
-fn factory_upfront_budget_rejection_records_the_plan_before_running_the_builder() {
+fn builder_upfront_budget_rejection_records_the_plan_before_running_the_builder() {
     struct Prepared<'a> {
-        account: &'a PhysicalStorageAccount,
+        ledger: &'a LedgerTestProbe<TestDimension>,
         dropped_at_bytes: &'a Cell<u64>,
     }
     impl Drop for Prepared<'_> {
         fn drop(&mut self) {
-            self.dropped_at_bytes
-                .set(self.account.snapshot().live_retained_bytes());
+            self.dropped_at_bytes.set(self.ledger.current_live_bytes());
         }
     }
 
     let mut built = false;
     let (result, counters) =
-        run_factory_case(2, OperationControl::default(), |execution, account| {
-            let before = account.snapshot();
+        run_builder_case(2, OperationControl::default(), |execution, ledger| {
+            let before = ledger.current_live_bytes();
             let dropped_at_bytes = Cell::new(0);
             let result = execution.try_retain_storage_prepared::<_, (), Infallible, 0>(
                 [],
@@ -205,20 +276,18 @@ fn factory_upfront_budget_rejection_records_the_plan_before_running_the_builder(
                 0,
                 |_| {
                     Ok(Prepared {
-                        account,
+                        ledger,
                         dropped_at_bytes: &dropped_at_bytes,
                     })
                 },
                 |_, _| {
                     built = true;
-                    Ok(((), 0, 0))
+                    Ok(((), 0))
                 },
             );
-            assert!(dropped_at_bytes.get() > before.live_retained_bytes());
-            assert_eq!(
-                account.snapshot().live_retained_allocations(),
-                before.live_retained_allocations()
-            );
+            let header = SharedRetainedStorage::<()>::header_bytes().unwrap();
+            assert_eq!(dropped_at_bytes.get(), before + header);
+            assert_eq!(ledger.current_live_bytes(), before);
             result
                 .map(drop)
                 .map_err(StoreOutputStorageBuildError::into_runtime)
@@ -229,13 +298,13 @@ fn factory_upfront_budget_rejection_records_the_plan_before_running_the_builder(
 }
 
 #[test]
-fn factory_returned_rejection_keeps_planned_attempts_and_only_the_returned_prefix() {
+fn builder_returned_rejection_keeps_planned_attempts_and_only_the_returned_prefix() {
     let mut completed = 0;
-    let (_, counters) = run_factory_case(
+    let (_, counters) = run_builder_case(
         u64::MAX,
         OperationControl::default(),
-        |execution, account| {
-            let before = account.snapshot();
+        |execution, ledger| {
+            let before = ledger.current_live_bytes();
             let error = execution
                 .try_retain_storage::<(), u8, 0>([], 5, 0, |control| {
                     for _ in 0..2 {
@@ -246,10 +315,7 @@ fn factory_returned_rejection_keeps_planned_attempts_and_only_the_returned_prefi
                 .err()
                 .unwrap();
             assert_eq!(error, StoreOutputStorageBuildError::Rejected(13));
-            assert_eq!(
-                account.snapshot().live_retained_bytes(),
-                before.live_retained_bytes()
-            );
+            assert_eq!(ledger.current_live_bytes(), before);
             Err(StoreRuntimeError::SuccessOutcomeRejected)
         },
     );
@@ -258,22 +324,22 @@ fn factory_returned_rejection_keeps_planned_attempts_and_only_the_returned_prefi
 }
 
 #[test]
-fn factory_caught_action_panic_cannot_resume_or_publish() {
+fn builder_caught_action_panic_cannot_resume_or_publish() {
     for retry in [true, false] {
         let mut retried = false;
         let (result, counters) =
-            run_factory_case(u64::MAX, OperationControl::default(), |execution, _| {
+            run_builder_case(u64::MAX, OperationControl::default(), |execution, _| {
                 execution
                     .try_retain_storage::<(), Infallible, 0>([], 2, 0, |control| {
                         control.run_unit(|| ())?;
                         let caught = catch_unwind(AssertUnwindSafe(|| {
-                            let _ = control.run_unit::<()>(|| panic!("caught factory action"));
+                            let _ = control.run_unit::<()>(|| panic!("caught builder action"));
                         }));
                         assert!(caught.is_err());
                         if retry {
                             let _ = control.run_unit(|| retried = true);
                         }
-                        Ok(((), 0, 0))
+                        Ok(((), 0))
                     })
                     .map(drop)
                     .map_err(StoreOutputStorageBuildError::into_runtime)
@@ -285,9 +351,9 @@ fn factory_caught_action_panic_cannot_resume_or_publish() {
 }
 
 #[test]
-fn factory_preparation_failure_does_not_admit_the_build_envelope() {
+fn builder_preparation_failure_does_not_admit_the_build_envelope() {
     let mut built = false;
-    let (_, counters) = run_factory_case(u64::MAX, OperationControl::default(), |execution, _| {
+    let (_, counters) = run_builder_case(u64::MAX, OperationControl::default(), |execution, _| {
         execution
             .try_retain_storage_prepared::<(), (), Infallible, 0>(
                 [],
@@ -299,7 +365,7 @@ fn factory_preparation_failure_does_not_admit_the_build_envelope() {
                 },
                 |(), _| {
                     built = true;
-                    Ok(((), 0, 0))
+                    Ok(((), 0))
                 },
             )
             .map(drop)
@@ -310,7 +376,7 @@ fn factory_preparation_failure_does_not_admit_the_build_envelope() {
 }
 
 #[test]
-fn factory_preserves_exact_zero_and_string_bounds_after_preparation_singletons() {
+fn builder_preserves_exact_zero_and_string_bounds_after_preparation_singletons() {
     for (work, strings, units, string_units, expected) in [
         (0, 0, 0, 0, None),
         (
@@ -340,7 +406,7 @@ fn factory_preserves_exact_zero_and_string_bounds_after_preparation_singletons()
     ] {
         let mut completed = 0;
         let (result, counters) =
-            run_factory_case(u64::MAX, OperationControl::default(), |execution, _| {
+            run_builder_case(u64::MAX, OperationControl::default(), |execution, _| {
                 execution.run_unit(|| ())?;
                 execution
                     .try_retain_storage_prepared::<(), (), Infallible, 0>(
@@ -355,7 +421,7 @@ fn factory_preserves_exact_zero_and_string_bounds_after_preparation_singletons()
                             for _ in 0..string_units {
                                 control.run_string_unit(|| completed += 1)?;
                             }
-                            Ok(((), 0, 0))
+                            Ok(((), 0))
                         },
                     )
                     .map(drop)
@@ -379,7 +445,7 @@ impl CancellationSignal for CountedCancellation {
 }
 
 #[test]
-fn factory_cancellation_uses_the_invocations_shared_256_cost_credit() {
+fn builder_cancellation_uses_the_invocations_shared_256_cost_credit() {
     for (cost, expected_prefix) in [(0, 256), (255, 1), (256, 0)] {
         let token = CancellationToken::new();
         let polls = Arc::new(AtomicUsize::new(0));
@@ -388,7 +454,7 @@ fn factory_cancellation_uses_the_invocations_shared_256_cost_credit() {
             token: token.clone(),
             polls: Arc::clone(&polls),
         });
-        let (result, counters) = run_factory_case(u64::MAX, control, |execution, _| {
+        let (result, counters) = run_builder_case(u64::MAX, control, |execution, _| {
             let result = execution.try_retain_storage_prepared::<(), (), Infallible, 0>(
                 [],
                 600,
@@ -412,7 +478,7 @@ fn factory_cancellation_uses_the_invocations_shared_256_cost_credit() {
                             return Err(cause.into());
                         }
                     }
-                    panic!("cancelled factory exhausted its full plan");
+                    panic!("cancelled builder exhausted its full plan");
                 },
             );
             result
@@ -430,34 +496,29 @@ fn factory_cancellation_uses_the_invocations_shared_256_cost_credit() {
 }
 
 #[test]
-fn factory_panics_release_pending_without_completing_the_panicking_action() {
+fn builder_panics_release_pending_without_completing_the_panicking_action() {
     struct PartialPayload<'a> {
         values: Vec<u8>,
-        account: &'a PhysicalStorageAccount,
-        dropped_at: &'a Cell<Option<(usize, u64, u64)>>,
+        ledger: &'a LedgerTestProbe<TestDimension>,
+        dropped_at: &'a Cell<Option<(usize, u64)>>,
     }
     impl Drop for PartialPayload<'_> {
         fn drop(&mut self) {
-            let snapshot = self.account.snapshot();
-            self.dropped_at.set(Some((
-                self.values.len(),
-                snapshot.live_retained_bytes(),
-                snapshot.live_retained_allocations(),
-            )));
+            self.dropped_at
+                .set(Some((self.values.len(), self.ledger.current_live_bytes())));
         }
     }
 
     for (in_preparation, prior_cancellation) in [(false, false), (true, false), (false, true)] {
-        let factory = test_factory();
         let token = CancellationToken::new();
         let (mut operation, keys) = direct_operation(
             OperationControl::default().with_cancellation(token.clone()),
-            test_account(&factory),
             u64::MAX,
         );
-        let baseline = operation.account().snapshot();
+        let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        let baseline = probe.current_live_bytes();
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
-        let admitted_bytes = crate::retained::SharedRetainedStorage::<()>::header_bytes().unwrap()
+        let admitted_bytes = SharedRetainedStorage::<()>::header_bytes().unwrap()
             + capacity.envelope_delta_bytes().unwrap();
         let dropped_at = Cell::new(None);
         let mut original_control = None;
@@ -465,7 +526,6 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
         let mut counters = (0, 0, 0);
         let result =
             operation.with_output_execution::<(), StoreRuntimeError<TestDimension>>(|execution| {
-                let account = execution.actions.context.parts.account;
                 let built = execution.try_retain_storage_prepared::<_, (), Infallible, 1>(
                     [capacity],
                     5,
@@ -476,7 +536,7 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
                         }
                         let mut partial = PartialPayload {
                             values: Vec::with_capacity(capacity.envelope_capacity()),
-                            account,
+                            ledger: &probe,
                             dropped_at: &dropped_at,
                         };
                         if in_preparation {
@@ -490,7 +550,7 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
                             let cause = control.run_unit(|| completed += 1).unwrap_err();
                             assert!(cause.control_cause().is_some());
                             original_control = Some(StoreRuntimeError::from(cause));
-                            panic!("factory panic after its original control rejection");
+                            panic!("builder panic after its original control rejection");
                         }
                         for _ in 0..2 {
                             control.run_unit(|| {
@@ -498,7 +558,7 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
                                 completed += 1;
                             })?;
                         }
-                        control.run_unit::<()>(|| panic!("factory action panic"))?;
+                        control.run_unit::<()>(|| panic!("builder action panic"))?;
                         unreachable!()
                     },
                 );
@@ -543,22 +603,14 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
         };
         assert_eq!(
             dropped_at.get(),
-            Some((
-                partial_items,
-                baseline.live_retained_bytes() + admitted_bytes,
-                baseline.live_retained_allocations() + 2,
-            ))
+            Some((partial_items, baseline + admitted_bytes))
         );
-        let after = operation.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
-        assert_eq!(
-            after.live_retained_allocations(),
-            baseline.live_retained_allocations()
-        );
+        assert_eq!(probe.current_live_bytes(), baseline);
         let finished = operation
             .finish_without_output(None, test_final_progress())
             .unwrap();
         assert!(finished.output.is_none());
+        assert!(!probe.is_available());
         let expected_class = if prior_cancellation {
             StorePreparationFailureClass::Control
         } else {
@@ -582,9 +634,5 @@ fn factory_panics_release_pending_without_completing_the_panicking_action() {
             (work.attempted(), work.consumed()),
             (counters.0, counters.1)
         );
-        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
-        drop(finished);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }

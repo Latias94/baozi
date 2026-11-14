@@ -30,12 +30,11 @@ impl<I: FinalOwnerInnerDrop> FinalOwnerAllocation<I> {
         }
     }
 
-    pub(super) fn checked_layout_bytes() -> Result<u64, FinalOwnerAllocationError> {
+    pub(super) fn checked_layout_bytes() -> Option<u64> {
         let (layout, _) = Layout::new::<AtomicUsize>()
             .extend(Layout::new::<I>())
-            .map_err(|_| FinalOwnerAllocationError::AccountingOverflow)?;
-        u64::try_from(layout.pad_to_align().size())
-            .map_err(|_| FinalOwnerAllocationError::AccountingOverflow)
+            .ok()?;
+        u64::try_from(layout.pad_to_align().size()).ok()
     }
 
     pub(super) fn share(&self) -> Self {
@@ -48,13 +47,6 @@ impl<I: FinalOwnerInnerDrop> FinalOwnerAllocation<I> {
             None => unreachable_final_owner_state(),
         };
         Self::from_shared(shared)
-    }
-
-    pub(super) fn ptr_eq(&self, other: &Self) -> bool {
-        match (self.shared.as_ref(), other.shared.as_ref()) {
-            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-            _ => false,
-        }
     }
 
     #[cfg(test)]
@@ -85,10 +77,4 @@ impl<I: FinalOwnerInnerDrop> Drop for FinalOwnerAllocation<I> {
 
 pub(super) fn unreachable_final_owner_state() -> ! {
     panic!("final-owner allocation was observed during destruction")
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FinalOwnerAllocationError {
-    AccountingOverflow,
-    AllocationFailed,
 }

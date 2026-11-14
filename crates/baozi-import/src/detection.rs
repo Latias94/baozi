@@ -230,24 +230,14 @@ mod tests {
     use crate::metered_storage::AccountedVec;
     use crate::store::ImportParserOutcome;
     use crate::store::{ImportStoreSessionOwner, try_import_store_plan};
-    use baozi_operation::{
-        CancellationToken, ControlCause, PhysicalStorageAccountFactory,
-        PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
-    };
+    use baozi_operation::{CancellationToken, ControlCause};
     use std::cell::Cell;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     fn store(control: ImportOperationControl) -> ImportStoreSessionOwner {
         let limits = ResourceLimits::default();
-        let factory = PhysicalStorageAccountFactory::try_new(
-            PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-        )
-        .unwrap();
-        let physical_account = factory
-            .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
-            .unwrap();
         let plan = try_import_store_plan(&limits).unwrap();
-        ImportStoreSessionOwner::try_new(control, physical_account, plan).unwrap()
+        ImportStoreSessionOwner::try_new(control, plan).unwrap()
     }
 
     #[test]

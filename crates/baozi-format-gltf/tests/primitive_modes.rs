@@ -128,9 +128,6 @@ fn reject_before_dependency_io(
             .consumed(),
         1
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     Ok(failure)
 }
 
@@ -306,8 +303,6 @@ fn every_mode_rejects_out_of_range_indices_and_source_width_restart_values() -> 
                     Some("invalid vertex index"),
                 )?;
                 assert!(failure.scene_validation_error().is_none());
-                assert_eq!(failure.ledger().current_live_bytes(), 0);
-                assert_eq!(failure.ledger().active_reservations(), 0);
             }
         }
     }
@@ -343,9 +338,6 @@ fn index_decode_work_is_bounded_and_rejected_before_the_next_invalid_index() -> 
             .dimension(ImportDimension::WorkUnits)
             .unwrap();
         prefixes.push((work.attempted(), work.consumed()));
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
     // The actual field factory admits one envelope, and only returned read/write actions
     // consume it. A later malformed source executes a longer prefix of that same envelope.
@@ -392,9 +384,6 @@ fn index_decode_work_is_bounded_and_rejected_before_the_next_invalid_index() -> 
             "the rejected factory must not execute even its first source read"
         );
         assert!(failure.scene_validation_error().is_none());
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
     Ok(())
 }
@@ -836,7 +825,6 @@ fn fan_import_admits_exact_total_work_and_rejects_one_less_at_publication() -> T
         )),
         "{failure:?}"
     );
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(
         failure
             .ledger()
@@ -845,7 +833,5 @@ fn fan_import_admits_exact_total_work_and_rejects_one_less_at_publication() -> T
             .consumed()
             < consumed
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
 }

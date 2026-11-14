@@ -1,7 +1,7 @@
 //! One source-bound edit, complete evidence and a consuming direct finish.
 
 use crate::operation::runtime::{
-    DirectEditOperation, EditInvocationError, REJECTION_CODE, final_progress,
+    DirectEditTransaction, EditInvocationError, REJECTION_CODE, final_progress,
 };
 use crate::operation::{PostProcessDimension, PostProcessOwner};
 #[cfg(test)]
@@ -9,8 +9,7 @@ use crate::prepare::cleanup_tests::{self, Branch, Event};
 use crate::{PostProcessControlCause, PostProcessResourceEvidence};
 use baozi_core::__scene_integration::integration::{
     ResolvedSceneSpaceConversion, SceneEditCandidate, SceneEditCompileError, SceneEditEvidence,
-    SceneEditGenerationRejection, SceneEditRejection, SceneEditTransaction,
-    SceneSpaceConversionIssue, build_direct_scene_edit,
+    SceneEditGenerationRejection, SceneEditRejection, SceneSpaceConversionIssue,
 };
 use baozi_core::{SceneValidationLimits, ValidatedScene};
 use baozi_operation::{StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause};
@@ -32,24 +31,6 @@ pub(crate) enum PreparedEdit<'a> {
     Space {
         resolved: ResolvedSceneSpaceConversion<'a>,
     },
-}
-
-impl PreparedEdit<'_> {
-    fn transaction<'a>(
-        &'a mut self,
-        input: &'a ValidatedScene,
-    ) -> baozi_core::__scene_integration::integration::SceneEditTransaction<'a> {
-        match self {
-            Self::Selection {
-                replacements,
-                mappings,
-                limits,
-            } => SceneEditTransaction::geometry(input, replacements, mappings.scratch(), *limits),
-            Self::Space { resolved } => {
-                SceneEditTransaction::space(*resolved, SceneValidationLimits::default())
-            }
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -164,17 +145,22 @@ type EditResult = Result<EditTerminal, EditFailure>;
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
 pub(crate) fn build_changed(
-    input: &ValidatedScene,
-    operation: &mut DirectEditOperation,
+    transaction: &mut DirectEditTransaction<'_>,
     mut data: PreparedEdit<'_>,
 ) -> Result<SceneEditCandidate, SceneEditRejection<PostProcessDimension>> {
     #[cfg(test)]
     cleanup_tests::record(Event::BuildStarted);
-    let candidate = build_direct_scene_edit(
-        data.transaction(input),
-        operation,
-        PostProcessDimension::OutcomeEvidence as usize,
-    );
+    let dimension = PostProcessDimension::OutcomeEvidence as usize;
+    let candidate = match &mut data {
+        PreparedEdit::Selection {
+            replacements,
+            mappings,
+            limits,
+        } => transaction.build_geometry(replacements, mappings.scratch(), *limits, dimension),
+        PreparedEdit::Space { resolved } => {
+            transaction.build_space(*resolved, SceneValidationLimits::default(), dimension)
+        }
+    };
     drop(data);
     #[cfg(test)]
     cleanup_tests::record(Event::PreparedEditDropped);
@@ -187,7 +173,7 @@ pub(crate) fn build_changed(
 )]
 pub(crate) fn finish_changed(
     candidate: Result<SceneEditCandidate, SceneEditRejection<PostProcessDimension>>,
-    operation: DirectEditOperation,
+    transaction: DirectEditTransaction<'_>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
     let candidate = match candidate {
@@ -197,13 +183,12 @@ pub(crate) fn finish_changed(
             let cause = core_requested(&rejection);
             #[cfg(test)]
             cleanup_tests::record(Event::Preparing(Branch::Rejected));
-            return finish_no_output(operation, Some(code), Some(cause), invocation_error);
+            return finish_no_output(transaction, Some(code), Some(cause), invocation_error);
         }
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Preparing(Branch::Candidate));
-    let direct = operation;
-    let completed = match candidate.complete_direct(direct, final_progress()) {
+    let completed = match transaction.complete_direct(candidate, final_progress()) {
         Ok(completed) => completed,
         Err(cause) => {
             return Err(EditFailure::invocation(
@@ -214,15 +199,7 @@ pub(crate) fn finish_changed(
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Frozen(completed.terminal_cause));
-    let members = completed
-        .output
-        .as_ref()
-        .map_or(0, |(_, evidence)| evidence.retained_members());
-    let resources = PostProcessResourceEvidence::from_snapshot(
-        completed.snapshot,
-        u64::from(completed.output.is_some()),
-        members,
-    );
+    let resources = PostProcessResourceEvidence::from_snapshot(completed.snapshot);
     if let StoreTerminalCause::Failure(failure) = completed.terminal_cause {
         let cause = if failure.code() == SceneEditGenerationRejection.stable_code() {
             EditCause::GenerationExhausted {
@@ -251,11 +228,11 @@ pub(crate) fn finish_changed(
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
 pub(crate) fn finish_read_only(
-    operation: DirectEditOperation,
+    transaction: DirectEditTransaction<'_>,
     requested: Option<u32>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
-    finish_no_output(operation, requested, None, invocation_error)
+    finish_no_output(transaction, requested, None, invocation_error)
 }
 
 #[allow(
@@ -263,13 +240,12 @@ pub(crate) fn finish_read_only(
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
 fn finish_no_output(
-    operation: DirectEditOperation,
+    transaction: DirectEditTransaction<'_>,
     requested: Option<u32>,
     original: Option<EditCause>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
-    let direct = operation;
-    let finished = match direct.finish_without_output(requested, final_progress()) {
+    let finished = match transaction.finish_without_output(requested, final_progress()) {
         Ok(finished) => finished,
         Err(cause) => {
             return Err(EditFailure::invocation(
@@ -280,7 +256,7 @@ fn finish_no_output(
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Frozen(finished.terminal_cause));
-    let resources = PostProcessResourceEvidence::from_snapshot(finished.snapshot, 0, 0);
+    let resources = PostProcessResourceEvidence::from_snapshot(finished.snapshot);
     match finished.terminal_cause {
         StoreTerminalCause::Success => Ok(EditTerminal::Unchanged { resources }),
         cause @ StoreTerminalCause::Failure(_) => Err(EditFailure::terminal(
@@ -299,10 +275,10 @@ fn finish_no_output(
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
 pub(crate) fn reject_operation(
-    operation: DirectEditOperation,
+    transaction: DirectEditTransaction<'_>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult {
-    finish_no_output(operation, Some(REJECTION_CODE), None, invocation_error)
+    finish_no_output(transaction, Some(REJECTION_CODE), None, invocation_error)
 }
 
 fn core_requested(cause: &SceneEditRejection<PostProcessDimension>) -> EditCause {

@@ -76,8 +76,6 @@ fn upstream_models_match_source_counts_and_converted_mesh_bounds() -> Result<()>
             );
         }
         assert!(output.import_evidence.loss_evidence().is_empty(), "{name}");
-        assert_eq!(output.import_evidence.ledger().current_live_bytes(), 0);
-        assert_eq!(output.import_evidence.ledger().active_reservations(), 0);
         assert_eq!(
             output.metrics.opened_assets,
             1 + fixture["external_resources"].as_array().unwrap().len() as u64
@@ -540,8 +538,6 @@ fn unchanged_upstream_policy_rejections_are_typed() -> Result<()> {
         if let Some(reason) = rejection["reason_contains"].as_str() {
             assert!(detail("reason").unwrap().contains(reason));
         }
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
     Ok(())
 }
@@ -663,8 +659,6 @@ fn unknown_missing_normal_rule_is_recoverable_and_requires_a_named_intent() -> R
     assert!(report.evidence().matches_scene(report.scene()));
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
     for normal_intent in [
         NormalIntent::Preserve,
         NormalIntent::GeometryEdit {

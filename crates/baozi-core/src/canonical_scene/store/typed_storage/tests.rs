@@ -550,7 +550,7 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
     .build(&mut control)
     .unwrap()
     .0;
-    let (storage, bytes, allocations) = construction.build(&spatial, &mut control).unwrap();
+    let (storage, bytes) = construction.build(&spatial, &mut control).unwrap();
     let shape = NodeStorageShape::for_storage(&storage).unwrap();
     assert_eq!(shape, construction.storage_shape());
     assert_eq!(
@@ -568,7 +568,7 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
         (storage.nodes.capacity() * std::mem::size_of::<StoredNode>()
             + storage.children.capacity() * std::mem::size_of::<StoredNodeIndex>()) as u64
     );
-    assert_eq!(allocations, 2);
+
     assert_eq!(construction.canonical_index_by_local(), [2, 1]);
     drop(construction);
     assert_eq!(

@@ -599,39 +599,19 @@ mod tests {
     use crate::ledger::{ImportDimension, ImportOperationControl};
     use crate::limits::ResourceLimits;
     use crate::store::{ImportStoreHostError, ImportStoreSessionOwner, try_import_store_plan};
-    use baozi_operation::{
-        PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-        PhysicalStorageAccountLimits,
-    };
 
     struct StoreHarness {
         owner: ImportStoreSessionOwner,
-        factory: PhysicalStorageAccountFactory,
     }
 
     impl StoreHarness {
         fn new() -> Self {
             let limits = ResourceLimits::default();
             let plan = try_import_store_plan(&limits).expect("test import store plan is valid");
-            let factory = PhysicalStorageAccountFactory::try_new(
-                PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1)
-                    .expect("test factory limits are valid"),
-            )
-            .expect("test account factory must allocate");
-            let physical_account = factory
-                .try_create_account(
-                    PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX)
-                        .expect("test factory limits are valid"),
-                )
-                .expect("test physical account must allocate");
 
-            let owner = ImportStoreSessionOwner::try_new(
-                ImportOperationControl::default(),
-                physical_account,
-                plan,
-            )
-            .expect("test import store owner must start");
-            Self { owner, factory }
+            let owner = ImportStoreSessionOwner::try_new(ImportOperationControl::default(), plan)
+                .expect("test import store owner must start");
+            Self { owner }
         }
 
         fn reserve(
@@ -659,26 +639,12 @@ mod tests {
         }
     }
 
-    fn assert_store_released(factory: PhysicalStorageAccountFactory) {
-        assert_eq!(factory.snapshot().live_accounts(), 0);
-    }
-
     fn with_store_body(body: impl FnOnce(&mut StoreHarness)) {
         let mut store = StoreHarness::new();
-        let physical_baseline = store.owner.account().snapshot();
+        let baseline = ImportDimension::ALL.map(|dimension| store.live_bytes(dimension));
         body(&mut store);
-        let physical_after = store.owner.account().snapshot();
-        assert_eq!(
-            physical_after.live_retained_bytes(),
-            physical_baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            physical_after.live_retained_allocations(),
-            physical_baseline.live_retained_allocations()
-        );
-        let StoreHarness { owner, factory } = store;
-        drop(owner);
-        assert_store_released(factory);
+        let after = ImportDimension::ALL.map(|dimension| store.live_bytes(dimension));
+        assert_eq!(after, baseline);
     }
 
     struct DropProbe<'a> {
@@ -738,7 +704,7 @@ mod tests {
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(1, "drop-order", |bytes| {
-                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
+                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes)
                                 .map_err(ImportStoreHostError::into_scope_abort_cause)
                         })
                         .unwrap();
@@ -777,7 +743,7 @@ mod tests {
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(2, "into-iter-drop-order", |bytes| {
-                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
+                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes)
                                 .map_err(ImportStoreHostError::into_scope_abort_cause)
                         })
                         .unwrap();
@@ -832,7 +798,7 @@ mod tests {
                         );
                         let retained = exec
                             .services()?
-                            .reserve_retained_storage_cause(values.class, expected, 1)
+                            .reserve_retained_storage_cause(values.class, expected)
                             .unwrap();
                         drop(values.capacity.replace(retained));
                         assert_eq!(
@@ -870,7 +836,7 @@ mod tests {
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(1, "early-refund-witness", |bytes| {
-                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, 1)
+                            exec.reserve_retained(ImportDimension::ScratchBytes, bytes)
                                 .map_err(ImportStoreHostError::into_scope_abort_cause)
                         })
                         .unwrap();

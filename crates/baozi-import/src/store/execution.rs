@@ -69,11 +69,10 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
         &mut self,
         dimension: ImportDimension,
         bytes: u64,
-        allocations: u64,
     ) -> Result<ImportStoreReservation, ImportStoreHostError> {
         let raw = self
             .raw
-            .reserve_retained(dimension as usize, bytes, allocations)
+            .reserve_retained(dimension as usize, bytes)
             .map_err(ImportStoreHostError::from)?;
         Ok(ImportStoreReservation {
             raw: Some(raw),
@@ -225,9 +224,8 @@ impl ImportStoreReservation {
         >,
         dimension: ImportDimension,
         bytes: u64,
-        allocations: u64,
     ) -> Result<Self, StoreInvocationError<ImportDimension>> {
-        let raw = storage.reserve(dimension as usize, bytes, allocations)?;
+        let raw = storage.reserve(dimension as usize, bytes)?;
         Ok(Self {
             raw: Some(raw),
             bytes,

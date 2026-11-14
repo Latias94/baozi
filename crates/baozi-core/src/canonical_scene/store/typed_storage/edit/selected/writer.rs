@@ -1,6 +1,6 @@
 //! Retain the compact current directory and only the fields whose values actually change.
 
-use super::super::super::build::{backing_totals, finish};
+use super::super::super::build::{backing_bytes, finish};
 use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::super::geometry::BuiltGeometry;
 use super::super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
@@ -120,22 +120,22 @@ where
                     self.execution,
                 )?;
             }
-            let (bytes, allocations) = backing_totals([
+            let bytes = backing_bytes([
                 finish(&directory.logical_meshes, capacities[0])?,
                 finish(&directory.mesh_instances, capacities[1])?,
                 finish(&directory.names, capacities[2])?,
             ])?;
-            Some((directory, bytes, allocations))
+            Some((directory, bytes))
         } else {
             None
         };
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&self.output.primitives, self.capacities[0])?,
             finish(&self.output.attributes, self.capacities[1])?,
         ])?;
         Ok(BuiltGeometry {
             directory,
-            fields: (self.output, bytes, allocations),
+            fields: (self.output, bytes),
         })
     }
 
@@ -334,7 +334,7 @@ where
                     }),
                     control,
                 )?;
-                let (bytes, allocations) = finish(&values, plan)?;
+                let bytes = finish(&values, plan)?;
                 Ok((
                     StoredTopologyPayload {
                         values,
@@ -342,7 +342,6 @@ where
                         polygon_boundaries: None,
                     },
                     bytes,
-                    allocations,
                 ))
             };
             build().map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
@@ -487,7 +486,7 @@ impl<'a> PayloadProjection<'a> {
     fn build<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> EditResult<(Payload, u64, u64), C::Error> {
+    ) -> EditResult<(Payload, u64), C::Error> {
         let [index_plan, value_plan, default_plan] = self.capacities;
         let lanes = usize::from(self.source.lanes);
         macro_rules! dense {
@@ -511,7 +510,7 @@ impl<'a> PayloadProjection<'a> {
                     }
                 }
                 let totals = ($finish)(&values, value_plan)?;
-                (Payload::$variant(values), totals.0, totals.1)
+                (Payload::$variant(values), totals)
             }};
         }
         macro_rules! sparse {
@@ -563,7 +562,7 @@ impl<'a> PayloadProjection<'a> {
                 for &value in $source_default.iter() {
                     $push(&mut default, default_plan, value, control)?;
                 }
-                let (bytes, allocations) = backing_totals([
+                let bytes = backing_bytes([
                     finish(&indices, index_plan)?,
                     ($finish)(&values, value_plan)?,
                     ($finish)(&default, default_plan)?,
@@ -575,7 +574,6 @@ impl<'a> PayloadProjection<'a> {
                         default,
                     },
                     bytes,
-                    allocations,
                 )
             }};
         }
@@ -801,8 +799,8 @@ where
                         for batch in values.chunks(GENERATED_VECTORS_PER_ACTION) {
                             write_generated_f32(&mut output, plan, batch, control)?;
                         }
-                        let (bytes, allocations) = output.finish(plan)?;
-                        Ok((Payload::DenseF32(output), bytes, allocations))
+                        let bytes = output.finish(plan)?;
+                        Ok((Payload::DenseF32(output), bytes))
                     };
                     build().map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
                 })
@@ -818,8 +816,8 @@ where
                         for batch in values.chunks(GENERATED_VECTORS_PER_ACTION) {
                             write_generated_f64(&mut output, plan, batch, control)?;
                         }
-                        let (bytes, allocations) = output.finish(plan)?;
-                        Ok((Payload::DenseF64(output), bytes, allocations))
+                        let bytes = output.finish(plan)?;
+                        Ok((Payload::DenseF64(output), bytes))
                     };
                     build().map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
                 })

@@ -1,9 +1,6 @@
 use super::*;
 
-use crate::{
-    DimensionPolicy, LedgerLimits, PhysicalStorageAccountFactory,
-    PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits,
-};
+use crate::{DimensionPolicy, LedgerLimits};
 
 mod admission;
 
@@ -35,21 +32,6 @@ impl ProgressUnit for TestUnit {
     fn stable_id(self) -> &'static str {
         "items"
     }
-}
-
-pub(super) fn test_factory() -> PhysicalStorageAccountFactory {
-    PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).expect("test factory limits"),
-    )
-    .expect("test factory")
-}
-
-pub(super) fn test_account(factory: &PhysicalStorageAccountFactory) -> PhysicalStorageAccount {
-    factory
-        .try_create_account(
-            PhysicalStorageAccountLimits::new(u64::MAX, 256).expect("test account limits"),
-        )
-        .expect("test account")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -113,17 +95,11 @@ pub(super) fn execution_policy(keys: TestKeys) -> StoreExecutionPolicy {
 
 pub(super) fn direct_operation(
     control: OperationControl<TestProgress, TestUnit>,
-    account: PhysicalStorageAccount,
     work_limit: u64,
 ) -> (TestOperation, TestKeys) {
     let keys = test_keys();
-    let operation = TestOperation::try_new(
-        control,
-        direct_limits(work_limit),
-        account,
-        execution_policy(keys),
-    )
-    .unwrap();
+    let operation =
+        TestOperation::try_new(control, direct_limits(work_limit), execution_policy(keys)).unwrap();
     (operation, keys)
 }
 
@@ -135,9 +111,7 @@ pub(super) fn test_final_progress() -> FinalProgress<TestProgress, TestUnit> {
 fn direct_operation_and_finished_snapshot_can_move_between_threads() {
     fn assert_send<T: Send>() {}
     assert_send::<TestOperation>();
-    let factory = test_factory();
-    let (mut operation, keys) =
-        direct_operation(OperationControl::default(), test_account(&factory), 8);
+    let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
     std::thread::spawn(move || {
         operation
             .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
@@ -162,5 +136,4 @@ fn direct_operation_and_finished_snapshot_can_move_between_threads() {
         assert_eq!((work.attempted(), work.consumed()), (2, 2));
     })
     .unwrap();
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

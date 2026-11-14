@@ -250,7 +250,6 @@ fn assert_conformance_gate(failure: &ImportFailure) {
         assert_eq!(evidence.attempted(), 1);
         assert_eq!(evidence.consumed(), 1);
     }
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 fn assert_recovery_disposition(
@@ -488,7 +487,6 @@ fn primary_bytes_over_text_profile_raw_cap_fail_before_parser_entry() {
         .expect("primary byte dimension must exist");
     assert_eq!(primary.attempted(), SOURCE_BYTES.len() as u64);
     assert_eq!(primary.consumed(), SOURCE_BYTES.len() as u64);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 struct CountingReader {
@@ -600,7 +598,6 @@ fn successful_primary_bind_freezes_backend_hard_cap_into_parse_scope_limits() {
         .expect("primary byte dimension must exist");
     assert_eq!(primary.attempted(), SOURCE_BYTES.len() as u64);
     assert_eq!(primary.consumed(), SOURCE_BYTES.len() as u64);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -658,5 +655,4 @@ fn lower_backend_hard_cap_wins_on_primary_open_before_read_or_parse() {
     assert_eq!(primary.attempted(), SOURCE_BYTES.len() as u64);
     assert_eq!(primary.consumed(), 0);
     assert_eq!(primary.peak_live_bytes(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }

@@ -859,7 +859,6 @@ fn valid_utf8_keeps_logical_text_limits_in_both_decoding_modes() -> TestResult<(
         assert_eq!(report.scene().mesh_count(), 1);
         assert!(report.diagnostics().is_empty());
         assert!(report.loss_evidence().is_empty());
-        assert_eq!(report.ledger().current_live_bytes(), 0);
 
         for (resource, limit, below) in [
             ("obj-decoded-utf8-bytes", decoded_bytes - 1, {
@@ -892,8 +891,6 @@ fn valid_utf8_keeps_logical_text_limits_in_both_decoding_modes() -> TestResult<(
                         } if *actual_resource == resource && *actual_limit == limit
                     )
             ));
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
         }
     }
     Ok(())

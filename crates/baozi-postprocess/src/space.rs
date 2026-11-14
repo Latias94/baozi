@@ -98,11 +98,11 @@ fn execute_conversion(
     invocation_error: &mut Option<EditInvocationError>,
     body_cause: &mut Option<SpaceConversionCause>,
 ) -> Result<EditTerminal, EditFailure> {
-    let mut operation = match plan.start(source, control.into_runtime()) {
-        Ok(operation) => operation,
+    let mut transaction = match plan.start(source, control.into_runtime()) {
+        Ok(transaction) => transaction,
         Err(cause) => return Err(EditFailure::invocation(cause, invocation_error)),
     };
-    let resolved = operation.with_action_execution(|runtime| {
+    let resolved = transaction.with_action_execution(|source, runtime| {
         run_unit(runtime, || {
             resolve_scene_space_conversion(source, options.target, options.source_assumptions)
         })
@@ -121,11 +121,11 @@ fn execute_conversion(
                     Some(REJECTION_CODE)
                 }
             };
-            return crate::scene_edit::finish_read_only(operation, requested, invocation_error);
+            return crate::scene_edit::finish_read_only(transaction, requested, invocation_error);
         }
     };
-    let candidate = build_changed(source, &mut operation, PreparedEdit::Space { resolved });
-    finish_changed(candidate, operation, invocation_error)
+    let candidate = build_changed(&mut transaction, PreparedEdit::Space { resolved });
+    finish_changed(candidate, transaction, invocation_error)
 }
 
 // Build the public result after materialization releases its nested stack frames.

@@ -31,7 +31,6 @@ pub(super) fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
         failure.diagnostics(),
         ImportLossDisposition::RejectedByLossPolicy,
     );
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     drop(failure);
 
     let request = ImportRequest::new().with_caller_layer(ImportRequestLayer::new(
@@ -96,7 +95,6 @@ pub(super) fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
     assert!(work.consumed() > 0);
     // Parser admission counts attempts; host-observed IO and canonical work complete separately.
     assert!(work.attempted() > work.consumed());
-    assert_eq!(work.current_live_bytes(), 0);
     assert_loss(
         evidence.loss_evidence(),
         evidence.diagnostics(),

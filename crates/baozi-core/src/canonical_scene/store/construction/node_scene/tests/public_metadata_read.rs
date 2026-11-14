@@ -1,6 +1,4 @@
-use baozi_operation::PhysicalStorageAccount;
-
-use super::{successful_parts, test_account, test_factory, test_limits};
+use super::{successful_parts, test_limits};
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneSuccessParts, NodeSceneTestTransaction,
 };
@@ -19,7 +17,7 @@ use crate::{
 const JSON: &[u8] = br#" { "nested": [null, {"x": 1e+02}], "escape": "\u0061" } "#;
 const PRECISE: f64 = f64::from_bits(0x3ff0_0000_0000_0001);
 
-pub(super) fn build_metadata_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessParts {
+pub(super) fn build_metadata_scene() -> NodeSceneSuccessParts {
     // The metadata's authored node zero becomes canonical node two.
     let roots = [NodeLocalId::new(1)];
     let node_rows = [
@@ -139,8 +137,7 @@ pub(super) fn build_metadata_scene(account: PhysicalStorageAccount) -> NodeScene
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&entries))
             .with_source_origins(&origins);
     successful_parts(
-        NodeSceneTestTransaction::with_account(
-            account,
+        NodeSceneTestTransaction::try_new(
             test_limits(),
             SceneAuthoringBatch::new(
                 spatial,
@@ -163,9 +160,7 @@ pub(super) fn build_metadata_scene(account: PhysicalStorageAccount) -> NodeScene
 
 #[test]
 fn metadata_readers_borrow_all_value_variants_and_source_fields_without_allocations() {
-    let factory = test_factory();
-
-    let parts = build_metadata_scene(test_account(&factory, 2048));
+    let parts = build_metadata_scene();
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let allocations = allocation_counter::measure(|| {
         assert_eq!(scene.metadata_count(), 23);
@@ -344,15 +339,12 @@ fn metadata_readers_borrow_all_value_variants_and_source_fields_without_allocati
         )
     );
     assert_eq!(owned_json, ("application/json".to_owned(), JSON.to_vec()));
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn metadata_entity_tokens_do_not_alias_another_scene_generation() {
-    let factory = test_factory();
-
-    let first = build_metadata_scene(test_account(&factory, 4096));
-    let second = build_metadata_scene(test_account(&factory, 4096));
+    let first = build_metadata_scene();
+    let second = build_metadata_scene();
     let first_scene = ValidatedScene::from_node_scene(first.scene);
     let second_scene = ValidatedScene::from_node_scene(second.scene);
     assert_ne!(first_scene.metadata_owner(), second_scene.metadata_owner());
@@ -368,5 +360,4 @@ fn metadata_entity_tokens_do_not_alias_another_scene_generation() {
     drop(second_scene);
     drop(first.report);
     drop(second.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

@@ -35,7 +35,6 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     assert_eq!(report.output_generation(), generation);
     assert!(report.matches_scene(&scene));
     assert!(report.triangulation_remap().is_none());
-    assert_no_scene_publication(report.resources());
     assert_eq!(
         report.resources().work_action_contract(),
         "typed-scene-preparation-actions/v30"
@@ -45,9 +44,7 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     drop(scene);
     drop(evidence);
     assert_eq!(report.input_generation(), generation);
-    assert_eq!(report.resources().peak_administrative_bytes(), 0);
     assert_eq!(report.resources().peak_staging_bytes(), 0);
-    assert_eq!(report.resources().published_outcome_evidence_members(), 0);
 }
 
 #[test]
@@ -83,12 +80,12 @@ fn expired_deadline_returns_the_original_scene_and_terminal_control_evidence() {
             cause: PostProcessControlCause::DeadlineExceeded
         }
     ));
-    assert_no_scene_publication(
-        failure
-            .resources()
-            .expect("deadline rejection must retain real terminal evidence"),
-    );
-    assert_eq!(failure.resources().unwrap().peak_administrative_bytes(), 0);
+    let resources = failure
+        .resources()
+        .expect("deadline rejection must retain real terminal evidence");
+    assert_eq!(resources.attempted_work_actions(), 0);
+    assert_eq!(resources.consumed_work_actions(), 0);
+    assert_eq!(resources.peak_live_bytes(), 0);
 }
 
 #[test]
@@ -177,11 +174,8 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
     // The target and topology reads complete before the real ledger allocation is denied.
     assert_eq!(resources.attempted_work_actions(), 2);
     assert_eq!(resources.consumed_work_actions(), 2);
-    assert_no_scene_publication(resources);
     assert_eq!(resources.peak_live_bytes(), 0);
     assert_eq!(resources.peak_staging_bytes(), 0);
-    assert_eq!(resources.current_administrative_bytes(), 0);
-    assert_eq!(resources.peak_administrative_bytes(), 0);
 }
 
 #[test]
@@ -260,7 +254,6 @@ fn direct_operation_and_detached_report_can_move_between_threads() {
     .expect("the direct-operation thread must not panic");
     let report = report.expect("the quad should triangulate on another thread");
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-    assert_eq!(report.resources().committed_scene_outputs(), 1);
     assert!(!evidence.matches_scene(&scene));
     let output_generation = scene.generation();
     drop(scene);
@@ -280,9 +273,6 @@ fn direct_operation_and_detached_report_can_move_between_threads() {
         assert_eq!(remap.output_target().generation(), output_generation);
         assert_eq!(remap.source_corner_origins().len(), 6);
         assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
-        assert_eq!(report.resources().published_outcome_evidence_members(), 3);
-        assert_eq!(report.resources().current_live_bytes(), 0);
-        assert_eq!(report.resources().active_reservations(), 0);
     })
     .join()
     .expect("the detached-evidence thread must not panic");
@@ -316,11 +306,12 @@ fn failure_source_chain_retains_the_direct_cause_and_terminal_evidence() {
             }
         }
     ));
-    assert_no_scene_publication(
-        operation
-            .resources()
-            .expect("ordinary cancellation must retain terminal evidence"),
-    );
+    let resources = operation
+        .resources()
+        .expect("ordinary cancellation must retain terminal evidence");
+    assert_eq!(resources.attempted_work_actions(), 0);
+    assert_eq!(resources.consumed_work_actions(), 0);
+    assert_eq!(resources.peak_live_bytes(), 0);
 }
 
 fn primitive_id(scene: &ValidatedScene) -> PrimitiveId {
@@ -332,12 +323,4 @@ fn primitive_id(scene: &ValidatedScene) -> PrimitiveId {
         .next()
         .expect("the fixture must contain a primitive")
         .id()
-}
-
-fn assert_no_scene_publication(resources: &PostProcessResourceEvidence) {
-    assert_eq!(resources.current_live_bytes(), 0);
-    assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_scene_outputs(), 0);
-    assert_eq!(resources.published_outcome_evidence_members(), 0);
-    assert!(resources.peak_administrative_bytes() >= resources.current_administrative_bytes());
 }

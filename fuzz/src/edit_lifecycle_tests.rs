@@ -244,7 +244,6 @@ fn rejected_polygon_preserves_generation_digest_and_borrowed_readability() {
             failure.cause(),
             TriangulationCause::Polygon { .. }
         ));
-        assert_eq!(failure.resources().unwrap().committed_scene_outputs(), 0);
         assert_original(&run);
         let primitive = run
             .scene

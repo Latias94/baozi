@@ -139,13 +139,12 @@ impl<
         )
     }
 
-    /// Reserves actual retained scratch on this same logical and physical owner.
+    /// Reserves actual retained scratch on this original invocation.
     pub fn reserve_retained(
         &mut self,
 
         dimension: usize,
         bytes: u64,
-        allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
         runtime_ledger(
             self.context.parts.ordinary.failure,
@@ -156,9 +155,7 @@ impl<
                 .validate_position(dimension),
         )?;
         self.checkpoint()?;
-        let mut reservation = self
-            .context
-            .reserve_backing(dimension, bytes, allocations)?;
+        let mut reservation = self.context.reserve_backing(dimension, bytes)?;
         if let Err(cause) = runtime_ledger(
             self.context.parts.ordinary.failure,
             reservation.raw.retain_for_output(),

@@ -1093,7 +1093,7 @@ fn reference_detail(
         ResourceGraphError::Scope(capacity_plan_cause("resource-reference-detail", cause))
     })?;
     let mut storage = exec
-        .reserve_retained(ImportDimension::ScratchBytes, bytes, u64::from(bytes != 0))
+        .reserve_retained(ImportDimension::ScratchBytes, bytes)
         .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
     let mut spelling = String::new();
     spelling
@@ -1176,7 +1176,7 @@ fn clone_owned_path(
         .envelope_delta_bytes()
         .map_err(|cause| ResourceGraphError::Scope(capacity_plan_cause(resource, cause)))?;
     let mut reservation = if retained {
-        exec.reserve_retained(ImportDimension::ScratchBytes, bytes, u64::from(bytes != 0))
+        exec.reserve_retained(ImportDimension::ScratchBytes, bytes)
             .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?
     } else {
         reserve_graph_storage(exec, bytes).map_err(ResourceGraphError::Scope)?
@@ -1330,7 +1330,7 @@ fn resource_output_vec<T>(
     let mut values = AccountedVec::new();
     values
         .try_reserve_capacity(capacity, resource, |bytes| {
-            exec.reserve_retained(ImportDimension::ScratchBytes, bytes, u64::from(bytes != 0))
+            exec.reserve_retained(ImportDimension::ScratchBytes, bytes)
                 .map_err(|cause| cause.into_scope_abort_cause())
         })
         .map_err(ResourceGraphError::Scope)?;
@@ -1446,10 +1446,7 @@ mod tests {
     use crate::dependency::shared_dependency_snapshot_allocation_bytes;
     use crate::ledger::ImportOperationControl;
     use crate::store::{ImportStoreSessionOwner, try_import_store_plan};
-    use baozi_operation::{
-        DimensionPolicy, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-        PhysicalStorageAccountLimits,
-    };
+    use baozi_operation::DimensionPolicy;
 
     mod accounting;
     #[path = "depth.rs"]
@@ -1457,54 +1454,32 @@ mod tests {
     mod growth;
     mod snapshot_binding;
 
-    fn store_owner_and_account(
+    fn store_owner(
         limits: &ResourceLimits,
         control: ImportOperationControl,
-    ) -> (ImportStoreSessionOwner, PhysicalStorageAccountFactory) {
+    ) -> ImportStoreSessionOwner {
         let plan = try_import_store_plan(limits).unwrap();
-        let factory = PhysicalStorageAccountFactory::try_new(
-            PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-        )
-        .unwrap();
-        let physical_account = factory
-            .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
-            .unwrap();
 
-        let owner = ImportStoreSessionOwner::try_new(control, physical_account, plan).unwrap();
-        (owner, factory)
-    }
-
-    fn assert_store_released(factory: PhysicalStorageAccountFactory) {
-        assert_eq!(factory.snapshot().live_accounts(), 0);
+        ImportStoreSessionOwner::try_new(control, plan).unwrap()
     }
 
     fn with_store_body(
         limits: ResourceLimits,
         control: ImportOperationControl,
-        body: impl for<'loan, 'op> FnOnce(
-            &mut ImportRootExecution<'loan, 'op>,
-            &PhysicalStorageAccountFactory,
-        ),
+        body: impl for<'loan, 'op> FnOnce(&mut ImportRootExecution<'loan, 'op>),
     ) {
-        let (mut owner, factory) = store_owner_and_account(&limits, control);
-        let physical_baseline = owner.account().snapshot();
+        let mut owner = store_owner(&limits, control);
         owner
             .with_root_execution(|exec| {
-                body(exec, &factory);
+                let baseline = ImportDimension::ALL
+                    .map(|dimension| exec.dimension_state(dimension).unwrap().live_bytes());
+                body(exec);
+                let after = ImportDimension::ALL
+                    .map(|dimension| exec.dimension_state(dimension).unwrap().live_bytes());
+                assert_eq!(after, baseline);
                 Ok::<_, crate::store::ImportStoreHostError>(())
             })
             .unwrap();
-        let physical_after = owner.account().snapshot();
-        assert_eq!(
-            physical_after.live_retained_bytes(),
-            physical_baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            physical_after.live_retained_allocations(),
-            physical_baseline.live_retained_allocations()
-        );
-        drop(owner);
-        assert_store_released(factory);
     }
 
     fn dependency_identity(authority: &AuthorityDomain, path: &str) -> DependencyIdentity {
@@ -1631,252 +1606,232 @@ mod tests {
     #[test]
     fn shared_existing_target_rejects_descendant_depth_overflow() {
         let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let (mut graph, role, identity_a, node_c) = shared_depth_prefix(exec, 2);
-                let mut pending = graph
-                    .begin_relation(
-                        exec,
-                        node_c,
-                        &role,
-                        DependencyRequirement::Required,
-                        identity_a.path().as_str(),
-                    )
-                    .unwrap();
+        with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+            let (mut graph, role, identity_a, node_c) = shared_depth_prefix(exec, 2);
+            let mut pending = graph
+                .begin_relation(
+                    exec,
+                    node_c,
+                    &role,
+                    DependencyRequirement::Required,
+                    identity_a.path().as_str(),
+                )
+                .unwrap();
 
-                assert!(matches!(
-                    graph.prepare_target(exec, &mut pending, &identity_a),
-                    Err(ResourceGraphError::Limit {
-                        resource: "max_resource_graph_depth",
-                        limit: 2,
-                    })
-                ));
-            },
-        );
+            assert!(matches!(
+                graph.prepare_target(exec, &mut pending, &identity_a),
+                Err(ResourceGraphError::Limit {
+                    resource: "max_resource_graph_depth",
+                    limit: 2,
+                })
+            ));
+        });
     }
 
     #[test]
     fn shared_existing_target_updates_observations_maximum_depth() {
         let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let (mut graph, role, identity_a, node_c) = shared_depth_prefix(exec, 3);
-                let mut pending = graph
-                    .begin_relation(
-                        exec,
-                        node_c,
-                        &role,
-                        DependencyRequirement::Required,
-                        identity_a.path().as_str(),
-                    )
-                    .unwrap();
-                graph
-                    .prepare_target(exec, &mut pending, &identity_a)
-                    .unwrap();
-                let (cache_index, snapshot) = cache_snapshot(&mut graph, exec, &identity_a, b"a");
-                graph
-                    .complete_available(
-                        exec,
-                        pending,
-                        cache_index,
-                        snapshot.bytes(),
-                        AvailableResourceIdentity::new(&identity_a, identity_a.path(), None),
-                    )
-                    .unwrap();
-                graph.seal(exec).unwrap();
+        with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+            let (mut graph, role, identity_a, node_c) = shared_depth_prefix(exec, 3);
+            let mut pending = graph
+                .begin_relation(
+                    exec,
+                    node_c,
+                    &role,
+                    DependencyRequirement::Required,
+                    identity_a.path().as_str(),
+                )
+                .unwrap();
+            graph
+                .prepare_target(exec, &mut pending, &identity_a)
+                .unwrap();
+            let (cache_index, snapshot) = cache_snapshot(&mut graph, exec, &identity_a, b"a");
+            graph
+                .complete_available(
+                    exec,
+                    pending,
+                    cache_index,
+                    snapshot.bytes(),
+                    AvailableResourceIdentity::new(&identity_a, identity_a.path(), None),
+                )
+                .unwrap();
+            graph.seal(exec).unwrap();
 
-                assert_eq!(graph.maximum_depth, 3);
-                drop(graph.take_resources().unwrap());
-            },
-        );
+            assert_eq!(graph.maximum_depth, 3);
+            drop(graph.take_resources().unwrap());
+        });
     }
 
     #[test]
     fn graph_arenas_and_paths_hold_their_complete_capacity_charge() {
         let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let baseline = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes();
-                let authority = AuthorityDomain::default();
-                let primary_path = AssetPath::new("main.asset").unwrap();
-                let role = DependencyRoleId::new("test.resource").unwrap();
-                let identity = dependency_identity(&authority, "dependency.asset");
-                let mut graph = ResourceGraph::new(limits);
-                cache_snapshot(&mut graph, exec, &identity, b"dependency");
-                let cache_storage = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes()
-                    - baseline;
+        with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+            let baseline = exec
+                .dimension_state(ImportDimension::ScratchBytes)
+                .unwrap()
+                .live_bytes();
+            let authority = AuthorityDomain::default();
+            let primary_path = AssetPath::new("main.asset").unwrap();
+            let role = DependencyRoleId::new("test.resource").unwrap();
+            let identity = dependency_identity(&authority, "dependency.asset");
+            let mut graph = ResourceGraph::new(limits);
+            cache_snapshot(&mut graph, exec, &identity, b"dependency");
+            let cache_storage = exec
+                .dimension_state(ImportDimension::ScratchBytes)
+                .unwrap()
+                .live_bytes()
+                - baseline;
 
-                graph
-                    .bind_primary(exec, &authority, &primary_path, b"primary".len())
-                    .unwrap();
-                let primary = graph.source_for_primary().unwrap();
-                add_available(&mut graph, exec, primary, &role, &identity, b"dependency");
+            graph
+                .bind_primary(exec, &authority, &primary_path, b"primary".len())
+                .unwrap();
+            let primary = graph.source_for_primary().unwrap();
+            add_available(&mut graph, exec, primary, &role, &identity, b"dependency");
 
-                let accounted = graph
-                    .nodes
-                    .capacity_bytes()
-                    .checked_add(graph.relations.capacity_bytes())
-                    .and_then(|bytes| bytes.checked_add(graph.cache_to_node.capacity_bytes()))
-                    .unwrap();
-                let path_bytes = graph
-                    .nodes
+            let accounted = graph
+                .nodes
+                .capacity_bytes()
+                .checked_add(graph.relations.capacity_bytes())
+                .and_then(|bytes| bytes.checked_add(graph.cache_to_node.capacity_bytes()))
+                .unwrap();
+            let path_bytes = graph
+                .nodes
+                .iter()
+                .map(|node| {
+                    node.exact_identity.path().capacity_bytes()
+                        + node.observation.identity.value().capacity_bytes()
+                })
+                .sum::<usize>()
+                + graph
+                    .relations
                     .iter()
-                    .map(|node| {
-                        node.exact_identity.path().capacity_bytes()
-                            + node.observation.identity.value().capacity_bytes()
+                    .map(|relation| match &relation.observation.reference {
+                        ResourceReference::Normalized(identity) => {
+                            identity.value().capacity_bytes()
+                        }
+                        ResourceReference::Rejected { .. } => 0,
                     })
-                    .sum::<usize>()
+                    .sum::<usize>();
+            assert!(graph.nodes.capacity_bytes() > 0);
+            assert!(graph.relations.capacity_bytes() > 0);
+            assert!(graph.cache_to_node.capacity_bytes() > 0);
+            assert_eq!(
+                exec.dimension_state(ImportDimension::ScratchBytes)
+                    .unwrap()
+                    .live_bytes(),
+                baseline
+                    + cache_storage
+                    + accounted
+                    + path_bytes as u64
                     + graph
                         .relations
                         .iter()
-                        .map(|relation| match &relation.observation.reference {
-                            ResourceReference::Normalized(identity) => {
-                                identity.value().capacity_bytes()
-                            }
-                            ResourceReference::Rejected { .. } => 0,
-                        })
-                        .sum::<usize>();
-                assert!(graph.nodes.capacity_bytes() > 0);
-                assert!(graph.relations.capacity_bytes() > 0);
-                assert!(graph.cache_to_node.capacity_bytes() > 0);
-                assert_eq!(
-                    exec.dimension_state(ImportDimension::ScratchBytes)
-                        .unwrap()
-                        .live_bytes(),
-                    baseline
-                        + cache_storage
-                        + accounted
-                        + path_bytes as u64
-                        + graph
-                            .relations
-                            .iter()
-                            .map(|relation| relation
-                                .observation
-                                .authored_reference
-                                ._storage
-                                .as_ref()
-                                .map_or(0, ImportStoreReservation::bytes))
-                            .sum::<u64>()
-                );
+                        .map(|relation| relation
+                            .observation
+                            .authored_reference
+                            ._storage
+                            .as_ref()
+                            .map_or(0, ImportStoreReservation::bytes))
+                        .sum::<u64>()
+            );
 
-                drop(graph);
-                assert_eq!(
-                    exec.dimension_state(ImportDimension::ScratchBytes)
-                        .unwrap()
-                        .live_bytes(),
-                    baseline
-                );
-            },
-        );
+            drop(graph);
+            assert_eq!(
+                exec.dimension_state(ImportDimension::ScratchBytes)
+                    .unwrap()
+                    .live_bytes(),
+                baseline
+            );
+        });
     }
 
     #[test]
     fn graph_node_storage_is_admitted_before_primary_mutation() {
         let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let existing_live = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes();
-                exec.tighten_dimension_policy(
-                    ImportDimension::ScratchBytes,
-                    DimensionPolicy::reservable_bytes(0, 0, existing_live + 1),
-                )
-                .unwrap();
-                let authority = AuthorityDomain::default();
-                let primary_path = AssetPath::new("main.asset").unwrap();
-                let mut graph = ResourceGraph::new(limits);
+        with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+            let existing_live = exec
+                .dimension_state(ImportDimension::ScratchBytes)
+                .unwrap()
+                .live_bytes();
+            exec.tighten_dimension_policy(
+                ImportDimension::ScratchBytes,
+                DimensionPolicy::reservable_bytes(0, 0, existing_live + 1),
+            )
+            .unwrap();
+            let authority = AuthorityDomain::default();
+            let primary_path = AssetPath::new("main.asset").unwrap();
+            let mut graph = ResourceGraph::new(limits);
 
-                assert!(
-                    graph
-                        .bind_primary(exec, &authority, &primary_path, b"primary".len())
-                        .is_err()
-                );
-                assert!(graph.nodes.is_empty());
-                assert_eq!(graph.nodes.capacity_bytes(), 0);
-                assert!(graph.primary.is_none());
-            },
-        );
+            assert!(
+                graph
+                    .bind_primary(exec, &authority, &primary_path, b"primary".len())
+                    .is_err()
+            );
+            assert!(graph.nodes.is_empty());
+            assert_eq!(graph.nodes.capacity_bytes(), 0);
+            assert!(graph.primary.is_none());
+        });
     }
 
     #[test]
     fn dependency_cache_preallocation_failure_is_bookkeeping_not_structural_graph_limit() {
         let limits = ResourceLimits::default();
-        with_store_body(
-            limits.clone(),
-            ImportOperationControl::default(),
-            |exec, _account| {
-                let baseline = exec
-                    .dimension_state(ImportDimension::ScratchBytes)
-                    .unwrap()
-                    .live_bytes();
-                exec.tighten_dimension_policy(
-                    ImportDimension::ScratchBytes,
-                    DimensionPolicy::reservable_bytes(0, 0, baseline),
-                )
+        with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+            let baseline = exec
+                .dimension_state(ImportDimension::ScratchBytes)
+                .unwrap()
+                .live_bytes();
+            exec.tighten_dimension_policy(
+                ImportDimension::ScratchBytes,
+                DimensionPolicy::reservable_bytes(0, 0, baseline),
+            )
+            .unwrap();
+            let mut graph = ResourceGraph::new(limits);
+            let entry_envelope = graph
+                .cache
+                .capacity_plan()
+                .unwrap()
+                .temporary_envelope_bytes(DependencyCacheStorage::Entries)
                 .unwrap();
-                let mut graph = ResourceGraph::new(limits);
-                let entry_envelope = graph
-                    .cache
-                    .capacity_plan()
-                    .unwrap()
-                    .temporary_envelope_bytes(DependencyCacheStorage::Entries)
-                    .unwrap();
 
-                let failure = graph
-                    .reserve_acquisition_capacity(exec)
-                    .expect_err("dependency-cache capacity must be admitted before cache mutation");
+            let failure = graph
+                .reserve_acquisition_capacity(exec)
+                .expect_err("dependency-cache capacity must be admitted before cache mutation");
 
-                match failure {
-                    ResourceGraphError::Scope(ScopeAbortCause::Ledger(
-                        baozi_operation::LedgerCause::LimitExceeded {
-                            class: baozi_operation::CounterClass::Live,
-                            dimension: ImportDimension::ScratchBytes,
-                            value,
-                            limit,
-                        },
-                    )) => {
-                        assert_eq!(value, baseline + entry_envelope);
-                        assert_eq!(limit, baseline);
-                    }
-                    ResourceGraphError::Limit {
-                        resource:
-                            "max_resource_graph_nodes"
-                            | "max_resource_graph_relations"
-                            | "max_resource_graph_depth",
-                        ..
-                    } => panic!(
-                        "cache preallocation failure was relabeled as a structural graph limit"
-                    ),
-                    other => panic!("unexpected dependency-cache preallocation failure: {other:?}"),
+            match failure {
+                ResourceGraphError::Scope(ScopeAbortCause::Ledger(
+                    baozi_operation::LedgerCause::LimitExceeded {
+                        class: baozi_operation::CounterClass::Live,
+                        dimension: ImportDimension::ScratchBytes,
+                        value,
+                        limit,
+                    },
+                )) => {
+                    assert_eq!(value, baseline + entry_envelope);
+                    assert_eq!(limit, baseline);
                 }
-                assert_eq!(
-                    exec.dimension_state(ImportDimension::ScratchBytes)
-                        .unwrap()
-                        .live_bytes(),
-                    baseline
-                );
-                assert!(
-                    graph.cache.capacity_plan().unwrap().requires_apply(),
-                    "failed preallocation must leave cache growth unapplied"
-                );
-                drop(graph);
-            },
-        );
+                ResourceGraphError::Limit {
+                    resource:
+                        "max_resource_graph_nodes"
+                        | "max_resource_graph_relations"
+                        | "max_resource_graph_depth",
+                    ..
+                } => {
+                    panic!("cache preallocation failure was relabeled as a structural graph limit")
+                }
+                other => panic!("unexpected dependency-cache preallocation failure: {other:?}"),
+            }
+            assert_eq!(
+                exec.dimension_state(ImportDimension::ScratchBytes)
+                    .unwrap()
+                    .live_bytes(),
+                baseline
+            );
+            assert!(
+                graph.cache.capacity_plan().unwrap().requires_apply(),
+                "failed preallocation must leave cache growth unapplied"
+            );
+            drop(graph);
+        });
     }
 }

@@ -1,8 +1,4 @@
 use super::*;
-use baozi_operation::{
-    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits,
-};
 
 use crate::attribute::{AttributeSemantic, CustomAttributeSemantic};
 use crate::canonical_scene::store::construction::SceneConstructionLimits;
@@ -140,15 +136,7 @@ fn attribute_scene(data: AttributeData<'_>, count: u32) -> ValidatedScene {
         AnimationAuthoringBatch::empty(),
         ProfileAuthoringBatch::empty(),
     );
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    let account = factory
-        .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
-        .unwrap();
-    let terminal = NodeSceneTestTransaction::with_account(
-        account,
+    let terminal = NodeSceneTestTransaction::try_new(
         SceneConstructionLimits {
             operation_live_bytes: u64::MAX,
             dimension_live_bytes: u64::MAX,

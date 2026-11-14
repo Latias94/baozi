@@ -3,14 +3,12 @@
     reason = "qualification retains the real inline normal adapter failure vocabulary"
 )]
 
-use baozi_core::__scene_integration::integration::SceneVectorValues;
+use baozi_core::__scene_integration::integration::{SceneEditDirectCompletion, SceneVectorValues};
 use baozi_core::{AttributeData, AttributeDomain, ValidatedScene};
-use baozi_operation::__retained_store_integration::authority::DirectStoreFinished;
 use baozi_operation::{
     CancellationOrigin, ControlCause, CounterClass, DimensionPolicy, LedgerCause,
     StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause,
 };
-use std::convert::Infallible;
 
 use super::{Arc, AtomicUsize, Ordering, StopAtPoll, common};
 use crate::normals::{NormalMode, input, kernel};
@@ -20,16 +18,16 @@ use crate::{PostProcessControl, PostProcessDimension};
 fn with_operation<T>(
     scene: &ValidatedScene,
     control: PostProcessControl,
-    body: impl FnOnce(&mut runtime::DirectEditOperation) -> T,
-) -> (DirectStoreFinished<Infallible, Infallible>, T) {
+    body: impl FnOnce(&mut runtime::DirectEditTransaction<'_>) -> T,
+) -> (SceneEditDirectCompletion, T) {
     runtime::with_test_operation(scene, control, body)
 }
 
 fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
-    operation: &mut runtime::DirectEditOperation,
+    operation: &mut runtime::DirectEditTransaction<'_>,
     body: impl FnOnce(&mut runtime::ActiveRuntime<'_>) -> Result<R, E>,
 ) -> Result<R, E> {
-    operation.with_action_execution(|active| {
+    operation.with_action_execution(|_, active| {
         assert_eq!(
             active
                 .work_counters(PostProcessDimension::Work as usize)
@@ -40,16 +38,8 @@ fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
     })
 }
 
-fn live_storage(operation: &mut runtime::DirectEditOperation) -> (u64, u64) {
-    let physical = operation.account().snapshot();
-    (
-        physical.live_retained_bytes(),
-        physical.live_retained_allocations(),
-    )
-}
-
 fn finish(
-    operation: DirectStoreFinished<Infallible, Infallible>,
+    operation: SceneEditDirectCompletion,
     failure: Option<StorePreparationFailureClass>,
     attempted: u64,
     consumed: u64,
@@ -75,17 +65,10 @@ fn finish(
         .dimension(PostProcessDimension::Work as usize)
         .unwrap();
     assert_eq!((work.attempted(), work.consumed()), (attempted, consumed));
-    assert_eq!(facts.current_live_bytes(), 0);
-    assert_eq!(facts.active_reservations(), 0);
-    let scratch = facts
-        .dimension(PostProcessDimension::ScratchBytes as usize)
-        .unwrap();
-    assert_eq!(scratch.current_live_bytes(), 0);
-
     let output = facts
         .dimension(PostProcessDimension::SceneOutput as usize)
         .unwrap();
-    assert_eq!(output.current_live_bytes(), 0);
+    assert_eq!(output.peak_live_bytes(), 0);
 }
 
 fn assert_cancelled(result: Result<(), input::InputError>) {
@@ -186,7 +169,6 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
             }),
             |operation| {
                 polls.store(0, Ordering::Relaxed);
-                let physical = live_storage(operation);
                 let mut returned_output = false;
                 let result = with_initial_work(operation, |active| {
                     let generated = input::generate(
@@ -213,15 +195,13 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
                     polls.load(Ordering::Relaxed),
                     if stop == usize::MAX { 9 } else { stop + 1 }
                 );
-                let failure = if stop == usize::MAX {
+                if stop == usize::MAX {
                     result.unwrap();
                     None
                 } else {
                     assert_cancelled(result);
                     Some(StorePreparationFailureClass::Control)
-                };
-                assert_eq!(live_storage(operation), physical);
-                failure
+                }
             },
         );
         finish(operation, failure, completed, completed);
@@ -289,7 +269,6 @@ fn projected_smooth_cancellation_keeps_fused_face_and_vertex_prefixes() {
             }),
             |operation| {
                 polls.store(0, Ordering::Relaxed);
-                let physical = live_storage(operation);
                 let mut returned_output = false;
                 let result = with_initial_work(operation, |active| {
                     let generated = input::generate(
@@ -317,15 +296,13 @@ fn projected_smooth_cancellation_keeps_fused_face_and_vertex_prefixes() {
                     polls.load(Ordering::Relaxed),
                     if stop == usize::MAX { 18 } else { stop + 1 }
                 );
-                let failure = if stop == usize::MAX {
+                if stop == usize::MAX {
                     result.unwrap();
                     None
                 } else {
                     assert_cancelled(result);
                     Some(StorePreparationFailureClass::Control)
-                };
-                assert_eq!(live_storage(operation), physical);
-                failure
+                }
             },
         );
         finish(operation, failure, completed, completed);
@@ -343,16 +320,10 @@ fn direct_accumulator_admission_rejects_without_retrying_the_general_algorithm()
     let generation = scene.generation();
     let ids = [0_u32, 1, 2, 0, 1, 2];
     let workspace_limit = 8 * std::mem::size_of::<[f32; 3]>() as u64;
+    let snapshot_bytes = runtime::test_startup_scratch_bytes(&scene);
     let (operation, completed) =
         with_operation(&scene, PostProcessControl::default(), |operation| {
-            let physical = live_storage(operation);
-            // The terminal snapshot already occupies this invocation's scratch role.
-            let snapshot_bytes = operation
-                .with_exclusive_execution::<_, StoreRuntimeError<PostProcessDimension>>(|active| {
-                    active.dimension_state(PostProcessDimension::ScratchBytes as usize)
-                })
-                .unwrap()
-                .live_bytes();
+            // The idle transaction's retained peak measures the snapshot scratch backing.
             let limit = snapshot_bytes + workspace_limit;
             let mut returned_output = false;
             let result: Result<(), input::InputError> = with_initial_work(operation, |active| {
@@ -395,7 +366,6 @@ fn direct_accumulator_admission_rejects_without_retrying_the_general_algorithm()
             assert_eq!(class, CounterClass::Live);
             assert_eq!(actual_limit, limit);
             assert!(value > limit);
-            assert_eq!(live_storage(operation), physical);
             0
         });
     finish(
@@ -456,7 +426,6 @@ fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes()
                 }),
                 |operation| {
                     polls.store(0, Ordering::Relaxed);
-                    let physical = live_storage(operation);
                     let mut returned_output = false;
                     let result = with_initial_work(operation, |active| {
                         restrict_work(active, class, allowed);
@@ -475,15 +444,13 @@ fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes()
                         Ok::<_, input::InputError>(())
                     });
                     assert_eq!(returned_output, allowed == 2);
-                    let failure = if allowed == 2 {
+                    if allowed == 2 {
                         result.unwrap();
                         None
                     } else {
                         assert_budget_rejection(result, class, allowed);
                         Some(StorePreparationFailureClass::Ledger)
-                    };
-                    assert_eq!(live_storage(operation), physical);
-                    failure
+                    }
                 },
             );
             finish(
@@ -518,7 +485,6 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
     for (chunks, written) in [(0, 0), (1, 63), (2, 126), (3, 129)] {
         let (operation, (failure, allowed)) =
             with_operation(&scene, PostProcessControl::default(), |operation| {
-                let physical = live_storage(operation);
                 let allowed = chunks;
                 let mut output = [[73.0; 3]; 129];
                 let result = with_initial_work(operation, |active| {
@@ -554,7 +520,6 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
                         .all(|value| *value == [0.0, 0.0, 1.0])
                 );
                 assert!(output[written..].iter().all(|value| *value == [73.0; 3]));
-                assert_eq!(live_storage(operation), physical);
                 if chunks < 3 {
                     assert_budget_rejection(result, CounterClass::Attempted, allowed);
                     (Some(StorePreparationFailureClass::Ledger), allowed)
@@ -719,7 +684,6 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
                 }),
                 |operation| {
                     polls.store(0, Ordering::Relaxed);
-                    let physical = live_storage(operation);
                     let mut returned_output = false;
                     let result = with_initial_work(operation, |active| {
                         restrict_work(active, class, allowed);
@@ -738,15 +702,13 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
                         Ok::<_, input::InputError>(())
                     });
                     assert_eq!(returned_output, allowed == 2);
-                    let failure = if allowed == 2 {
+                    if allowed == 2 {
                         result.unwrap();
                         None
                     } else {
                         assert_budget_rejection(result, class, allowed);
                         Some(StorePreparationFailureClass::Ledger)
-                    };
-                    assert_eq!(live_storage(operation), physical);
-                    failure
+                    }
                 },
             );
             finish(

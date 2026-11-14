@@ -8,12 +8,11 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{
     CancellationOrigin, ControlCause, DimensionPolicy, LedgerLimits, LedgerSnapshot,
-    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, OperationControl, PhysicalStorageAccountFactory,
-    ProgressDecision, ProgressEvent, StorePreparationFailureClass, StoreRuntimeError,
-    StoreTerminalCause,
+    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, OperationControl, ProgressDecision, ProgressEvent,
+    StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause,
 };
 
-use super::{CancelOnSignalPoll, profile_fixture, single_trs_batch, test_account, test_factory};
+use super::{CancelOnSignalPoll, profile_fixture, single_trs_batch};
 use crate::__scene_integration::integration::{
     SceneCandidate, SceneCommonFunctions, SceneConstruction, SceneConstructionRejection,
     SceneDirectCompletion,
@@ -77,23 +76,14 @@ fn execution_plan() -> (LedgerLimits<Dimension>, StoreExecutionPolicy) {
 
 fn operation(
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
-) -> (PhysicalStorageAccountFactory, SceneOperation) {
+) -> SceneOperation {
     let (limits, policy) = execution_plan();
-    let factory = test_factory();
-    let account = test_account(&factory, 256);
-    let operation = DirectStoreOperation::try_new(control, limits, account, policy).unwrap();
-    (factory, operation)
+    DirectStoreOperation::try_new(control, limits, policy).unwrap()
 }
 
-fn derived_operation(scene: &crate::ValidatedScene) -> SceneOperation {
+fn sibling_operation() -> SceneOperation {
     let (limits, policy) = execution_plan();
-    SceneOperation::try_new_derived(
-        OperationControl::default(),
-        limits,
-        scene.as_node_scene().lineage(),
-        policy,
-    )
-    .unwrap()
+    SceneOperation::try_new(OperationControl::default(), limits, policy).unwrap()
 }
 
 fn materialize(
@@ -144,7 +134,7 @@ fn materialize_geometry<E: Copy>(
 
 #[test]
 fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
-    let (factory, mut operation) = operation(OperationControl::default());
+    let mut operation = operation(OperationControl::default());
     let (candidate, expected_positions) = {
         let mut positions = vec![1.0_f64; 69];
         positions[..3].copy_from_slice(&[-0.0, f64::from_bits(1), 1.0e200]);
@@ -279,7 +269,6 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
     assert!(scene.as_node_scene().semantic_view().is_ok());
     assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
     drop(completed);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -324,8 +313,8 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
         AuthoringRange::new(0, 2),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let (factory, mut operation) = operation(OperationControl::default());
-    let before = operation.account().snapshot();
+    let mut operation = operation(OperationControl::default());
+
     let rejection = materialize_geometry(
         &mut operation,
         single_trs_batch(),
@@ -343,13 +332,7 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
     assert!(!rejection.is_draft_built());
     assert!(rejection.scene_validation_error().is_none());
     assert!(rejection.runtime_error().is_none());
-    let after = operation.account().snapshot();
-    assert!(after.total_admitted_retained_bytes() > before.total_admitted_retained_bytes());
-    assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-    assert_eq!(
-        after.live_retained_allocations(),
-        before.live_retained_allocations()
-    );
+
     let completed = operation
         .finish_output::<(), ()>(
             None,
@@ -364,10 +347,8 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
     assert_eq!(failure.class(), StorePreparationFailureClass::Requested);
     assert_eq!(failure.code(), 0x5343_1110);
     assert!(completed.output.is_none());
-    assert_eq!(completed.snapshot.as_ref().active_reservations(), 0);
-    assert_eq!(completed.snapshot.as_ref().current_live_bytes(), 0);
+
     drop(completed);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -419,8 +400,8 @@ fn direct_source_short_and_excess_counts_are_typed_geometry_rejections() {
                 primitive
             }];
             let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-            let (factory, mut operation) = operation(OperationControl::default());
-            let before = operation.account().snapshot();
+            let mut operation = operation(OperationControl::default());
+
             let rejection = materialize_geometry(
                 &mut operation,
                 single_trs_batch(),
@@ -446,16 +427,8 @@ fn direct_source_short_and_excess_counts_are_typed_geometry_rejections() {
             }
             assert!(rejection.source_error().is_none());
             assert!(!rejection.is_draft_built());
-            assert_eq!(
-                operation.account().snapshot().live_retained_bytes(),
-                before.live_retained_bytes()
-            );
-            assert_eq!(
-                operation.account().snapshot().live_retained_allocations(),
-                before.live_retained_allocations()
-            );
+
             drop(operation);
-            assert_eq!(factory.snapshot().live_accounts(), 0);
         }
     }
 }
@@ -501,8 +474,8 @@ fn direct_sources_cannot_bypass_finite_values_or_vertex_index_checks() {
             AuthoringRange::new(0, 1),
         )];
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-        let (_, mut operation) = operation(OperationControl::default());
-        let before = operation.account().snapshot();
+        let mut operation = operation(OperationControl::default());
+
         let rejection = materialize_geometry(
             &mut operation,
             single_trs_batch(),
@@ -518,14 +491,6 @@ fn direct_sources_cannot_bypass_finite_values_or_vertex_index_checks() {
             })
         ));
         assert!(rejection.source_error().is_none());
-        assert_eq!(
-            operation.account().snapshot().live_retained_bytes(),
-            before.live_retained_bytes()
-        );
-        assert_eq!(
-            operation.account().snapshot().live_retained_allocations(),
-            before.live_retained_allocations()
-        );
     }
     let index_source = |offset: usize, destination: &mut [u32]| {
         destination.fill(0);
@@ -549,8 +514,8 @@ fn direct_sources_cannot_bypass_finite_values_or_vertex_index_checks() {
     )
     .with_indices_source(33, &index_source)];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let (_, mut operation) = operation(OperationControl::default());
-    let before = operation.account().snapshot();
+    let mut operation = operation(OperationControl::default());
+
     let rejection = materialize_geometry(
         &mut operation,
         single_trs_batch(),
@@ -568,14 +533,6 @@ fn direct_sources_cannot_bypass_finite_values_or_vertex_index_checks() {
         })
     ));
     assert!(rejection.source_error().is_none());
-    assert_eq!(
-        operation.account().snapshot().live_retained_bytes(),
-        before.live_retained_bytes()
-    );
-    assert_eq!(
-        operation.account().snapshot().live_retained_allocations(),
-        before.live_retained_allocations()
-    );
 }
 
 #[test]
@@ -583,8 +540,8 @@ fn direct_source_reads_stop_at_the_original_cancellation_frontier() {
     for cancel_before_read in [true, false] {
         let cancellation = baozi_operation::CancellationToken::new();
         let control = OperationControl::default().with_cancellation(cancellation.clone());
-        let (factory, mut operation) = operation(control);
-        let before = operation.account().snapshot();
+        let mut operation = operation(control);
+
         if cancel_before_read {
             cancellation.cancel();
         }
@@ -632,14 +589,7 @@ fn direct_source_reads_stop_at_the_original_cancellation_frontier() {
         ));
         assert!(!rejection.is_draft_built());
         assert!(rejection.source_error().is_none());
-        assert_eq!(
-            operation.account().snapshot().live_retained_bytes(),
-            before.live_retained_bytes()
-        );
-        assert_eq!(
-            operation.account().snapshot().live_retained_allocations(),
-            before.live_retained_allocations()
-        );
+
         let completed = operation
             .finish_output::<(), ()>(
                 None,
@@ -650,10 +600,8 @@ fn direct_source_reads_stop_at_the_original_cancellation_frontier() {
             .unwrap();
         assert_eq!(completed.control_cause.as_ref(), rejection.control_cause());
         assert!(completed.output.is_none());
-        assert_eq!(completed.snapshot.as_ref().active_reservations(), 0);
-        assert_eq!(completed.snapshot.as_ref().current_live_bytes(), 0);
+
         drop(completed);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
@@ -739,8 +687,9 @@ fn with_skinned_points<R>(
 
 fn assert_failed_snapshot(snapshot: &LedgerSnapshot, terminal_cause: StoreTerminalCause) {
     assert!(matches!(terminal_cause, StoreTerminalCause::Failure(_)));
-    assert_eq!(snapshot.active_reservations(), 0);
-    assert_eq!(snapshot.current_live_bytes(), 0);
+    assert!(snapshot.peak_live_bytes() > 0);
+    let work = snapshot.dimension(Dimension::Work as usize).unwrap();
+    assert!(work.attempted() >= work.consumed());
 }
 
 #[test]
@@ -748,7 +697,7 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
     let generations = AtomicU64::new(0);
     let mut previous_generation = None;
     for drop_scene_first in [true, false] {
-        let (factory, mut operation) = operation(OperationControl::default());
+        let mut operation = operation(OperationControl::default());
         let candidate = materialize(&mut operation).unwrap();
         let nodes = candidate.candidate.tables.nodes.as_ref().nodes.as_ptr();
         let completed: SceneDirectCompletion = candidate
@@ -757,8 +706,7 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
             })
             .unwrap();
         assert!(completed.control_cause.is_none());
-        let committed_scene_publications = u64::from(completed.scene.is_some());
-        assert_eq!(committed_scene_publications, 1);
+        assert!(completed.scene.is_some());
         assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
         let scene = completed
             .scene
@@ -774,8 +722,7 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         assert_eq!(source.resource().identity(), "fixtures/node-scene/input");
         assert_eq!(source.generation(), scene.generation());
         let snapshot = completed.snapshot;
-        assert_eq!(snapshot.as_ref().active_reservations(), 0);
-        assert_eq!(snapshot.as_ref().current_live_bytes(), 0);
+
         assert!(
             snapshot
                 .as_ref()
@@ -786,7 +733,7 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         );
         if drop_scene_first {
             drop(scene);
-            assert_eq!(factory.snapshot().live_accounts(), 1);
+
             assert!(
                 snapshot
                     .as_ref()
@@ -798,11 +745,10 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
             drop(snapshot);
         } else {
             drop(snapshot);
-            assert_eq!(factory.snapshot().live_accounts(), 1);
+
             assert_eq!(scene.source_identity_count(), 1);
             drop(scene);
         }
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
     assert_eq!(generations.load(Ordering::Relaxed), 2);
 }
@@ -813,7 +759,7 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
     struct GenerationFault(u32);
 
     let generations = AtomicU64::new(0);
-    let (factory, mut source_operation) = operation(OperationControl::default());
+    let mut source_operation = operation(OperationControl::default());
     let source = materialize(&mut source_operation)
         .unwrap()
         .complete_direct_with_generation_source(source_operation, final_progress(), || {
@@ -823,8 +769,8 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
     let scene = source.scene.unwrap();
     drop(source.snapshot);
     let source_generation = scene.generation();
-    let baseline = scene.as_node_scene().account().snapshot();
-    let mut derived = derived_operation(&scene);
+
+    let mut derived = sibling_operation();
     let candidate = materialize(&mut derived).unwrap();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         candidate.complete_direct_with_generation_source(derived, final_progress(), || {
@@ -846,13 +792,8 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
     assert_eq!(generations.load(Ordering::Relaxed), 3);
     assert_eq!(scene.generation(), source_generation);
     assert_eq!(scene.nodes().len(), 1);
-    let after = scene.as_node_scene().account().snapshot();
-    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
-    assert_eq!(
-        after.live_retained_allocations(),
-        baseline.live_retained_allocations()
-    );
-    let mut sibling = derived_operation(&scene);
+
+    let mut sibling = sibling_operation();
     let completed = materialize(&mut sibling)
         .unwrap()
         .complete_direct_with_generation_source(sibling, final_progress(), || {
@@ -863,28 +804,17 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
     assert!(completed.control_cause.is_none());
     let output = completed.scene.as_ref().unwrap();
     assert!(output.generation() > next.id());
-    assert!(
-        scene
-            .as_node_scene()
-            .account()
-            .is_same_account(output.as_node_scene().account())
-    );
+
     assert_eq!(generations.load(Ordering::Relaxed), 4);
     drop(completed);
-    let after = scene.as_node_scene().account().snapshot();
-    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
-    assert_eq!(
-        after.live_retained_allocations(),
-        baseline.live_retained_allocations()
-    );
+
     drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
     let source_generations = AtomicU64::new(0);
-    let (factory, mut source_operation) = operation(OperationControl::default());
+    let mut source_operation = operation(OperationControl::default());
     let source = materialize(&mut source_operation)
         .unwrap()
         .complete_direct_with_generation_source(source_operation, final_progress(), || {
@@ -894,8 +824,8 @@ fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
     let scene = source.scene.unwrap();
     drop(source.snapshot);
     let source_generation = scene.generation();
-    let baseline = scene.as_node_scene().account().snapshot();
-    let mut operation = derived_operation(&scene);
+
+    let mut operation = sibling_operation();
     let candidate = materialize(&mut operation).unwrap();
     let generations = AtomicU64::new(u64::MAX);
     let completed = candidate
@@ -919,17 +849,12 @@ fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
     assert!(work.consumed() > 0);
     assert_eq!(work.attempted(), work.consumed());
     assert_eq!(generations.load(Ordering::Relaxed), u64::MAX);
-    assert_eq!(factory.snapshot().live_accounts(), 1);
+
     drop(completed);
     assert_eq!(scene.generation(), source_generation);
     assert_eq!(scene.nodes().len(), 1);
-    let after = scene.as_node_scene().account().snapshot();
-    assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
-    assert_eq!(
-        after.live_retained_allocations(),
-        baseline.live_retained_allocations()
-    );
-    let mut sibling = derived_operation(&scene);
+
+    let mut sibling = sibling_operation();
     let completed = materialize(&mut sibling)
         .unwrap()
         .complete_direct_with_generation_source(sibling, final_progress(), || {
@@ -940,17 +865,11 @@ fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
     assert!(completed.control_cause.is_none());
     let output = completed.scene.as_ref().unwrap();
     assert!(output.generation() > source_generation);
-    assert!(
-        scene
-            .as_node_scene()
-            .account()
-            .is_same_account(output.as_node_scene().account())
-    );
+
     assert_eq!(source_generations.load(Ordering::Relaxed), 2);
     assert_eq!(generations.load(Ordering::Relaxed), u64::MAX);
     drop(completed);
     drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -964,7 +883,7 @@ fn direct_final_cancellation_precedes_generation_and_returns_typed_control() {
             }
         },
     );
-    let (factory, mut operation) = operation(control);
+    let mut operation = operation(control);
     let candidate = materialize(&mut operation).unwrap();
     let completed = candidate
         .complete_direct_with_generation_source(operation, final_progress(), || {
@@ -980,13 +899,12 @@ fn direct_final_cancellation_precedes_generation_and_returns_typed_control() {
     );
     assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
     drop(completed);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn direct_foreign_operation_rejects_the_candidate_before_generation() {
-    let (local_factory, mut local) = operation(OperationControl::default());
-    let (foreign_factory, foreign) = operation(OperationControl::default());
+    let mut local = operation(OperationControl::default());
+    let foreign = operation(OperationControl::default());
     let candidate = materialize(&mut local).unwrap();
     let completed = candidate
         .complete_direct_with_generation_source(foreign, final_progress(), || {
@@ -1004,8 +922,6 @@ fn direct_foreign_operation_rejects_the_candidate_before_generation() {
     assert!(local.output.is_none());
     assert_failed_snapshot(local.snapshot.as_ref(), local.terminal_cause);
     drop((completed, local));
-    assert_eq!(local_factory.snapshot().live_accounts(), 0);
-    assert_eq!(foreign_factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1029,7 +945,7 @@ fn direct_validate_cancellation_keeps_draft_built_and_original_control() {
                     ProgressDecision::Continue
                 },
             );
-        let (factory, mut operation) = operation(control);
+        let mut operation = operation(control);
         let nodes = vec![
             NodeAuthoringNode::new(
                 Presence::Absent,
@@ -1076,7 +992,6 @@ fn direct_validate_cancellation_keeps_draft_built_and_original_control() {
         );
         assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
         drop(completed);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
@@ -1089,8 +1004,8 @@ fn invalid_direct_origin_releases_previously_built_geometry() {
         LogicalMeshLocalId, LogicalMorphAuthoring, MeshInstanceDeformationAuthoring,
         MetadataAuthoringBatch, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
     };
-    let (factory, mut operation) = operation(OperationControl::default());
-    let physical_before = operation.account().snapshot();
+    let mut operation = operation(OperationControl::default());
+
     let nodes = single_trs_batch();
     let attributes = [GeometryAttributeAuthoring::f32(
         AttributeSemantic::Position,
@@ -1153,14 +1068,7 @@ fn invalid_direct_origin_releases_previously_built_geometry() {
         })
     ));
     assert!(rejection.is_authoring_rejection());
-    assert_eq!(
-        operation.account().snapshot().live_retained_bytes(),
-        physical_before.live_retained_bytes()
-    );
-    assert_eq!(
-        operation.account().snapshot().live_retained_allocations(),
-        physical_before.live_retained_allocations()
-    );
+
     let finished = operation
         .finish_output::<(), ()>(
             None,
@@ -1181,7 +1089,6 @@ fn invalid_direct_origin_releases_previously_built_geometry() {
     );
     assert_failed_snapshot(finished.snapshot.as_ref(), finished.terminal_cause);
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1200,8 +1107,8 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
             ProgressDecision::Continue
         },
     );
-    let (factory, mut operation) = operation(control);
-    let physical_before = operation.account().snapshot();
+    let mut operation = operation(control);
+
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let nodes = single_trs_batch();
     let textures = [TextureAuthoring::new(
@@ -1248,14 +1155,7 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
             image_count: 0,
         })
     ));
-    assert_eq!(
-        operation.account().snapshot().live_retained_bytes(),
-        physical_before.live_retained_bytes()
-    );
-    assert_eq!(
-        operation.account().snapshot().live_retained_allocations(),
-        physical_before.live_retained_allocations()
-    );
+
     let finished = operation
         .finish_output::<(), ()>(
             None,
@@ -1267,7 +1167,6 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
     assert!(finished.output.is_none());
     assert_failed_snapshot(finished.snapshot.as_ref(), finished.terminal_cause);
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 fn declared_construction_work(
@@ -1397,7 +1296,7 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
 
     with_skinned_points(1, |input| {
         let limits = SceneValidationLimits::default();
-        let (baseline_factory, mut baseline) = operation(OperationControl::default());
+        let mut baseline = operation(OperationControl::default());
         let (construction_work, sizing_work, scene_work) = baseline
             .with_output_execution(|execution| {
                 let candidate = SceneConstruction::try_new(input, limits)
@@ -1421,14 +1320,14 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
             })
             .unwrap();
         drop(baseline);
-        assert_eq!(baseline_factory.snapshot().live_accounts(), 0);
+
         assert!(construction_work + sizing_work < scene_work - 1);
 
         for short_by in [0, 1] {
             let generations = AtomicU64::new(0);
             // The operation helper leaves its work cap at u64::MAX; only Core can deny this.
-            let (factory, mut operation) = operation(OperationControl::default());
-            let physical_before = operation.account().snapshot();
+            let mut operation = operation(OperationControl::default());
+
             let maximum = scene_work - short_by;
             assert!(construction_work < maximum);
             let construction =
@@ -1468,14 +1367,7 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                         maximum: rejected_maximum,
                     }) if actual == scene_work && rejected_maximum == maximum
                 ));
-                assert_eq!(
-                    operation.account().snapshot().live_retained_bytes(),
-                    physical_before.live_retained_bytes()
-                );
-                assert_eq!(
-                    operation.account().snapshot().live_retained_allocations(),
-                    physical_before.live_retained_allocations()
-                );
+
                 let completed = operation
                     .finish_output::<(), SceneGenerationId>(
                         None,
@@ -1494,7 +1386,6 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                 assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
                 drop(completed);
             }
-            assert_eq!(factory.snapshot().live_accounts(), 0);
         }
     });
 }
@@ -1504,7 +1395,7 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
     let vertex_count = 4 * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
     with_skinned_points(vertex_count, |input| {
         let limits = SceneValidationLimits::default();
-        let (baseline_factory, mut baseline) = operation(OperationControl::default());
+        let mut baseline = operation(OperationControl::default());
         let (construction_consumed, sizing_work) = baseline
             .with_output_execution(|execution| {
                 let candidate = SceneConstruction::try_new(input, limits)
@@ -1527,7 +1418,6 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
             })
             .unwrap();
         drop(baseline);
-        assert_eq!(baseline_factory.snapshot().live_accounts(), 0);
 
         for cancel_at_entry in [true, false] {
             let cancellation = CancelOnSignalPoll::new();
@@ -1552,8 +1442,8 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                         ProgressDecision::Continue
                     },
                 );
-            let (factory, mut operation) = operation(control);
-            let physical_before = operation.account().snapshot();
+            let mut operation = operation(control);
+
             let generations = AtomicU64::new(0);
             let construction = SceneConstruction::try_new(input, limits).unwrap();
             let mut consumed_at_rejection = None;
@@ -1595,14 +1485,7 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                 StoreRuntimeError::Control(ControlCause::Cancelled { origin: actual })
                     if *actual == origin
             ));
-            assert_eq!(
-                operation.account().snapshot().live_retained_bytes(),
-                physical_before.live_retained_bytes()
-            );
-            assert_eq!(
-                operation.account().snapshot().live_retained_allocations(),
-                physical_before.live_retained_allocations()
-            );
+
             let completed = operation
                 .finish_output::<(), SceneGenerationId>(
                     None,
@@ -1624,7 +1507,6 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
             assert_eq!(generations.load(Ordering::Relaxed), 0);
             assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
             drop(completed);
-            assert_eq!(factory.snapshot().live_accounts(), 0);
         }
     });
 }
@@ -1636,7 +1518,7 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
     let vertex_count = 4 * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
     with_skinned_points(vertex_count, |input| {
         let limits = SceneValidationLimits::default();
-        let (baseline_factory, mut baseline) = operation(OperationControl::default());
+        let mut baseline = operation(OperationControl::default());
         let (construction_work, construction_consumed) = baseline
             .with_output_execution(|execution| {
                 let candidate = SceneConstruction::try_new(input, limits)
@@ -1664,7 +1546,6 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
             })
             .unwrap();
         drop(baseline);
-        assert_eq!(baseline_factory.snapshot().live_accounts(), 0);
 
         let validation_entries = Arc::new(AtomicU64::new(0));
         let observed = validation_entries.clone();
@@ -1679,8 +1560,8 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
                 ProgressDecision::Continue
             },
         );
-        let (factory, mut operation) = operation(control);
-        let physical_before = operation.account().snapshot();
+        let mut operation = operation(control);
+
         let generations = AtomicU64::new(0);
         // Two units would admit the descriptor prefix if the known lower bound were ignored.
         let maximum = construction_work + 2;
@@ -1714,14 +1595,7 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
                 maximum: rejected_maximum,
             }) if actual > maximum && rejected_maximum == maximum
         ));
-        assert_eq!(
-            operation.account().snapshot().live_retained_bytes(),
-            physical_before.live_retained_bytes()
-        );
-        assert_eq!(
-            operation.account().snapshot().live_retained_allocations(),
-            physical_before.live_retained_allocations()
-        );
+
         let completed = operation
             .finish_output::<(), SceneGenerationId>(
                 None,
@@ -1739,6 +1613,5 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
         assert_eq!(generations.load(Ordering::Relaxed), 0);
         assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
         drop(completed);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     });
 }

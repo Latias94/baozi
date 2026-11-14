@@ -4,7 +4,7 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::ResourceIdentityStability;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
     capacity, count_work, finish, push,
 };
 use crate::provenance::SourceObjectLocator;
@@ -73,7 +73,7 @@ impl SourceStoragePlan {
         self,
         construction: &ProfileConstruction<'_, '_>,
         control: &mut C,
-    ) -> ProfileBuildResult<(SourcePayloads, u64, u64), C::Error> {
+    ) -> ProfileBuildResult<(SourcePayloads, u64), C::Error> {
         let p = self.capacities;
         let batch = construction.input;
         let mut storage = SourcePayloads {
@@ -158,12 +158,12 @@ impl SourceStoragePlan {
                 Ok(())
             })?;
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&storage.resources, p[0])?,
             finish(&storage.sources, p[1])?,
             finish_text(&storage.text, p[2])?,
         ])?;
-        Ok((storage, bytes, allocations))
+        Ok((storage, bytes))
     }
 }
 
@@ -225,12 +225,12 @@ pub(super) fn allocate_text<E>(plan: CapacityPlan) -> BuildResult<String, E> {
     Ok(value)
 }
 
-pub(super) fn finish_text<E>(value: &String, plan: CapacityPlan) -> BuildResult<(u64, u64), E> {
+pub(super) fn finish_text<E>(value: &String, plan: CapacityPlan) -> BuildResult<u64, E> {
     if value.len() != plan.desired_capacity() {
         return Err(TypedStorageBuildError::Invariant);
     }
     let bytes = plan
         .finish(0, value.capacity())
         .map_err(TypedStorageBuildError::Capacity)?;
-    Ok((bytes, u64::from(bytes != 0)))
+    Ok(bytes)
 }

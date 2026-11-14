@@ -8,7 +8,7 @@ use crate::appearance::{
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
-    backing_totals, capacity, finish, push,
+    backing_bytes, capacity, finish, push,
 };
 use crate::entity::validate_entity_name_str;
 use crate::extension::validate_media_type;
@@ -208,7 +208,7 @@ impl AppearanceConstruction<'_> {
     pub(in crate::canonical_scene::store) fn build_rows<C: TypedStorageBuildControl>(
         &self,
         mut control: C,
-    ) -> AppearanceBuildResult<(AppearanceRows, u64, u64), C::Error> {
+    ) -> AppearanceBuildResult<(AppearanceRows, u64), C::Error> {
         let capacities = self
             .shape
             .rows_capacities()
@@ -377,7 +377,7 @@ impl AppearanceConstruction<'_> {
                 },
             )?;
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&storage.images, capacities[IMAGES])?,
             finish(&storage.samplers, capacities[SAMPLERS])?,
             finish(&storage.textures, capacities[TEXTURES])?,
@@ -387,7 +387,7 @@ impl AppearanceConstruction<'_> {
         if [image_cursor, text_cursor] != payloads {
             return Err(TypedStorageBuildError::Invariant.into());
         }
-        Ok((storage, bytes, allocations))
+        Ok((storage, bytes))
     }
 
     /// Copies exact original image/text bytes into their independently admitted
@@ -395,7 +395,7 @@ impl AppearanceConstruction<'_> {
     pub(in crate::canonical_scene::store) fn build_payloads<C: TypedStorageBuildControl>(
         &self,
         mut control: C,
-    ) -> AppearanceBuildResult<(AppearancePayloads, u64, u64), C::Error> {
+    ) -> AppearanceBuildResult<(AppearancePayloads, u64), C::Error> {
         let capacities = self
             .shape
             .payload_capacities()
@@ -437,11 +437,11 @@ impl AppearanceConstruction<'_> {
                 .map_err(TypedStorageBuildError::Control)?;
             append_name(&mut storage.text, capacities[TEXT], name, &mut control)?;
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&storage.image_bytes, capacities[IMAGE_BYTES])?,
             finish(&storage.text, capacities[TEXT])?,
         ])?;
-        Ok((storage, bytes, allocations))
+        Ok((storage, bytes))
     }
 }
 

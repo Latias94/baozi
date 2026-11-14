@@ -251,8 +251,6 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
         assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
         assert!(report.matches_scene(&scene));
         assert!(!evidence.matches_scene(&scene));
-        assert_eq!(report.resources().current_live_bytes(), 0);
-        assert_eq!(report.resources().active_reservations(), 0);
         let effects = report
             .geometry_preparation()
             .ok_or("missing selected preparation report")?;

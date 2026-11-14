@@ -3,9 +3,7 @@ mod common;
 use baozi_core::{AttributeElement, AttributeSemanticRef, TopologyKind};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{MorphDeltaSemantic, Vec3};
-use baozi_import::{
-    ImportCause, ImportDimension, ImportFailure, ImportReport, LedgerCause, ScopeAbortCause,
-};
+use baozi_import::{ImportCause, ImportDimension, ImportReport, LedgerCause, ScopeAbortCause};
 use baozi_operation::{CancellationOrigin, ControlCause, CounterClass};
 use common::{
     GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, assert_resource_limit,
@@ -35,16 +33,6 @@ fn containers(document: &Value) -> TestResult<[(&'static str, Vec<u8>); 2]> {
         ("implicit-zero.gltf", json.clone()),
         ("implicit-zero.glb", glb_with_json(&json)),
     ])
-}
-
-fn assert_released(report: &ImportReport) {
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
-}
-
-fn assert_failure_released(failure: &ImportFailure) {
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 }
 
 fn assert_no_dependencies(report: &ImportReport) {
@@ -104,7 +92,6 @@ fn buffer_free_points_import_the_origin_with_positive_zero_bits_in_json_and_glb(
         );
         assert_eq!(positions.element(1), None);
         assert_no_dependencies(&report);
-        assert_released(&report);
     }
     Ok(())
 }
@@ -121,7 +108,6 @@ fn unused_zero_accessor_is_the_valid_control_for_a_missing_view_reference() -> T
         assert!(diagnostics.is_empty());
         assert_eq!(report.scene().mesh_count(), 0);
         assert_no_dependencies(&report);
-        assert_released(&report);
     }
     document["accessors"][0]["bufferView"] = json!(0);
     for (source, bytes) in containers(&document)? {
@@ -134,7 +120,6 @@ fn unused_zero_accessor_is_the_valid_control_for_a_missing_view_reference() -> T
             GltfFailureCode::InvalidDocument,
             Some("core reference is out of range"),
         )?;
-        assert_failure_released(&failure);
     }
     Ok(())
 }
@@ -210,7 +195,6 @@ fn zero_uv_colors_indices_and_morph_deltas_keep_their_typed_values() -> TestResu
             }
             assert_eq!(values.value(3), None);
             assert_no_dependencies(&report);
-            assert_released(&report);
         }
     }
     Ok(())
@@ -256,7 +240,6 @@ fn authored_byte_offset_is_invalid_without_a_view_even_for_unused_or_sparse_acce
                             .attempted(),
                         0
                     );
-                    assert_failure_released(&failure);
                 }
             }
         }
@@ -303,7 +286,6 @@ fn zero_initialization_does_not_bypass_vertex_type_or_normalization_contracts() 
             assert!(diagnostics.is_empty());
             let failure = expected_error(result)?;
             assert_gltf_failure(&failure, code, Some(reason))?;
-            assert_failure_released(&failure);
         }
     }
     Ok(())
@@ -342,7 +324,6 @@ fn implicit_descriptor_bounds_may_differ_from_zero_values_but_stored_morph_bound
             .unwrap();
         assert_eq!(delta.data().value(0), Some(Vec3::ZERO));
         assert_no_dependencies(&report);
-        assert_released(&report);
     }
     // Supplying actual dense or sparse bytes removes the descriptor-only bounds exception.
     document["buffers"] = json!([{
@@ -372,7 +353,6 @@ fn implicit_descriptor_bounds_may_differ_from_zero_values_but_stored_morph_bound
                 GltfFailureCode::InvalidAccessor,
                 Some("mesh accessor bounds do not match"),
             )?;
-            assert_failure_released(&failure);
         }
     }
     Ok(())
@@ -431,7 +411,6 @@ fn sparse_positions_overlay_implicit_zeros_and_preserve_authored_negative_zero()
         );
     }
     assert_eq!(positions.element(3), None);
-    assert_released(&report);
     Ok(())
 }
 
@@ -512,7 +491,6 @@ fn zero_direction_deltas_keep_valid_complete_sparse_base_normals_and_tangents() 
         }
         assert_eq!(values.value(3), None);
     }
-    assert_released(&report);
 
     // Each incomplete direction stream would leave an invalid zero base element.
     for index in [1, 2] {
@@ -535,7 +513,6 @@ fn zero_direction_deltas_keep_valid_complete_sparse_base_normals_and_tangents() 
             GltfFailureCode::InvalidAccessor,
             Some("implicit zero direction"),
         )?;
-        assert_failure_released(&failure);
     }
     Ok(())
 }
@@ -580,7 +557,6 @@ fn implicit_animation_times_translations_and_normalized_signed_weights_keep_zero
                 expected
             );
             assert_no_dependencies(&report);
-            assert_released(&report);
         }
     }
     Ok(())
@@ -596,7 +572,6 @@ fn zero_normal_and_rotation_values_remain_semantically_invalid() -> TestResult<(
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_gltf_failure(&failure, GltfFailureCode::InvalidAccessor, Some("NORMAL"))?;
-        assert_failure_released(&failure);
     }
 
     let mut rotation = points(1);
@@ -618,7 +593,6 @@ fn zero_normal_and_rotation_values_remain_semantically_invalid() -> TestResult<(
             GltfFailureCode::InvalidDocument,
             Some("non-unit animation rotation"),
         )?;
-        assert_failure_released(&failure);
     }
     Ok(())
 }
@@ -642,7 +616,6 @@ fn implicit_logical_counts_are_admitted_before_any_vertex_materialization() -> T
             .unwrap();
         assert_eq!(primitive.vertex_count(), 17);
         assert_eq!(primitive.positions().unwrap().len(), 17);
-        assert_released(&report);
 
         exact.limits.max_vertices = 16;
         let (result, diagnostics) = import_assets_result(source, [(source, bytes)], exact)?;
@@ -665,8 +638,6 @@ fn implicit_logical_counts_are_admitted_before_any_vertex_materialization() -> T
                 0
             );
         }
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-        assert_failure_released(&failure);
     }
 
     let count = (usize::MAX as u64) / 12 + 1;
@@ -680,7 +651,6 @@ fn implicit_logical_counts_are_admitted_before_any_vertex_materialization() -> T
     let failure = expected_error(result)?;
     assert!(matches!(failure.cause(), ImportCause::Scope(abort)
         if matches!(abort.cause(), ScopeAbortCause::Allocation { resource: "gltf-accessor-decoded-size" })));
-    assert_failure_released(&failure);
     Ok(())
 }
 
@@ -701,7 +671,6 @@ fn implicit_accessors_still_require_a_positive_count_even_when_unused() -> TestR
                 GltfFailureCode::InvalidAccessor,
                 Some("count must be positive"),
             )?;
-            assert_failure_released(&failure);
         }
     }
     Ok(())
@@ -722,7 +691,6 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
         .unwrap()
         .attempted();
     assert!(peak > 0 && work > 0);
-    assert_released(&report);
     drop(report);
 
     let mut exact = GltfTestOptions::memory();
@@ -730,7 +698,6 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
     let (report, diagnostics) = import_assets(SOURCE, [(SOURCE, bytes.clone())], exact.clone())?;
     assert!(diagnostics.is_empty());
     assert_eq!(report.ledger().peak_live_bytes(), peak);
-    assert_released(&report);
     drop(report);
 
     exact.limits.max_live_bytes = peak - 1;
@@ -750,14 +717,19 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
         "{failure:?}"
     );
     assert!(failure.ledger().peak_live_bytes() < peak);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_failure_released(&failure);
 
     let mut exact_work = GltfTestOptions::memory();
     exact_work.limits.max_work_units = work;
     let (report, diagnostics) = import_assets(SOURCE, [(SOURCE, bytes.clone())], exact_work)?;
     assert!(diagnostics.is_empty());
-    assert_released(&report);
+    assert_eq!(
+        report
+            .ledger()
+            .dimension(ImportDimension::WorkUnits)
+            .unwrap()
+            .attempted(),
+        work
+    );
 
     let mut below_work = GltfTestOptions::memory();
     below_work.limits.max_work_units = work - 1;
@@ -784,8 +756,6 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
             .attempted()
             >= work
     );
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_failure_released(&failure);
     Ok(())
 }
 
@@ -804,7 +774,6 @@ fn implicit_vertex_iteration_remains_cancellable_with_no_partial_scene() -> Test
     let report = result?;
     let total_polls = polls.load(Ordering::SeqCst);
     assert!(total_polls > 4);
-    assert_released(&report);
     drop(report);
     for cancel_on in [total_polls / 4, total_polls / 2, 3 * (total_polls / 4)] {
         let (control, polls) = controlled_import(Some(cancel_on));
@@ -821,7 +790,6 @@ fn implicit_vertex_iteration_remains_cancellable_with_no_partial_scene() -> Test
             origin: CancellationOrigin::Signal,
         }))));
         assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
-        assert_failure_released(&failure);
     }
     Ok(())
 }

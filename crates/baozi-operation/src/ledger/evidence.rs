@@ -83,7 +83,6 @@ impl<'a, D> StorageAdmission<'a, D> {
                 });
             }
             state.current_administrative_bytes = admitted;
-            state.peak_administrative_bytes = state.peak_administrative_bytes.max(admitted);
         }
         Ok(Self { storage, bytes })
     }
@@ -220,7 +219,6 @@ mod tests {
                 retained_output_reservations: 0,
                 evidence_byte_limit: u64::MAX,
                 current_administrative_bytes: BASE_EVIDENCE,
-                peak_administrative_bytes: BASE_EVIDENCE,
                 publication: PublicationState::Open,
             },
         })))
@@ -268,15 +266,11 @@ mod tests {
                 .spawn(|| {
                     let mut state = lock(&storage);
                     state.current_administrative_bytes += 29;
-                    state.peak_administrative_bytes = state
-                        .peak_administrative_bytes
-                        .max(state.current_administrative_bytes);
                     release_evidence(&mut state, 17);
                 })
                 .join()
                 .expect("concurrent evidence owner");
         });
-        let peak = lock(&storage).peak_administrative_bytes;
         drop(evidence);
         assert_eq!(
             observed_bytes.load(Ordering::SeqCst),
@@ -284,11 +278,10 @@ mod tests {
         );
         let state = lock(&storage);
         assert_eq!(state.current_administrative_bytes, BASE_EVIDENCE + 12);
-        assert_eq!(state.peak_administrative_bytes, peak);
     }
 
     #[test]
-    fn failed_allocation_releases_only_its_admission_and_keeps_peak() {
+    fn failed_allocation_releases_only_its_actual_admission() {
         let _guard = test_evidence_allocation_guard();
         for over_envelope in [false, true] {
             let storage = storage();
@@ -302,12 +295,8 @@ mod tests {
             {
                 let mut state = lock(&storage);
                 state.current_administrative_bytes += 29;
-                state.peak_administrative_bytes = state
-                    .peak_administrative_bytes
-                    .max(state.current_administrative_bytes);
                 release_evidence(&mut state, 17);
             }
-            let peak = lock(&storage).peak_administrative_bytes;
             if over_envelope {
                 test_fail_next_evidence_over_envelope();
             } else {
@@ -336,7 +325,6 @@ mod tests {
             drop(evidence);
             let state = lock(&storage);
             assert_eq!(state.current_administrative_bytes, BASE_EVIDENCE + 12);
-            assert_eq!(state.peak_administrative_bytes, peak);
         }
     }
 
@@ -363,10 +351,7 @@ mod tests {
             let original_bytes = retained_bytes;
             let before = {
                 let state = storage.read();
-                (
-                    state.current_administrative_bytes,
-                    state.peak_administrative_bytes,
-                )
+                state.current_administrative_bytes
             };
             super::super::test_set_evidence_allocation_failure(true);
             for corrupt_credit in [false, true] {
@@ -398,13 +383,7 @@ mod tests {
                 assert_eq!(values.as_ptr(), original_pointer);
                 assert_eq!(values.capacity(), original_capacity);
                 let state = storage.read();
-                assert_eq!(
-                    (
-                        state.current_administrative_bytes,
-                        state.peak_administrative_bytes
-                    ),
-                    before
-                );
+                assert_eq!(state.current_administrative_bytes, before);
             }
             super::super::test_set_evidence_allocation_failure(false);
             drop(values);
@@ -431,7 +410,6 @@ mod tests {
             {
                 let mut state = storage.write();
                 state.current_administrative_bytes += original_bytes;
-                state.peak_administrative_bytes = state.current_administrative_bytes;
             }
             let desired_capacity = original_capacity + 1;
             let envelope =
@@ -439,6 +417,30 @@ mod tests {
                     .expect("replacement plan")
                     .candidate_envelope_bytes()
                     .expect("replacement envelope");
+            let limit = baseline + original_bytes + envelope;
+            storage.write().evidence_byte_limit = limit - 1;
+            let refused = try_grow_selected_evidence_vec(
+                StorageOwner(&mut storage),
+                &mut values,
+                desired_capacity,
+                &mut retained_bytes,
+                LedgerEvidencePurpose::Progress,
+            )
+            .unwrap_err();
+            assert_eq!(
+                refused,
+                LedgerEvidenceError::LimitExceeded {
+                    purpose: LedgerEvidencePurpose::Progress,
+                    value: limit,
+                    limit: limit - 1,
+                }
+            );
+            assert_eq!(values.as_ptr(), original_pointer);
+            assert_eq!(
+                storage.read().current_administrative_bytes,
+                baseline + original_bytes
+            );
+            storage.write().evidence_byte_limit = u64::MAX;
             for over_envelope in [false, true] {
                 if over_envelope {
                     test_fail_next_evidence_over_envelope();
@@ -463,10 +465,6 @@ mod tests {
                 assert_eq!(
                     state.current_administrative_bytes,
                     baseline + original_bytes
-                );
-                assert_eq!(
-                    state.peak_administrative_bytes,
-                    baseline + original_bytes + envelope
                 );
             }
             try_grow_selected_evidence_vec(

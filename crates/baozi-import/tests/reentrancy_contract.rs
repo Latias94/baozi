@@ -302,8 +302,6 @@ fn assert_equivalent(concurrent: &ImportReport, serial: &ImportReport) {
 
     assert_eq!(concurrent.scene().node_count(), serial.scene().node_count());
     assert_eq!(concurrent.scene().root_count(), serial.scene().root_count());
-    assert_eq!(concurrent.ledger().committed_scene_publications(), 1);
-    assert_eq!(serial.ledger().committed_scene_publications(), 1);
 }
 
 fn assert_observations(

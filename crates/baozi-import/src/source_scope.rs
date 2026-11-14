@@ -213,11 +213,7 @@ impl<'session> SourceScopeRecordBuilder<'session> {
     ) -> ParseResult<Self> {
         let document_bytes = selection_outcome.document().asset_path().capacity_bytes() as u64;
         let document_storage = scope
-            .reserve_retained_storage_cause(
-                ImportStorageClass::FormatNormalization,
-                document_bytes,
-                u64::from(document_bytes != 0),
-            )
+            .reserve_retained_storage_cause(ImportStorageClass::FormatNormalization, document_bytes)
             .map_err(|cause| scope.source_scope_abort(cause))?;
         Ok(Self {
             issuer: scope.session_issuer(),

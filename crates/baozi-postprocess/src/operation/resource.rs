@@ -9,8 +9,12 @@ use super::PostProcessDimension;
 /// Bounded resource facts owned independently of the invocation and its local runtime.
 ///
 /// Frozen scalar facts remain usable after the original runtime and source are released.
+#[derive(PartialEq, Eq)]
 pub struct PostProcessResourceEvidence {
-    counters: [u64; 10],
+    peak_live_bytes: u64,
+    peak_staging_bytes: u64,
+    attempted_work_actions: u64,
+    consumed_work_actions: u64,
 }
 
 impl PostProcessResourceEvidence {
@@ -19,11 +23,7 @@ impl PostProcessResourceEvidence {
         super::runtime::WORK_ACTION_CONTRACT
     }
 
-    pub(crate) fn from_snapshot(
-        snapshot: RetainedStorage<LedgerSnapshot>,
-        scene_outputs: u64,
-        evidence_members: u64,
-    ) -> Self {
+    pub(crate) fn from_snapshot(snapshot: RetainedStorage<LedgerSnapshot>) -> Self {
         let facts = snapshot.as_ref();
         let work = facts
             .dimension(PostProcessDimension::Work as usize)
@@ -31,107 +31,59 @@ impl PostProcessResourceEvidence {
         let scratch = facts
             .dimension(PostProcessDimension::ScratchBytes as usize)
             .expect("the original scratch role exists");
-        let counters = [
-            facts.current_live_bytes(),
-            facts.peak_live_bytes(),
-            facts.active_reservations(),
-            work.attempted(),
-            work.consumed(),
-            scratch.peak_live_bytes(),
-            scene_outputs,
-            facts.current_administrative_bytes(),
-            facts.peak_administrative_bytes(),
-            evidence_members,
-        ];
-        // These are terminal-boundary observations. Release the actual snapshot backing now;
-        // its copied scalars never claim ownership of the original allocation.
+        let resources = Self {
+            peak_live_bytes: facts.peak_live_bytes(),
+            peak_staging_bytes: scratch.peak_live_bytes(),
+            attempted_work_actions: work.attempted(),
+            consumed_work_actions: work.consumed(),
+        };
+        // Release the snapshot backing after copying the invocation's work and peak facts.
         drop(snapshot);
-        Self { counters }
+        resources
     }
 
     pub(crate) fn preparation(attempted: u64, consumed: u64, peak_staging: u64) -> Self {
         Self {
-            counters: [
-                0,
-                peak_staging,
-                0,
-                attempted,
-                consumed,
-                peak_staging,
-                0,
-                0,
-                0,
-                0,
-            ],
+            peak_live_bytes: peak_staging,
+            peak_staging_bytes: peak_staging,
+            attempted_work_actions: attempted,
+            consumed_work_actions: consumed,
         }
     }
 
     /// The preparation scratch was destroyed before canonical execution began.
     pub(crate) fn prepend_preparation(&mut self, prefix: &Self) {
-        self.counters[1] = self.counters[1].max(prefix.counters[1]);
-        self.counters[3] = self.counters[3]
-            .checked_add(prefix.counters[3])
+        self.peak_live_bytes = self.peak_live_bytes.max(prefix.peak_live_bytes);
+        self.attempted_work_actions = self
+            .attempted_work_actions
+            .checked_add(prefix.attempted_work_actions)
             .expect("the joint attempted budget was admitted before work");
-        self.counters[4] = self.counters[4]
-            .checked_add(prefix.counters[4])
+        self.consumed_work_actions = self
+            .consumed_work_actions
+            .checked_add(prefix.consumed_work_actions)
             .expect("completed work cannot exceed admitted attempted work");
-        self.counters[5] = self.counters[5].max(prefix.counters[5]);
-    }
-
-    fn counter_values(&self) -> [u64; 10] {
-        self.counters
-    }
-
-    /// Returns operation-live bytes at the terminal boundary.
-    pub fn current_live_bytes(&self) -> u64 {
-        self.counters[0]
+        self.peak_staging_bytes = self.peak_staging_bytes.max(prefix.peak_staging_bytes);
     }
 
     /// Returns the invocation's operation-live high-water mark.
     pub fn peak_live_bytes(&self) -> u64 {
-        self.counters[1]
-    }
-
-    /// Returns live linear reservations at the terminal boundary.
-    pub fn active_reservations(&self) -> u64 {
-        self.counters[2]
+        self.peak_live_bytes
     }
 
     /// Returns attempted real actions, including denied admission and delegated Core work.
     pub fn attempted_work_actions(&self) -> u64 {
-        self.counters[3]
+        self.attempted_work_actions
     }
 
     /// Returns normally returned real actions, including semantic-error returns.
     /// It does not count successful normal tuples or control credits.
     pub fn consumed_work_actions(&self) -> u64 {
-        self.counters[4]
+        self.consumed_work_actions
     }
 
     /// Returns the temporary staging capacity high-water mark.
     pub fn peak_staging_bytes(&self) -> u64 {
-        self.counters[5]
-    }
-
-    /// Returns the number of committed Scene outputs: one for a changed success, otherwise zero.
-    pub fn committed_scene_outputs(&self) -> u64 {
-        self.counters[6]
-    }
-
-    /// Returns ledger evidence capacity at terminal capture, before its backing was released.
-    pub fn current_administrative_bytes(&self) -> u64 {
-        self.counters[7]
-    }
-
-    /// Returns the ledger evidence capacity high-water mark.
-    pub fn peak_administrative_bytes(&self) -> u64 {
-        self.counters[8]
-    }
-
-    /// Returns retained typed evidence buffers: target rows, corner origins and face offsets.
-    /// Empty buffers and inline Space facts contribute zero.
-    pub fn published_outcome_evidence_members(&self) -> u64 {
-        self.counters[9]
+        self.peak_staging_bytes
     }
 }
 
@@ -140,15 +92,10 @@ impl fmt::Debug for PostProcessResourceEvidence {
         formatter
             .debug_struct("PostProcessResourceEvidence")
             .field("work_action_contract", &self.work_action_contract())
-            .field("counters", &self.counter_values())
+            .field("peak_live_bytes", &self.peak_live_bytes)
+            .field("peak_staging_bytes", &self.peak_staging_bytes)
+            .field("attempted_work_actions", &self.attempted_work_actions)
+            .field("consumed_work_actions", &self.consumed_work_actions)
             .finish_non_exhaustive()
     }
 }
-
-impl PartialEq for PostProcessResourceEvidence {
-    fn eq(&self, other: &Self) -> bool {
-        self.counter_values() == other.counter_values()
-    }
-}
-
-impl Eq for PostProcessResourceEvidence {}

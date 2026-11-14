@@ -3948,7 +3948,6 @@ mod resource_work_tests {
         let failure = result
             .expect_err("inspection stops before scene construction")
             .into_operation_failure()?;
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
         Ok((failure, completed.load(Ordering::SeqCst)))
     }
 

@@ -123,7 +123,7 @@ fn retain_geometry(
             construction.retain(execution, canonical_index_by_local)
         })
         .unwrap();
-    finish_output(operation, geometry).0
+    finish_output(operation, geometry)
 }
 
 fn with_fixture<T>(
@@ -673,10 +673,10 @@ fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
             assert_eq!(allocations.bytes_current, 0);
         }
         let allocations = allocation_counter::measure(|| {
-            let (storage, bytes, allocations) = measure(input)
+            let (storage, bytes) = measure(input)
                 .build(mapping, geometry, deformation, &mut Control::default())
                 .unwrap();
-            assert_eq!(allocations, 7);
+
             assert!(bytes >= 8 + 11 * 8 + (36 + 14 + 14) * 4);
             drop(storage);
         });
@@ -705,10 +705,10 @@ fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
         );
         let mut control = Control::default();
         let allocations = allocation_counter::measure(|| {
-            let (storage, bytes, allocations) = construction
+            let (storage, bytes) = construction
                 .build(mapping, geometry, deformation, &mut control)
                 .unwrap();
-            assert_eq!((bytes, allocations), (0, 0));
+            assert_eq!(bytes, 0);
             assert!(storage.clips.is_empty() && storage.channels.is_empty());
             assert!(storage.times.is_empty() && storage.values.is_empty());
             assert!(
@@ -837,7 +837,7 @@ fn clip(source_index: u32, offset: u32, count: u32) -> AnimationClipAuthoring<'s
 fn build_input(
     input: AnimationAuthoringBatch<'_>,
     control: &mut Control,
-) -> Result<(AnimationStorage, u64, u64), AnimationStorageBuildError<Interrupted>> {
+) -> Result<(AnimationStorage, u64), AnimationStorageBuildError<Interrupted>> {
     with_empty_targets(|mapping, geometry, deformation| {
         measure(input).build(mapping, geometry, deformation, control)
     })
@@ -861,7 +861,7 @@ fn writer_preserves_absent_empty_unicode_and_maximum_length_names() {
         }
         let clips = [authored];
         let mut control = Control::default();
-        let (storage, _, _) =
+        let (storage, _) =
             build_input(AnimationAuthoringBatch::new(&clips, &[]), &mut control).unwrap();
         assert_eq!(storage.clips[0].source_index, 17);
         assert_eq!(
@@ -1054,7 +1054,7 @@ fn writer_requires_keys_and_preserves_precise_finite_times_outside_clip_duration
         AnimationTimeDomain::Ticks { rate: None },
         AuthoringRange::new(0, 1),
     )];
-    let (storage, _, _) = build_input(
+    let (storage, _) = build_input(
         AnimationAuthoringBatch::new(&clips, &channels),
         &mut Control::default(),
     )
@@ -1330,7 +1330,7 @@ fn rotation_values_require_unit_quaternions_while_derivatives_only_require_finit
         Presence::Present(&[f32::MAX; 8]),
         Presence::Present(&[0.0; 8]),
     )];
-    let (storage, _, _) = build_input(
+    let (storage, _) = build_input(
         AnimationAuthoringBatch::new(&clips, &channels),
         &mut Control::default(),
     )

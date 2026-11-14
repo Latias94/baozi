@@ -37,7 +37,7 @@ pub mod __retained_store_integration {
             StoreOutputStorageBuildError, StoreStorageObservation,
         };
         pub use crate::ledger::RetainedStorageAttributionError;
-        pub use crate::retained::{RetainedStorage, SharedRetainedStorage, StoreOutputLineage};
+        pub use crate::retained::{RetainedStorage, SharedRetainedStorage};
     }
 }
 pub use control::{
@@ -53,9 +53,3 @@ pub use ledger::{
     LedgerSnapshot,
 };
 pub use owner::OperationOwner;
-pub use retained::{
-    PhysicalStorageAccount, PhysicalStorageAccountCreateError, PhysicalStorageAccountFactory,
-    PhysicalStorageAccountFactoryCreateError, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountFactorySnapshot, PhysicalStorageAccountLimits,
-    PhysicalStorageAccountSnapshot, PhysicalStorageLimitError,
-};

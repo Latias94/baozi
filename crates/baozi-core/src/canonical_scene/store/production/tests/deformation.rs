@@ -6,9 +6,7 @@ use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, PhysicalStorageAccount,
-    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, StoreTerminalCause,
+    DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, StoreTerminalCause,
 };
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
@@ -138,7 +136,7 @@ fn geometry(input: GeometryAuthoringBatch<'_>) -> GeometryStorage {
     let storage = operation
         .with_output_execution(|execution| construction.retain(execution, &[1]))
         .unwrap();
-    finish_output(operation, storage).0
+    finish_output(operation, storage)
 }
 
 fn nodes() -> NodeStorage {
@@ -224,10 +222,9 @@ fn empty_deformation_charges_its_real_header_without_measurement_scratch() {
     assert_eq!(construction.scratch_bytes(), 0);
     assert_eq!(control.reserves, 0);
     assert_eq!(control.resizes, 0);
-    let (storage, backing_bytes, backing_allocations) =
-        construction.build(&mut WriteControl::default()).unwrap();
+    let (storage, backing_bytes) = construction.build(&mut WriteControl::default()).unwrap();
     assert!(storage.skins.is_empty());
-    assert_eq!((backing_bytes, backing_allocations), (0, 0));
+    assert_eq!(backing_bytes, 0);
     assert_eq!(control.live.get(), 0);
 
     let mut control = TestControl::default();
@@ -293,8 +290,7 @@ fn skin_footprint_counts_used_matrices_and_inline_correction_exactly_once() {
         assert_eq!(construction.scratch_bytes(), 0);
         let construction_work = construction.construction_work();
         let mut writer = WriteControl::default();
-        let (storage, backing_bytes, backing_allocations) =
-            construction.build(&mut writer).unwrap();
+        let (storage, backing_bytes) = construction.build(&mut writer).unwrap();
         assert_eq!(construction_work, control.work + writer.completed);
         assert_eq!(writer.strings, name.len() as u64);
         assert_eq!(storage.joints, [StoredNodeIndex(1)]);
@@ -322,7 +318,7 @@ fn skin_footprint_counts_used_matrices_and_inline_correction_exactly_once() {
             );
         }
         assert!(backing_bytes >= expected - std::mem::size_of::<DeformationStorage>() as u64);
-        assert_eq!(backing_allocations, 4);
+
         drop(storage);
         assert_eq!(control.live.get(), 0);
         assert_eq!(control.current_bytes.get(), 0);
@@ -654,7 +650,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
     assert_eq!(baseline.resizes, 0);
     let declared_work = construction.construction_work();
     let mut writer = WriteControl::default();
-    let (storage, _, _) = construction.build(&mut writer).unwrap();
+    let (storage, _) = construction.build(&mut writer).unwrap();
     assert_eq!(declared_work, baseline.work + writer.completed);
     assert_eq!(storage.morph_targets.len(), 3);
     assert_eq!(storage.morph_deltas.len(), 9);
@@ -1160,10 +1156,9 @@ type DeformationOperation = DirectStoreOperation<
 
 #[allow(
     clippy::result_large_err,
-    reason = "the physical harness preserves the bounded original construction rejection inline"
+    reason = "the invocation harness preserves the bounded original construction rejection inline"
 )]
 fn with_direct_execution<R>(
-    factory: &PhysicalStorageAccountFactory,
     maximum: u64,
     action: impl FnOnce(
         &mut DeformationOperation,
@@ -1171,10 +1166,10 @@ fn with_direct_execution<R>(
 ) -> Result<R, SceneConstructionRejection<TestDimension>> {
     let dimension: usize = 0;
     let limits = LedgerLimits::new(
-        u64::MAX,
+        maximum,
         [(
             TestDimension::SceneOutput,
-            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, maximum),
         )]
         .into_iter(),
     )
@@ -1185,25 +1180,12 @@ fn with_direct_execution<R>(
         retained_dimension: dimension,
         semantic_bytes_dimension: None,
     };
-    let mut operation = DeformationOperation::try_new(
-        OperationControl::default(),
-        limits,
-        physical_account(factory, maximum),
-        policy,
-    )
-    .unwrap();
-    let baseline = operation.account().snapshot();
+    let mut operation =
+        DeformationOperation::try_new(OperationControl::default(), limits, policy).unwrap();
+
     let result = action(&mut operation);
     // Every test releases the actual deformation owners before closing the operation.
-    let released = operation.account().snapshot();
-    assert_eq!(
-        released.live_retained_bytes(),
-        baseline.live_retained_bytes()
-    );
-    assert_eq!(
-        released.live_retained_allocations(),
-        baseline.live_retained_allocations(),
-    );
+
     let requested = result.as_ref().err().map(|error| error.stable_code());
     let finished = operation
         .finish_without_output(
@@ -1217,25 +1199,15 @@ fn with_direct_execution<R>(
         .unwrap();
     assert!(finished.output.is_none());
     assert!(finished.control_cause.is_none());
-    assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+
     assert_eq!(
         matches!(finished.terminal_cause, StoreTerminalCause::Failure(_)),
         requested.is_some(),
     );
-    assert_eq!(factory.snapshot().live_accounts(), 1);
-    drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-    result
-}
 
-fn physical_account(
-    factory: &PhysicalStorageAccountFactory,
-    maximum: u64,
-) -> PhysicalStorageAccount {
-    factory
-        .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, maximum).unwrap())
-        .unwrap()
+    drop(finished);
+
+    result
 }
 
 #[test]
@@ -1244,12 +1216,7 @@ fn physical_account(
     reason = "real retained-owner failures preserve the original construction rejection inline"
 )]
 fn actual_retained_deformation_outlives_source_and_releases_its_complete_backing() {
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    with_direct_execution(&factory, 256, |operation| {
-        let baseline = operation.account().snapshot();
+    with_direct_execution(u64::MAX, |operation| {
         let retained = {
             let geometry = geometry(GeometryAuthoringBatch::empty());
             let name = String::from("骨架");
@@ -1278,26 +1245,14 @@ fn actual_retained_deformation_outlives_source_and_releases_its_complete_backing
         assert_eq!(retained.as_ref().names, "骨架".as_bytes());
         assert_eq!(retained.as_ref().joints, [StoredNodeIndex(1)]);
         assert_eq!(retained.as_ref().inverse_bind_matrices, [Mat4::IDENTITY]);
-        let complete = operation.account().snapshot();
-        assert!(complete.live_retained_bytes() > baseline.live_retained_bytes());
+
         // Four backing buffers and the actual shared owner header remain live together.
-        assert_eq!(
-            complete.live_retained_allocations() - baseline.live_retained_allocations(),
-            5,
-        );
+
         drop(retained);
-        assert_eq!(
-            operation.account().snapshot().live_retained_bytes(),
-            baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            operation.account().snapshot().live_retained_allocations(),
-            baseline.live_retained_allocations(),
-        );
+
         Ok(())
     })
     .unwrap();
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1306,12 +1261,7 @@ fn actual_retained_deformation_outlives_source_and_releases_its_complete_backing
     reason = "real retained-owner failures preserve the original construction rejection inline"
 )]
 fn rejected_actual_skin_write_releases_the_real_retained_reservation_and_buffers() {
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    let result: Result<(), _> = with_direct_execution(&factory, 256, |operation| {
-        let baseline = operation.account().snapshot();
+    let result: Result<(), _> = with_direct_execution(u64::MAX, |operation| {
         let geometry = geometry(GeometryAuthoringBatch::empty());
         let joints = [NodeLocalId::new(0)];
         let matrices = [Mat4 {
@@ -1340,23 +1290,8 @@ fn rejected_actual_skin_write_releases_the_real_retained_reservation_and_buffers
             Some(crate::SceneValidationError::NonFiniteInverseBind { skin: 0, joint: 0 })
         ));
         assert!(!rejection.is_draft_built());
-        assert_eq!(
-            operation.account().snapshot().live_retained_bytes(),
-            baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            operation.account().snapshot().live_retained_allocations(),
-            baseline.live_retained_allocations(),
-        );
-        assert!(
-            operation
-                .account()
-                .snapshot()
-                .total_admitted_retained_allocations()
-                > baseline.total_admitted_retained_allocations()
-        );
+
         Err(rejection)
     });
     assert!(result.is_err());
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

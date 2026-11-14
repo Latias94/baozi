@@ -843,7 +843,6 @@ fn denied_alias_is_authorized_before_an_allowed_cache_entry_can_be_reused() {
     assert_dimension(report.ledger(), ImportDimension::DependencyReference, 2, 2);
     assert_dimension(report.ledger(), ImportDimension::AssetOpen, 2, 2);
     assert_dimension(report.ledger(), ImportDimension::DependencyBytes, 7, 7);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -995,7 +994,6 @@ fn requiredness_and_loss_disposition_share_one_physical_failure_but_bill_each_re
     assert_dimension(failure.ledger(), ImportDimension::DependencyReference, 2, 2);
     assert_dimension(failure.ledger(), ImportDimension::AssetOpen, 2, 1);
     assert_dimension(failure.ledger(), ImportDimension::DependencyBytes, 0, 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]

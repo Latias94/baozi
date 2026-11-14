@@ -5,9 +5,8 @@ use baozi_operation::{
     CancellationOrigin, CancellationSignal, CancellationToken, CapacityPlan, ControlCause,
     CounterClass, DimensionPolicy, FinalProgress, LedgerCause, LedgerEvidenceError,
     LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError, OperationControl, OperationOwner,
-    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, ProgressDecision, ProgressDeliveryLimits, ProgressEvent,
-    ProgressObserver, ProgressPhase, ProgressUnit, StoreRuntimeError, StoreTerminalCause,
+    ProgressDecision, ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressPhase,
+    ProgressUnit, StoreRuntimeError, StoreTerminalCause,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -55,17 +54,8 @@ enum Dimension {
 
 type Direct = DirectStoreOperation<TestOwner, ObserverPhase, Unit, Dimension>;
 
-fn direct_owner(
-    control: OperationControl<ObserverPhase, Unit>,
-) -> (Direct, PhysicalStorageAccountFactory) {
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    let account = factory
-        .try_create_account(PhysicalStorageAccountLimits::new(16_384, 32).unwrap())
-        .unwrap();
-    let operation = Direct::try_new(
+fn direct_operation(control: OperationControl<ObserverPhase, Unit>) -> Direct {
+    Direct::try_new(
         control,
         LedgerLimits::new(
             16_384,
@@ -83,7 +73,6 @@ fn direct_owner(
             .into_iter(),
         )
         .unwrap(),
-        account,
         StoreExecutionPolicy {
             work_dimension: Dimension::Records as usize,
             scratch_dimension: Dimension::AssetBytes as usize,
@@ -91,12 +80,7 @@ fn direct_owner(
             semantic_bytes_dimension: None,
         },
     )
-    .unwrap();
-    (operation, factory)
-}
-
-fn direct_operation(control: OperationControl<ObserverPhase, Unit>) -> Direct {
-    direct_owner(control).0
+    .unwrap()
 }
 
 fn direct_progress(operation: &mut Direct, phase: ObserverPhase, completed: u64, total: u64) {
@@ -112,11 +96,8 @@ fn direct_storage(operation: &mut Direct, length: usize) -> RetainedStorage<Vec<
     operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
             let bytes = plan.envelope_delta_bytes().unwrap();
-            let mut reservation = actions.reserve_retained(
-                Dimension::OutputBytes as usize,
-                bytes,
-                u64::from(bytes != 0),
-            )?;
+            let mut reservation =
+                actions.reserve_retained(Dimension::OutputBytes as usize, bytes)?;
             let mut values = Vec::new();
             values
                 .try_reserve_exact(plan.allocator_additional())
@@ -124,7 +105,15 @@ fn direct_storage(operation: &mut Direct, length: usize) -> RetainedStorage<Vec<
             let actual = plan.finish(values.len(), values.capacity()).unwrap();
             actions.resize(&mut reservation, actual)?;
             values.resize(length, 42);
-            reservation.bind_storage(values)
+            Ok(reservation.bind_storage(values))
+        })
+        .unwrap()
+}
+
+fn live_bytes(operation: &mut Direct, dimension: Dimension) -> u64 {
+    operation
+        .with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|context| {
+            Ok(context.dimension_state(dimension as usize)?.live_bytes())
         })
         .unwrap()
 }

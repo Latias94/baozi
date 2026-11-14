@@ -4,7 +4,7 @@ use super::super::construction::ProfileConstruction;
 use super::super::*;
 use super::{MetadataDescriptorCursor, ProfileBuildResult, semantic_unit};
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
     capacity, count_work, finish, push,
 };
 use baozi_operation::{CapacityPlan, StorePlanError};
@@ -54,7 +54,7 @@ impl ProfileStatePlan {
         construction: &ProfileConstruction<'_, '_>,
         metadata: &MetadataPayloads,
         control: &mut C,
-    ) -> ProfileBuildResult<(ProfileState, u64, u64), C::Error> {
+    ) -> ProfileBuildResult<(ProfileState, u64), C::Error> {
         let p = self.capacities;
         let source_count = u32::try_from(construction.input.source_identities().len())
             .map_err(|_| TypedStorageBuildError::Invariant)?;
@@ -156,7 +156,7 @@ impl ProfileStatePlan {
                 .into());
             }
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&source_origins, p[0])?,
             finish(&metadata_entries, p[1])?,
         ])?;
@@ -166,7 +166,6 @@ impl ProfileStatePlan {
                 metadata_entries,
             },
             bytes,
-            allocations,
         ))
     }
 }

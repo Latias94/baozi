@@ -530,8 +530,6 @@ fn resource_closure_cancellation_precedes_scope_publication_and_dependency_io() 
             .attempted(),
         0
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
 }
 

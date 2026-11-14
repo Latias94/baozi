@@ -13,8 +13,7 @@ use baozi_operation::__retained_store_integration::authority::{
     StoreExecutionPolicy, StoreImporterBoundary,
 };
 use baozi_operation::{
-    ControlCause, DimensionPolicy, LedgerCause, LedgerLimits, LedgerLimitsError,
-    PhysicalStorageAccount, StoreRuntimeError,
+    ControlCause, DimensionPolicy, LedgerCause, LedgerLimits, LedgerLimitsError, StoreRuntimeError,
 };
 
 use crate::error::ScopeAbortCause;
@@ -131,7 +130,7 @@ pub(crate) struct ImportStorePlan {
 /// the numerical operation and actual candidate alive until parser acceptance and cleanup finish.
 pub(crate) struct ImportStoreSessionOwner {
     // One startup-admitted cell keeps the large linear state out of every import stack frame.
-    // AccountedVec destroys the actual cell before releasing its physical and ledger charge.
+    // AccountedVec destroys the actual cell before releasing its invocation byte charge.
     storage: AccountedVec<ImportStoreSessionData>,
 }
 
@@ -178,7 +177,6 @@ impl std::error::Error for ImportStoreSessionStartError {
 impl ImportStoreSessionOwner {
     pub(crate) fn try_new(
         control: ImportOperationControl,
-        account: PhysicalStorageAccount,
         plan: ImportStorePlan,
     ) -> Result<Self, ImportStoreSessionStartError> {
         let ImportStorePlan { limits } = plan;
@@ -188,13 +186,13 @@ impl ImportStoreSessionOwner {
             retained_dimension: ImportDimension::CanonicalOutputBytes as usize,
             semantic_bytes_dimension: Some(ImportDimension::CanonicalStringBytes as usize),
         };
-        let mut operation = ImportStoreOperation::try_new(control, limits, account, policy)
+        let mut operation = ImportStoreOperation::try_new(control, limits, policy)
             .map_err(ImportStoreSessionStartError::Start)?;
         let mut storage = AccountedVec::new();
         storage
             .try_reserve_capacity(1, "import-session-state", |bytes| {
                 operation
-                    .reserve_initial_storage(ImportDimension::ScratchBytes as usize, bytes, 1)
+                    .reserve_initial_storage(ImportDimension::ScratchBytes as usize, bytes)
                     .map(|raw| ImportStoreReservation {
                         raw: Some(raw),
                         bytes,
@@ -219,11 +217,6 @@ impl ImportStoreSessionOwner {
         // Destroy the actual cell backing before final control and publication.
         drop(self);
         data
-    }
-
-    #[cfg(test)]
-    pub(crate) fn account(&self) -> &PhysicalStorageAccount {
-        self.storage[0].operation.account()
     }
 
     pub(crate) fn check_execution_running(&self) -> Result<(), ImportStoreHostError> {
@@ -488,10 +481,7 @@ mod tests {
     use crate::store::ImportParserOutcome;
     use baozi_core::__scene_integration::integration::SceneConstruction;
     use baozi_core::SceneValidationLimits;
-    use baozi_operation::{
-        CancellationOrigin, CancellationSignal, PhysicalStorageAccountFactory,
-        PhysicalStorageAccountFactoryLimits, PhysicalStorageAccountLimits, StoreCompletionError,
-    };
+    use baozi_operation::{CancellationOrigin, CancellationSignal, StoreCompletionError};
 
     use crate::ledger::{
         ImportOperationControl, ImportTerminalCause, ImportTerminalFailure,
@@ -538,19 +528,10 @@ mod tests {
     fn start_store_owner(
         limits: ResourceLimits,
         control: ImportOperationControl,
-    ) -> (ImportStoreSessionOwner, PhysicalStorageAccountFactory) {
+    ) -> ImportStoreSessionOwner {
         let plan = try_import_store_plan(&limits).expect("test import store plan must be valid");
-        let factory = PhysicalStorageAccountFactory::try_new(
-            PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-        )
-        .unwrap();
-        let physical_account = factory
-            .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
-            .unwrap();
 
-        let owner = ImportStoreSessionOwner::try_new(control, physical_account, plan)
-            .expect("the import store owner must start");
-        (owner, factory)
+        ImportStoreSessionOwner::try_new(control, plan).expect("the import store owner must start")
     }
 
     #[allow(clippy::result_large_err)]
@@ -558,38 +539,32 @@ mod tests {
         limits: ResourceLimits,
         control: ImportOperationControl,
         outcome: ImportParserOutcome,
-        body: impl FnOnce(&mut ImportStoreSessionOwner, &PhysicalStorageAccountFactory),
-    ) -> (
-        Result<ImportStoreTerminalOutcome, StoreCompletionError<ImportDimension>>,
-        PhysicalStorageAccountFactory,
-    ) {
-        let (finish, factory) = request_scene_body(limits, control, outcome, body);
-        (scene_activation::finish_scene(finish), factory)
+        body: impl FnOnce(&mut ImportStoreSessionOwner),
+    ) -> Result<ImportStoreTerminalOutcome, StoreCompletionError<ImportDimension>> {
+        let finish = request_scene_body(limits, control, outcome, body);
+        scene_activation::finish_scene(finish)
     }
 
     pub(super) fn request_scene_body(
         limits: ResourceLimits,
         control: ImportOperationControl,
         outcome: ImportParserOutcome,
-        body: impl FnOnce(&mut ImportStoreSessionOwner, &PhysicalStorageAccountFactory),
-    ) -> (ImportStoreFinish, PhysicalStorageAccountFactory) {
-        let (mut owner, factory) = start_store_owner(limits, control);
-        body(&mut owner, &factory);
+        body: impl FnOnce(&mut ImportStoreSessionOwner),
+    ) -> ImportStoreFinish {
+        let mut owner = start_store_owner(limits, control);
+        body(&mut owner);
         // The callback's captured parser scratch is destroyed before entering final control.
-        (owner.into_finish(outcome), factory)
+        owner.into_finish(outcome)
     }
 
-    fn inspect_store_body(
-        body: impl FnOnce(&mut ImportStoreSessionOwner, &PhysicalStorageAccountFactory),
-    ) {
-        let (finish, factory) = request_scene_body(
+    fn inspect_store_body(body: impl FnOnce(&mut ImportStoreSessionOwner)) {
+        let finish = request_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
             body,
         );
         drop(finish);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     fn with_root<R>(
@@ -722,18 +697,8 @@ mod tests {
                 baozi_operation::ProgressDecision::Continue
             },
         );
-        let factory = PhysicalStorageAccountFactory::try_new(
-            PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-        )
-        .unwrap();
-        let account = factory
-            .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
-            .unwrap();
-        let result = ImportStoreSessionOwner::try_new(
-            control,
-            account,
-            try_import_store_plan(&limits).unwrap(),
-        );
+        let result =
+            ImportStoreSessionOwner::try_new(control, try_import_store_plan(&limits).unwrap());
         assert!(matches!(
             result,
             Err(ImportStoreSessionStartError::Start(StoreRuntimeError::Ledger(
@@ -746,16 +711,15 @@ mod tests {
             ))) if value > 0
         ));
         assert_eq!(callbacks.load(Ordering::Acquire), 0);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn session_owner_drives_node_scene_success_on_the_same_import_ledger() {
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
-            |owner, _account| {
+            |owner| {
                 with_root(owner, |exec| {
                     let group = [ImportDimension::DetectionWork];
                     exec.run_fallible_action(group, [1], || Ok::<_, ()>(()))?
@@ -784,12 +748,10 @@ mod tests {
             .expect("the terminal ledger retains canonical work");
         assert!(work.attempted() > 0);
         assert_eq!(work.attempted(), work.consumed());
-        assert_eq!(evidence.committed_scene_publications(), 1);
         let canonical = evidence
             .dimension(ImportDimension::CanonicalOutputBytes)
             .expect("the terminal ledger retains the actual output byte attribution");
         assert!(canonical.peak_live_bytes() > 0);
-        assert_eq!(canonical.current_live_bytes(), 0);
 
         let scratch = evidence
             .dimension(ImportDimension::ScratchBytes)
@@ -797,23 +759,22 @@ mod tests {
         assert!(scratch.peak_live_bytes() > 0);
 
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn scene_submission_keeps_parser_scratch_until_parser_cleanup() {
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
-            |owner, _factory| {
+            |owner| {
                 let parser_scratch =
                     with_root(owner, |exec| exec.reserve(ImportDimension::ScratchBytes, 8))
                         .expect("parser scratch must remain live until Scene submission returns");
 
                 submit_two_node(owner)
                     .expect("Scene submission must allow parser scratch until parser cleanup");
-                assert!(owner.account().snapshot().live_retained_bytes() >= 8);
+                assert_eq!(parser_scratch.bytes(), 8);
                 drop(parser_scratch);
             },
         );
@@ -821,16 +782,23 @@ mod tests {
         assert!(terminal.is_success());
 
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn consuming_finalization_preserves_scene_and_unique_terminal_evidence() {
-        let (finish, factory) = request_scene_body(
+        let observer = Arc::new(());
+        let observer_lifetime = Arc::downgrade(&observer);
+        let control = ImportOperationControl::default().with_progress_observer(
+            move |_: baozi_operation::ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+                let _observer = &observer;
+                baozi_operation::ProgressDecision::Continue
+            },
+        );
+        let finish = request_scene_body(
             ResourceLimits::default(),
-            ImportOperationControl::default(),
+            control,
             ImportParserOutcome::Accepted,
-            |owner, _| submit_two_node(owner).unwrap(),
+            |owner| submit_two_node(owner).unwrap(),
         );
         let outcome = finish_scene(finish)
             .expect("the accepted candidate must finish through one consuming terminal seam");
@@ -840,15 +808,12 @@ mod tests {
         };
         assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
         assert_eq!(scene.node_count(), 2);
-        assert_eq!(evidence.committed_scene_publications(), 1);
-        assert!(evidence.current_administrative_bytes() > 0);
+        assert!(observer_lifetime.upgrade().is_none());
 
-        assert_eq!(factory.snapshot().live_accounts(), 1);
         drop(scene);
-        assert_eq!(factory.snapshot().live_accounts(), 1);
-        assert_eq!(evidence.committed_scene_publications(), 1);
+        assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
+        assert!(evidence.peak_live_bytes() > 0);
         drop(evidence);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
@@ -892,11 +857,11 @@ mod tests {
             dropped: Arc::clone(&capture_dropped),
         };
 
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             control,
             ImportParserOutcome::Accepted,
-            move |owner, _account| {
+            move |owner| {
                 let scratch =
                     with_root(owner, |exec| exec.reserve(ImportDimension::ScratchBytes, 8))
                         .unwrap();
@@ -908,19 +873,16 @@ mod tests {
         assert!(terminal.is_success());
         assert!(capture_dropped.load(Ordering::Acquire));
         assert!(final_observed.load(Ordering::Acquire));
-        assert_eq!(terminal.evidence().current_live_bytes(), 0);
-        assert_eq!(terminal.evidence().active_reservations(), 0);
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn session_owner_without_scene_submission_prepares_requested_terminal_on_the_same_ledger() {
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
-            |owner, _account| {
+            |owner| {
                 with_root(owner, |exec| {
                     let group = [ImportDimension::DetectionWork];
                     exec.run_fallible_action(group, [1], || Ok::<_, ()>(()))?
@@ -953,21 +915,19 @@ mod tests {
             .expect("the terminal must retain pre-activation producer work");
         assert_eq!(detection.attempted(), 1);
         assert_eq!(detection.consumed(), 1);
-        assert_eq!(evidence.committed_scene_publications(), 0);
 
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn failure_preserves_error_storage_until_its_actual_owner_drops() {
         let mut retained_context = None;
         let mut context_bytes = 0;
-        let (terminal, factory) = run_scene_body(
+        let terminal = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
-            |owner, _| {
+            |owner| {
                 let source = baozi_io::AssetPath::new("models/error.asset").unwrap();
                 let (context, storage) = owner
                     .with_root_execution(|execution| {
@@ -995,49 +955,40 @@ mod tests {
         let terminal = terminal.unwrap();
         let context = retained_context.unwrap();
         assert!(!terminal.is_success());
-        assert_eq!(terminal.evidence().current_live_bytes(), 0);
-        assert_eq!(terminal.evidence().active_reservations(), 0);
         assert!(context_bytes > 0);
-        assert_eq!(factory.snapshot().live_accounts(), 1);
         assert!(context.cause().dependency_context().is_some());
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 1);
         drop(context);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn terminal_snapshot_contains_the_complete_fixed_rows_without_a_second_directory() {
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
-            |owner, _| submit_two_node(owner).unwrap(),
+            |owner| submit_two_node(owner).unwrap(),
         );
         let terminal = prepared.unwrap();
         let evidence = terminal.evidence();
         let snapshot = evidence.snapshot();
         assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
-        assert_eq!(evidence.current_live_bytes(), 0);
-        assert_eq!(evidence.active_reservations(), 0);
         for dimension in ImportDimension::ALL {
-            let row = snapshot
+            snapshot
                 .dimension(dimension as usize)
                 .expect("every import dimension retains its ordinal terminal row");
-            assert_eq!(row.current_live_bytes(), 0);
         }
         assert!(snapshot.dimension(ImportDimension::ALL.len()).is_none());
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn terminal_snapshot_preserves_original_cause_authority_for_a_rejected_parser() {
-        let (prepared, _account) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
-            |owner, _account| {
+            |owner| {
                 submit_two_node(owner)
                     .expect("the import owner must activate the exact NodeScene request");
             },
@@ -1060,11 +1011,11 @@ mod tests {
 
     #[test]
     fn terminal_snapshot_reads_requested_cause_from_authoring_rejection() {
-        let (prepared, _account) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
-            |owner, _account| {
+            |owner| {
                 let result = submit_invalid_parent(owner);
                 assert!(matches!(
                     result,
@@ -1106,11 +1057,11 @@ mod tests {
         let cancellation = CancelOnSignalPoll::new();
         let control = ImportOperationControl::default().with_cancellation(cancellation.clone());
 
-        let (prepared, _account) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             control,
             ImportParserOutcome::Rejected,
-            |owner, _account| {
+            |owner| {
                 cancellation.cancel_after_additional_polls(1);
                 assert!(matches!(
                     submit_two_node(owner),
@@ -1136,8 +1087,6 @@ mod tests {
             terminal_failure(evidence).class(),
             ImportTerminalFailureClass::Control
         );
-        assert_eq!(evidence.current_live_bytes(), 0);
-        assert_eq!(evidence.active_reservations(), 0);
     }
 
     #[test]
@@ -1147,11 +1096,11 @@ mod tests {
             ..ResourceLimits::default()
         };
 
-        let (prepared, _account) = run_scene_body(
+        let prepared = run_scene_body(
             limits,
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
-            |owner, _account| {
+            |owner| {
                 let cause =
                     submit_two_node(owner).expect_err("work exhaustion must reject construction");
                 assert!(matches!(
@@ -1173,8 +1122,6 @@ mod tests {
             terminal_failure(evidence).class(),
             ImportTerminalFailureClass::Ledger
         );
-        assert_eq!(evidence.current_live_bytes(), 0);
-        assert_eq!(evidence.active_reservations(), 0);
     }
 
     #[test]
@@ -1183,11 +1130,11 @@ mod tests {
             max_canonical_payload_bytes: 0,
             ..ResourceLimits::default()
         };
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             limits,
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
-            |owner, _| {
+            |owner| {
                 let cause = submit_two_node(owner)
                     .expect_err("real table storage must obey the canonical byte budget");
                 assert!(matches!(
@@ -1208,14 +1155,11 @@ mod tests {
             terminal_failure(evidence).class(),
             ImportTerminalFailureClass::Ledger
         );
-        assert_eq!(evidence.committed_scene_publications(), 0);
         let output = evidence
             .dimension(ImportDimension::CanonicalOutputBytes)
             .unwrap();
-        assert_eq!(output.current_live_bytes(), 0);
+        assert_eq!(output.peak_live_bytes(), 0);
 
-        assert_eq!(evidence.current_live_bytes(), 0);
-        assert_eq!(evidence.active_reservations(), 0);
         assert!(matches!(
             &terminal,
             ImportStoreTerminalOutcome::Failure {
@@ -1224,16 +1168,15 @@ mod tests {
             }
         ));
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn rejected_parser_cannot_commit_or_publish_its_validated_candidate() {
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
-            |owner, _account| {
+            |owner| {
                 submit_two_node(owner)
                     .expect("the import owner must activate the exact NodeScene request");
                 assert_eq!(
@@ -1250,17 +1193,11 @@ mod tests {
         ));
         let evidence = terminal.evidence();
         let canonical = evidence
-            .snapshot()
-            .dimension(ImportDimension::CanonicalOutputBytes as usize)
+            .dimension(ImportDimension::CanonicalOutputBytes)
             .expect("the rejected candidate retains its actual byte row");
-        assert_eq!(canonical.current_live_bytes(), 0);
-
-        assert_eq!(evidence.committed_scene_publications(), 0);
-        assert_eq!(evidence.current_live_bytes(), 0);
-        assert_eq!(evidence.active_reservations(), 0);
+        assert!(canonical.peak_live_bytes() > 0);
 
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
@@ -1269,17 +1206,17 @@ mod tests {
             charge_observed_prefix(owner, ImportDimension::DetectionWork, amount);
             submit_two_node(owner).expect("each owner must retain its own validated candidate");
         };
-        let (left, left_account) = request_scene_body(
+        let left = request_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
-            |owner, _account| prepare(owner, 1),
+            |owner| prepare(owner, 1),
         );
-        let (right, right_account) = request_scene_body(
+        let right = request_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
-            |owner, _account| prepare(owner, 2),
+            |owner| prepare(owner, 2),
         );
 
         let left_terminal = scene_activation::finish_scene(left)
@@ -1306,9 +1243,6 @@ mod tests {
 
         drop(left_terminal);
         drop(right_terminal);
-        for factory in [left_account, right_account] {
-            assert_eq!(factory.snapshot().live_accounts(), 0);
-        }
     }
 
     #[test]
@@ -1316,20 +1250,20 @@ mod tests {
         let prepare = |owner: &mut ImportStoreSessionOwner, amount| {
             charge_observed_prefix(owner, ImportDimension::DetectionWork, amount);
         };
-        let (left, left_account) = request_scene_body(
+        let left = request_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
-            |owner, _account| {
+            |owner| {
                 prepare(owner, 3);
                 submit_two_node(owner).expect("the left owner must activate its candidate");
             },
         );
-        let (right, right_account) = request_scene_body(
+        let right = request_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
-            |owner, _account| {
+            |owner| {
                 prepare(owner, 7);
                 submit_two_node(owner).expect("the right owner must activate its candidate");
             },
@@ -1366,22 +1300,17 @@ mod tests {
             );
         }
         drop((left, right));
-
-        for factory in [left_account, right_account] {
-            assert_eq!(factory.snapshot().live_accounts(), 0);
-        }
     }
 
     #[test]
     fn raw_second_scene_submission_rejects_even_when_the_parser_accepts() {
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Accepted,
-            |owner, _factory| {
+            |owner| {
                 submit_two_node(owner)
                     .expect("the first Scene request must install its pending owner");
-                let first_pending = owner.account().snapshot();
                 let second = submit_invalid_parent(owner);
                 assert!(matches!(
                     second,
@@ -1389,7 +1318,10 @@ mod tests {
                         ImportStoreHostError::OperationConsumed
                     ))
                 ));
-                assert_eq!(owner.account().snapshot(), first_pending);
+                assert!(matches!(
+                    &owner.storage[0].pending,
+                    ImportPendingScene::Candidate(_)
+                ));
                 assert_eq!(
                     owner.completed_scene_boundary(),
                     Some(scene_activation::ImportStoreSceneBoundary::Validated)
@@ -1399,20 +1331,18 @@ mod tests {
         let terminal =
             prepared.expect("a swallowed duplicate must retain the original error and ledger");
         assert!(!terminal.is_success());
-        assert_eq!(terminal.evidence().committed_scene_publications(), 0);
         assert_eq!(terminal_failure(terminal.evidence()).code(), 0x494d_0003);
 
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
     fn authoring_rejection_defers_terminal_prepare_until_parser_storage_is_released() {
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
-            |owner, _factory| {
+            |owner| {
                 let parser_scratch =
                     with_root(owner, |exec| exec.reserve(ImportDimension::ScratchBytes, 8)).expect(
                         "parser scratch must remain live across the synchronous Scene submission",
@@ -1428,9 +1358,7 @@ mod tests {
                         }
                     ))
                 ));
-                let pending = owner.account().snapshot();
-                assert!(pending.live_retained_bytes() >= 8);
-                assert!(pending.live_retained_allocations() > 0);
+                assert_eq!(parser_scratch.bytes(), 8);
 
                 drop(parser_scratch);
             },
@@ -1444,7 +1372,6 @@ mod tests {
         ));
 
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
@@ -1454,11 +1381,11 @@ mod tests {
             ..ResourceLimits::default()
         };
 
-        let (prepared, factory) = run_scene_body(
+        let prepared = run_scene_body(
             limits,
             ImportOperationControl::default(),
             ImportParserOutcome::Rejected,
-            |owner, _account| {
+            |owner| {
                 let failure = with_root(owner, |exec| {
                     exec.charge_attempted(ImportDimension::AssetOpen, 1)
                 })
@@ -1478,25 +1405,32 @@ mod tests {
         );
 
         drop(terminal);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 
     #[test]
-    fn dropping_a_pending_scene_owner_releases_unpublished_storage() {
-        let (request, factory) = request_scene_body(
-            ResourceLimits::default(),
-            ImportOperationControl::default(),
-            ImportParserOutcome::Accepted,
-            |owner, _| submit_two_node(owner).unwrap(),
+    fn dropping_a_pending_scene_owner_releases_its_control_observer() {
+        let observer = Arc::new(());
+        let observer_lifetime = Arc::downgrade(&observer);
+        let control = ImportOperationControl::default().with_progress_observer(
+            move |_: baozi_operation::ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+                let _observer = &observer;
+                baozi_operation::ProgressDecision::Continue
+            },
         );
+        let request = request_scene_body(
+            ResourceLimits::default(),
+            control,
+            ImportParserOutcome::Accepted,
+            |owner| submit_two_node(owner).unwrap(),
+        );
+        assert!(observer_lifetime.upgrade().is_some());
         drop(request);
-
-        assert_eq!(factory.snapshot().live_accounts(), 0);
+        assert!(observer_lifetime.upgrade().is_none());
     }
 
     #[test]
     fn parser_work_and_storage_share_the_original_execution() {
-        inspect_store_body(|owner, _account| {
+        inspect_store_body(|owner| {
             with_root(owner, |exec| {
                 let baseline = exec
                     .dimension_state(ImportDimension::ScratchBytes)
@@ -1540,7 +1474,7 @@ mod tests {
 
     #[test]
     fn execution_reservations_remain_bound_to_the_import_operation() {
-        inspect_store_body(|owner, _account| {
+        inspect_store_body(|owner| {
             with_root(owner, |exec| {
                 let baseline = exec
                     .dimension_state(ImportDimension::ScratchBytes)
@@ -1554,7 +1488,7 @@ mod tests {
                     .expect("the same execution must resize its reservation");
                 assert_eq!(reservation.bytes(), 16);
 
-                let (mut other, factory) =
+                let mut other =
                     start_store_owner(ResourceLimits::default(), ImportOperationControl::default());
                 let cause = with_root(&mut other, |foreign| foreign.resize(&mut reservation, 12))
                     .expect_err("another operation cannot resize the original reservation");
@@ -1564,7 +1498,6 @@ mod tests {
                 ));
                 assert_eq!(reservation.bytes(), 16);
                 drop(other);
-                assert_eq!(factory.snapshot().live_accounts(), 0);
 
                 exec.resize(&mut reservation, 12)
                     .expect("a foreign resize failure leaves the original operation usable");
@@ -1594,7 +1527,7 @@ mod tests {
         reason = "the completion-denial test retains the real inline ledger cause without failure-path allocation"
     )]
     fn execution_tightens_the_original_import_row_before_callbacks() {
-        inspect_store_body(|owner, _account| {
+        inspect_store_body(|owner| {
             with_root(owner, |exec| {
                 exec.tighten_dimension_policy(
                     ImportDimension::DetectionWork,
@@ -1634,7 +1567,7 @@ mod tests {
 
     #[test]
     fn execution_preserves_the_original_typed_ledger_cause() {
-        inspect_store_body(|owner, _account| {
+        inspect_store_body(|owner| {
             with_root(owner, |exec| {
                 exec.tighten_dimension_policy(
                     ImportDimension::DetectionWork,

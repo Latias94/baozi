@@ -2,7 +2,7 @@ use super::*;
 use crate::LedgerLimits;
 use std::convert::Infallible;
 
-/// One coordinator and physical account, consumed by its domain's eventual completion.
+/// One invocation coordinator, consumed by its domain's eventual completion.
 pub struct DirectStoreOperation<O, PP, U, D>
 where
     O: OperationOwner,
@@ -16,7 +16,7 @@ where
 }
 
 pub struct DirectStoreFinished<T, G> {
-    pub output: Option<(T, G, crate::retained::StoreOutputLineage)>,
+    pub output: Option<(T, G)>,
     pub snapshot: crate::retained::RetainedStorage<crate::LedgerSnapshot>,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
@@ -33,26 +33,11 @@ where
         control: OperationControl<PP, U>,
         limits: LedgerLimits<D>,
 
-        account: PhysicalStorageAccount,
         policy: StoreExecutionPolicy,
     ) -> Result<Self, StoreRuntimeError<D>> {
         Self::validate_start(&limits, policy)?;
-        let raw = crate::retained::DirectOperation::try_new(control, limits, account)
+        let raw = crate::retained::DirectOperation::try_new(control, limits)
             .map_err(StoreRuntimeError::Ledger)?;
-        Self::from_raw(raw, policy)
-    }
-
-    /// Starts one metered invocation on the exact immutable source's physical account.
-    pub fn try_new_derived(
-        control: OperationControl<PP, U>,
-        limits: LedgerLimits<D>,
-
-        source: &crate::retained::StoreOutputLineage,
-        policy: StoreExecutionPolicy,
-    ) -> Result<Self, StoreRuntimeError<D>> {
-        Self::validate_start(&limits, policy)?;
-        let raw = crate::retained::DirectOperation::try_new_derived(control, limits, source)
-            .map_err(|cause| map_writer_error(&cause))?;
         Self::from_raw(raw, policy)
     }
 
@@ -86,19 +71,15 @@ where
             policy,
             terminal_storage: None,
         };
-        let (bytes, allocations) = owner
+        let bytes = owner
             .raw
             .as_ref()
             .expect("live direct operation")
             .snapshot_backing_capacity()
             .map_err(|cause| StoreRuntimeError::Ledger(LedgerCause::Evidence { cause }))?;
         owner.terminal_storage =
-            Some(owner.reserve_initial_storage(policy.scratch_dimension, bytes, allocations)?);
+            Some(owner.reserve_initial_storage(policy.scratch_dimension, bytes)?);
         Ok(owner)
-    }
-
-    pub fn account(&self) -> &PhysicalStorageAccount {
-        self.raw.as_ref().expect("live direct operation").account()
     }
 
     pub fn poll(&mut self) -> Result<(), StoreRuntimeError<D>> {
@@ -229,9 +210,7 @@ where
             cause,
             control_cause,
         } = finished;
-        let snapshot = scopeguard::ScopeGuard::into_inner(reservation)
-            .bind_storage(snapshot)
-            .expect("startup owns the snapshot physical lease");
+        let snapshot = scopeguard::ScopeGuard::into_inner(reservation).bind_storage(snapshot);
         let terminal_cause = cause.map_or(StoreTerminalCause::Success, |cause| {
             StoreTerminalCause::Failure(StorePreparationFailure::from_raw(cause))
         });

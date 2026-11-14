@@ -2,8 +2,9 @@ use crate::descriptor::TextProfile;
 
 /// Frozen resource bounds for one import session.
 ///
-/// These limits cover import-owned aggregate work. Backend hard limits and
-/// format descriptor limits may only lower the effective value.
+/// These limits cover one import's input, entities, work and simultaneously live owned storage.
+/// Backend hard limits and format descriptor limits may only lower the effective value.
+/// Completed Scenes and evidence do not share a retention quota with later imports or edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ResourceLimits {
@@ -15,6 +16,7 @@ pub struct ResourceLimits {
     pub max_dependency_acquisition_work: u64,
     pub max_include_depth: usize,
     pub max_data_uri_bytes: u64,
+    /// Maximum simultaneously live import-owned storage admitted during one invocation.
     pub max_live_bytes: u64,
     pub max_work_units: u64,
     pub max_detection_work: u64,

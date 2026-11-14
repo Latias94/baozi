@@ -20,8 +20,8 @@ use super::super::TableRange;
 use super::super::animation::build::{animation_capacities, animation_work};
 use super::super::animation::{AnimationStorage, StoredAnimationChannel, StoredAnimationTarget};
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
-    backing_totals, finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes,
+    finish, push,
 };
 
 #[cfg(test)]
@@ -123,7 +123,7 @@ impl<'a> AnimationSpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
-    ) -> BuildResult<(AnimationStorage, u64, u64), C::Error> {
+    ) -> BuildResult<(AnimationStorage, u64), C::Error> {
         let capacities = self
             .capacities()
             .map_err(|_| TypedStorageBuildError::Invariant)?;
@@ -197,7 +197,7 @@ impl<'a> AnimationSpacePlan<'a> {
         if !complete(self.source, cursors) {
             return Err(TypedStorageBuildError::Invariant);
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&actual.clips, clips)?,
             finish(&actual.channels, channels)?,
             finish(&actual.times, times)?,
@@ -206,7 +206,7 @@ impl<'a> AnimationSpacePlan<'a> {
             finish(&actual.out_tangents, output)?,
             finish(&actual.names, names)?,
         ])?;
-        Ok((actual, bytes, allocations))
+        Ok((actual, bytes))
     }
 }
 

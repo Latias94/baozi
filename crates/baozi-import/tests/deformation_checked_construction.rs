@@ -29,11 +29,11 @@ use baozi_import::authoring::{
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
     DetectionScope, Format, FormatCapability, FormatDescriptor, FormatEncoding, ImportCause,
-    ImportDimension, ImportFailure, ImportOperationControl, ImportPhase, ImportPlan,
-    ImportProgressPhase, ImportProgressUnit, ImportReport, ImportRequest, NoFormatOptions,
-    OptionCompileError, OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint,
-    RegistryBuildLimits, RegistryBuildScope, RegistryBuilder, SceneValidationDomain,
-    SceneValidationError, ScopeAbortCause,
+    ImportFailure, ImportOperationControl, ImportPhase, ImportPlan, ImportProgressPhase,
+    ImportProgressUnit, ImportReport, ImportRequest, NoFormatOptions, OptionCompileError,
+    OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
+    RegistryBuildScope, RegistryBuilder, SceneValidationDomain, SceneValidationError,
+    ScopeAbortCause,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{
@@ -395,12 +395,6 @@ fn assert_no_source_origin(scene: &ValidatedScene, owner: EntityMetadataOwner) {
     assert!(scene.source_origin(owner).unwrap().is_none());
 }
 
-fn assert_no_publication_and_released(failure: &ImportFailure) {
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-}
-
 fn assert_semantic_rejection(input: Input, detail: SceneValidationError, phase: ImportPhase) {
     let failure = import_with(input, ImportOperationControl::default()).unwrap_err();
     assert_eq!(failure.scene_validation_error(), Some(&detail), "{input:?}");
@@ -408,7 +402,6 @@ fn assert_semantic_rejection(input: Input, detail: SceneValidationError, phase: 
     assert_eq!(detail.domain(), SceneValidationDomain::Deformation);
     assert_eq!(failure.last_completed().phase(), phase, "{input:?}");
     assert!(failure.terminal_control_cause().is_none());
-    assert_no_publication_and_released(&failure);
 }
 
 #[test]
@@ -467,9 +460,6 @@ fn omitted_tables_keep_logical_defaults_through_both_submission_entries() {
         }
         assert_eq!(snapshot.profile_resource_count(), 0);
         assert_eq!(snapshot.profile_source_count(), 0);
-        assert_eq!(report.ledger().committed_scene_publications(), 1);
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-        assert_eq!(report.ledger().active_reservations(), 0);
     }
 }
 
@@ -505,8 +495,6 @@ fn omission_is_independent_per_table_and_preserves_present_empty_payloads() {
             );
         }
         assert_eq!(scene.source_identity_count(), 0);
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-        assert_eq!(report.ledger().active_reservations(), 0);
     }
 }
 
@@ -590,8 +578,6 @@ fn authored_empty_sparse_projection_and_direct_delta_source_survive_completion()
     let snapshot = snapshot(&report);
     assert_eq!(snapshot.profile_resource_count(), 1);
     assert_eq!(snapshot.profile_source_count(), 1);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -731,9 +717,7 @@ fn omitted_input_enters_real_validate_before_one_scene_publication() {
     );
     let report = import_with(Input::Omitted, control).unwrap();
     assert_eq!(events.lock().unwrap().first(), Some(&(0, None)));
-    assert_eq!(report.ledger().committed_scene_publications(), 1);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
+    assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
 }
 
 #[test]
@@ -764,7 +748,6 @@ fn validate_entry_cancellation_keeps_draft_built_and_releases_every_owner() {
     ));
     assert_eq!(events.load(Ordering::Acquire), 1);
     assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
-    assert_no_publication_and_released(&failure);
 }
 
 #[derive(Debug, Default)]
@@ -810,13 +793,4 @@ fn cancellation_during_actual_validation_keeps_no_scene_and_releases_scratch() {
     assert!(state.armed.load(Ordering::Acquire));
     assert!(state.polls.load(Ordering::Acquire) >= CANCEL_DURING_VALIDATION_POLL);
     assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
-    assert_no_publication_and_released(&failure);
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::ScratchBytes)
-            .unwrap()
-            .current_live_bytes(),
-        0
-    );
 }

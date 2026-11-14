@@ -201,7 +201,7 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
         let retained = operation
             .with_output_execution(|execution| construction.retain(execution, &[]))
             .unwrap();
-        let (retained, _lineage) = finish_output(operation, retained);
+        let retained = finish_output(operation, retained);
         let storage = &retained;
         let conventions = storage.attributes()[1].tangent_conventions.unwrap();
         let StoredTangentBasis::Namespaced {

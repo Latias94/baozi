@@ -2,9 +2,8 @@ use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, OperationOwner,
-    PhysicalStorageAccount, PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, ProgressPhase, ProgressUnit,
+    DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, OperationOwner, ProgressPhase,
+    ProgressUnit,
 };
 
 use super::*;
@@ -20,9 +19,7 @@ use crate::__scene_integration::authoring::{
     SessionOpaqueReason, SourceIdentityAuthoring, SourceObjectKind, SourceObjectLocator,
     SpatialAuthoringBatch,
 };
-use crate::__scene_integration::integration::{
-    SceneCommonFunctions, SceneConstruction, scene_output_lineage,
-};
+use crate::__scene_integration::integration::{SceneCommonFunctions, SceneConstruction};
 use crate::SceneValidationLimits;
 
 const UNLIMITED: RelationsQueryLimits = RelationsQueryLimits::new(u64::MAX, u64::MAX);
@@ -70,9 +67,7 @@ enum Dimension {
     Storage,
 }
 
-fn test_owner(
-    account: PhysicalStorageAccount,
-) -> DirectStoreOperation<TestOwner, Phase, Unit, Dimension> {
+fn test_owner() -> DirectStoreOperation<TestOwner, Phase, Unit, Dimension> {
     let dimension: usize = 0;
     let limits = LedgerLimits::new(
         u64::MAX,
@@ -89,7 +84,7 @@ fn test_owner(
         retained_dimension: dimension,
         semantic_bytes_dimension: Some(dimension),
     };
-    DirectStoreOperation::try_new(OperationControl::default(), limits, account, policy).unwrap()
+    DirectStoreOperation::try_new(OperationControl::default(), limits, policy).unwrap()
 }
 
 #[allow(
@@ -100,14 +95,7 @@ fn publish_scene(
     nodes: NodeAuthoringBatch<'_>,
     _node_count: usize,
     instance_nodes: &[u32],
-) -> (ValidatedScene, PhysicalStorageAccountFactory) {
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    let account = factory
-        .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, 1024).unwrap())
-        .unwrap();
+) -> ValidatedScene {
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
@@ -175,7 +163,7 @@ fn publish_scene(
         profile,
     );
     let construction = SceneConstruction::try_new(batch, SceneValidationLimits::default()).unwrap();
-    let mut operation = test_owner(account);
+    let mut operation = test_owner();
     let candidate = operation
         .with_output_execution(|execution| {
             construction.materialize(
@@ -195,10 +183,10 @@ fn publish_scene(
     assert!(completed.control_cause.is_none());
     let scene = completed.scene.expect("valid relations fixture Scene");
     drop(completed.snapshot);
-    (scene, factory)
+    scene
 }
 
-fn forest_scene() -> (ValidatedScene, PhysicalStorageAccountFactory) {
+fn forest_scene() -> ValidatedScene {
     let node = |parent, name: &'static str| {
         NodeAuthoringNode::new(
             parent,
@@ -242,7 +230,7 @@ fn named_node(scene: &ValidatedScene, name: &str) -> NodeId {
 
 #[test]
 fn forest_and_instance_rows_remain_readable_after_scene_teardown_without_allocating() {
-    let (scene, factory) = forest_scene();
+    let scene = forest_scene();
     let generation = scene.generation();
     let root_a = named_node(&scene, "root-a");
     let root_b = named_node(&scene, "root-b");
@@ -254,20 +242,12 @@ fn forest_and_instance_rows_remain_readable_after_scene_teardown_without_allocat
     let mut inventory = scene.mesh_instances();
     let instances: [_; 5] = std::array::from_fn(|_| inventory.next().unwrap().id());
     drop(inventory);
-    let account = scene_output_lineage(&scene).account();
-    let before = account.snapshot();
+
     let relations = scene.relations(UNLIMITED, None).unwrap();
     assert_eq!(relations.generation(), generation);
     assert_eq!(relations.node_count(), 5);
     assert_eq!(relations.mesh_instance_count(), 5);
-    assert_eq!(
-        account.snapshot().live_retained_bytes(),
-        before.live_retained_bytes()
-    );
-    assert_eq!(
-        account.snapshot().live_retained_allocations(),
-        before.live_retained_allocations()
-    );
+
     for node in scene.nodes() {
         let mut row = relations.instances(node.id()).unwrap();
         for instance in scene
@@ -281,8 +261,6 @@ fn forest_and_instance_rows_remain_readable_after_scene_teardown_without_allocat
         assert_eq!(row.next(), None);
     }
     drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-    drop(factory);
 
     let allocations = allocation_counter::measure(|| {
         assert_eq!(relations.parent(root_a).unwrap(), None);
@@ -314,7 +292,7 @@ fn forest_and_instance_rows_remain_readable_after_scene_teardown_without_allocat
 
 #[test]
 fn exact_work_and_capacity_envelope_limits_include_all_construction_scratch() {
-    let (scene, factory) = forest_scene();
+    let scene = forest_scene();
     let work = 44;
     let envelope_slots = 8;
     let bytes = (envelope_slots * size_of::<Option<NonZeroU32>>()
@@ -367,13 +345,11 @@ fn exact_work_and_capacity_envelope_limits_include_all_construction_scratch() {
     });
     assert_eq!(allocations.count_total, 0);
     drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn empty_scene_has_only_a_bounded_csr_sentinel_and_no_synthetic_node() {
-    let (scene, factory) =
-        publish_scene(NodeAuthoringBatch::new(Presence::Present(&[]), &[]), 0, &[]);
+    let scene = publish_scene(NodeAuthoringBatch::new(Presence::Present(&[]), &[]), 0, &[]);
     let bytes = size_of::<usize>() as u64;
     let relations = scene
         .relations(RelationsQueryLimits::new(1, bytes), None)
@@ -413,7 +389,6 @@ fn empty_scene_has_only_a_bounded_csr_sentinel_and_no_synthetic_node() {
         })
     ));
     drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -425,7 +400,7 @@ fn nodes_without_any_geometry_have_empty_exact_size_rows() {
         Presence::Absent,
     )];
     let roots = [NodeLocalId::new(0)];
-    let (scene, factory) = publish_scene(
+    let scene = publish_scene(
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         nodes.len(),
         &[],
@@ -433,7 +408,7 @@ fn nodes_without_any_geometry_have_empty_exact_size_rows() {
     let node = scene.nodes().next().unwrap().id();
     let relations = scene.relations(UNLIMITED, None).unwrap();
     drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
+
     assert_eq!(relations.parent(node).unwrap(), None);
     let mut row = relations.instances(node).unwrap();
     assert_eq!(row.size_hint(), (0, Some(0)));
@@ -443,8 +418,8 @@ fn nodes_without_any_geometry_have_empty_exact_size_rows() {
 
 #[test]
 fn both_lookups_reject_generation_before_checking_range() {
-    let (scene, factory) = forest_scene();
-    let (other, other_factory) = forest_scene();
+    let scene = forest_scene();
+    let other = forest_scene();
     let relations = scene.relations(UNLIMITED, None).unwrap();
     let other_relations = other.relations(UNLIMITED, None).unwrap();
     let root = scene.roots().next().unwrap().id();
@@ -471,8 +446,7 @@ fn both_lookups_reject_generation_before_checking_range() {
     }
     drop(scene);
     drop(other);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-    assert_eq!(other_factory.snapshot().live_accounts(), 0);
+
     assert_eq!(relations.parent(root).unwrap(), None);
     assert_eq!(other_relations.parent(other_root).unwrap(), None);
     assert!(matches!(
@@ -487,11 +461,10 @@ fn both_lookups_reject_generation_before_checking_range() {
 
 #[test]
 fn cancellation_precedes_admission_and_allocation_and_interrupts_work_units() {
-    let (scene, factory) = forest_scene();
+    let scene = forest_scene();
     let token = CancellationToken::new();
     token.cancel();
-    let account = scene_output_lineage(&scene).account();
-    let before = account.snapshot().live_retained_bytes();
+
     let allocations = allocation_counter::measure(|| {
         assert_eq!(
             scene
@@ -501,7 +474,6 @@ fn cancellation_precedes_admission_and_allocation_and_interrupts_work_units() {
         );
     });
     assert_eq!(allocations.count_total, 0);
-    assert_eq!(account.snapshot().live_retained_bytes(), before);
 
     let token = CancellationToken::new();
     let mut query = Query::new(UNLIMITED, Some(&token)).unwrap();
@@ -523,7 +495,6 @@ fn cancellation_precedes_admission_and_allocation_and_interrupts_work_units() {
     assert_eq!(allocations.count_current, 0);
     assert_eq!(allocations.bytes_current, 0);
     drop(scene);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]

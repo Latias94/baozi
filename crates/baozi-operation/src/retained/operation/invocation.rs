@@ -8,33 +8,15 @@ pub(super) struct InvocationLifecycle {
     pub(super) sticky_terminal_cause: Cell<Option<PreparationFailureCode>>,
     pub(super) control_action_debt: Cell<u16>,
     pub(super) execution_state: Cell<StoreExecutionState>,
-    canonical_lineage: CanonicalLineageAuthority,
 }
 
 impl InvocationLifecycle {
-    pub(super) fn new(canonical_lineage: CanonicalLineageAuthority) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             sticky_terminal_cause: Cell::new(None),
             control_action_debt: Cell::new(0),
             execution_state: Cell::new(StoreExecutionState::Running),
-            canonical_lineage,
         }
-    }
-
-    pub(super) fn bind_output_source<D>(
-        &mut self,
-        account: &PhysicalStorageAccount,
-        source: &super::super::StoreOutputLineage,
-    ) -> Result<(), RetainedWriterError<D>> {
-        self.canonical_lineage = source
-            .bind_source(account, self.canonical_lineage)
-            .inspect_err(|_| {
-                record_terminal_cause_with_precedence(
-                    &self.sticky_terminal_cause,
-                    PreparationFailureCode::product_graph(0x444f_0003),
-                );
-            })?;
-        Ok(())
     }
 
     pub(super) fn record_terminal_gate<D>(
@@ -105,9 +87,8 @@ where
 
     pub(crate) fn into_exclusive_parts(
         self,
-        account: &'loan PhysicalStorageAccount,
     ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
-        self.into_execution_parts(account, false)
+        self.into_execution_parts(false)
     }
 
     pub(crate) fn admit_service_work<const N: usize>(
@@ -171,14 +152,12 @@ where
 
     pub(crate) fn into_service_parts(
         self,
-        account: &'loan PhysicalStorageAccount,
     ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
-        self.into_execution_parts(account, true)
+        self.into_execution_parts(true)
     }
 
     fn into_execution_parts(
         self,
-        account: &'loan PhysicalStorageAccount,
         service: bool,
     ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
         let (poll, progress, ledger) = self.coordinator.into_exclusive_progress_and_ledger();
@@ -204,7 +183,6 @@ where
                 debt: &self.lifecycle.control_action_debt,
                 execution_state: &self.lifecycle.execution_state,
             },
-            account,
         })
     }
 }

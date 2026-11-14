@@ -1,4 +1,4 @@
-//! Actual retained ownership and lineage checks for appearance space conversion.
+//! Actual retained ownership and source checks for appearance space conversion.
 
 use super::*;
 use crate::appearance::{
@@ -16,15 +16,11 @@ use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 use crate::space_conversion::{SpaceConversion, TargetSpace};
 use crate::{SamplerState, Vec3};
 
-fn source_appearance(account: PhysicalStorageAccount, nonzero: bool) -> NodeSceneSuccessParts {
-    source_appearance_geometry(account, nonzero, false)
+fn source_appearance(nonzero: bool) -> NodeSceneSuccessParts {
+    source_appearance_geometry(nonzero, false)
 }
 
-fn source_appearance_geometry(
-    account: PhysicalStorageAccount,
-    nonzero: bool,
-    with_geometry: bool,
-) -> NodeSceneSuccessParts {
+fn source_appearance_geometry(nonzero: bool, with_geometry: bool) -> NodeSceneSuccessParts {
     use crate::canonical_scene::store::production::{
         GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
         GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMeshLocalId,
@@ -140,17 +136,12 @@ fn source_appearance_geometry(
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty()),
     );
     successful_parts(
-        NodeSceneTestTransaction::with_account(
-            account,
-            test_limits(),
-            input,
-            SceneValidationLimits::default(),
-        )
-        .unwrap()
-        .finish_draft()
-        .unwrap()
-        .complete_for_test()
-        .unwrap(),
+        NodeSceneTestTransaction::try_new(test_limits(), input, SceneValidationLimits::default())
+            .unwrap()
+            .finish_draft()
+            .unwrap()
+            .complete_for_test()
+            .unwrap(),
     )
 }
 
@@ -168,9 +159,7 @@ fn double_lengths() -> SpaceConversion {
 
 #[test]
 fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_parents() {
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
-    let source = source_appearance(account, true);
+    let source = source_appearance(true);
     let space = SceneSpacePlan::try_new(
         &source.scene.tables,
         double_lengths(),
@@ -224,17 +213,12 @@ fn changed_lengths_retain_only_rows_and_rebind_exact_owners_to_own_and_scene_par
         [0xde, 0xad, 0xbe, 0xef]
     );
     drop(output);
-
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn unchanged_lengths_share_both_actual_owners() {
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
-    let source = source_appearance(account, false);
-    let sibling_factory = test_factory();
-    let sibling = source_appearance(test_account(&sibling_factory, 1_024), false);
+    let source = source_appearance(false);
+    let sibling = source_appearance(false);
     let space = SceneSpacePlan::try_new(
         &source.scene.tables,
         double_lengths(),
@@ -287,16 +271,11 @@ fn unchanged_lengths_share_both_actual_owners() {
     drop(source);
     drop(sibling);
     drop(output);
-
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-    assert_eq!(sibling_factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source_drop() {
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
-    let source = source_appearance_geometry(account, true, true);
+    let source = source_appearance_geometry(true, true);
     let mut mappings = Vec::with_capacity(1);
     let normals = [[0.0, 0.0, 1.0]; 3];
     let mut replacement = SceneGeometryReplacement::new(crate::identity::PrimitiveId::new(
@@ -347,8 +326,6 @@ fn selected_edit_shares_both_appearance_owners_and_closes_relations_after_source
     );
     assert_eq!(relations.0, 8);
     drop(output);
-
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -369,10 +346,8 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
                 && self.polls.fetch_add(1, Ordering::Relaxed) >= self.at
         }
     }
-    let factory = test_factory();
-    let account = test_account(&factory, 1_024);
-    let source = source_appearance(account, true);
-    let baseline = source.scene.lineage().account().snapshot();
+    let source = source_appearance(true);
+
     let source_generation = source.scene.generation();
     let source_space = source.scene.tables.spatial.as_ref().space.clone();
     let run = |at| {
@@ -422,24 +397,7 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
 
         assert_eq!(source.scene.generation(), source_generation);
         assert_eq!(source.scene.tables.spatial.as_ref().space, source_space);
-        assert_eq!(
-            source
-                .scene
-                .lineage()
-                .account()
-                .snapshot()
-                .live_retained_bytes(),
-            baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            source
-                .scene
-                .lineage()
-                .account()
-                .snapshot()
-                .live_retained_allocations(),
-            baseline.live_retained_allocations()
-        );
+
         assert_eq!(
             source.scene.tables.appearance.rows.as_ref().bindings[0]
                 .strength
@@ -454,5 +412,4 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
         run(at);
     }
     drop(source);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

@@ -20,7 +20,6 @@ fn assert_import_rejection(source: &'static str, document: Vec<u8>) -> TestResul
     let failure = expected_error(result)?;
     assert!(diagnostics.is_empty());
     assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     for dimension in [
         ImportDimension::DependencyReference,
         ImportDimension::DependencyBytes,
@@ -58,7 +57,6 @@ fn empty_scene_allows_omitted_optional_nodes_in_json_and_glb() -> TestResult<()>
         assert!(diagnostics.is_empty());
         let report = result?;
         assert_eq!(report.scene().meshes().count(), 0);
-        assert_eq!(report.ledger().current_live_bytes(), 0);
     }
     Ok(())
 }

@@ -15,7 +15,7 @@ where
     ///
     /// Retires only attribution already classified by real retained owners.
     /// The consuming session records its actual output separately and destroys this ledger before
-    /// those owners can drop their weak rollback attributions; physical leases stay allocation-bound.
+    /// those owners can drop their weak rollback attributions.
     pub(crate) fn finish_direct_output(&mut self) -> Result<(), LedgerCause<D>> {
         let mut state = self.state.write();
         check_direct_output_state(&state, &self.work)?;
@@ -65,10 +65,7 @@ fn check_direct_output_state<D: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::retained::{
-        PhysicalStorageAccount, PhysicalStorageAccountFactory, PhysicalStorageAccountLimits,
-        RetainedStorage, reserve_exclusive_backing,
-    };
+    use crate::retained::RetainedStorage;
 
     struct Owner;
 
@@ -92,32 +89,15 @@ mod tests {
         .unwrap()
     }
 
-    #[allow(
-        clippy::result_large_err,
-        reason = "the fixture uses the existing allocation-free retained writer error"
-    )]
-    fn retained_output(
-        ledger: &mut Ledger<Owner, usize>,
-        account: &PhysicalStorageAccount,
-    ) -> (RetainedStorage<Vec<u8>>, LiveReservation<Owner, usize>) {
-        let mut view = ledger.view();
-        let (mut attribution, lease) =
-            reserve_exclusive_backing(&mut view.storage_view(), account, BYTES, 7, 1).unwrap();
-        let storage = lease.bind(vec![42; 7]);
+    fn retained_output(ledger: &mut Ledger<Owner, usize>) -> RetainedStorage<Vec<u8>> {
+        let mut attribution = ledger.reserve(BYTES, 7).unwrap();
         attribution.retain_for_output().unwrap();
-        (storage, attribution)
-    }
-
-    fn account() -> PhysicalStorageAccount {
-        PhysicalStorageAccountFactory::try_new_for_live_accounts(NonZeroU64::MIN)
-            .unwrap()
-            .try_create_account(PhysicalStorageAccountLimits::new(4096, 8).unwrap())
-            .unwrap()
+        RetainedStorage::new(vec![42; 7], attribution.take_storage_owner())
     }
 
     fn assert_rejected_unchanged(ledger: &mut Ledger<Owner, usize>, cause: LedgerCause<usize>) {
         let full_state = format!("{:?}", *ledger.state.read());
-        let dimensions = [BYTES, WORK].map(|key| ledger.dimension_evidence(key).unwrap());
+        let dimensions = [BYTES, WORK].map(|key| ledger.dimension_state(key).unwrap());
         let work = [ledger.work.rows[0].state, ledger.work.rows[1].state];
         let header = {
             let state = ledger.state.read();
@@ -137,7 +117,7 @@ mod tests {
         assert_eq!(ledger.finish_direct_output(), Err(cause));
         assert_eq!(format!("{:?}", *ledger.state.read()), full_state);
         assert_eq!(
-            [BYTES, WORK].map(|key| ledger.dimension_evidence(key).unwrap()),
+            [BYTES, WORK].map(|key| ledger.dimension_state(key).unwrap()),
             dimensions
         );
         assert_eq!([ledger.work.rows[0].state, ledger.work.rows[1].state], work);
@@ -159,10 +139,9 @@ mod tests {
     }
 
     #[test]
-    fn completion_retires_attribution_without_releasing_physical_storage() {
+    fn completion_retires_attribution_without_releasing_output_backing() {
         let mut ledger = ledger();
-        let account = account();
-        let output = retained_output(&mut ledger, &account);
+        let output = retained_output(&mut ledger);
         ledger.work.view().charge_attempted([WORK], [2]).unwrap();
         ledger.work.view().complete_observed([WORK], [2]).unwrap();
         ledger.seal_ordinary_work().unwrap();
@@ -171,15 +150,11 @@ mod tests {
         assert_eq!(format!("{:?}", *ledger.state.read()), before_check);
         assert_eq!(ledger.work.header.mode, WorkMode::OrdinarySealed);
         ledger.close_work().unwrap();
-        let physical = account.snapshot();
         let probe = ledger.test_shared_probe();
 
         ledger.finish_direct_output().unwrap();
 
-        assert_eq!(account.snapshot(), physical);
-        assert_eq!(physical.live_retained_bytes(), 7);
-        assert_eq!(physical.live_retained_allocations(), 1);
-        assert_eq!(output.0.as_ref(), &[42; 7]);
+        assert_eq!(output.as_ref(), &[42; 7]);
         assert_eq!(probe.current_live_bytes(), 0);
         assert_eq!(probe.active_reservations(), 0);
         let (snapshot, cause) = ledger.take_terminal_snapshot(0);
@@ -187,42 +162,16 @@ mod tests {
         let work = snapshot.dimension(WORK).unwrap();
         assert_eq!(work.attempted(), 2);
         assert_eq!(work.consumed(), 2);
-        assert_eq!(snapshot.current_live_bytes(), 0);
-        assert_eq!(snapshot.active_reservations(), 0);
         assert_eq!(snapshot.peak_live_bytes(), 7);
         drop(ledger);
         drop(output);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
-    }
-
-    #[test]
-    fn completion_retires_report_attribution_without_releasing_its_physical_owner() {
-        let mut ledger = ledger();
-        let account = account();
-        let report = retained_output(&mut ledger, &account);
-        let physical = account.snapshot();
-
-        ledger.finish_direct_output().unwrap();
-
-        let (snapshot, cause) = ledger.take_terminal_snapshot(0);
-        assert_eq!(cause, None);
-        assert_eq!(snapshot.current_live_bytes(), 0);
-        assert_eq!(snapshot.active_reservations(), 0);
-        assert_eq!(account.snapshot(), physical);
-        assert_eq!(report.0.as_ref(), &[42; 7]);
-        drop(ledger);
-        drop(report);
-        assert_eq!(account.snapshot().live_retained_bytes(), 0);
-        assert_eq!(account.snapshot().live_retained_allocations(), 0);
     }
 
     #[test]
     fn temporary_live_bytes_and_zero_byte_capabilities_reject_without_mutation() {
         for bytes in [0, 1] {
             let mut ledger = ledger();
-            let account = account();
-            let retained = retained_output(&mut ledger, &account);
+            let retained = retained_output(&mut ledger);
             let temporary = ledger.reserve(BYTES, bytes).unwrap();
             let cause = if bytes == 0 {
                 LedgerCause::ActiveReservationsRemain { count: 1 }
@@ -239,8 +188,7 @@ mod tests {
     fn outstanding_work_rejects_even_after_its_remaining_amount_reaches_zero() {
         for complete in [false, true] {
             let mut ledger = ledger();
-            let account = account();
-            let retained = retained_output(&mut ledger, &account);
+            let retained = retained_output(&mut ledger);
             let mut frame = ledger.work.view().admit_observed([WORK], [1]).unwrap();
             if complete {
                 frame
@@ -262,12 +210,11 @@ mod tests {
         let mut ledger = ledger();
         let scratch = ledger.reserve(BYTES, 7).unwrap();
         let strong_probe = Arc::clone(ledger.state.shared().unwrap());
-        let (bytes, allocations) = ledger.terminal_snapshot_backing_capacity().unwrap();
+        let bytes = ledger.terminal_snapshot_backing_capacity().unwrap();
         assert!(bytes > 0);
-        assert_eq!(allocations, 1);
 
         ledger.discard_terminal_snapshot_backing();
-        assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok((0, 0)));
+        assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(0));
         drop(ledger);
 
         {
@@ -307,9 +254,6 @@ mod tests {
             state.dimension_snapshot_staging.reserve_exact(5);
             let after = capacity_bytes(&state.dimension_snapshot_staging).unwrap();
             state.current_administrative_bytes += after - before;
-            state.peak_administrative_bytes = state
-                .peak_administrative_bytes
-                .max(state.current_administrative_bytes);
         }
         let (expected_bytes, pointer) = {
             let state = ledger.state.read();
@@ -319,7 +263,7 @@ mod tests {
                 state.dimension_snapshot_staging.as_ptr(),
             )
         };
-        let expected = (expected_bytes, 1);
+        let expected = expected_bytes;
         let administrative = ledger.known_administrative_bytes(0);
         assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(expected));
         assert_eq!(ledger.known_administrative_bytes(0), administrative);
@@ -328,11 +272,11 @@ mod tests {
         assert_eq!(cause, None);
         assert_eq!(snapshot.owned_backing_capacity(), Ok(expected));
         assert_eq!(snapshot.dimension(BYTES).unwrap() as *const _, pointer);
-        assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok((0, 0)));
+        assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(0));
     }
 
     #[test]
-    fn snapshot_backing_counts_only_nonempty_allocations() {
+    fn snapshot_backing_measures_empty_and_nonempty_rows() {
         for dimensions in [false, true] {
             let mut ledger = Ledger::<Owner, usize>::try_new(
                 LedgerLimits::new(
@@ -345,8 +289,7 @@ mod tests {
             )
             .unwrap();
             let before = ledger.terminal_snapshot_backing_capacity().unwrap();
-            assert_eq!(before.1, u64::from(dimensions));
-            assert_eq!(before.0 == 0, !dimensions);
+            assert_eq!(before == 0, !dimensions);
             ledger.finish_direct_output().unwrap();
             let (snapshot, cause) = ledger.take_terminal_snapshot(0);
             assert_eq!(cause, None);

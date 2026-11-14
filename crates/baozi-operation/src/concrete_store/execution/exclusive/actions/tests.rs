@@ -1,7 +1,6 @@
 use super::*;
 use crate::concrete_store::tests::{
-    TestDimension, TestOwner, TestProgress, TestUnit, direct_operation, test_account, test_factory,
-    test_final_progress,
+    TestDimension, TestOwner, TestProgress, TestUnit, direct_operation, test_final_progress,
 };
 use crate::{OperationControl, StorePreparationFailureClass, StoreTerminalCause};
 use std::sync::{
@@ -24,11 +23,9 @@ fn with_actual_host<R>(
         &Arc<AtomicUsize>,
     ) -> R,
 ) -> (R, StoreTerminalCause, (u64, u64), usize) {
-    let factory = test_factory();
     let polls = Arc::new(AtomicUsize::new(0));
     let (mut operation, keys) = direct_operation(
         OperationControl::default().with_cancellation(CountPolls(Arc::clone(&polls))),
-        test_account(&factory),
         32,
     );
     let mut result = None;
@@ -48,7 +45,6 @@ fn with_actual_host<R>(
     let counters = (work.attempted(), work.consumed());
     let cause = finished.terminal_cause;
     drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
     (
         result.expect("the action body ran"),
         cause,

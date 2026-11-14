@@ -9,53 +9,62 @@ its mechanisms a stable direct-consumer contract. Applications should start with
 the public [baozi facade](https://github.com/Latias94/baozi/blob/main/crates/baozi/README.md);
 canonical construction and consuming completion remain internal integration surfaces.
 
-Import and postprocess use one `DirectStoreOperation` per canonical invocation, with its original
-coordinator, ledger, control and physical account. Derived edits acquire the exact source account
-by cloning its original owner and binding exact source lineage. Source-bound construction stages
-private tables; consuming completion settles work/cleanup, closes final control, reserves a generation
-only for changed output, and completes the original numerical ledger. No-output completion performs the
-same terminal checks without creating a generation or lineage. There is no bind/attach assembly,
-fallback publication, encoded record directory or detached proof product.
+`DirectStoreOperation::try_new(control, limits, policy)` creates one independently limited
+invocation with its original coordinator, ledger and control. Core's edit transaction owns the
+actual source borrow and that operation together; build and completion cannot pair a second
+source with a raw operation. Private tables and candidate origins stay sealed. Consuming completion
+settles work and cleanup, closes final control, reserves one Core generation only for accepted
+changed output, and completes the original ledger. No-output completion performs the same terminal
+checks without a generation. Successful output is `(payload, generation)`, without a lineage receipt.
 
 Each owning layer supplies its ordered, dense dimension policies to the original operation.
 Hidden numerical calls use `usize` positions; actual rows retain their domain labels for truthful
 runtime errors. Execution policies contain positions, and the single active producer frame owns
-their pending positions and completion debt. Ledger identity, source-bound output origins and
-physical-account ownership prevent resources or candidates from being exchanged between invocations.
+their pending positions and completion debt. Reservations and private candidate origins retain
+the original `LedgerIdentity`; equal dimension labels or source generations cannot authorize a
+foreign invocation.
 
-Cloning an immutable retained owner creates no two-role numerical sharing plan or post-clone
-completion transaction. Actual domain work/count admissions and bounded control govern loops;
-original account/source checks, real capacity/lease admission and last-owner release govern storage.
+Actual work/count admissions and bounded control govern loops. `CapacityPlan` envelopes admit
+actual headers and backing before allocation and qualify returned capacities. Reservations take
+bytes; binding a valid inline payload is infallible, while shared header allocation remains
+fallible. Sharing checkpoints and clones the real immutable allocation, with no numerical clone
+plan or post-clone completion transaction.
 
-Retained integration supports concrete Baozi storage fields. Inline and shared payloads use ordinary
-Rust destruction before checked physical and logical release; arbitrary owning plugin payloads have
+Retained integration supports concrete Baozi storage fields. One attribution follows each shared
+allocation through its last actual alias. Dropping an earlier handle refunds no active invocation
+bytes. Final shared release frees the header, destroys payload/backing, then releases attribution;
+inline owners destroy payload first. Arbitrary owning plugin payloads have
 no destructor quarantine contract. Control, reader and evidence-producer extensions keep their own
 disposal boundaries. Closed builders keep partial storage local through cleanup and unused-admission
 rollback. Arbitrary escaped builder allocations have no containment contract.
 
-The admitted terminal snapshot moves with its physical owner. Postprocess projects its scalar facts
-and releases that backing immediately; retained tables and edit buffers stay charged until their
-last real owner releases storage. Physical release destroys backing and its final header before
-refunding the charge, then ends operation attribution. Source contracts do not establish integrated
-build acceptance or a performance result.
+Retained-output classification replaces the strong ledger edge with a `Weak` edge without refunding
+active live bytes. Completion checks private work/storage quiescence and destroys the original ledger
+before exposing returned owners. Published Scenes and reports retain no strong ledger or control
+edge; later drops free storage without revising completed evidence.
 
-The physical account has one shared counter mutex and actual byte/allocation limits. Snapshots
-contain only current, peak and cumulative admitted resource counters. Expected capacity/checked-add
-failures remain typed. Private callback-free counter contradictions use standard Rust mutex/invariant
-semantics. There are no account action permits, health latches, containment event domains or account
-locks over numerical completion. `StoreCompletionError<D>` carries publication-ID exhaustion or the
-original local Ledger cause with its source chain; sibling physical owners retain their real leases.
-See [physical ownership](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
+Persistent accounts, factories, plan-family slot caps, physical byte/allocation quotas, leases and
+publication-lineage IDs are removed. Each import or edit keeps its actual invocation work, live-byte
+and private evidence-storage limits. Completed results may together exceed any one invocation's
+budget: Baozi no longer governs aggregate retained memory across operations. No dummy account,
+optional fast mode, replacement proof token or registry supplies that policy. Expected capacity,
+allocation and ledger failures remain typed; `StoreCompletionError<D>` preserves the original local
+Ledger cause. See [storage ownership](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
 
-`LedgerSnapshot` contains scalar observations and one dense dimension backing moved from the
-original admitted terminal staging. Import exposes its typed dimension observations; Postprocess
-copies its ten resource scalars and releases that backing. Numerical phase byte accounting, reusable
-work layouts, general checkpoints, interim full snapshots, generic finish and reservation relabel/split
+`LedgerSnapshot` moves the original admitted dense dimension backing and retains the invocation
+peak plus each row's attempted/completed work and peak. Import exposes typed dimension observations;
+Postprocess copies work, invocation peak and scratch peak, then releases that backing. Public terminal
+live/reservation and administrative audits, Scene-publication counts and evidence-member mirrors
+are removed. Private current-live, quiescence and evidence-capacity checks remain mandatory.
+Numerical phase byte accounting, reusable work layouts, general checkpoints, interim full snapshots,
+generic finish and reservation relabel/split
 protocols are removed. Observer progress phases and Import's session-owned `last_completed()`
 boundaries, including `DraftBuilt` and `Validated`, remain independent of numerical accounting.
 Progress reporting without an observer is only a cancellation/deadline checkpoint; it retains
 no presentation history and does not reject unseen progress values. An installed observer keeps
 bounded state, monotonicity checks, coalescing and final cancellation delivery.
+
+These source contracts establish neither integrated build acceptance nor a performance result.
 
 See the [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md),
 [operation accounting contract](https://github.com/Latias94/baozi/blob/main/docs/adr/0047-operation-ledger-evidence-and-resource-accounting.md),

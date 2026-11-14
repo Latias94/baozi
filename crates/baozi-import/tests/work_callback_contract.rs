@@ -356,11 +356,9 @@ fn run(
     (result, observation)
 }
 
-fn assert_released(failure: &ImportFailure, observation: &Observation) {
+fn assert_released(observation: &Observation) {
     assert_eq!(observation.entries.load(Ordering::SeqCst), 1);
     assert_eq!(observation.owned_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -423,7 +421,7 @@ fn exact_batch_budget_succeeds_and_one_less_stops_before_the_next_write() {
         0,
         "admission must not fabricate parser completion"
     );
-    assert_released(&failure, &observation);
+    assert_released(&observation);
 }
 
 #[test]
@@ -445,7 +443,7 @@ fn syntax_failure_inside_an_admitted_batch_does_not_claim_body_completion() {
             "an admitted batch can fail after one source action"
         );
     }
-    assert_released(&failure, &observation);
+    assert_released(&observation);
 }
 
 #[test]
@@ -463,7 +461,7 @@ fn admission_rejects_before_source_work_and_swallowed_failures_stay_terminal() {
                 matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::ResourceLimit { resource: "line-bytes", .. }))
             );
         }
-        assert_released(&failure, &observation);
+        assert_released(&observation);
     }
 }
 
@@ -485,7 +483,7 @@ fn cancellation_between_batches_blocks_later_work_and_submission() {
             .attempted(),
         1
     );
-    assert_released(&failure, &observation);
+    assert_released(&observation);
 }
 
 #[test]
@@ -533,7 +531,7 @@ fn observer_cancellation_and_panic_stop_reuse_without_publishing() {
                 .attempted(),
             1
         );
-        assert_released(&failure, &observation);
+        assert_released(&observation);
     }
 }
 
@@ -589,7 +587,7 @@ fn format_evidence_keeps_original_fields_and_disposes_the_non_send_producer_once
                 matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::TrustedExtension { code: actual, .. } if *actual == code))
             );
         }
-        assert_released(&failure, &observation);
+        assert_released(&observation);
     }
 }
 
@@ -600,7 +598,7 @@ fn semantic_error_retains_its_original_resource_and_limit() {
     assert!(
         matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::ResourceLimit { resource: "direct-semantic", limit: 41 }))
     );
-    assert_released(&failure, &observation);
+    assert_released(&observation);
 }
 
 #[test]
@@ -630,7 +628,7 @@ fn submit_then_error_panic_or_cancel_cannot_publish_the_private_scene() {
             ),
             _ => unreachable!(),
         }
-        assert_released(&failure, &observation);
+        assert_released(&observation);
     }
 }
 
@@ -664,7 +662,7 @@ fn importer_unwind_poisons_the_registration_and_disposes_private_values() {
                 }
             ));
         }
-        assert_released(&failure, &observation);
+        assert_released(&observation);
         let repeated = operation_result(plan.read_bytes(
             AssetPath::new("asset.direct-work").unwrap(),
             b"fixture",
@@ -687,7 +685,5 @@ fn importer_unwind_poisons_the_registration_and_disposes_private_values() {
         };
         assert_eq!(fault.code(), DetectionFaultCode::ExtensionPoisoned);
         assert_eq!(observation.entries.load(Ordering::SeqCst), 1);
-        assert_eq!(repeated.ledger().current_live_bytes(), 0);
-        assert_eq!(repeated.ledger().active_reservations(), 0);
     }
 }

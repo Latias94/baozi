@@ -236,7 +236,7 @@ fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short
     let geometry = operation
         .with_output_execution(|execution| measured.retain(execution, &[]))
         .expect("geometry admitted at exact relation limits must build");
-    let (_geometry, _) = finish_output(operation, geometry);
+    let _geometry = finish_output(operation, geometry);
 
     for (limit, one_short) in [
         (GeometryAuthoringLimit::Edges, exact.with_max_edges(1)),
@@ -393,7 +393,7 @@ fn deformation_relation_limits_reject_each_one_short() {
             construction.retain(execution, compiled_nodes.canonical_index_by_local())
         })
         .expect("empty geometry storage must build for the skin fixture");
-    let (geometry_owner, _) = finish_output(operation, geometry);
+    let geometry_owner = finish_output(operation, geometry);
     let geometry = &geometry_owner;
     let joints = [NodeLocalId::new(0), NodeLocalId::new(1)];
     let inverse_bind_matrices = [Mat4::IDENTITY, Mat4::IDENTITY];

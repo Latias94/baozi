@@ -14,7 +14,6 @@ impl crate::CancellationSignal for Polls {
 #[test]
 fn startup_rejects_invalid_positions_without_running_control_callbacks() {
     for role in 0..4 {
-        let factory = test_factory();
         let keys = test_keys();
         let invalid = keys.unregistered_dimension;
         let mut policy = execution_policy(keys);
@@ -34,8 +33,7 @@ fn startup_rejects_invalid_positions_without_running_control_callbacks() {
                 observed.fetch_add(1, Ordering::SeqCst);
                 crate::ProgressDecision::Continue
             });
-        let result =
-            TestOperation::try_new(control, direct_limits(8), test_account(&factory), policy);
+        let result = TestOperation::try_new(control, direct_limits(8), policy);
         assert_eq!(
             result.err(),
             Some(StoreRuntimeError::Ledger(LedgerCause::UnknownPosition {
@@ -44,33 +42,38 @@ fn startup_rejects_invalid_positions_without_running_control_callbacks() {
         );
         assert_eq!(polls.load(Ordering::SeqCst), 0);
         assert_eq!(events.load(Ordering::SeqCst), 0);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
 }
 
 #[test]
-fn initial_storage_rejects_invalid_positions_before_work_or_physical_admission() {
-    let factory = test_factory();
+fn initial_storage_rejects_invalid_positions_before_work_or_storage_admission() {
     let polls = Arc::new(AtomicUsize::new(0));
     let (mut operation, keys) = direct_operation(
         OperationControl::default().with_cancellation(Polls(Arc::clone(&polls))),
-        test_account(&factory),
         8,
     );
-    let before_account = operation.account().snapshot();
+    let before_storage = operation
+        .raw
+        .as_ref()
+        .unwrap()
+        .dimension(keys.dimension)
+        .unwrap();
     let before_work = operation
         .raw
         .as_ref()
         .unwrap()
         .dimension(keys.work_dimension);
-    let result = operation.reserve_initial_storage(keys.unregistered_dimension, 8, 1);
+    let result = operation.reserve_initial_storage(keys.unregistered_dimension, 8);
     assert_eq!(
         result.as_ref().err(),
         Some(&StoreRuntimeError::Ledger(LedgerCause::UnknownPosition {
             position: keys.unregistered_dimension,
         }))
     );
-    assert_eq!(operation.account().snapshot(), before_account);
+    assert_eq!(
+        operation.raw.as_ref().unwrap().dimension(keys.dimension),
+        Some(before_storage)
+    );
     assert_eq!(
         operation
             .raw
@@ -82,27 +85,24 @@ fn initial_storage_rejects_invalid_positions_before_work_or_physical_admission()
     assert_eq!(polls.load(Ordering::SeqCst), 0);
     drop(result);
     drop(operation);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
-fn unused_physical_reservations_roll_back_on_drop_and_unwind() {
+fn unused_storage_reservations_roll_back_on_drop_and_unwind() {
     for unwind in [false, true] {
-        let factory = test_factory();
-        let (mut operation, keys) =
-            direct_operation(OperationControl::default(), test_account(&factory), 8);
-        let before = operation.account().snapshot();
+        let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
         let reservation = operation
-            .reserve_initial_storage(keys.retained_dimension, 8, 1)
+            .reserve_initial_storage(keys.retained_dimension, 8)
             .unwrap();
-        let admitted = operation.account().snapshot();
         assert_eq!(
-            admitted.live_retained_bytes(),
-            before.live_retained_bytes() + 8
-        );
-        assert_eq!(
-            admitted.live_retained_allocations(),
-            before.live_retained_allocations() + 1
+            operation
+                .raw
+                .as_ref()
+                .unwrap()
+                .dimension(keys.retained_dimension)
+                .unwrap()
+                .current_live_bytes(),
+            8
         );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _unused = reservation;
@@ -111,12 +111,6 @@ fn unused_physical_reservations_roll_back_on_drop_and_unwind() {
             }
         }));
         assert_eq!(result.is_err(), unwind);
-        let after = operation.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-        assert_eq!(
-            after.live_retained_allocations(),
-            before.live_retained_allocations()
-        );
         assert_eq!(
             operation
                 .raw
@@ -132,23 +126,26 @@ fn unused_physical_reservations_roll_back_on_drop_and_unwind() {
             .unwrap();
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         assert!(finished.output.is_none());
-        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
-        drop(finished);
-        assert_eq!(factory.snapshot().live_accounts(), 0);
+        assert_eq!(
+            finished
+                .snapshot
+                .as_ref()
+                .dimension(keys.retained_dimension)
+                .unwrap()
+                .peak_live_bytes(),
+            8
+        );
     }
 }
 
 #[test]
 fn service_admission_validates_positions_before_polling_or_attempted_work() {
-    let factory = test_factory();
     let polls = Arc::new(AtomicUsize::new(0));
     let (mut operation, keys) = direct_operation(
         OperationControl::default().with_cancellation(Polls(Arc::clone(&polls))),
-        test_account(&factory),
         8,
     );
-    let before = operation.account().snapshot();
+    let before = operation.raw.as_ref().unwrap().dimension(keys.dimension);
     assert_eq!(
         operation.admit_service_work([keys.work_dimension, usize::MAX], [1, 1]),
         Err(StoreRuntimeError::Ledger(LedgerCause::UnknownPosition {
@@ -156,7 +153,10 @@ fn service_admission_validates_positions_before_polling_or_attempted_work() {
         }))
     );
     assert_eq!(polls.load(Ordering::SeqCst), 0);
-    assert_eq!(operation.account().snapshot(), before);
+    assert_eq!(
+        operation.raw.as_ref().unwrap().dimension(keys.dimension),
+        before
+    );
     let work = operation
         .raw
         .as_ref()
@@ -165,5 +165,4 @@ fn service_admission_validates_positions_before_polling_or_attempted_work() {
         .unwrap();
     assert_eq!((work.attempted(), work.consumed()), (0, 0));
     drop(operation);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

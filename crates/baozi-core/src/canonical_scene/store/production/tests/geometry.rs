@@ -91,7 +91,7 @@ fn build_geometry(input: GeometryAuthoringBatch<'_>, map: &[u32]) -> GeometrySto
     let storage = operation
         .with_output_execution(|execution| construction.retain(execution, map))
         .unwrap();
-    finish_output(operation, storage).0
+    finish_output(operation, storage)
 }
 
 fn reject_geometry(
@@ -561,7 +561,7 @@ fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
     assert_eq!(construction.canonical_bytes(), bytes);
     assert_eq!(construction.scratch_bytes(), 0);
     let mut operation = fixture_operation();
-    let before = operation.account().snapshot();
+
     let mut storage = None;
     let allocations = allocation_counter::measure(|| {
         storage = Some(
@@ -578,18 +578,10 @@ fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
     assert!(storage.attributes().is_empty());
     assert!(storage.mesh_instances().is_empty());
     assert!(storage.names().is_empty());
-    let after = operation.account().snapshot();
-    assert_eq!(
-        after.live_retained_allocations() - before.live_retained_allocations(),
-        2,
-    );
-    assert_eq!(
-        after.live_retained_bytes() - before.live_retained_bytes(),
-        allocations.bytes_total,
-    );
+
     assert_eq!(allocations.count_total, 2);
-    let (storage, lineage) = finish_output(operation, storage);
-    drop((storage, lineage));
+    let storage = finish_output(operation, storage);
+    drop(storage);
     assert!(matches!(
         GeometryConstruction::measure(
             GeometryAuthoringBatch::empty(),
@@ -870,8 +862,8 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
     assert_eq!(storage.attributes()[0].element_count, 0);
     assert_eq!(storage.primitives()[0].corner_count, 0);
     assert!(completed >= source.len().div_ceil(32) as u64);
-    let (storage, lineage) = finish_output(operation, storage);
-    drop((storage, lineage));
+    let storage = finish_output(operation, storage);
+    drop(storage);
 }
 
 #[test]
@@ -935,8 +927,8 @@ fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
         .unwrap();
     // Core's construction limit covers measurement and actual retained writes.
     assert_eq!(measured.completed + written, work);
-    let (storage, lineage) = finish_output(operation, storage);
-    drop((storage, lineage));
+    let storage = finish_output(operation, storage);
+    drop(storage);
     for (limit, expected) in [
         (
             limits.with_max_entities(3),
@@ -1368,8 +1360,8 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
             >((storage, execution.consumed_work()? - before))
         })
         .unwrap();
-    let (storage, lineage) = finish_output(operation, storage);
-    drop((storage, lineage));
+    let storage = finish_output(operation, storage);
+    drop(storage);
     for denied in 0..measured.completed {
         let mut control = MeasureControl {
             deny_before: Some(denied),
@@ -1383,7 +1375,7 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
     }
     for denied in 0..written {
         let mut operation = fixture_operation();
-        let before = operation.account().snapshot();
+
         let mut initial_work = 0;
         let mut completed = 0;
         let rejected = operation.with_output_execution(|execution| {
@@ -1409,11 +1401,5 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
             rejected.as_ref().err()
         );
         assert!(completed <= denied);
-        let after = operation.account().snapshot();
-        assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());
-        assert_eq!(
-            after.live_retained_allocations(),
-            before.live_retained_allocations(),
-        );
     }
 }

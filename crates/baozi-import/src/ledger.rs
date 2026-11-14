@@ -328,62 +328,30 @@ const _: () = {
 };
 
 pub type ImportOperationControl = OperationControl<ImportProgressPhase, ImportProgressUnit>;
-/// Immutable owner of the admitted terminal snapshot and its original physical lease.
+/// Immutable owner of the admitted invocation peaks, work facts and terminal cause.
 pub struct ImportLedgerSnapshot {
     snapshot: RetainedStorage<LedgerSnapshot>,
     terminal_cause: ImportTerminalCause,
-    committed_scene_publications: u64,
 }
 
 impl ImportLedgerSnapshot {
     pub(crate) fn from_admitted_snapshot(
         snapshot: RetainedStorage<LedgerSnapshot>,
         terminal_cause: StoreTerminalCause,
-        committed_scene_publications: u64,
     ) -> Self {
         Self {
             snapshot,
             terminal_cause: ImportTerminalCause::from_store(terminal_cause),
-            committed_scene_publications,
         }
-    }
-
-    pub fn current_live_bytes(&self) -> u64 {
-        self.snapshot.as_ref().current_live_bytes()
     }
 
     pub fn peak_live_bytes(&self) -> u64 {
         self.snapshot.as_ref().peak_live_bytes()
     }
 
-    pub fn active_reservations(&self) -> u64 {
-        self.snapshot.as_ref().active_reservations()
-    }
-
-    /// Returns ledger-owned administrative bytes at terminal capture.
-    ///
-    /// This includes actual metadata still owned at that boundary. Publication retires those
-    /// owners after capture; the frozen value is not rewritten to describe their later disposal.
-    pub fn current_administrative_bytes(&self) -> u64 {
-        self.snapshot.as_ref().current_administrative_bytes()
-    }
-
-    /// Returns the peak administrative bytes retained while producing this terminal.
-    pub fn peak_administrative_bytes(&self) -> u64 {
-        self.snapshot.as_ref().peak_administrative_bytes()
-    }
-
     /// Returns the sole terminal cause frozen in this import ledger.
     pub const fn terminal_cause(&self) -> ImportTerminalCause {
         self.terminal_cause
-    }
-
-    /// Returns the number of canonical Scene outputs committed by this operation.
-    ///
-    /// A successful import commits one actual typed Scene. The producer-visible
-    /// [`ImportDimension::CanonicalOutputBytes`] row records the physical storage attribution.
-    pub const fn committed_scene_publications(&self) -> u64 {
-        self.committed_scene_publications
     }
 
     pub fn dimension(&self, dimension: ImportDimension) -> Option<ImportDimensionSnapshot> {
@@ -405,10 +373,6 @@ impl fmt::Debug for ImportLedgerSnapshot {
             .debug_struct("ImportLedgerSnapshot")
             .field("snapshot", self.snapshot.as_ref())
             .field("terminal_cause", &self.terminal_cause)
-            .field(
-                "committed_scene_publications",
-                &self.committed_scene_publications,
-            )
             .finish()
     }
 }
@@ -417,7 +381,6 @@ impl PartialEq for ImportLedgerSnapshot {
     fn eq(&self, other: &Self) -> bool {
         self.snapshot.as_ref() == other.snapshot.as_ref()
             && self.terminal_cause == other.terminal_cause
-            && self.committed_scene_publications == other.committed_scene_publications
     }
 }
 
@@ -428,7 +391,6 @@ impl Eq for ImportLedgerSnapshot {}
 pub struct ImportDimensionSnapshot {
     attempted: u64,
     consumed: u64,
-    current_live_bytes: u64,
     peak_live_bytes: u64,
 }
 
@@ -437,7 +399,6 @@ impl ImportDimensionSnapshot {
         Self {
             attempted: evidence.attempted(),
             consumed: evidence.consumed(),
-            current_live_bytes: evidence.current_live_bytes(),
             peak_live_bytes: evidence.peak_live_bytes(),
         }
     }
@@ -448,10 +409,6 @@ impl ImportDimensionSnapshot {
 
     pub const fn consumed(self) -> u64 {
         self.consumed
-    }
-
-    pub const fn current_live_bytes(self) -> u64 {
-        self.current_live_bytes
     }
 
     pub const fn peak_live_bytes(self) -> u64 {

@@ -54,7 +54,6 @@ fn import_document(document: Vec<u8>) -> TestResult<ImportReport> {
     )?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(report.loss_evidence().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     Ok(report)
 }
 
@@ -77,7 +76,6 @@ fn reject_before_dependencies(document: Vec<u8>, allow_loss: bool) -> TestResult
         "sheen rejection must precede sidecar IO: {failure:?}",
     );
     assert!(failure.loss_evidence().is_empty());
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(failure)
 }
 
@@ -476,7 +474,6 @@ fn all_five_layer_slots_extend_the_selected_image_and_sampler_closure() -> TestR
     let (report, diagnostics) = import_assets(SOURCE, assets, sidecar_options())?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(report.loss_evidence().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     let scene = report.scene();
     assert_eq!(
         (

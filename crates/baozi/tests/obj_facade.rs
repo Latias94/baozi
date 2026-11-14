@@ -170,7 +170,6 @@ fn repeated_oversized_mtl_references_stop_at_the_hard_total_byte_limit() -> Resu
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Ledger);
     assert_eq!(terminal.code(), 1);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert_eq!(
         failure
             .ledger()

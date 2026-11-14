@@ -13,20 +13,13 @@ use crate::identity::{ReservedSceneGeneration, SceneGenerationError, SceneGenera
 use crate::math::Color;
 use crate::scene_space::SceneSpace;
 use crate::{LocalAxes, SceneValidationLimits};
-use baozi_operation::PhysicalStorageAccount;
 use std::sync::atomic::AtomicU64;
-pub(super) fn build_single_trs_scene(
-    account: PhysicalStorageAccount,
-    generation_source: &AtomicU64,
-) -> NodeSceneSuccessParts {
-    try_build_single_trs_scene(account, || {
-        SceneGenerationId::reserve_from(generation_source)
-    })
-    .expect("single-node edit fixture must publish success")
+pub(super) fn build_single_trs_scene(generation_source: &AtomicU64) -> NodeSceneSuccessParts {
+    try_build_single_trs_scene(|| SceneGenerationId::reserve_from(generation_source))
+        .expect("single-node edit fixture must publish success")
 }
 
 pub(super) fn try_build_single_trs_scene(
-    account: PhysicalStorageAccount,
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
 ) -> Option<NodeSceneSuccessParts> {
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
@@ -52,15 +45,11 @@ pub(super) fn try_build_single_trs_scene(
         animations,
         profile.batch(),
     );
-    let build = NodeSceneTestTransaction::with_account(
-        account,
-        test_limits(),
-        input,
-        SceneValidationLimits::default(),
-    )
-    .ok()?
-    .finish_draft()
-    .ok()?;
+    let build =
+        NodeSceneTestTransaction::try_new(test_limits(), input, SceneValidationLimits::default())
+            .ok()?
+            .finish_draft()
+            .ok()?;
     let terminal = build
         .complete_with_generation_source_for_test(reserve_generation)
         .ok()?;
@@ -74,7 +63,6 @@ pub(super) fn try_build_single_trs_scene(
 }
 
 fn build_spatial_scene(
-    account: PhysicalStorageAccount,
     generation_source: &AtomicU64,
     projection: CameraProjection,
     light_kind: LightKind,
@@ -117,15 +105,11 @@ fn build_spatial_scene(
         animations,
         profile.batch(),
     );
-    let build = NodeSceneTestTransaction::with_account(
-        account,
-        test_limits(),
-        input,
-        SceneValidationLimits::default(),
-    )
-    .expect("spatial edit fixture admission")
-    .finish_draft()
-    .expect("spatial edit fixture construction");
+    let build =
+        NodeSceneTestTransaction::try_new(test_limits(), input, SceneValidationLimits::default())
+            .expect("spatial edit fixture admission")
+            .finish_draft()
+            .expect("spatial edit fixture construction");
     let terminal = build
         .complete_with_generation_source_for_test(|| {
             SceneGenerationId::reserve_from(generation_source)
@@ -148,11 +132,10 @@ fn spatial_fixture_values() -> (CameraProjection, LightKind, LightEmission) {
 }
 
 pub(super) fn build_populated_spatial_scene(
-    account: PhysicalStorageAccount,
     generation_source: &AtomicU64,
 ) -> NodeSceneSuccessParts {
     let (projection, light_kind, emission) = spatial_fixture_values();
-    build_spatial_scene(account, generation_source, projection, light_kind, emission)
+    build_spatial_scene(generation_source, projection, light_kind, emission)
 }
 
 use crate::canonical_scene::store::construction::{
@@ -160,23 +143,24 @@ use crate::canonical_scene::store::construction::{
     final_progress,
 };
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStorage, StoreExecutionPolicy,
+    RetainedStorage, StoreExecutionPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreTerminalCause,
 };
 
-pub(super) type EditOperation = DirectStoreOperation<
+pub(super) type EditOperation<'scene> = super::transaction::SceneEditTransaction<
+    'scene,
     SceneConstructionOwner,
     SceneConstructionPhase,
     SceneConstructionUnit,
     TestDimension,
 >;
 
-pub(super) fn direct_scene_edit_operation(
-    input: &crate::ValidatedScene,
+pub(super) fn direct_scene_edit_operation<'scene>(
+    input: &'scene crate::ValidatedScene,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
-) -> (EditOperation, StoreExecutionPolicy, usize) {
+) -> (EditOperation<'scene>, StoreExecutionPolicy, usize) {
     let dimensions = [
         TestDimension::ScratchBytes,
         TestDimension::SceneOutput,
@@ -199,9 +183,7 @@ pub(super) fn direct_scene_edit_operation(
         retained_dimension: dimensions[1] as usize,
         semantic_bytes_dimension: None,
     };
-    let operation =
-        EditOperation::try_new_derived(control, limits, input.as_node_scene().lineage(), policy)
-            .unwrap();
+    let operation = EditOperation::try_new(input, control, limits, policy).unwrap();
     (operation, policy, dimensions[3] as usize)
 }
 
@@ -228,14 +210,12 @@ pub(super) fn try_publish_selected_edit(
     input: &crate::ValidatedScene,
     replacements: &[super::transaction::SceneGeometryReplacement<'_>],
 ) -> Result<PublishedEdit, super::transaction::SceneEditRejection<TestDimension>> {
-    use super::transaction::{
-        SceneEditTransaction, SceneGeometryPlanStorage, build_direct_scene_edit,
-    };
+    use super::transaction::SceneGeometryPlanStorage;
 
     let (mut operation, policy, evidence_dimension) =
         direct_scene_edit_operation(input, OperationControl::default());
     let mut mappings = operation
-        .with_action_execution(|execution| {
+        .with_action_execution(|_, execution| {
             SceneGeometryPlanStorage::try_new(
                 execution,
                 policy.scratch_dimension,
@@ -243,14 +223,10 @@ pub(super) fn try_publish_selected_edit(
             )
         })
         .unwrap();
-    let result = build_direct_scene_edit(
-        SceneEditTransaction::geometry(
-            input,
-            replacements,
-            mappings.scratch(),
-            SceneValidationLimits::default(),
-        ),
-        &mut operation,
+    let result = operation.build_geometry(
+        replacements,
+        mappings.scratch(),
+        SceneValidationLimits::default(),
         evidence_dimension,
     );
     drop(mappings);
@@ -272,28 +248,27 @@ pub(super) fn publish_space_edit(
     target: crate::space_conversion::TargetSpace,
     assumptions: Option<crate::space_conversion::TargetSpace>,
 ) -> PublishedEdit {
-    use super::transaction::{
-        SceneEditTransaction, build_direct_scene_edit, resolve_scene_space_conversion,
-    };
+    use super::transaction::resolve_scene_space_conversion;
 
     let resolved = resolve_scene_space_conversion(input, target, assumptions).unwrap();
     let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(input, OperationControl::default());
-    let candidate = build_direct_scene_edit(
-        SceneEditTransaction::space(resolved, SceneValidationLimits::default()),
-        &mut operation,
-        evidence_dimension,
-    )
-    .unwrap();
+    let candidate = operation
+        .build_space(
+            resolved,
+            SceneValidationLimits::default(),
+            evidence_dimension,
+        )
+        .unwrap();
     finish_edit(candidate, operation)
 }
 
 fn finish_edit(
     candidate: super::transaction::SceneEditCandidate,
-    operation: EditOperation,
+    operation: EditOperation<'_>,
 ) -> PublishedEdit {
-    let completion = candidate
-        .complete_direct(operation, final_progress())
+    let completion = operation
+        .complete_direct(candidate, final_progress())
         .unwrap();
     assert_eq!(completion.terminal_cause, StoreTerminalCause::Success);
     let (scene, evidence) = completion

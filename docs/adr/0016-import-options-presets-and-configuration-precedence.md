@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-09
-updated: 2026-11-02
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -184,12 +184,19 @@ its original typed value. The plan's private override map contains only submitte
 registry-wide option compilation or default reconstruction occurs. An unsubmitted option compiler
 cannot poison planning through an invocation that never occurs.
 
-`ImportPlan` owns the snapshot, resolved `ImportConfig`, prepared overrides, stable override order,
-and storage-account factory. It executes its own `read_bytes`, `read_asset`, and
+`ImportPlan` owns the snapshot, resolved `ImportConfig`, prepared overrides and stable override order.
+It executes its own `read_bytes`, `read_asset`, and
 `read_asset_with_resolver` methods. It retains no input, active work, or mutable operation control;
-each read starts a fresh session. Clones share prepared invocations and the live-account admission
-limit. Execution never pairs the plan with another importer. ADR 0046 owns execution capabilities,
-candidate submission, and terminal outcomes.
+each read starts a fresh session and operation under the frozen invocation limits. Clones share the
+same snapshot, configuration and prepared invocations. They carry no storage-account factory or
+retained-result slot limit. Execution never pairs the plan with another importer. ADR 0046 owns
+execution capabilities, candidate submission and terminal outcomes.
+
+Completed Scenes and reports inherit no quota from the plan or import. Later edits use independently
+configured invocation limits, and Baozi no longer governs aggregate retained memory across operations.
+This removes no per-invocation input, entity, work, live-byte or private evidence-byte limit. Registry
+build and option-compilation scopes retain their separate work, capacity and result-byte bounds;
+their counters do not transfer into import execution.
 
 Both scopes may reuse runtime-neutral checked reservation and counter mechanisms from
 `baozi-operation`, but neither is an import ledger, creates session evidence, or transfers counters
@@ -305,7 +312,7 @@ flowchart TB
 | --- | --- | --- |
 | Request resource limits and effective import budget | `baozi-import` | Read the frozen values only |
 | Backend-local hard caps and path/handle validity | `baozi-io` | Nothing; formats receive only authorized resources |
-| Dependency optionality, scope, and session policy | `baozi-import` | Request a classified dependency through `ParseExecution` |
+| Dependency optionality, scope, and session policy | `baozi-import` | Request a classified dependency through `ParseContext` |
 | Detection and forced/preferred format | Import registry/session | Nothing |
 | Import conformance and source-ingestion loss policy | `baozi-import`; facade constructs/re-exports only | Emit coded source facts; never override policy |
 | Parser semantics and format-permitted recovery | Individual format crate | Define and compile typed options within descriptor capabilities |
@@ -370,7 +377,7 @@ Negative:
 | Preset and caller precedence becomes field-order dependent | Medium | Explicit overlay fields and all-permutation merge tests. |
 | Schema version changes silently reinterpret data | High | Stable schema identity, exact version checks, and explicitly versioned format compilers. |
 | Dynamic CLI keys become a second semantic API | Medium | CLI translation ends at the canonical envelope; no dynamic map reaches parsers. |
-| A cloned plan resets admission or executes with a foreign registry | High | The plan executes its own snapshot and shares its storage-account factory across clones. |
+| A cloned plan uses different configuration or a foreign registry | High | Share its original snapshot, frozen configuration and prepared invocations; each read enforces its own invocation limits. |
 
 ## Acceptance Criteria
 
@@ -391,7 +398,7 @@ Negative:
 | Unsubmitted compiler isolation | A format with no submitted layer is never called for option compilation during planning; unrelated compiler code cannot run through that path. |
 | Common config isolation | Starting from the same frozen snapshot, changing only common defaults/preset/caller fields invokes zero format-option compilers. |
 | Type isolation | The selected private invocation passes only its own `&F::Options` to `F::parse`; no public option store, runtime type key, or parse-side downcast is required. |
-| Executable plan | Plan read methods use the owned snapshot and start independent sessions; clones share prepared invocations and the live storage-account limit, and need no importer/plan pairing API. |
+| Executable plan | Plan read methods use the owned snapshot and start independently limited sessions; clones preserve frozen configuration and prepared invocations without a factory or retained-result cap, and need no importer/plan pairing API. |
 | No global input | Parallel tests prove environment or another request cannot change a session config. |
 | Preset transparency | Expanding a preset and supplying the resulting overlays explicitly yields an equal frozen request. |
 | Loss authority separation | Allowing one loss kind never authorizes another; provenance/detail collapse requires `ProvenanceEvidenceLoss`, while filtered retained-domain semantics require `SourceSemanticLoss`. |

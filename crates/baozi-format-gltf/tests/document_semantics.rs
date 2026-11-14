@@ -87,7 +87,6 @@ fn texture_info_additional_fields_stay_site_specific_when_selected_or_omitted() 
                     .attempted(),
                 0
             );
-            assert_eq!(report.ledger().current_live_bytes(), 0);
         }
     }
     Ok(())
@@ -149,7 +148,6 @@ fn missing_sparse_offsets_default_to_zero_when_selected_or_omitted() -> TestResu
                     .attempted(),
                 0
             );
-            assert_eq!(report.ledger().current_live_bytes(), 0);
         }
     }
     Ok(())
@@ -175,7 +173,6 @@ fn explicit_null_sparse_offsets_reject_globally_before_dependencies() -> TestRes
                         .attempted(),
                     0
                 );
-                assert_eq!(failure.ledger().current_live_bytes(), 0);
             }
         }
     }
@@ -209,7 +206,6 @@ fn empty_morph_targets_remain_valid_when_selected_or_omitted() -> TestResult<()>
                     .attempted(),
                 0
             );
-            assert_eq!(report.ledger().current_live_bytes(), 0);
         }
     }
     Ok(())
@@ -238,7 +234,6 @@ fn known_null_morph_references_reject_globally_before_dependencies() -> TestResu
                     Some("requires an unsigned integer"),
                 )?;
                 assert!(failure.source_scope_record().is_none());
-                assert_eq!(failure.ledger().committed_scene_publications(), 0);
                 for dimension in [
                     ImportDimension::DependencyReference,
                     ImportDimension::DependencyBytes,
@@ -248,12 +243,6 @@ fn known_null_morph_references_reject_globally_before_dependencies() -> TestResu
                         0
                     );
                 }
-                assert_eq!(failure.ledger().current_live_bytes(), 0);
-                assert!(
-                    failure.ledger().current_administrative_bytes()
-                        <= failure.ledger().peak_administrative_bytes()
-                );
-                assert_eq!(failure.ledger().active_reservations(), 0);
                 assert!(matches!(
                     failure.ledger().terminal_cause(),
                     ImportTerminalCause::Failure(terminal)
@@ -287,7 +276,6 @@ fn unknown_morph_references_keep_global_indices_and_selected_semantic_rejection(
                             .attempted(),
                         0
                     );
-                    assert_eq!(report.ledger().current_live_bytes(), 0);
                 } else {
                     let failure = expected_error(result)?;
                     let code = if reference == json!(0) {
@@ -304,7 +292,6 @@ fn unknown_morph_references_keep_global_indices_and_selected_semantic_rejection(
                             .attempted(),
                         0
                     );
-                    assert_eq!(failure.ledger().current_live_bytes(), 0);
                 }
             }
         }

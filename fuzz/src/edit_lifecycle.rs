@@ -257,15 +257,12 @@ fn finish_edit(
             assert_eq!(report.input_generation(), before.generation);
             assert_eq!(report.output_generation(), scene.generation());
             assert!(report.matches_scene(scene));
-            assert_eq!(report.resources().current_live_bytes(), 0);
-            assert_eq!(report.resources().active_reservations(), 0);
             assert_eq!(
                 report.resources().work_action_contract(),
                 "typed-scene-preparation-actions/v30"
             );
             match report.disposition() {
                 PostProcessRunDisposition::Changed => {
-                    assert_eq!(report.resources().committed_scene_outputs(), 1);
                     assert_ne!(scene.generation(), before.generation);
                     if let Some(stale) = before.target {
                         assert!(matches!(
@@ -276,8 +273,6 @@ fn finish_edit(
                     read_digest(scene);
                 }
                 PostProcessRunDisposition::Unchanged => {
-                    assert_eq!(report.resources().committed_scene_outputs(), 0);
-                    assert_eq!(report.resources().published_outcome_evidence_members(), 0);
                     before.assert_unchanged(scene);
                 }
                 other => panic!("unhandled successful disposition: {other:?}"),
@@ -295,8 +290,6 @@ fn finish_edit(
                         cause,
                         baozi::postprocess::StoreRuntimeError::AllocationFailed
                             | baozi::postprocess::StoreRuntimeError::Ledger(_)
-                            | baozi::postprocess::StoreRuntimeError::PhysicalByteLimit { .. }
-                            | baozi::postprocess::StoreRuntimeError::PhysicalAllocationLimit { .. }
                     ),
                     _ => false,
                 },

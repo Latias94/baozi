@@ -8,7 +8,7 @@ use crate::canonical_scene::store::production::input::deformation::{
     PrimitiveDeformationAuthoring, SkinAuthoring,
 };
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
     capacity, finish,
 };
 use crate::deform::SkinMatrixSpaces;
@@ -220,7 +220,7 @@ impl DeformationConstruction<'_, '_> {
     pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         self,
         mut control: C,
-    ) -> DeformationBuildResult<(DeformationStorage, u64, u64), C::Error> {
+    ) -> DeformationBuildResult<(DeformationStorage, u64), C::Error> {
         let builder = DeformationStorageBuilder {
             capacities: self
                 .capacities()
@@ -428,8 +428,8 @@ impl DeformationConstruction<'_, '_> {
                 }
             }
         }
-        let (bytes, allocations) = builder.finish(&storage)?;
-        Ok((storage, bytes, allocations))
+        let bytes = builder.finish(&storage)?;
+        Ok((storage, bytes))
     }
 }
 
@@ -864,8 +864,8 @@ impl DeformationStorageBuilder {
         Ok(())
     }
 
-    fn finish<E>(&self, storage: &DeformationStorage) -> BuildResult<(u64, u64), E> {
-        backing_totals([
+    fn finish<E>(&self, storage: &DeformationStorage) -> BuildResult<u64, E> {
+        backing_bytes([
             finish(&storage.skins, self.capacities[SKINS])?,
             finish(&storage.logical_morphs, self.capacities[LOGICAL_MORPHS])?,
             finish(

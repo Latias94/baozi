@@ -388,15 +388,10 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
                 batch.build_payloads(&mut payload_control).unwrap(),
             ));
         });
-        let ((rows, row_bytes, row_allocations), (payloads, payload_bytes, payload_allocations)) =
-            built.unwrap();
+        let ((rows, row_bytes), (payloads, payload_bytes)) = built.unwrap();
         assert_eq!(
             row_bytes + payload_bytes,
             u64::try_from(observed.bytes_current).unwrap(),
-        );
-        assert_eq!(
-            row_allocations + payload_allocations,
-            u64::try_from(observed.count_current).unwrap(),
         );
         (
             BuiltAppearance { rows, payloads },

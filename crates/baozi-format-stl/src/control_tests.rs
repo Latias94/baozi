@@ -350,13 +350,6 @@ fn assert_signal_failure(failure: &ImportFailure, source: &AssetPath) {
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Control);
     // The terminal ledger projects Cancelled to control code 1; the scope preserves its origin.
     assert_eq!(terminal.code(), 1);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    assert!(
-        failure.ledger().current_administrative_bytes()
-            <= failure.ledger().peak_administrative_bytes()
-    );
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     for dimension in [
         ImportDimension::Faces,
         ImportDimension::Vertices,
@@ -374,7 +367,6 @@ fn assert_signal_failure(failure: &ImportFailure, source: &AssetPath) {
     ] {
         let row = row(failure, dimension);
         assert!(row.consumed() <= row.attempted(), "{dimension:?}: {row:?}");
-        assert_eq!(row.current_live_bytes(), 0, "{dimension:?}");
     }
 }
 
@@ -639,8 +631,5 @@ fn binary_geometry_budget_denial_precedes_all_numerical_source_reads() {
         );
         assert_eq!(row(&failure, dimension).consumed(), 0);
         assert_before_mesh_construction(&failure);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
     }
 }

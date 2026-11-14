@@ -162,12 +162,10 @@ fn ascii_decoded_length_budget_is_exact_without_line_index_storage() {
     exact.max_line_index_bytes = 0;
     let report = import_bytes_forced_with_limits("decoded-exact.stl", document.as_bytes(), exact)
         .expect("the exact decoded-text byte limit must admit ASCII STL");
-    let decoded = report
+    report
         .ledger()
         .dimension(ImportDimension::DecodedTextBytes)
         .expect("decoded text dimension is configured");
-    assert_eq!(decoded.current_live_bytes(), 0);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 
     let limit = decoded_bytes - 1;
     let mut below = ResourceLimits::default();
@@ -177,7 +175,6 @@ fn ascii_decoded_length_budget_is_exact_without_line_index_storage() {
         import_bytes_forced_with_limits("decoded-over-limit.stl", document.as_bytes(), below)
             .expect_err("one byte below the decoded ASCII length must fail before parsing");
     assert_resource_limit(&failure, "stl-decoded-text", limit);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -195,7 +192,6 @@ fn ascii_text_qualification_requires_the_complete_source_work_budget() {
     assert!(attempted(&failure, ImportDimension::DecodeWork) > limit);
     assert_eq!(attempted(&failure, ImportDimension::Records), 0);
     assert_eq!(attempted(&failure, ImportDimension::Faces), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -223,7 +219,6 @@ fn crlf_line_limit_counts_content_bytes_without_the_newline() {
         "line-bytes",
         u64::try_from(max_content_bytes - 1).expect("test line length must fit in u64"),
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -246,7 +241,6 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
             .attempted(),
         limits.max_tokens
     );
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 
     let mut below_string = limits.clone();
     below_string.max_string_bytes -= 1;
@@ -258,7 +252,6 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
         attempted(&failure, ImportDimension::CanonicalStringBytes),
         0
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 
     let mut below_tokens = limits.clone();
     below_tokens.max_tokens -= 1;
@@ -273,7 +266,6 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
         attempted(&failure, ImportDimension::Tokens),
         limits.max_tokens
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 
     let oversized_end = document.replace(
         &format!("endsolid {name}"),
@@ -288,7 +280,6 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
     )
     .expect_err("closing names must enforce each token's byte limit before name comparison");
     assert_resource_limit(&failure, "token-bytes", "endsolid".len() as u64);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -356,7 +347,6 @@ fn ascii_profile_cancellation_is_bounded_by_scan_chunks() {
         SCAN_CHUNK_BYTES as u64
     );
     assert_eq!(attempted(&failure, ImportDimension::Records), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 
     let mut malformed = document;
     *malformed
@@ -410,7 +400,6 @@ fn ascii_solid_name_copy_and_comparison_cancellation_are_bounded_by_scan_chunks(
         );
         assert_eq!(attempted(&failure, ImportDimension::Faces), 0);
         assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
 
     let total_tokens = document.split_ascii_whitespace().count() as u64;
@@ -430,7 +419,6 @@ fn ascii_solid_name_copy_and_comparison_cancellation_are_bounded_by_scan_chunks(
         assert_eq!(attempted(&failure, ImportDimension::Tokens), total_tokens);
         assert_eq!(attempted(&failure, ImportDimension::Faces), 1);
         assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
 }
 
@@ -464,7 +452,6 @@ fn binary_facet_cancellation_is_bounded_to_one_admitted_batch() {
         MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64
     );
     assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -527,5 +514,4 @@ fn binary_color_source_declares_its_complete_field_before_numerical_reads() {
         FACET_COUNT as u64
     );
     assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }

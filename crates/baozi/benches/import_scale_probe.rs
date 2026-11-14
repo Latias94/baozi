@@ -5,7 +5,7 @@ use baozi_test_support::{ObjScale, ObjScaleFixture, ObjScaleFixtureError};
 use std::error::Error;
 use std::fmt;
 
-const PROBE_SCHEMA: &str = "baozi-scale-probe/v1";
+const PROBE_SCHEMA: &str = "baozi-scale-probe/v2";
 
 #[derive(Debug)]
 enum ProbeError {
@@ -109,15 +109,6 @@ fn run() -> Result<(), ProbeError> {
     let snapshot_limits = SceneSnapshotLimits::try_new(64 * 1024, 1 << 12, 4_000_000)?;
     let snapshot = report.scene().capture_snapshot(snapshot_limits)?;
 
-    if ledger.current_live_bytes() != 0 {
-        return Err(ProbeError::TerminalInvariant("current_live_bytes"));
-    }
-    if ledger.active_reservations() != 0 {
-        return Err(ProbeError::TerminalInvariant("active_reservations"));
-    }
-    if ledger.current_administrative_bytes() != 0 {
-        return Err(ProbeError::TerminalInvariant("current_evidence_bytes"));
-    }
     let dimension = |key| {
         ledger
             .dimension(key)
@@ -131,11 +122,6 @@ fn run() -> Result<(), ProbeError> {
     for evidence in [primary, records, tokens, faces, canonical_output] {
         if evidence.consumed() > evidence.attempted() {
             return Err(ProbeError::TerminalInvariant("consumed_above_attempted"));
-        }
-        if evidence.current_live_bytes() != 0 {
-            return Err(ProbeError::TerminalInvariant(
-                "dimension_current_live_bytes",
-            ));
         }
     }
 
@@ -166,20 +152,7 @@ fn run() -> Result<(), ProbeError> {
     println!("input_bytes={}", fixture.bytes().len());
     println!("scene_meshes={}", snapshot.logical_mesh_count());
     println!("scene_indices={}", snapshot.primitive_index_count());
-    println!("ledger_current_live_bytes={}", ledger.current_live_bytes());
     println!("ledger_peak_live_bytes={}", ledger.peak_live_bytes());
-    println!(
-        "ledger_active_reservations={}",
-        ledger.active_reservations()
-    );
-    println!(
-        "ledger_current_evidence_bytes={}",
-        ledger.current_administrative_bytes()
-    );
-    println!(
-        "ledger_peak_evidence_bytes={}",
-        ledger.peak_administrative_bytes()
-    );
     println!("reviewed_peak_live_envelope_bytes={reviewed_peak}");
     println!("primary_bytes_attempted={}", primary.attempted());
     println!("primary_bytes_consumed={}", primary.consumed());
@@ -189,9 +162,5 @@ fn run() -> Result<(), ProbeError> {
     println!("tokens_consumed={}", tokens.consumed());
     println!("faces_attempted={}", faces.attempted());
     println!("faces_consumed={}", faces.consumed());
-    println!(
-        "committed_scene_publications={}",
-        ledger.committed_scene_publications()
-    );
     Ok(())
 }

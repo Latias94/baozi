@@ -318,7 +318,7 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
     let (finished, before) =
         with_test_operation(&scene, crate::PostProcessControl::default(), |operation| {
             let mut before = (0, 0, 0);
-            let result = operation.with_action_execution(|active| {
+            let result = operation.with_action_execution(|_, active| {
                 before = active.work_counters(PostProcessDimension::Work as usize)?;
                 assert_eq!(before.0, before.1);
                 assert_eq!(before.2, 0);
@@ -365,8 +365,6 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
         (work.attempted(), work.consumed()),
         (before.0 + 2, before.1 + 1)
     );
-    assert_eq!(facts.current_live_bytes(), 0);
-    assert_eq!(facts.active_reservations(), 0);
 }
 
 #[test]
@@ -390,24 +388,19 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
         .unwrap()
         .id();
     assert_ne!(valid.generation(), invalid.generation());
+    let live = crate::operation::runtime::test_startup_scratch_bytes(&scene);
     let (finished, ()) = with_test_operation(
         &scene,
         crate::PostProcessControl::default(),
         |operation| {
-            let live = operation
-                .with_exclusive_execution::<_, StoreRuntimeError<PostProcessDimension>>(|context| {
-                    context.dimension_state(PostProcessDimension::ScratchBytes as usize)
-                })
-                .unwrap()
-                .live_bytes();
-            let result = operation.with_action_execution(|active| {
+            let result = operation.with_action_execution(|source, active| {
                 let before = active.work_counters(PostProcessDimension::Work as usize)?;
                 active.tighten_dimension_policy(
                     PostProcessDimension::ScratchBytes as usize,
                     DimensionPolicy::reservable_bytes(0, 0, live),
                 )?;
                 let result = SelectedPrimitives::resolve(
-                    &scene,
+                    source,
                     Selection::Explicit(&[invalid, valid]),
                     active,
                 );
@@ -434,12 +427,10 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
     ));
     assert!(finished.output.is_none());
     let facts = finished.snapshot.as_ref();
-    assert_eq!(facts.current_live_bytes(), 0);
-    assert_eq!(facts.active_reservations(), 0);
     let scratch = facts
         .dimension(PostProcessDimension::ScratchBytes as usize)
         .unwrap();
-    assert_eq!(scratch.current_live_bytes(), 0);
+    assert_eq!(scratch.peak_live_bytes(), live);
 }
 
 fn many_fixture() -> baozi_import::ImportReport {
@@ -509,11 +500,10 @@ fn owned_unattached_failure(
     let crate::PostProcessRunError::Preparation { failure } = error else {
         panic!("selection rejection retains its typed preparation error");
     };
-    let resources = failure.resources().expect("owned original operation facts");
-    assert_eq!(resources.current_live_bytes(), 0);
-    assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_scene_outputs(), 0);
-    assert_eq!(resources.published_outcome_evidence_members(), 0);
+    assert!(
+        failure.resources().is_some(),
+        "owned original operation facts"
+    );
     failure
 }
 
@@ -527,24 +517,20 @@ pub(in crate::prepare) fn canonical_selection_failure(
     let options = TrianglePreparationOptions::default();
     let generation = scene.generation();
     let plan = crate::operation::runtime::plan_selected_runtime(options.budgets).unwrap();
-    let mut operation = plan.start(scene, control.into_runtime()).unwrap();
-    let startup = operation
-        .with_exclusive_execution::<_, StoreRuntimeError<PostProcessDimension>>(|context| {
-            context.dimension_state(PostProcessDimension::ScratchBytes as usize)
-        })
-        .unwrap();
+    let startup_scratch = crate::operation::runtime::test_startup_scratch_bytes(scene);
+    let mut transaction = plan.start(scene, control.into_runtime()).unwrap();
     super::super::cleanup_tests::record(CleanupEvent::StartupScratch {
-        bytes: startup.live_bytes(),
+        bytes: startup_scratch,
     });
-    let cause = match operation.with_action_execution(|active| {
-        prepare(scene, Selection::Explicit(targets), options, active)
+    let cause = match transaction.with_action_execution(|source, active| {
+        prepare(source, Selection::Explicit(targets), options, active)
     }) {
         Err(cause) => cause,
         Ok(_) => panic!("the designated canonical preparation leaf must reject"),
     };
     let mut invocation_error = None;
     let result = crate::scene_edit::finish_read_only(
-        operation,
+        transaction,
         Some(crate::operation::runtime::REJECTION_CODE),
         &mut invocation_error,
     );
@@ -737,9 +723,9 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
         |operation| {
             let mut completed = (0, 0, 0);
             let mut polls_at_error = 0;
-            let result = operation.with_action_execution(|active| {
+            let result = operation.with_action_execution(|source, active| {
                 let result =
-                    SelectedPrimitives::resolve(&scene, Selection::Explicit(&targets), active);
+                    SelectedPrimitives::resolve(source, Selection::Explicit(&targets), active);
                 assert!(matches!(
                     &result,
                     Err(PreparationCause::Target(cause)) if *cause == expected_error
@@ -812,14 +798,5 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
     assert_eq!(
         (work.attempted(), work.consumed()),
         (completed.0, completed.1)
-    );
-    assert_eq!(facts.current_live_bytes(), 0);
-    assert_eq!(facts.active_reservations(), 0);
-    assert_eq!(
-        facts
-            .dimension(PostProcessDimension::ScratchBytes as usize)
-            .unwrap()
-            .current_live_bytes(),
-        0
     );
 }

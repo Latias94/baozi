@@ -9,7 +9,6 @@ use std::collections::HashSet;
 use std::mem::{size_of, size_of_val};
 
 use allocation_counter::AllocationInfo;
-use baozi_operation::{PhysicalStorageAccount, PhysicalStorageAccountFactory};
 
 use super::*;
 use crate::canonical_scene::store::construction::node_scene::NodeSceneSuccessParts;
@@ -30,7 +29,6 @@ use crate::{AttributeData, ValidatedScene};
 const MIB: usize = 1024 * 1024;
 
 fn measured_scene(
-    account: PhysicalStorageAccount,
     nodes: NodeAuthoringBatch<'_>,
     appearance: AppearanceAuthoringBatch<'_>,
     geometry: GeometryAuthoringBatch<'_>,
@@ -51,8 +49,7 @@ fn measured_scene(
     );
     let mut result = None;
     let allocations = allocation_counter::measure(|| {
-        let build = NodeSceneTestTransaction::with_account(
-            account,
+        let build = NodeSceneTestTransaction::try_new(
             test_limits(),
             input,
             SceneValidationLimits::default(),
@@ -101,20 +98,15 @@ fn record_measurement(
     label: &str,
     report: &NodeSceneSuccessReport,
     allocations: AllocationInfo,
-    account: &PhysicalStorageAccount,
 ) -> u64 {
     assert_eq!(report.terminal_cause, StoreTerminalCause::Success);
     let snapshot = report.snapshot.as_ref();
     let work = snapshot.dimension(0).expect("scale work dimension");
     assert!(work.attempted() >= work.consumed());
     assert!(work.consumed() > 0);
-    assert_eq!(snapshot.active_reservations(), 0);
     assert!(allocations.count_total > 0);
-    let physical = account.snapshot();
     eprintln!(
-        "{label}: requested_allocations={}, requested_bytes_total={}, requested_bytes_peak={}, \
-         requested_bytes_net={}, ledger_peak_bytes={}, attempted_work={}, consumed_work={}, \
-         physical_live_bytes={}, physical_live_allocations={}",
+        "{label}: requested_allocations={}, requested_bytes_total={}, requested_bytes_peak={}, requested_bytes_net={}, ledger_peak_bytes={}, attempted_work={}, consumed_work={}",
         allocations.count_total,
         allocations.bytes_total,
         allocations.bytes_max,
@@ -122,8 +114,6 @@ fn record_measurement(
         snapshot.peak_live_bytes(),
         work.attempted(),
         work.consumed(),
-        physical.live_retained_bytes(),
-        physical.live_retained_allocations(),
     );
     work.consumed()
 }
@@ -132,7 +122,6 @@ fn record_edit_measurement(
     label: &str,
     report: &SceneSpaceEditTestReport,
     allocations: AllocationInfo,
-    account: &PhysicalStorageAccount,
 ) -> u64 {
     assert_eq!(report.terminal_cause, StoreTerminalCause::Success);
     let snapshot = report.snapshot.as_ref();
@@ -141,13 +130,15 @@ fn record_edit_measurement(
         .expect("direct edit work dimension");
     assert!(work.attempted() >= work.consumed());
     assert!(work.consumed() > 0);
-    assert_eq!(snapshot.active_reservations(), 0);
     assert!(allocations.count_total > 0);
-    let physical = account.snapshot();
+    let super::super::edit::transaction::SceneEditEvidence::SpaceConversion(evidence) =
+        &report.evidence
+    else {
+        panic!("space scale report retains its actual conversion evidence")
+    };
+    assert_ne!(evidence.input_generation(), evidence.output_generation());
     eprintln!(
-        "{label}: requested_allocations={}, requested_bytes_total={}, requested_bytes_peak={}, \
-         requested_bytes_net={}, ledger_peak_bytes={}, attempted_work={}, consumed_work={}, \
-         retained_evidence_members={}, physical_live_bytes={}, physical_live_allocations={}",
+        "{label}: requested_allocations={}, requested_bytes_total={}, requested_bytes_peak={}, requested_bytes_net={}, ledger_peak_bytes={}, attempted_work={}, consumed_work={}",
         allocations.count_total,
         allocations.bytes_total,
         allocations.bytes_max,
@@ -155,15 +146,8 @@ fn record_edit_measurement(
         snapshot.peak_live_bytes(),
         work.attempted(),
         work.consumed(),
-        report.evidence.retained_members(),
-        physical.live_retained_bytes(),
-        physical.live_retained_allocations(),
     );
     work.consumed()
-}
-
-fn assert_account_released(factory: &PhysicalStorageAccountFactory) {
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 fn positions(scene: &ValidatedScene) -> &[f32] {
@@ -189,8 +173,6 @@ fn metadata_bytes(scene: &ValidatedScene) -> &[u8] {
 
 #[test]
 fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
-    let factory = test_factory();
-
     let indices = [0_u32, 1, 2];
     let values = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     let attributes = [GeometryAttributeAuthoring::f32(
@@ -240,8 +222,7 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
         profile.batch(),
     );
 
-    let denied = NodeSceneTestTransaction::with_account(
-        test_account(&factory, u64::MAX),
+    let denied = NodeSceneTestTransaction::try_new(
         SceneConstructionLimits {
             operation_live_bytes: 0,
             ..test_limits()
@@ -253,10 +234,8 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     .and_then(|operation| operation.finish_draft());
     assert!(denied.is_err(), "zero-byte operation admission must fail");
     drop(denied);
-    assert_account_released(&factory);
 
-    let build = NodeSceneTestTransaction::with_account(
-        test_account(&factory, u64::MAX),
+    let build = NodeSceneTestTransaction::try_new(
         test_limits_with_work(10),
         input,
         SceneValidationLimits::default(),
@@ -278,12 +257,11 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
     assert!(work.consumed() <= 10);
     assert!(10 - work.consumed() < work.attempted() - work.consumed());
     assert!(failure.scene.is_none());
-    assert_released(failure, &factory);
+    assert_released(failure);
 
     let cancellation = CancelOnSignalPoll::new();
     cancellation.cancel_after_additional_polls(1);
-    let build = NodeSceneTestTransaction::with_account_and_cancellation(
-        test_account(&factory, u64::MAX),
+    let build = NodeSceneTestTransaction::with_cancellation(
         test_limits(),
         input,
         SceneValidationLimits::default(),
@@ -298,7 +276,7 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
         StorePreparationFailureClass::Control
     );
     assert!(failure.scene.is_none());
-    assert_released(failure, &factory);
+    assert_released(failure);
 }
 
 #[test]
@@ -306,8 +284,6 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
 fn independent_indexed_primitive_buffers_scale() {
     let mut previous_work = None;
     for count in [256_usize, 1_024, 4_096] {
-        let factory = test_factory();
-
         let source_indices: Vec<_> = (0..count).map(|_| vec![0_u32, 1, 2]).collect();
         let source_positions: Vec<_> = (0..count)
             .map(|index| {
@@ -351,7 +327,6 @@ fn independent_indexed_primitive_buffers_scale() {
         let deformation =
             DeformationAuthoringBatch::new(&[], &[], &logical_morphs, &primitive_deformations, &[]);
         let (parts, allocations) = measured_scene(
-            test_account(&factory, u64::MAX),
             single_trs_batch(),
             AppearanceAuthoringBatch::empty(),
             geometry,
@@ -362,7 +337,6 @@ fn independent_indexed_primitive_buffers_scale() {
             &format!("independent-primitives/{count}/build"),
             &parts.report,
             allocations,
-            parts.scene.account(),
         );
         // The typed central path visits actual compact ranges and indices without a
         // record-buffer cache. This bound observes its real controlled work growth.
@@ -404,7 +378,6 @@ fn independent_indexed_primitive_buffers_scale() {
         assert_eq!(position_addresses.len(), count);
         drop(scene);
         drop(parts.report);
-        assert_account_released(&factory);
     }
 }
 
@@ -414,8 +387,6 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
         let shape = if deep { "deep" } else { "wide" };
         let mut previous_work: Option<[u64; 2]> = None;
         for count in [256_usize, 1_024, 4_096] {
-            let factory = test_factory();
-
             // Fixed-width names keep per-node text work constant across all sizes.
             let names: Vec<_> = (0..count).map(|local| format!("node-{local:04}")).collect();
             let roots = [NodeLocalId::new(u32::try_from(count - 1).unwrap())];
@@ -484,7 +455,6 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
                 target
             };
             let (parts, allocations) = measured_scene(
-                test_account(&factory, u64::MAX),
                 NodeAuthoringBatch::new(Presence::Present(&roots), &node_rows),
                 AppearanceAuthoringBatch::empty(),
                 GeometryAuthoringBatch::empty(),
@@ -495,7 +465,6 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
                 &format!("nodes-{shape}/{count}/build"),
                 &parts.report,
                 allocations,
-                parts.scene.account(),
             );
             let source = crate::ValidatedScene::from_node_scene(parts.scene);
             // Follow published children to obtain the actual ID after canonical reordering.
@@ -505,7 +474,6 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
                 &format!("nodes-{shape}/{count}/space-edit"),
                 &edited.report,
                 allocations,
-                edited.scene.as_node_scene().account(),
             );
             let destination = edited.scene;
             assert_ne!(source.generation(), destination.generation());
@@ -518,7 +486,6 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
             inspect(&destination);
             drop(destination);
             drop(edited.report);
-            assert_account_released(&factory);
 
             assert!(build_work > 0 && edit_work > 0);
             if let Some([previous_build, previous_edit]) = previous_work {
@@ -547,8 +514,6 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
     // Three F32 coordinates and one U32 index per point: exactly 8 MiB total.
     const VERTICES: usize = 8 * MIB / (3 * size_of::<f32>() + size_of::<u32>());
     for count in [1_000_usize, 10_000] {
-        let factory = test_factory();
-
         let roots: Vec<_> = (0..count)
             .map(|index| NodeLocalId::new(u32::try_from(index).unwrap()))
             .collect();
@@ -602,7 +567,6 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
             &instance_deformations,
         );
         let (parts, allocations) = measured_scene(
-            test_account(&factory, u64::MAX),
             nodes,
             AppearanceAuthoringBatch::empty(),
             geometry,
@@ -613,7 +577,6 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
             &format!("shared-points/{count}/build"),
             &parts.report,
             allocations,
-            parts.scene.account(),
         );
         let source = crate::ValidatedScene::from_node_scene(parts.scene);
         let (edited, allocations) = measured_edit(&source);
@@ -621,7 +584,6 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
             &format!("shared-points/{count}/edit"),
             &edited.report,
             allocations,
-            edited.scene.as_node_scene().account(),
         );
         let destination = edited.scene;
         assert_ne!(source.generation(), destination.generation());
@@ -717,7 +679,6 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
         assert_eq!(positions(&destination).last(), Some(&9.75));
         drop(destination);
         drop(edited.report);
-        assert_account_released(&factory);
     }
 }
 
@@ -727,8 +688,6 @@ fn shared_encoded_image_payload_space_edit_scale() {
     let mut first_edit_peak = None;
     let mut first_edit_work = None;
     for image_size in [MIB, 8 * MIB] {
-        let factory = test_factory();
-
         let (parts, allocations) = {
             // These arbitrary encoded bytes are deliberately not a decodable image.
             // Fixture allocation precedes measurement; authoring rows and bytes leave
@@ -738,7 +697,6 @@ fn shared_encoded_image_payload_space_edit_scale() {
                 .collect();
             let images = [ImageAuthoring::encoded(&payload, Presence::Absent)];
             measured_scene(
-                test_account(&factory, u64::MAX),
                 single_trs_batch(),
                 AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
                 GeometryAuthoringBatch::empty(),
@@ -750,7 +708,6 @@ fn shared_encoded_image_payload_space_edit_scale() {
             &format!("shared-image/{image_size}/build"),
             &parts.report,
             allocations,
-            parts.scene.account(),
         );
         let source = crate::ValidatedScene::from_node_scene(parts.scene);
         let (edited, allocations) = measured_edit(&source);
@@ -771,7 +728,6 @@ fn shared_encoded_image_payload_space_edit_scale() {
             &format!("shared-image/{image_size}/edit"),
             &edited.report,
             allocations,
-            edited.scene.as_node_scene().account(),
         );
         if let Some(expected) = first_edit_work {
             assert_eq!(
@@ -834,7 +790,6 @@ fn shared_encoded_image_payload_space_edit_scale() {
         );
         drop(destination);
         drop(edited.report);
-        assert_account_released(&factory);
     }
 }
 
@@ -844,8 +799,6 @@ fn influence_and_metadata_validation_scale() {
     let mut first_edit_peak = None;
     for vertices in [10_000_usize, 100_000] {
         for metadata_size in [MIB, 8 * MIB] {
-            let factory = test_factory();
-
             let roots = [
                 NodeLocalId::new(0),
                 NodeLocalId::new(1),
@@ -937,7 +890,6 @@ fn influence_and_metadata_validation_scale() {
                 },
             )];
             let (parts, allocations) = measured_scene(
-                test_account(&factory, u64::MAX),
                 nodes,
                 AppearanceAuthoringBatch::empty(),
                 geometry,
@@ -948,7 +900,6 @@ fn influence_and_metadata_validation_scale() {
                 &format!("influences/{vertices}/metadata/{metadata_size}/build"),
                 &parts.report,
                 allocations,
-                parts.scene.account(),
             );
             let source = crate::ValidatedScene::from_node_scene(parts.scene);
             let (edited, allocations) = measured_edit(&source);
@@ -971,7 +922,6 @@ fn influence_and_metadata_validation_scale() {
                 &format!("influences/{vertices}/metadata/{metadata_size}/edit"),
                 &edited.report,
                 allocations,
-                edited.scene.as_node_scene().account(),
             );
             let destination = edited.scene;
             assert!(std::ptr::eq(
@@ -1071,7 +1021,6 @@ fn influence_and_metadata_validation_scale() {
             );
             drop(destination);
             drop(edited.report);
-            assert_account_released(&factory);
         }
     }
 }

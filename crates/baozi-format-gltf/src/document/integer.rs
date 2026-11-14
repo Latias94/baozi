@@ -288,9 +288,6 @@ mod tests {
             )
             .expect_err("integer inspection must never publish a scene")
             .into_operation_failure()?;
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
         Ok((failure, inspection))
     }
 

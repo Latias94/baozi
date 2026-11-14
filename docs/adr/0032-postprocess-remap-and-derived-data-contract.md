@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-14
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -25,8 +25,9 @@ related:
 document's semantic DAG, all-owner provenance and operation-history clauses.
 Edits retain actual generation/target/Corner/Face correspondence, direct source
 origins and metadata remapping; they no longer append permanent history nodes
-or compute graph-only option/evidence digests. Physical publication/account
-lineage and all numeric, precision, cancellation and atomicity requirements remain.
+or compute graph-only option/evidence digests. ADR 0044 replaces persistent
+accounts and publication lineage with invocation-local attribution and final-owner
+release. Numeric, precision, cancellation and atomicity requirements remain.
 
 ## Context
 
@@ -58,13 +59,19 @@ inspection, construction and completion. A changed result constructs its complet
 before the public entry frame swaps in the accepted Scene once. No fallible operation follows that
 swap. An unchanged result or any returned error preserves the original root, generation and contents.
 
-Canonical execution uses one `DirectStoreOperation` and its original invocation, coordinator,
-ledger, execution policy, control and physical account. `try_new_derived` acquires the source account
-by cloning its existing owner and records the exact source publication identity. Account equality
-alone cannot substitute another source. `build_direct_scene_edit` takes short source-bound output
-and action loans of that same operation. Its private `SceneEditCandidate` owns the actual validated
-tables, operation origin and complete concrete evidence; it borrows no source or preparation scratch
-on return. A candidate cannot complete through a foreign operation.
+Core's `SceneEditTransaction` owns the exact source borrow and one `DirectStoreOperation` with its
+original coordinator, ledger, execution policy and control. Startup uses the edit's independent
+limits. Preparation receives the stored source and a short action loan; build and completion accept
+no independently pairable Scene or raw operation. `build_geometry` and `build_space` borrow request
+and mapping storage only for that build. A resolved Space request from another actual Scene rejects
+before traversal or construction with `Compile(InvalidSource)`. Generation-qualified target and
+actual geometry/plan/table checks remain mandatory.
+
+The private `SceneEditCandidate` owns actual validated tables, the original operation origin and
+complete evidence without source or preparation borrows. Its private `LedgerIdentity` rejects
+completion through a foreign transaction, even for the same source generation, before generation
+reservation. No account membership, publication-lineage receipt or replacement source proof
+participates in these checks.
 
 Selected construction qualifies source coordinates, origin domains, shape, precision and generated
 field conventions at its closed writer boundary. Attribute source references follow the actual
@@ -77,7 +84,8 @@ bind/attach assembly or fallback publication product participates in this route.
 
 Before completion, preparation releases generated values, mappings, temporary descriptors, validation
 scratch and rejected partial outputs. All model-sized report/remap buffers already have their
-admitted owner. `SceneEditCandidate::complete_direct` consumes the original operation once:
+admitted owner. Mapping storage ends before replacement descriptors, followed by the prepared
+buffers they borrow. `SceneEditTransaction::complete_direct` then consumes the owner once:
 
 1. Settle execution, seal work and check cleanup. Requested semantic rejection remains provisional;
    the first trusted runtime cause can supersede it, and later causes cannot replace that cause.
@@ -88,20 +96,24 @@ admitted owner. `SceneEditCandidate::complete_direct` consumes the original oper
    but exposes no output generation. An unexpected generation-source panic destroys the private
    candidate and resumes ordinary unwind without changing sibling physical ownership.
 4. Complete the original numerical ledger and preserve any exact local Ledger cause. Retire
-   operation attribution while independently live physical backing stays charged. Destroy the
+   operation attribution while surviving backing remains actually owned. Destroy the
    common ledger before returned owners can drop weak attribution edges, and move the original
-   admitted snapshot backing. No account mutex is held over numerical completion.
-5. Bind the accepted generation and lineage to the actual Scene and evidence by ownership moves.
-   Construct the public report, then swap the caller's root.
+   admitted snapshot backing.
+5. Bind the accepted generation to the actual Scene and evidence by ownership moves. Return only
+   owned results, ending the transaction's source borrow. Construct the public report, then swap
+   the caller's root once.
 
-Physical storage follows ADR0044: one shared account, checked real caps and allocation-bound
-leases with ordinary rollback/release. A local construction, identity or ledger failure rejects
-this invocation without quarantining sibling Scenes. Standard private mutex/invariant semantics
-handle an internal counter contradiction; no application fault/evidence product replaces it.
+Storage follows ADR0044: admit each new byte envelope before allocation, reconcile actual capacity
+and keep one attribution through the last real alias. Final shared release frees its header,
+destroys payload/backing, then releases attribution; inline owners destroy payload first. Completed
+owners retain only weak ledger edges and inherit no quota. Existing source backing is not newly
+charged to an edit. Multiple completed Scenes and reports may exceed one invocation's budget;
+Baozi no longer governs aggregate retained memory across operations. Local failure does not
+quarantine sibling Scenes or mutate the original input.
 
-An edit that has entered canonical execution and discovers no change consumes that same operation
+An edit that has entered canonical execution and discovers no change consumes that same transaction
 with `finish_without_output`. It still settles work, final control and cleanup,
-but reserves neither generation nor output lineage. The earlier read-only selection route keeps its
+but reserves no generation. The earlier read-only selection route keeps its
 own bounded discovery facts and consumes `OperationControl::finish_read_only`; it creates no canonical
 ledger or candidate. These are actual unchanged exits, not retries after changed-edit failure.
 
@@ -114,7 +126,7 @@ snapshot is available. Its `cause()` preserves the original source chain:
 | --- | --- |
 | `Limits(LedgerLimitsError<PostProcessDimension>)` | Original typed resource policy rejection |
 | `Runtime(StoreRuntimeError<PostProcessDimension>)` | Original startup/runtime cause |
-| `Finalization(StoreCompletionError<PostProcessDimension>)` | Publication-ID exhaustion or exact local Ledger cause |
+| `Finalization(StoreCompletionError<PostProcessDimension>)` | Exact local Ledger cause |
 
 `control_cause()` retains detailed startup or unstarted-control cleanup rejection when available.
 `preparation_resources()` retains a real earlier discovery prefix. Failure to obtain a qualified
@@ -122,16 +134,18 @@ terminal snapshot exposes the original invocation error without fabricating coun
 retain their specific source/precision/limit cause and successfully captured resource evidence.
 
 `PostProcessResourceEvidence` copies scalar observations from the original admitted
-`RetainedStorage<LedgerSnapshot>` and promptly drops its backing. Administrative bytes describe
-terminal capture before release; they are not current physical-account readings. Work counters retain non-refundable attempts and actual
+`RetainedStorage<LedgerSnapshot>` and promptly drops its backing. It retains attempted/completed
+work, invocation peak and scratch peak. Private current-live, reservation, quiescence and
+evidence-storage state still enforce real limits and cleanup. Work counters retain non-refundable attempts and actual
 normally completed prefixes. A normally returned semantic error completes its admitted action;
 an unwind does not fabricate completion. Read-only discovery exposes its actual bounded counters
 without constructing a canonical operation.
 
-`committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
-`published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
-buffers, not an encoded record graph or terminal record count. Inline Space facts count zero.
-The current work contract is `typed-scene-preparation-actions/v28`, with semantic catalog revision 2.
+Public terminal live/reservation and administrative audits, Scene-publication counts and
+evidence-member mirrors are removed. Disposition, generations, target rows and remap lengths expose
+their own semantic facts. Space facts remain inline. The private evidence-storage byte limit,
+`CapacityPlan` admission and returned-capacity checks remain hard boundaries.
+The current work contract is `typed-scene-preparation-actions/v30`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
 Version21 uses the Scene's actual immutable topology summary for whole-Scene discovery when
@@ -169,7 +183,8 @@ The replacement preserves Vertex identity/order, primitive and mesh ownership, m
 unrelated values. Corner/Face attributes follow the actual origin relation, retaining dense/sparse
 shape, scalar kind and bits, and explicit sparse entries/defaults. Supplied direct source origins
 and metadata follow the actual owner mapping; generated owners receive no invented origin. The
-existing whole geometry-table owner is rebuilt; primitive-granular sharing is not promised.
+current primitive/attribute directory is rebuilt while unchanged complete field/topology owners
+remain shared. Changed or projected streams acquire their own admitted backing.
 
 `TriangulationRemap` owns selected evidence independently of both Scene lifetimes. Its typed target
 row addresses the actual retained Corner origins and Face offsets. The same checked source mapping
@@ -214,7 +229,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v28"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v30"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
@@ -238,11 +253,13 @@ with their descriptors, while generated fields have no invented source. Unchange
 and other origin domains introduce no new references. Actual rewritten metadata owners close
 against output, including shifted attributes; entirely shared profile state has no relation
 traversal. It creates no operation/options history or all-owner coverage requirement.
-The direct operation checks source and operation bindings. This constructor does not accept a
+The Core transaction checks actual source binding; Operation checks the original candidate identity.
+This constructor does not accept a
 global validation switch, caller skip flag, inherited proof or transported count plan. Space's
 source-bound checked writers own its new values and preserved references; Fresh keeps its actual
-deferred relation closure. The catalog includes actual selection, core construction/relations, account/table
-sharing and typed evidence copying. Conservative control debt is separate from this
+deferred relation closure. The catalog includes actual selection, core construction/relations
+and typed evidence copying. Sharing real immutable handles retains its control checkpoint without
+a numerical clone action. Conservative control debt is separate from this
 budget. Earlier action vocabularies have no supported numeric conversion or compatibility alias.
 `NormalOptions` contains only
 mode and existing-field policy; `TangentPolicy::{Preserve, Remove, Generate}` is the sole Tangent
@@ -257,8 +274,8 @@ One `RetainedStorage<SelectionEvidenceBuffers>` owns typed target rows, flattene
 origins and `Vec<u32>` Face offsets. Each row carries checked optional ranges into those arrays.
 Capacity admission and reconciliation use their actual element types and observed Vec capacities;
 partial failure destroys the buffers before releasing their reservation. Evidence copying is bounded,
-metered and cancellable on the same direct operation. Lengths and member counts derive from the
-actual buffers, without a root/count record or encoded header.
+metered and cancellable on the same direct operation. Remap lengths derive from actual buffers,
+without a resource member-count mirror, root/count record or encoded header.
 Every selected target exposes input/output IDs and its Changed/Unchanged disposition, with
 origins and generated-field indices only for actual effects. In a mixed selection, an unchanged
 target receives its final-generation ID without acquiring fabricated edit provenance. An entirely
@@ -336,10 +353,9 @@ unchanged, including dense/sparse encoding and scalar bits.
 
 The concrete attribute mapping inserts a new Normal in canonical semantic order, maps a replacement
 to the old Normal, removes a deleted Tangent, and reindexes all later Scene-wide attribute owners.
-Profile owners come from the final typed Scene layout. The generated Normal's lineage parents are
-the deduplicated union of the target Primitive, Position, replaced Normal, and, for Smooth, consulted
-SmoothingGroup attachments. Other owners retain their own parents. Metadata descriptors follow the
-same mapping. Pure reindexing shares immutable payload pools; actual deletion compacts surviving
+Profile owners come from the final typed Scene layout. Generated Normal descriptors have no invented
+source origin. Surviving declarations retain their direct source references and metadata descriptors
+follow the actual owner mapping. Pure reindexing shares immutable payload pools; actual deletion compacts surviving
 pools under separately admitted storage and work. Removed metadata entry counts describe real
 deleted descriptors.
 
@@ -366,10 +382,9 @@ contract](../research/2026-11-01-tangent-generation-algorithm.md).
 `Replace` permits exactly one authored stream. Canonical insertion and replacement preserve
 topology, all Vertex/Corner/Face identities and unrelated scalar bits, sparse encodings, names,
 metadata and provenance. Replaced owner-local Tangent metadata follows its replacement.
-The generated owner's lineage includes the target Primitive, Position, selected Normal,
-selected Texcoord and replaced Tangent attachments, deduplicated through the existing profile.
-The options digest binds the algorithm version, selected domain keys, UV set and replacement
-policy. Other owners retain their own ancestry.
+The generated Tangent has no invented direct source origin or retained operation-history digest.
+Unchanged declarations retain their direct references; source inventories remain independently
+readable, and owner-local metadata follows the actual replacement.
 
 Any authored Position/Normal/Tangent morph delta on the target rejects this base-only profile,
 including sparse and explicitly zero payloads. Empty logical morph targets remain admissible.
@@ -406,12 +421,9 @@ Node conversion preserves authored Matrix/TRS form, hierarchy, names, and attach
 spatial owner changes the target's five facts and converts complete camera/light definitions;
 UV origin and each Tangent attribute's basis/encoding remain preserved. A reflection rejects
 atomically if any present stream lacks supported `SignInW` encoding. Declaration-only and winding-only edits share
-unaffected typed tables. Scene provenance records the resolved conversion. Changed Node,
-Primitive, Attribute, Skin, MorphDelta, AnimationChannel, Camera, Light, Material, and TextureBinding
-owners retain their own attachments together with the input Scene's attachments as operation
-parents. An appearance owner is selected only when its own converted value changes bits; copying
-an unchanged row into a rebuilt table does not change that row's provenance. Metadata descriptors
-and immutable payloads retain their owners and values. The private source-bound constructor owns
+unaffected typed tables. Changed declarations retain their existing direct source references without
+appending operation parents or history. Profile owners, metadata descriptors and immutable payloads
+retain their addresses and values. The private source-bound constructor owns
 all actual writes and derives publication facts from that same conversion and destination. It
 accepts no external destination factory or converted-value callback.
 
@@ -427,11 +439,10 @@ linear map, and animation values and cubic derivatives follow their target map u
 Quaternion signs, zero/nonunit derivatives, names, f64 times/rates, source order, sparse presence,
 influence rows, and morph weights are preserved.
 
-Unchanged deformation and animation bits share their complete retained owners. Profile selection
-exhausts each relevant skin/morph/channel payload, including unchanged curve streams, without
-stopping after the first difference. Lineage and state construction each admit their own complete
-selection pass. Winding-only and declaration-only edits bypass these selection scans while
-preserving unchanged owners through the same closed constructor.
+Unchanged deformation and animation bits share their complete retained owners. Complete numeric
+preflight still visits relevant payloads before output admission. Space shares the exact Profile
+owners and preserves their references through the same closed constructor, without lineage
+selection or profile-state replay.
 
 Camera/light intrinsic reference axes compose as `B' = Q B`, including reflections. Camera
 clipping distances and orthographic half-extents, and finite light ranges, scale with units.
@@ -457,8 +468,8 @@ the two byte pools. The constructor directly shares that payload owner and the w
 unchanged reference columns while checking new converted lengths. Row construction admits one action per row in
 the five tables, with no image/text copy or byte scan. The appearance contribution to rebuilt
 name-byte admission is zero. This does not remove the pools from the candidate's canonical-byte
-footprint or bypass actual writer predicates. Fixed-size Material/TextureBinding provenance
-selection fits its existing profile-row action and adds no payload traversal or selection cache.
+footprint or bypass actual writer predicates. Material/TextureBinding direct origins and metadata
+retain their existing owner addresses without a provenance selection cache.
 
 The remaining capability boundary concerns unknown spatial semantics. Custom attributes reject
 numeric conversion because their spatial meaning is unknown; a winding-only conversion can retain
@@ -468,8 +479,8 @@ and typed reason. No rejected domain is silently inherited under a new target de
 
 The public report owns inline `SceneSpaceConversionEvidence`: input/output generations, complete
 source/target facts, the assumption mask and winding effect from the source-bound conversion. It
-allocates no synthetic root or empty Corner/Face sequences and contributes zero retained evidence
-members. Generation binding only moves those already checked facts.
+allocates no synthetic root, empty Corner/Face sequences or evidence-member counter. Generation
+binding only moves those already checked facts.
 
 Application tuple extraction has a separate read-only ownership boundary from the coordinate
 conversion transaction. It does not require another canonical edit or retained output artifact.
@@ -501,8 +512,8 @@ uses the current primitive, checking generation and logical-mesh ownership befor
 projection. Skin palettes and effective morph weights remain mesh-instance choices. The same
 layout can be consumed for several instances without caching one instance's deformation state.
 
-All layout and tuple views borrow the Scene. They own no output arrays, scratch buffers, physical
-leases, retained relation, or report. Constructing, selecting, and iterating them allocates no heap
+All layout and tuple views borrow the Scene. They own no output arrays, scratch buffers, storage
+reservations, retained relation or report. Constructing, selecting, and iterating them allocates no heap
 storage. They create no operation invocation, accounting report, candidate validation transaction,
 generation reservation, derived-data invalidation, profile lineage, or prepared publication.
 Source endpoints are checked current-Scene observations rather than independently retained remap
@@ -589,7 +600,9 @@ consumable by tools. Chosen.
   cannot keep an already released snapshot backing alive.
 - Generation reservation happens once for a still-accepted changed candidate. Later rejection can
   consume an invisible token gap, but cannot expose or reuse it.
-- Independently live allocations retain their actual physical leases through local failure.
+- Actual allocations survive local failure only through their real owners; active invocation
+  attribution follows the final alias, and completed owners keep no strong ledger or inherited quota.
+- Aggregate retained memory across completed operations is outside Baozi's resource guarantee.
 - Unsupported source domains and dependencies reject rather than silently dropping data.
 
 ## Risks and Mitigations
@@ -599,7 +612,7 @@ consumable by tools. Chosen.
 | Replacement/evidence exceeds storage limits | Admit actual capacities before allocation, reconcile observed capacities and destroy scratch before completion |
 | Remap endpoints drift from output | Derive rows/ranges from the same source-bound construction and bind the accepted final generation |
 | Late control or local completion failure exposes a Scene | Keep the candidate private through final control-owner disposal and numerical completion |
-| Resource evidence implies storage ownership | Copy original snapshot scalars, release its backing and label observations at terminal capture |
+| Resource evidence implies storage ownership | Retain only original work and peak facts; release snapshot backing independently of report/remap owners |
 | Typed error details are lost | Retain original typed cause/source chain, detailed control and real preparation prefix |
 
 ## Success Metrics
@@ -611,8 +624,8 @@ These are integration obligations, not results claimed by this document update.
 | Atomicity | Returned failures and unchanged results preserve root, generation and digest | Public selected/space entry points |
 | Generation isolation | At most one accepted output; foreign candidates and exhaustion expose none | Consuming core/direct completion |
 | Remap completeness | Exact origins, ranges and final target IDs survive both Scene drops | Typed evidence readers |
-| Resource truth | Original work prefixes and actual nonempty members; no invented terminal snapshot | Direct ledger capture and scalar projection |
-| Physical lifetime | Each allocation stays charged until its last real owner releases storage | Original account and Scene/report drop order |
+| Resource truth | Original work prefixes and peaks; no invented snapshot or count mirrors | Direct ledger capture and scalar projection |
+| Allocation lifetime | No active-budget refund before final owner destruction; no strong ledger after completion | Last-alias, weak-lifetime and Scene/report drop order |
 
 ## Acceptance Criteria
 
@@ -624,20 +637,22 @@ These are integration obligations, not results claimed by this document update.
 - Final control rejection, generation exhaustion, foreign candidate or local completion failure exposes
   no replacement Scene or private remap. The public entry constructs an owning report before swap.
 - An unchanged canonical invocation still settles work, cleanup and control
-  without a generation or lineage. The earlier lean route consumes read-only control directly.
+  without a generation. The earlier lean route consumes read-only control directly.
 - Mixed selections rebind every selected output target; repeated Corner images, empty Face ranges
   and endpoint rejection retain their actual semantics.
 - Typed limits/runtime/completion source chains remain usable after source/runtime drop. Invocation
   errors without qualified evidence expose no fabricated terminal resource snapshot.
 - Scene and report/evidence owners release actual storage before checked charge release in either
   drop order. Partial local construction ends before unused root admission rolls back.
+- Core owns source and operation together through consuming completion; actual source and original
+  ledger checks remain sealed. Private quiescence and evidence-byte limits survive public audit removal.
 
 ## Amendment History
 
-Entries below record earlier source and design decisions. Their freeze/fallback, encoded-root,
-retained-proof and planned multi-step/replay terminology is superseded by the current consuming
-direct contract above. Historical qualification statements retain their original scope and do not
-qualify the present S5 source.
+Entries below record earlier source and design decisions. Their account, lineage, commitment,
+member-count, freeze/fallback, encoded-root, retained-proof and multi-step/replay contracts are
+superseded by the current sections above. Historical qualification statements retain their original
+scope and do not qualify the present source.
 
 ### 2026-11-02: Rebase current edit and normal-option encodings to draft v1
 

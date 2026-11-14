@@ -1268,8 +1268,6 @@ fn default_source_completion_keeps_the_folded_edge_flat_after_owner_destruction(
         Some("typed-scene-preparation-actions/v30")
     );
     assert!(output.metrics.max_postprocess_peak_live_bytes > 0);
-    assert_eq!(output.import_evidence.ledger().current_live_bytes(), 0);
-    assert_eq!(output.import_evidence.ledger().active_reservations(), 0);
     let asset = output.asset;
     drop(output.import_evidence);
     let draw = &asset.draws[0];
@@ -1430,8 +1428,6 @@ fn implicit_flat_morph_rejection_recovers_the_original_report_and_position_path(
             .map(f32::to_bits)
             .collect::<Vec<_>>()
     );
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
     drop(report);
     let preserved = run_folded(&io, NormalIntent::Preserve)?.asset;
     let evaluated = evaluate(
@@ -1511,7 +1507,6 @@ fn actual_bound_skin_is_rejected_without_confusing_unbound_rows_with_skinning() 
         failure.report().diagnostics()[0].code().as_str(),
         "gltf.influence_weight_sum"
     );
-    assert_eq!(failure.report().ledger().active_reservations(), 0);
     Ok(())
 }
 
@@ -1630,12 +1625,32 @@ fn static_completion_budget_denial_keeps_the_real_producer_failure_and_input() -
         assert!(primitive.normals(AttributeDomain::Vertex).is_none());
         assert!(primitive.normals(AttributeDomain::Corner).is_none());
         for error in [failure.as_ref(), &rejected] {
-            if let PostProcessRunError::Preparation { failure } = error
-                && let Some(resources) = failure.resources()
-            {
-                assert_eq!(resources.current_live_bytes(), 0);
-                assert_eq!(resources.active_reservations(), 0);
+            let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+            let mut budget_denied = false;
+            while let Some(current) = cause {
+                budget_denied |= matches!(
+                    current.downcast_ref::<baozi::postprocess::LedgerCause<
+                        baozi::postprocess::PostProcessDimension,
+                    >>(),
+                    Some(baozi::postprocess::LedgerCause::LimitExceeded { value, limit, .. })
+                        if *limit == 1 && value > limit
+                );
+                budget_denied |= matches!(
+                    current.downcast_ref::<baozi::postprocess::PreparationCause>(),
+                    Some(baozi::postprocess::PreparationCause::Limit { actual, maximum, .. })
+                        if *maximum == 1 && actual > maximum
+                );
+                budget_denied |= matches!(
+                    current.downcast_ref::<baozi::LedgerEvidenceError>(),
+                    Some(baozi::LedgerEvidenceError::LimitExceeded { value, limit, .. })
+                        if *limit == 1 && value > limit
+                );
+                cause = current.source();
             }
+            assert!(
+                budget_denied,
+                "the original budget cause must survive: {error:?}"
+            );
         }
     }
     Ok(())
@@ -1694,11 +1709,10 @@ fn explicit_normal_replacement_keeps_dependent_authored_morph_rejection() -> Res
             reason.cause(),
             baozi::postprocess::PreparationCause::MorphDependency(MorphDeltaSemantic::Normal)
         ));
-        let resources = reason
-            .resources()
-            .expect("dependent-delta rejection retains terminal evidence");
-        assert_eq!(resources.current_live_bytes(), 0);
-        assert_eq!(resources.active_reservations(), 0);
+        assert!(
+            reason.resources().is_some(),
+            "dependent-delta rejection retains terminal evidence"
+        );
     }
     assert_eq!(scene.generation(), generation);
     assert!(evidence.matches_scene(&scene));

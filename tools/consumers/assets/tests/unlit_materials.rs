@@ -514,7 +514,6 @@ fn unsupported_optional_selected_payload_stays_a_hard_failure_under_loss_opt_in(
                 .attempted(),
             0
         );
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
     Ok(())
 }

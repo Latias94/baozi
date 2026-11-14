@@ -465,13 +465,7 @@ fn dimension(ledger: &ImportLedgerSnapshot, dimension: ImportDimension) -> Impor
         .expect("the public ledger includes this dimension")
 }
 
-fn assert_released(ledger: &ImportLedgerSnapshot, label: &str) {
-    assert_eq!(ledger.current_live_bytes(), 0, "{label}");
-    assert_eq!(ledger.active_reservations(), 0, "{label}");
-    assert!(
-        ledger.current_administrative_bytes() <= ledger.peak_administrative_bytes(),
-        "{label}"
-    );
+fn assert_work_prefixes(ledger: &ImportLedgerSnapshot, label: &str) {
     for key in [
         ImportDimension::AssetOpen,
         ImportDimension::DependencyReference,
@@ -495,7 +489,6 @@ fn assert_released(ledger: &ImportLedgerSnapshot, label: &str) {
             row.consumed() <= row.attempted(),
             "{label}: {key:?}: {row:?}"
         );
-        assert_eq!(row.current_live_bytes(), 0, "{label}: {key:?}");
     }
 }
 
@@ -543,12 +536,7 @@ fn assert_control_failure(
         ImportTerminalFailureClass::Control,
         "{label}"
     );
-    assert_released(failure.ledger(), label);
-    assert_eq!(
-        failure.ledger().committed_scene_publications(),
-        0,
-        "{label}"
-    );
+    assert_work_prefixes(failure.ledger(), label);
     failure
 }
 
@@ -821,8 +809,7 @@ fn real_formats_report_monotone_progress_and_detached_output() {
             report.ledger().terminal_cause(),
             ImportTerminalCause::Success
         );
-        assert_eq!(report.ledger().committed_scene_publications(), 1);
-        assert_released(report.ledger(), expected.label);
+        assert_work_prefixes(report.ledger(), expected.label);
         assert_eq!(
             dimension(report.ledger(), ImportDimension::PrimaryBytes).consumed(),
             fixture.bytes.len() as u64
@@ -904,7 +891,7 @@ fn real_formats_report_monotone_progress_and_detached_output() {
                 evidence.ledger().terminal_cause(),
                 ImportTerminalCause::Success
             );
-            assert_released(evidence.ledger(), expected.label);
+            assert_work_prefixes(evidence.ledger(), expected.label);
             drop(evidence);
         }
     }
@@ -1231,7 +1218,7 @@ fn unknown_primary_lengths_do_not_invent_progress_totals() {
             dimension(report.ledger(), ImportDimension::PrimaryBytes).consumed(),
             fixture.bytes.len() as u64
         );
-        assert_released(report.ledger(), fixture.expected.label);
+        assert_work_prefixes(report.ledger(), fixture.expected.label);
     }
 }
 

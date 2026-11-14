@@ -104,17 +104,17 @@ impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {
     ) -> Result<(), LedgerCause<D>> {
         self.work.charge_observed(positions, amounts)
     }
-    pub(crate) fn dimension_evidence<O: OperationOwner>(
+    pub(crate) fn dimension_state<O: OperationOwner>(
         &self,
         storage: &ExclusiveStorage<'_, O, D>,
         position: usize,
-    ) -> Result<DimensionSnapshot, LedgerCause<D>> {
+    ) -> Result<DimensionState, LedgerCause<D>> {
         self.validate_positions([position])?;
         let stored = storage.state.read();
-        Ok(dimension_snapshot(DimensionState::join(
+        Ok(DimensionState::join(
             self.work.rows[position].state,
             stored.view().dimensions[position].state,
-        )))
+        ))
     }
     pub(crate) fn check_quiescent(&self) -> Result<(), LedgerCause<D>> {
         self.work.as_read().check_quiescent()

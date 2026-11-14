@@ -13,28 +13,21 @@ use crate::registry::{
 };
 use baozi_core::FormatId;
 use baozi_io::{AssetIo, AssetPath};
-use baozi_operation::{
-    PhysicalStorageAccount, PhysicalStorageAccountCreateError, PhysicalStorageAccountFactory,
-    PhysicalStorageAccountLimits,
-};
 use std::collections::{HashMap, hash_map::Entry};
 use std::fmt;
 use std::hash::Hash;
-use std::num::{NonZeroU32, NonZeroU64};
-
-const MAX_LIVE_STORAGE_ACCOUNTS_PER_PLAN: u64 = 1024;
+use std::num::NonZeroU32;
 
 /// Immutable, snapshot-bound result of complete pre-session request compilation.
 ///
 /// A plan owns its registry and can execute after the builder or facade that created it is
-/// dropped. Clones share compiled invocations and the live storage-account limit.
+/// dropped. Clones share compiled invocations; each import applies its own resource limits.
 #[derive(Clone)]
 pub struct ImportPlan {
     snapshot: RegistrySnapshot,
     config: ImportConfig,
     overrides: HashMap<usize, PreparedInvocation>,
     override_order: Vec<usize>,
-    account_factory: PhysicalStorageAccountFactory,
 }
 
 impl ImportPlan {
@@ -114,15 +107,6 @@ impl ImportPlan {
                 .cloned()
                 .unwrap_or_else(|| entry.default_invocation()),
         )
-    }
-
-    pub(crate) fn try_create_storage_account(
-        &self,
-    ) -> Result<PhysicalStorageAccount, PhysicalStorageAccountCreateError> {
-        let max_retained_bytes = self.limits().max_live_bytes.max(1);
-        let limits = PhysicalStorageAccountLimits::new(max_retained_bytes, max_retained_bytes)
-            .expect("the import storage account limits are nonzero by construction");
-        self.account_factory.try_create_account(limits)
     }
 }
 
@@ -321,18 +305,11 @@ impl RegistrySnapshot {
             override_order.push(index);
         }
 
-        let account_factory = PhysicalStorageAccountFactory::try_new_for_live_accounts(
-            NonZeroU64::new(MAX_LIVE_STORAGE_ACCOUNTS_PER_PLAN)
-                .expect("the import-plan account limit is nonzero"),
-        )
-        .map_err(|_| RequestError::AllocationFailed)?;
-
         Ok(ImportPlan {
             snapshot: self.clone(),
             config,
             overrides,
             override_order,
-            account_factory,
         })
     }
 
@@ -688,39 +665,6 @@ mod tests {
             log.overrides.lock().unwrap().as_slice(),
             &[(schema.key().owner().clone(), 11)]
         );
-    }
-
-    #[test]
-    fn cloned_plans_share_the_live_account_limit_and_released_capacity() {
-        let schema = counting_schema("org.example.account-limit");
-        let log = Arc::new(CompilationLog::default());
-        let snapshot = counting_snapshot(&[schema], &log);
-        let plan = snapshot
-            .plan(&ImportRequest::new(), OptionCompileLimits::default())
-            .unwrap();
-        let cloned = plan.clone();
-        let mut accounts = Vec::new();
-        for index in 0..MAX_LIVE_STORAGE_ACCOUNTS_PER_PLAN {
-            let selected = if index % 2 == 0 { &plan } else { &cloned };
-            accounts.push(selected.try_create_storage_account().unwrap());
-        }
-        let full = plan.account_factory.snapshot();
-        assert_eq!(full.live_accounts(), MAX_LIVE_STORAGE_ACCOUNTS_PER_PLAN);
-        for selected in [&plan, &cloned, &cloned.clone()] {
-            assert!(matches!(
-                selected.try_create_storage_account(),
-                Err(PhysicalStorageAccountCreateError::LiveAccountLimitExceeded { requested, limit }
-                    | PhysicalStorageAccountCreateError::ControlByteLimitExceeded { requested, limit })
-                    if requested > limit
-            ));
-            assert_eq!(selected.account_factory.snapshot(), full);
-        }
-        drop(accounts.pop().unwrap());
-        let replacement = cloned.try_create_storage_account().unwrap();
-        assert!(plan.try_create_storage_account().is_err());
-        drop(replacement);
-        drop(accounts);
-        assert!(plan.try_create_storage_account().is_ok());
     }
 
     #[test]

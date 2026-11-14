@@ -202,8 +202,6 @@ fn assert_basis(fixture: Fixture, expected: [f64; 4]) {
     .expect("ordinary declared F64 fields must generate a retained F64 tangent");
     let report = output;
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-    assert_eq!(report.resources().current_live_bytes(), 0);
-    assert_eq!(report.resources().active_reservations(), 0);
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();

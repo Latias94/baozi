@@ -8,7 +8,7 @@ use crate::canonical_scene::store::typed_storage::edit::selected::{
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixtureData, GeometryFixtures, derived, finish_output,
+    GeometryFixtureData, GeometryFixtures, finish_output, fixture_operation,
 };
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
@@ -338,11 +338,11 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         assert_eq!(mapping.normal, Some(3));
         assert_eq!(mapping.uv, Some(6 + u32::from(had_tangent)));
         assert_eq!(mapping.tangent, had_tangent.then_some(5));
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+            .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let (output, _lineage) = finish_output(operation, output);
+        let output = finish_output(operation, output);
         let output = &output;
         assert_eq!(
             std::ptr::eq(output.directory.as_ref(), source.directory.as_ref()),
@@ -531,11 +531,11 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
         )
         .unwrap();
         let tangent_row = plan.mapping(0).output_tangent.unwrap() as usize;
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+            .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let (output, _lineage) = finish_output(operation, output);
+        let output = finish_output(operation, output);
         let output = &output;
         assert_eq!(
             output.validate_relations(
@@ -603,10 +603,9 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         assert!(matches!(
-            operation
-                .with_output_execution_from(&source.lineage, |execution| plan.retain(execution)),
+            operation.with_output_execution(|execution| plan.retain(execution)),
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         assert_eq!(source.attributes()[5].domain, AttributeDomain::Vertex);
@@ -630,11 +629,11 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
         &mut Control::default(),
     )
     .unwrap();
-    let mut operation = derived(&source.lineage);
+    let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+        .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let (_output, _lineage) = finish_output(operation, output);
+    let _output = finish_output(operation, output);
 }
 
 #[test]
@@ -687,11 +686,11 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
             super::source_attribute_for_output(plan, output_row as u32),
             Some(source_row as u32)
         );
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
+            .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let (output, _lineage) = finish_output(operation, output);
+        let output = finish_output(operation, output);
         let output = &output;
         assert!(std::ptr::eq(
             output.attributes()[output_row].payload.as_ref(),
@@ -799,10 +798,9 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = derived(&source.lineage);
+        let mut operation = fixture_operation();
         assert!(matches!(
-            operation
-                .with_output_execution_from(&source.lineage, |execution| plan.retain(execution)),
+            operation.with_output_execution(|execution| plan.retain(execution)),
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         assert_eq!(source.attributes()[5].domain, AttributeDomain::Vertex);

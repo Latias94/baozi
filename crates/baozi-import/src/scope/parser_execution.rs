@@ -297,16 +297,10 @@ impl<'b, 'op> FormatFailureHost<'b, 'op> {
         &mut self,
         class: ImportStorageClass,
         bytes: u64,
-        allocations: u64,
     ) -> Result<ImportStoreReservation, ScopeAbortCause> {
         let dimension = class.dimension();
-        ImportStoreReservation::reserve_failure_storage(
-            &mut self.storage,
-            dimension,
-            bytes,
-            allocations,
-        )
-        .map_err(|cause| ImportStoreHostError::from(cause).into_scope_abort_cause())
+        ImportStoreReservation::reserve_failure_storage(&mut self.storage, dimension, bytes)
+            .map_err(|cause| ImportStoreHostError::from(cause).into_scope_abort_cause())
     }
     fn resize_live(
         &mut self,
@@ -351,7 +345,6 @@ pub(super) fn capture_format_failure<P: FormatFailureEvidenceProducer>(
                 .reserve_retained_storage_cause(
                     ImportStorageClass::FormatNormalization,
                     envelope_bytes,
-                    3,
                 )
                 .map_err(|cause| host.abort(cause))?,
             scope: PhantomData,

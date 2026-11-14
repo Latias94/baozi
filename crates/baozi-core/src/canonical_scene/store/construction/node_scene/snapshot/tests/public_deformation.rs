@@ -19,9 +19,7 @@ use crate::{
 
 #[test]
 fn public_deformation_reads_gltf_palettes_variable_influences_and_morphs_without_allocation() {
-    let factory = factory();
-
-    let parts = build_gltf_capability_scene_for_probe(account(&factory), &AtomicU64::new(0));
+    let parts = build_gltf_capability_scene_for_probe(&AtomicU64::new(0));
     let scene = ValidatedScene::from_node_scene(parts.scene);
 
     let allocations = allocation_counter::measure(|| {
@@ -150,10 +148,9 @@ fn public_deformation_reads_gltf_palettes_variable_influences_and_morphs_without
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
     drop(parts.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
-fn deformation_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessParts {
+fn deformation_scene() -> NodeSceneSuccessParts {
     let roots = [
         NodeLocalId::new(0),
         NodeLocalId::new(1),
@@ -356,25 +353,20 @@ fn deformation_scene(account: PhysicalStorageAccount) -> NodeSceneSuccessParts {
     let appearance = AppearanceAuthoringBatch::empty();
     let animation = AnimationAuthoringBatch::empty();
     let profile = profile_fixture(spatial, nodes, appearance, geometry, deformation, animation);
-    publish_scene_input(
-        account,
-        SceneAuthoringBatch::new(
-            spatial,
-            nodes,
-            appearance,
-            geometry,
-            deformation,
-            animation,
-            profile.batch(),
-        ),
-    )
+    publish_scene_input(SceneAuthoringBatch::new(
+        spatial,
+        nodes,
+        appearance,
+        geometry,
+        deformation,
+        animation,
+        profile.batch(),
+    ))
 }
 
 #[test]
 fn public_deformation_preserves_presence_identity_order_corrections_and_payload_borrows() {
-    let factory = factory();
-
-    let parts = deformation_scene(account(&factory));
+    let parts = deformation_scene();
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let allocations = allocation_counter::measure(|| {
         let first_skin = scene.skins().next().unwrap();
@@ -563,14 +555,11 @@ fn public_deformation_preserves_presence_identity_order_corrections_and_payload_
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
     drop(parts.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn public_deformation_random_reads_decode_only_the_selected_row() {
-    let factory = factory();
-
-    let parts = deformation_scene(account(&factory));
+    let parts = deformation_scene();
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let owner = scene.as_node_scene();
     let tables = || {
@@ -626,14 +615,11 @@ fn public_deformation_random_reads_decode_only_the_selected_row() {
     assert_eq!(take_row_read_count_for_test(), 0);
     drop(scene);
     drop(parts.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn public_deformation_checked_lookups_validate_generation_owner_then_range() {
-    let factory = factory();
-
-    let parts = deformation_scene(account(&factory));
+    let parts = deformation_scene();
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let mesh = scene.meshes().next().unwrap();
     let other_mesh = scene.meshes().nth(1).unwrap();
@@ -719,5 +705,4 @@ fn public_deformation_checked_lookups_validate_generation_owner_then_range() {
     );
     drop(scene);
     drop(parts.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

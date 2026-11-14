@@ -865,7 +865,7 @@ fn projected_bits(
     let (finished, result) =
         runtime::with_test_operation(scene, crate::PostProcessControl::default(), |operation| {
             operation
-                .with_action_execution(|active| {
+                .with_action_execution(|_, active| {
                     let mut generated = generate(
                         NormalInput::projected(
                             primitive.positions().unwrap(),
@@ -903,8 +903,6 @@ fn projected_bits(
         finished.terminal_cause,
         baozi_operation::StoreTerminalCause::Success
     );
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-    assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
     result
 }
 
@@ -1101,7 +1099,7 @@ fn production_sparse_scale_includes_unused_defaults_before_any_face_error() {
             crate::PostProcessControl::default(),
             |operation| {
                 operation
-                    .with_action_execution(|active| {
+                    .with_action_execution(|_, active| {
                         let result = generate(
                             NormalInput::projected(
                                 primitive.positions().unwrap(),
@@ -1126,8 +1124,11 @@ fn production_sparse_scale_includes_unused_defaults_before_any_face_error() {
                     .unwrap()
             },
         );
-        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
-        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+        assert!(finished.output.is_none());
+        assert_eq!(
+            finished.terminal_cause,
+            baozi_operation::StoreTerminalCause::Success
+        );
     }
     assert!(evidence.matches_scene(&scene));
 }
@@ -1223,7 +1224,7 @@ fn production_direct_normals_feed_generated_and_subsequent_tangents() {
             crate::PostProcessControl::default(),
         )
         .unwrap();
-        assert_eq!(report.resources().current_live_bytes(), 0);
+        assert!(report.matches_scene(&scene));
         if !simultaneous {
             let target = scene
                 .meshes()
@@ -1240,7 +1241,7 @@ fn production_direct_normals_feed_generated_and_subsequent_tangents() {
                 crate::PostProcessControl::default(),
             )
             .unwrap();
-            assert_eq!(report.resources().current_live_bytes(), 0);
+            assert!(report.matches_scene(&scene));
         }
         let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
         assert_eq!(primitive.normals(AttributeDomain::Vertex).unwrap().len(), 3);

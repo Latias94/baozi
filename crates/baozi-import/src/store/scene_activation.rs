@@ -215,11 +215,9 @@ pub(crate) fn finish_scene(
             if outcome == ImportParserOutcome::Accepted && !duplicate =>
         {
             let finished = candidate.complete_direct(operation, scene_final_progress())?;
-            let publications = u64::from(finished.scene.is_some());
             let evidence = ImportLedgerSnapshot::from_admitted_snapshot(
                 finished.snapshot,
                 finished.terminal_cause,
-                publications,
             );
             return Ok(match finished.scene {
                 Some(scene) => ImportStoreTerminalOutcome::Success { scene, evidence },
@@ -262,7 +260,6 @@ pub(crate) fn finish_scene(
         evidence: ImportLedgerSnapshot::from_admitted_snapshot(
             finished.snapshot,
             finished.terminal_cause,
-            0,
         ),
         control_cause: control_cause.or(finished.control_cause),
         cause_authority,

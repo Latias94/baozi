@@ -139,31 +139,23 @@ pub(super) fn append_name<C: TypedStorageBuildControl>(
 pub(in crate::canonical_scene::store) fn finish<T, E>(
     values: &Vec<T>,
     plan: CapacityPlan,
-) -> BuildResult<(u64, u64), E> {
+) -> BuildResult<u64, E> {
     if values.len() != plan.desired_capacity() {
         return Err(TypedStorageBuildError::Invariant);
     }
     let bytes = plan
         .finish(0, values.capacity())
         .map_err(TypedStorageBuildError::Capacity)?;
-    Ok((bytes, u64::from(bytes != 0)))
+    Ok(bytes)
 }
 
-/// Sums already-qualified backing allocations; shared-owner overhead is admitted by operation.
-pub(in crate::canonical_scene::store) fn backing_totals<E, const N: usize>(
-    capacities: [(u64, u64); N],
-) -> BuildResult<(u64, u64), E> {
-    capacities.into_iter().try_fold(
-        (0_u64, 0_u64),
-        |(bytes, allocations), (next_bytes, next_allocations)| {
-            Ok((
-                bytes
-                    .checked_add(next_bytes)
-                    .ok_or(TypedStorageBuildError::Invariant)?,
-                allocations
-                    .checked_add(next_allocations)
-                    .ok_or(TypedStorageBuildError::Invariant)?,
-            ))
-        },
-    )
+/// Sums qualified backing bytes; shared-owner overhead is admitted by Operation.
+pub(in crate::canonical_scene::store) fn backing_bytes<E, const N: usize>(
+    capacities: [u64; N],
+) -> BuildResult<u64, E> {
+    capacities.into_iter().try_fold(0_u64, |bytes, next_bytes| {
+        bytes
+            .checked_add(next_bytes)
+            .ok_or(TypedStorageBuildError::Invariant)
+    })
 }

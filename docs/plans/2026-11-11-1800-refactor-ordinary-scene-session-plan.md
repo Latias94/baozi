@@ -39,7 +39,24 @@ callers, including a practical independent-format example, before implementation
 medians, before/after changes and the separate Darwin RSS evidence. Earlier threshold-only status
 statements below record historical checkpoints and do not override this decision.
 
-Latest implemented-source evidence is the [glTF active-reader qualification](../reviews/2026-11-13-gltf-active-reader.md),
+The [invocation-local storage plan](2026-11-15-0300-refactor-invocation-local-storage-plan.md)
+now replaces this plan's persistent physical-account, factory/slot, quota/lease, lineage and
+public terminal-audit responsibilities. Three executed public reproductions establish a plan
+retention cap, inherited import quota on independent edits, and an early shared-alias refund.
+The alias defect is fixed independently in `0be051c`; the coordinated contract migration keeps
+real per-invocation budgets and final-owner attribution. It explicitly withdraws aggregate
+retained-memory governance across completed Scenes/reports. Read that plan for the current
+ownership/API cut; account-preservation instructions below describe the earlier stages.
+
+Latest implemented-source evidence is the
+[invocation-local storage qualification](../reviews/2026-11-15-invocation-local-storage.md):
+workspace 2,873 passes/six skips, 29 docs, independent consumers, strict checks and ten archives
+with 439 exact Rust members. Paired Import/Prepare/Pipeline has no repeated change; paired
+extraction has 18 repeated gains and no regression. Both complete 110-path rounds pass all
+oracles, with 38/40 above 1.2x and 4/6 above 3x (four repeated identities). Five same-method RSS
+cases pass. Small-model fixed Import/Prepare costs remain open; the resource contract is complete.
+
+Earlier implemented-source evidence is the [glTF active-reader qualification](../reviews/2026-11-13-gltf-active-reader.md),
 following the complete [direct numerical source cut](../reviews/2026-11-13-direct-numeric-sources.md).
 It passes 2,871 workspace tests, 29 docs, consumer/fuzz checks, the stated both-compiler lint scopes,
 and ten actual archives with 445 exact Rust source members. Its final two complete 110-path rounds

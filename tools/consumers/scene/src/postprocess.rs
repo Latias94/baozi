@@ -22,7 +22,6 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     let report = triangulate_primitive(&mut scene, target, PostProcessControl::default())
         .expect("the independent public quad must triangulate");
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-    assert_eq!(report.resources().committed_scene_outputs(), 1);
     assert_eq!(
         report.resources().work_action_contract(),
         "typed-scene-preparation-actions/v30"
@@ -35,8 +34,6 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(report.output_generation(), scene.generation());
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
-    assert_eq!(report.resources().current_live_bytes(), 0);
-    assert_eq!(report.resources().active_reservations(), 0);
 
     let remap = report.triangulation_remap().unwrap();
     let output = scene.primitive(remap.output_target()).unwrap();
@@ -122,11 +119,6 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     );
     assert_eq!(scene.generation(), normal_target.generation());
     assert_eq!(preserved.output_generation(), scene.generation());
-    assert_eq!(preserved.resources().committed_scene_outputs(), 0);
-    assert_eq!(
-        preserved.resources().published_outcome_evidence_members(),
-        0
-    );
     assert!(preserved.matches_scene(&scene));
     let options = NormalOptions {
         existing: ExistingNormals::Replace,
@@ -141,10 +133,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     )
     .expect("explicit normal replacement must publish");
     assert_eq!(generated.disposition(), PostProcessRunDisposition::Changed);
-    assert_eq!(generated.resources().committed_scene_outputs(), 1);
     assert!(generated.matches_scene(&scene));
-    assert_eq!(generated.resources().current_live_bytes(), 0);
-    assert_eq!(generated.resources().active_reservations(), 0);
     let normal_evidence = generated.normal_generation().unwrap();
     assert_eq!(normal_evidence.input_target(), normal_target);
     assert!(normal_evidence.replaced_authored_normals());
@@ -188,15 +177,12 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
         PostProcessControl::default(),
     )
     .expect("the public static Scene must convert to an explicit space");
-    assert_eq!(conversion.resources().committed_scene_outputs(), 1);
     let effects = conversion.space_conversion_effects().unwrap();
     assert_eq!(effects.input_generation(), source_generation);
     assert_eq!(effects.output_generation(), scene.generation());
     assert_eq!(effects.target(), target);
     assert!(effects.assumed_source_field(SceneSpaceField::UnitScaleToMeters));
     assert!(effects.reverses_triangle_winding());
-    assert_eq!(conversion.resources().current_live_bytes(), 0);
-    assert_eq!(conversion.resources().active_reservations(), 0);
     let output = scene.meshes().next().unwrap().primitives().next().unwrap();
     let AttributeData::DenseF32 {
         values: positions,

@@ -102,7 +102,6 @@ fn assert_counters(
         .expect("import dimension is present");
     assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");
     assert_eq!(snapshot.consumed(), consumed, "{dimension:?}");
-    assert_eq!(snapshot.current_live_bytes(), 0, "{dimension:?}");
 }
 
 fn assert_stopped_before_parser(failure: &ImportFailure, parse_calls: &AtomicUsize) {
@@ -111,8 +110,6 @@ fn assert_stopped_before_parser(failure: &ImportFailure, parse_calls: &AtomicUsi
         failure.last_completed().phase(),
         ImportPhase::SessionCreated
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     let work = failure
         .ledger()
         .dimension(ImportDimension::WorkUnits)

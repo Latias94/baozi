@@ -409,7 +409,7 @@ mod tests {
             topology,
         )
         .unwrap();
-        let (primitive, _) = fixtures.finish_value(primitive);
+        let primitive = fixtures.finish_value(primitive);
         assert_eq!(primitive.indices(), Some(&[2, 0, 1][..]));
     }
 

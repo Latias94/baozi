@@ -40,7 +40,7 @@ use baozi_io::{
     __semantic_identity::same_authority_resolver_v1, AssetIo, AssetOpenError, AssetOpenErrorKind,
     AssetOpenStage, AssetPath, AuthorityDomain, OpenedAsset,
 };
-use baozi_operation::{ControlCause, PhysicalStorageAccount};
+use baozi_operation::ControlCause;
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -142,18 +142,13 @@ pub fn import_bytes(
 // Initialization temporaries end before the parser's call chain begins. These failures
 // have no session evidence and do not need the complete operation-failure owner.
 fn prepare_import_entry(
-    request: &ImportPlan,
     plan: Result<ImportStorePlan, ImportStorePlanError>,
-) -> Result<(PhysicalStorageAccount, ImportStorePlan), ImportInitializationError> {
-    let plan = plan.map_err(|cause| match cause {
+) -> Result<ImportStorePlan, ImportInitializationError> {
+    plan.map_err(|cause| match cause {
         ImportStorePlanError::LedgerLimits(cause) => {
             ImportInitializationError::ledger_limits(cause)
         }
-    })?;
-    let account = request.try_create_storage_account().map_err(|_| {
-        ImportInitializationError::retained_store("physical-storage-account-unavailable")
-    })?;
-    Ok((account, plan))
+    })
 }
 
 #[allow(
@@ -169,9 +164,8 @@ fn run_import_session(
     control: ImportOperationControl,
     plan: Result<ImportStorePlan, ImportStorePlanError>,
 ) -> ImportResult<ImportReport> {
-    let (account, plan) =
-        prepare_import_entry(request, plan).map_err(ImportRunError::initialization)?;
-    let store = ImportStoreSessionOwner::try_new(control, account, plan).map_err(|_| {
+    let plan = prepare_import_entry(plan).map_err(ImportRunError::initialization)?;
+    let store = ImportStoreSessionOwner::try_new(control, plan).map_err(|_| {
         ImportRunError::retained_store_initialization("direct-operation-start-rejected")
     })?;
     let mut data = ImportSessionData::new(request, source);
@@ -187,20 +181,6 @@ fn run_import_session(
         store.into_finish(outcome)
     };
     data.finish(finish)
-}
-
-#[cfg(test)]
-#[allow(clippy::result_large_err)]
-fn try_start_store(
-    request: &ImportPlan,
-    control: ImportOperationControl,
-    plan: Result<ImportStorePlan, ImportStorePlanError>,
-) -> Result<ImportStoreSessionOwner, ImportRunError> {
-    let (account, plan) =
-        prepare_import_entry(request, plan).map_err(ImportRunError::initialization)?;
-    ImportStoreSessionOwner::try_new(control, account, plan).map_err(|_cause| {
-        ImportRunError::retained_store_initialization("direct-operation-start-rejected")
-    })
 }
 
 struct DirectBytesAuthority {
@@ -1342,7 +1322,7 @@ fn reserve_retained_bytes(
     dimension: ImportDimension,
     bytes: u64,
 ) -> Result<ImportStoreReservation, ScopeAbortCause> {
-    exec.reserve_retained(dimension, bytes, u64::from(bytes != 0))
+    exec.reserve_retained(dimension, bytes)
         .map_err(|cause| cause.into_scope_abort_cause())
 }
 
@@ -1603,10 +1583,9 @@ mod tests {
         ];
 
         let finish = {
-            let store = try_start_store(
-                &request,
+            let store = ImportStoreSessionOwner::try_new(
                 ImportOperationControl::default(),
-                try_import_store_plan(request.limits()),
+                try_import_store_plan(request.limits()).unwrap(),
             )
             .expect("the retained import store must start");
             let mut data = ImportSessionData::new(

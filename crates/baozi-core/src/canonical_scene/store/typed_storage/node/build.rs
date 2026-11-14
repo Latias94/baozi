@@ -4,7 +4,7 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::typed_storage::build::{
-    TypedStorageBuildControl, TypedStorageBuildError, allocate, append_name, backing_totals,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, append_name, backing_bytes,
     capacity, count_work, finish, push,
 };
 use crate::canonical_scene::store::typed_storage::spatial::{
@@ -102,7 +102,7 @@ impl<R> NodeConstruction<'_, R> {
         &self,
         spatial: &SpatialStorage,
         mut control: C,
-    ) -> Result<(NodeStorage, u64, u64), NodeStorageBuildError<C::Error>> {
+    ) -> Result<(NodeStorage, u64), NodeStorageBuildError<C::Error>> {
         let shape = self.shape;
         let camera_count =
             u32::try_from(spatial.cameras.len()).map_err(|_| TypedStorageBuildError::Invariant)?;
@@ -213,11 +213,11 @@ impl<R> NodeConstruction<'_, R> {
         if child_offset != storage.children.len() {
             return Err(TypedStorageBuildError::Invariant.into());
         }
-        let (bytes, allocations) = backing_totals([
+        let bytes = backing_bytes([
             finish(&storage.nodes, shape.nodes)?,
             finish(&storage.children, shape.children)?,
             finish(&storage.names, shape.names)?,
         ])?;
-        Ok((storage, bytes, allocations))
+        Ok((storage, bytes))
     }
 }

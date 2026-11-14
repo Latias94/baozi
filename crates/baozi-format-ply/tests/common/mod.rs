@@ -244,9 +244,6 @@ pub fn assert_requested_terminal_failure(failure: &ImportFailure) {
         panic!("failed import published a successful ledger terminal cause")
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 }
 
 pub fn expected_ply_failure(

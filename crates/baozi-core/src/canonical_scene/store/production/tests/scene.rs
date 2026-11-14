@@ -429,7 +429,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
             geometry_construction.retain(execution, node_batch.canonical_index_by_local())
         })
         .expect("empty geometry storage builds independently");
-    let (geometry_owner, _) = finish_output(geometry_operation, geometry);
+    let geometry_owner = finish_output(geometry_operation, geometry);
     let geometry = &geometry_owner;
     let deformation_batch = DeformationConstruction::measure(
         deformation_input,

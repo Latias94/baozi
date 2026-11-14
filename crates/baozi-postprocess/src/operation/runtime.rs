@@ -1,11 +1,11 @@
-//! One direct, same-account Scene edit and its actual resource roles.
+//! One source-owned Scene edit and its invocation-local resource roles.
 
-use baozi_core::__scene_integration::integration::scene_output_lineage;
-use baozi_core::ValidatedScene;
 #[cfg(test)]
-use baozi_operation::__retained_store_integration::authority::DirectStoreFinished;
+use baozi_core::__scene_integration::integration::SceneEditDirectCompletion;
+use baozi_core::__scene_integration::integration::SceneEditTransaction;
+use baozi_core::ValidatedScene;
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStoreReservation, StoreActionExecution, StoreExecutionPolicy,
+    RetainedStoreReservation, StoreActionExecution, StoreExecutionPolicy,
 };
 use baozi_operation::{
     CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, StoreRuntimeError,
@@ -21,7 +21,8 @@ pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const REJECTION_CODE: u32 = 0x5050_0001;
 pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v30";
 
-pub(crate) type DirectEditOperation = DirectStoreOperation<
+pub(crate) type DirectEditTransaction<'scene> = SceneEditTransaction<
+    'scene,
     PostProcessOwner,
     PostProcessProgressPhase,
     PostProcessProgressUnit,
@@ -38,16 +39,16 @@ impl RuntimePlan {
         clippy::result_large_err,
         reason = "startup failures preserve original inline cause and resources without allocating"
     )]
-    pub(crate) fn start(
+    pub(crate) fn start<'scene>(
         self,
-        source: &ValidatedScene,
+        source: &'scene ValidatedScene,
         control: RuntimePostProcessControl,
-    ) -> Result<DirectEditOperation, EditInvocationError> {
+    ) -> Result<DirectEditTransaction<'scene>, EditInvocationError> {
         let Self { limits } = self;
-        DirectEditOperation::try_new_derived(
+        DirectEditTransaction::try_new(
+            source,
             control,
             limits,
-            scene_output_lineage(source),
             StoreExecutionPolicy {
                 work_dimension: PostProcessDimension::Work as usize,
                 scratch_dimension: PostProcessDimension::ScratchBytes as usize,
@@ -63,18 +64,26 @@ impl RuntimePlan {
 pub(crate) fn with_test_operation<T>(
     scene: &ValidatedScene,
     control: crate::PostProcessControl,
-    body: impl FnOnce(&mut DirectEditOperation) -> T,
-) -> (
-    DirectStoreFinished<std::convert::Infallible, std::convert::Infallible>,
-    T,
-) {
+    body: impl FnOnce(&mut DirectEditTransaction<'_>) -> T,
+) -> (SceneEditDirectCompletion, T) {
     let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
-    let mut operation = plan.start(scene, control.into_runtime()).unwrap();
-    let result = body(&mut operation);
-    let finished = operation
+    let mut transaction = plan.start(scene, control.into_runtime()).unwrap();
+    let result = body(&mut transaction);
+    let finished = transaction
         .finish_without_output(None, final_progress())
         .unwrap();
     (finished, result)
+}
+
+#[cfg(test)]
+pub(crate) fn test_startup_scratch_bytes(scene: &ValidatedScene) -> u64 {
+    let (finished, ()) = with_test_operation(scene, crate::PostProcessControl::default(), |_| ());
+    finished
+        .snapshot
+        .as_ref()
+        .dimension(PostProcessDimension::ScratchBytes as usize)
+        .expect("the idle transaction retains its actual scratch peak")
+        .peak_live_bytes()
 }
 
 #[allow(
@@ -154,7 +163,7 @@ pub(crate) fn run_unit<R>(
     Ok(value)
 }
 
-/// A fixed Vec and its actual capacity charge; storage is always destroyed before its lease.
+/// A fixed Vec and its actual capacity charge; storage is destroyed before its reservation.
 pub(crate) struct ScratchVec<T> {
     values: Option<Vec<T>>,
     reservation: Option<RetainedStoreReservation<PostProcessOwner, PostProcessDimension>>,
@@ -174,11 +183,8 @@ impl<T> ScratchVec<T> {
         let bytes = plan
             .envelope_delta_bytes()
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        let mut reservation = operation.reserve_retained(
-            PostProcessDimension::ScratchBytes as usize,
-            bytes,
-            u64::from(bytes != 0),
-        )?;
+        let mut reservation =
+            operation.reserve_retained(PostProcessDimension::ScratchBytes as usize, bytes)?;
         let mut values = Vec::new();
         if values
             .try_reserve_exact(plan.allocator_additional())

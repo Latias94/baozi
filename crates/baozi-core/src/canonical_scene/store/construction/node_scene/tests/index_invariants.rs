@@ -3,8 +3,6 @@ use super::*;
 #[test]
 fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error() {
     for index in [3, u32::MAX] {
-        let factory = test_factory();
-
         let positions = [0.0_f32; 9];
         let attributes = [
             GeometryAttributeAuthoring::f32(
@@ -60,8 +58,7 @@ fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error()
             profile.batch(),
         );
         let failure = {
-            let draft = NodeSceneTestTransaction::with_account(
-                test_account(&factory, 256),
+            let draft = NodeSceneTestTransaction::try_new(
                 test_limits(),
                 input,
                 SceneValidationLimits::default(),
@@ -97,6 +94,6 @@ fn source_bad_index_preserves_nonzero_primitive_and_corner_in_the_public_error()
                 .expect("rich bad-index failure"),
             )
         };
-        assert_released(failure, &factory);
+        assert_released(failure);
     }
 }

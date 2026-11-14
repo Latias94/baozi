@@ -32,9 +32,8 @@ fn resize_store_reservation<O: OperationOwner, D: Copy + fmt::Debug + Send + Syn
     bytes: u64,
 ) -> Result<(), StoreRuntimeError<D>> {
     if reservation
-        .physical
-        .as_ref()
-        .is_some_and(|lease| bytes > lease.admitted_bytes())
+        .capacity_ceiling
+        .is_some_and(|ceiling| bytes > ceiling)
     {
         crate::retained::record_terminal_cause_with_precedence(
             failure,
@@ -51,10 +50,8 @@ fn resize_store_reservation<O: OperationOwner, D: Copy + fmt::Debug + Send + Syn
             );
             StoreRuntimeError::Ledger(cause)
         })?;
-    if let Some(physical) = &mut reservation.physical {
-        physical
-            .shrink_to(bytes)
-            .map_err(|cause| map_writer_error(&RetainedWriterError::Physical(cause)))?;
+    if let Some(ceiling) = &mut reservation.capacity_ceiling {
+        *ceiling = bytes;
     }
     Ok(())
 }
@@ -77,7 +74,7 @@ impl<
     pub fn checkpoint(&mut self) -> Result<(), StoreRuntimeError<D>> {
         self.raw.checkpoint().map_err(map_execution_error)
     }
-    /// Ordinary live capacity, without a retained physical lease.
+    /// Ordinary live capacity on the original invocation.
     pub fn reserve(
         &mut self,
 

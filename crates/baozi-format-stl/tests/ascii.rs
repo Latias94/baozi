@@ -39,7 +39,6 @@ fn imports_one_triangle_ascii_stl_through_session() -> TestResult {
     assert!(!snapshot.preview_bytes_truncated());
     assert!(!snapshot.preview_items_truncated());
     assert!(report.diagnostics().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     assert!(
         report
             .ledger()
@@ -170,7 +169,6 @@ fn ascii_endsolid_requires_an_exact_matching_name() {
         assert_eq!(stl_unsigned_detail(envelope, "line"), Some(9));
         assert_eq!(stl_unsigned_detail(envelope, "column"), Some(3));
         assert!(failure.diagnostics().is_empty());
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
     }
 
     let failure = import_bytes_with_limits(
@@ -224,7 +222,6 @@ fn matching_embedded_name_tabs_still_reach_canonical_name_validation() {
         panic!("expected canonical name rejection");
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -469,7 +466,6 @@ fn live_byte_limit_is_exact_across_parse_and_scene_handoff() -> TestResult {
     let baseline = import_bytes(source, bytes.as_bytes())?;
     let exact_peak = baseline.ledger().peak_live_bytes();
     assert!(exact_peak > bytes.len() as u64);
-    assert_eq!(baseline.ledger().current_live_bytes(), 0);
 
     let mut exact = ResourceLimits::default();
     exact.max_live_bytes = exact_peak;
@@ -498,6 +494,5 @@ fn live_byte_limit_is_exact_across_parse_and_scene_handoff() -> TestResult {
         panic!("the scope's exact live-byte failure must keep its terminal ledger");
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Ledger);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }

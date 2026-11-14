@@ -763,9 +763,6 @@ fn later_set_negative_and_nonfinite_weights_are_invalid_documents() -> TestResul
         // Two complete eight-lane rows and the third row's first set were appended.
         assert_eq!(cells.attempted(), 24);
         assert_eq!(cells.consumed(), 0);
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
     Ok(())
 }

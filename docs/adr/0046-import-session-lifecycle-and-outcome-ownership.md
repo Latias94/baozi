@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-13
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -45,7 +45,7 @@ Scene's semantic profile and the source-scope report. Import no longer fills
 missing owner provenance or retains per-entity string/hash transcripts. It
 resolves actual resource/snapshot rows and retains truthful selection/count
 facts through the same session. Original error ownership, selected detection,
-physical leases, Validate/DraftBuilt and consuming completion remain mandatory.
+allocation ownership, Validate/DraftBuilt and consuming completion remain mandatory.
 
 ## Status and Authority
 
@@ -93,21 +93,26 @@ path for built-in and custom formats.
 
 `RegistrySnapshot::plan(&ImportRequest, OptionCompileLimits)` returns an immutable `ImportPlan` after
 validating all submitted targets and compiling their options before any session or primary IO.
-The plan owns its registry snapshot, resolved configuration, prepared typed invocations, and storage
-account factory. It executes its own `read_bytes`, `read_asset`, and `read_asset_with_resolver`
+The plan owns its registry snapshot, resolved configuration and prepared typed invocations.
+It executes its own `read_bytes`, `read_asset`, and `read_asset_with_resolver`
 methods; another `Importer` is not paired with it at execution time. The facade's default reads
 compile and execute this same plan path. `ImportPlan` replaces `PreparedImportRequest` without a
 compatibility alias.
 
 A plan retains no input, active work, or mutable operation control. Each execution creates a fresh
-session; independent invocations remain concurrent. Clones share the compiled invocations and
-storage-account admission limit rather than resetting that limit. Direct-byte input still grants
-no secondary asset authority; asset and resolver methods retain the object-bound authorization and
+session and one independently limited operation; independent invocations remain concurrent. Clones
+share compiled configuration, without a retained-account factory or plan-family slot limit.
+Direct-byte input grants no secondary asset authority; asset and resolver methods retain object-bound authorization and
 stable snapshot rules of ADRs 0010 and 0029.
 
 Direct-byte execution borrows its immutable caller slice for the synchronous session. File input
 owns the acquired buffer. Both lend one stable primary view through detection, parsing and
 input hashing; terminal reports and canonical output retain no borrow of either session view.
+
+Input, entity, live-byte, evidence-byte and work limits govern the actual execution. Completed
+Scenes and reports inherit no import quota, and later edits use their own invocation limits.
+Multiple completed results may together exceed any one invocation's budget. Baozi no longer
+provides aggregate retained-memory governance across operations.
 
 ### One Session Owner
 
@@ -117,7 +122,7 @@ The session owns:
 - the sole import operation and ledger;
 - stable primary-input and selected-format evidence;
 - the dependency resolver and session resource state;
-- bounded diagnostics, loss, source-scope, and graph evidence;
+- bounded diagnostics, loss, source-scope and dependency evidence;
 - the terminal-cause latch and outcome builder; and
 - one operation-bound, single-use Scene submission state and its private candidate.
 
@@ -238,8 +243,9 @@ submission, duplicate submission, parser failure or panic drops that candidate b
 original operation. Acceptance calls the candidate's direct completion step only after parser
 storage and execution loans have ended. That step checks the original operation identity, observes
 final control, reserves a generation, and completes the real typed output through the original
-ledger. Physical sharing/caps and ordinary rollback follow ADR0044, without an account eligibility
-permit or mutex held over numerical completion. Fresh import retains its actual report and moved ledger backing, without a retained
+ledger. Actual capacity admission, allocation-bound attribution and final-owner rollback follow
+ADR0044. The common ledger ends before returned owners expose weak attribution edges. Fresh import
+retains its actual report and moved ledger backing, without a retained
 fallback, separate numerical evidence publication, or count-only success record. Failure exposes
 zero public Scene.
 
@@ -269,28 +275,28 @@ their separately authorized optional omission and actual typed unavailable obser
 
 Successful reports own the validated Scene, ledger snapshot, lifecycle evidence, diagnostics, source
 scope, loss evidence, and completed `ImportResources` observations. Failures own only evidence that
-was safely finalized. Actual container and path storage moves into these outcomes with its central
-physical lease; moving to a terminal draft never releases a live token while retaining an unowned
-allocation. `ImportEvidence` remains an independent owner when a caller moves out or drops the Scene.
+was safely finalized. Actual container and path storage moves into these outcomes with its
+allocation-bound attribution. Moving to a terminal draft cannot release a live token while retaining
+an unowned allocation. `ImportEvidence` remains independent when a caller moves out or drops the Scene.
 Structured and minimal failures retain the same safely captured evidence, including bounded
 required-dependency context and format failure detail. Replacing a failure cause destroys its old
-payload before releasing its matching lease. Handoff allocates and copies no output storage.
+payload before releasing its matching attribution. Handoff allocates and copies no output storage.
 Postprocess begins a separate operation and is never an import phase.
 
-The private `AccountedErrorContext` carries an import cause and its captured-detail lease together
+The private `AccountedErrorContext` carries an import cause and its captured-detail storage owner
 from finalization into `ImportFailure`. Rich and minimal failure use this same owner. Terminal cause
 selection replaces a payload through that owner rather than extracting a bare cause or duplicating
 its destructor protocol in the report.
 
 An owned parser failure transport can outlive its parse call when extension code retains it. Its
-format-failure envelope therefore carries the lease for its actual evidence buffers. The session's
+format-failure envelope therefore carries attribution for its actual evidence buffers. The session's
 capture marker detects swallowed or duplicate failures without owning those external buffers. A
-terminal rejection cannot release their physical charge while the extension still owns the payload.
+terminal rejection cannot refund active invocation bytes while the extension still owns the payload.
 The envelope keeps only a descriptor handle and a one-element vector handle. Its concrete cell
 contains the packed evidence and the existing reservation for all three backing allocations.
 The cell capacity is admitted and fallibly allocated with both payload buffers before any producer
-callback. Destruction extracts the lease, destroys the evidence and cell allocation, then releases
-the charge through the central storage-release API. No shared header or generic allocation
+callback. Destruction extracts attribution, destroys the evidence and cell allocation, then releases
+attribution through the central storage-release API. No shared header or generic allocation
 framework is introduced. Size guards keep parser failure transport below the large-error threshold;
 normal-stack consumer coverage remains the acceptance check for cumulative call frames.
 
@@ -301,11 +307,13 @@ adding per-function large-error exceptions. The candidate and cell allocations b
 their actual owners.
 
 The public `ImportLedgerSnapshot` owns `RetainedStorage<LedgerSnapshot>` containing the original
-admitted terminal dimension staging. It projects typed dimension rows and aggregate facts on
-demand, with no numerical phase query or second full table. Borrowed reads neither allocate nor
-share an account handle. The snapshot has linear ownership; an implicit `Clone` must not introduce
+admitted terminal dimension staging. It projects attempted/completed work and per-dimension peaks,
+plus the invocation peak, with no numerical phase query or second full table. It exposes no frozen
+terminal live/reservation or administrative audit, Scene-publication count or evidence-member count.
+Borrowed reads do not allocate. The snapshot has linear ownership; an implicit `Clone` must not introduce
 unadmitted retained sharing or an unaccounted table copy. Its backing and actual metadata remain
-admitted under ADR 0047; removed phase storage may change exact byte-limit boundaries.
+admitted under ADR 0047. Private current-live, reservation, quiescence and evidence-capacity state
+still enforce admission and cleanup. Published owners retain no strong ledger or control edge.
 
 ### Stable Lifecycle Phases
 
@@ -360,7 +368,7 @@ Negative:
 | Risk | Severity | Mitigation |
 | --- | --- | --- |
 | A parser catches a construction failure and returns success | Critical | latch construction failure in the session before control returns |
-| A candidate or proof from another construction publishes | Critical | keep tables and proof private and verify the candidate's original numerical operation |
+| A candidate from another construction publishes | Critical | keep tables and candidate origin private and verify its original numerical operation |
 | Region borrows block storage growth or escape into submission | High | use disjoint execution views, independent session issuers, and a higher-ranked result boundary |
 | Early failures bypass the canonical terminal path | Critical | create the session owner before primary binding and detection |
 | Core starts a second import ledger | Critical | pass only a bounded construction lane from the session-owned operation |
@@ -379,13 +387,14 @@ Negative:
 | Region lifetime | work/control cannot escape; owned session-bound storage can leave a region before submission | compile-fail and custom-format compile-pass coverage |
 | Parser authority leakage | zero raw operation, retained store, finalizer, or publication type | rustdoc and packaged-consumer checks |
 | Phase correctness | every cancellation stage reports the last completed public milestone | stage-boundary tests |
-| Resource release | zero live temporary and retained failure storage after terminal owners drop | ledger/account tests |
+| Resource release | scratch ends before completion; actual outcome storage ends at final owner without retaining a strong ledger | invocation and outcome-lifetime tests |
 
 ## Acceptance Criteria
 
 - `Format` binds one associated `Options` type through bounded compilation and a private erased invocation.
 - `ImportPlan` compiles before session creation or primary IO and executes against its own registry.
-- Plan clones preserve the shared account limit; independent reads create independent sessions.
+- Plan clones share compiled configuration; independent reads create independently limited sessions
+  without a retained-result slot cap or inherited quota.
 - Bootstrap creates the only import operation and outcome owner before detection.
 - Detection and parsing receive borrowed, bounded, non-finalizing capabilities.
 - Exactly the selected prepared format is invoked, and foreign failures become inert evidence.
@@ -397,6 +406,8 @@ Negative:
 - The private candidate, original-operation pairing and generation admission remain mandatory at finalization.
 - Success returns one centrally validated Scene; failure returns no partial Scene.
 - Terminal class and code come from one ledger-evidence authority.
+- Public resource evidence retains work and peaks; private live, quiescence and evidence-byte
+  checks remain mandatory through completion.
 - Postprocess uses a separate operation and lifecycle.
 
 ## Amendment History

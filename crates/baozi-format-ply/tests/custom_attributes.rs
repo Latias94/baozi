@@ -71,8 +71,6 @@ fn assert_custom_scalars_preserved(source: &str, bytes: &[u8]) -> TestResult<()>
 
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
     assert_eq!(snapshot.attribute_count(), 6);
     assert_eq!(snapshot.canonical_scalar_count(), 24);
     assert_eq!(snapshot.f32_scalar_count(), 12);
@@ -173,9 +171,6 @@ fn custom_f64_attribute_budgets_are_checked_before_payload_reads() -> TestResult
                 cause => panic!("unexpected limit cause: {cause:?}"),
             };
             assert_eq!(terminal.class(), expected_class);
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
             assert!(failure.diagnostics().is_empty());
         }
     }

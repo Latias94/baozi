@@ -323,8 +323,6 @@ fn rotation_boundary_keys_are_preserved_or_rejected_by_the_canonical_policy() ->
                     GltfFailureCode::InvalidDocument,
                     Some("non-unit animation rotation"),
                 )?;
-                assert_eq!(failure.ledger().current_live_bytes(), 0);
-                assert_eq!(failure.ledger().active_reservations(), 0);
             }
         }
     }
@@ -351,9 +349,6 @@ fn invalid_animation_times_fail_during_bounded_materialization() -> TestResult<(
 
         assert!(diagnostics.is_empty());
         assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, Some(reason))?;
-
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
     Ok(())
 }
@@ -423,8 +418,6 @@ fn animation_cancellation_preserves_cell_prefix_and_releases_storage() -> TestRe
         failure.source_scope_record().is_some(),
         "source-scope evidence must survive a later cancellation"
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
 }
 
@@ -476,8 +469,6 @@ fn filtered_animation_cancellation_preserves_duration_only_prefix_and_evidence()
         "source-scope evidence must survive filtered animation cancellation"
     );
 
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     Ok(())
 }
 

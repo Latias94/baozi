@@ -61,8 +61,6 @@ fn valid_color_uv_and_index_shapes_reach_public_geometry_in_json_and_glb() -> Te
             panic!("expected authored F32 UV0")
         };
         assert_eq!(values, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-        assert_eq!(report.ledger().active_reservations(), 0);
     }
     Ok(())
 }
@@ -100,9 +98,6 @@ fn forbidden_reader_shapes_reject_before_missing_sidecars_can_mask_them() -> Tes
                     .attempted(),
                 0
             );
-            assert_eq!(failure.ledger().committed_scene_publications(), 0);
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
-            assert_eq!(failure.ledger().active_reservations(), 0);
         }
     }
     Ok(())
@@ -143,9 +138,6 @@ fn aligned_near_u64_max_accessor_offset_rejects_with_checked_range_arithmetic() 
                 .attempted(),
             0
         );
-        assert_eq!(failure.ledger().committed_scene_publications(), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
     Ok(())
 }

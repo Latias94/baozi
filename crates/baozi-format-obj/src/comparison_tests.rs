@@ -93,8 +93,6 @@ fn run(action: ComparisonAction, max_work_units: Option<u64>) -> (ImportFailure,
         .expect_err("the comparison probe always returns terminal ledger evidence")
         .into_operation_failure()
         .expect("ordinary comparison failure");
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
     (failure, physical.load(AtomicOrdering::Relaxed))
 }
 

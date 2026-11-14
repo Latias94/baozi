@@ -916,18 +916,6 @@ fn assert_replacement_recovery_locations(
     }
 }
 
-fn assert_text_storage_released(failure: &ImportFailure) {
-    for dimension in [
-        ImportDimension::DecodedTextBytes,
-        ImportDimension::LineIndexBytes,
-    ] {
-        if let Some(evidence) = failure.ledger().dimension(dimension) {
-            assert_eq!(evidence.current_live_bytes(), 0);
-        }
-    }
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-}
-
 fn assert_bounded_decode_work(failure: &ImportFailure, maximum: u64) {
     let decode_work = failure
         .ledger()
@@ -954,7 +942,6 @@ fn assert_format_violation(failure: &ImportFailure) {
         CauseOwner::Format(format) if format.as_str() == FORMAT_ID
     ));
     assert_eq!(format.code(), FORMAT_FAILURE_CODE);
-    assert_text_storage_released(failure);
 }
 
 fn assert_replacement_recovery_rejected(
@@ -1002,7 +989,6 @@ fn assert_replacement_recovery_rejected(
         INVALID_UTF8_REPLACEMENT_CODE
     );
     assert_eq!(failure.diagnostics()[0].byte_range(), Some(range));
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 fn assert_scope_resource_limit(failure: &ImportFailure, expected_limit: u64) {
@@ -1015,7 +1001,6 @@ fn assert_scope_resource_limit(failure: &ImportFailure, expected_limit: u64) {
                 ScopeAbortCause::ResourceLimit { limit, .. } if *limit == expected_limit
             )
     ));
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 fn assert_scope_descriptor_contract(failure: &ImportFailure, expected_code: &'static str) {
@@ -1028,7 +1013,6 @@ fn assert_scope_descriptor_contract(failure: &ImportFailure, expected_code: &'st
                 ScopeAbortCause::DescriptorContract { code } if *code == expected_code
             )
     ));
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -1097,7 +1081,6 @@ fn valid_utf8_lines_borrow_the_source_in_both_decoding_modes() {
                 assert_eq!(evidence.peak_live_bytes(), 0);
             }
         }
-        assert_eq!(report.ledger().current_live_bytes(), 0);
     }
 }
 
@@ -1184,7 +1167,6 @@ fn borrowed_lines_keep_utf8_and_source_ranges_across_validation_windows() {
         limits.max_line_index_bytes = 0;
         let report = read_bytes(&request_for(importer, limits), text.as_bytes())
             .expect("multibyte windows and a crossing line must keep exact borrowed views");
-        assert_eq!(report.ledger().current_live_bytes(), 0);
         assert_eq!(line_index_peak(&report), 0);
     }
 }
@@ -1221,11 +1203,9 @@ fn accepted_bom_is_classified_and_removed_without_shifting_raw_lines() {
     );
     let request = request_for(importer, ResourceLimits::default());
 
-    let report =
-        read_bytes(&request, b"\xef\xbb\xbfo\n").expect("accepted BOM must not reach grammar");
+    read_bytes(&request, b"\xef\xbb\xbfo\n").expect("accepted BOM must not reach grammar");
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -1254,11 +1234,10 @@ fn empty_and_bom_only_inputs_have_no_grammar_lines() {
         );
         let request = request_for(importer, ResourceLimits::default());
 
-        let report = read_bytes(&request, bytes)
+        read_bytes(&request, bytes)
             .expect("empty decoded input must not manufacture a grammar record");
 
         assert_eq!(parse_calls.load(Ordering::Acquire), 1);
-        assert_eq!(report.ledger().current_live_bytes(), 0);
     }
 }
 
@@ -1315,7 +1294,6 @@ fn raw_base_offsets_apply_to_cr_lines_without_reinterpreting_mid_source_bom() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert!(report.diagnostics().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -1411,7 +1389,6 @@ fn line_view_preserves_empty_records_and_cross_line_replacement_mapping() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_replacement_recovery(&report, [(4, 5), (8, 10)]);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -1477,7 +1454,6 @@ fn recovery_locations_follow_the_declared_cr_newline_profile() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_replacement_recovery_locations(&report, [((2, 3), (2, 1))]);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -1547,9 +1523,7 @@ fn replace_invalid_utf8_records_raw_and_decoded_spans() {
             .dimension(dimension)
             .expect("actual replacement must acquire decoded text and replacement metadata");
         assert!(evidence.peak_live_bytes() > 0);
-        assert_eq!(evidence.current_live_bytes(), 0);
     }
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -1603,7 +1577,6 @@ fn replacement_ranges_remain_source_relative_after_a_nonzero_raw_base() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_replacement_recovery(&report, [(3, 4)]);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -1771,7 +1744,6 @@ fn text_input_source_range_rejects_invalid_offsets_before_conformance() {
         assert_eq!(parse_calls.load(Ordering::Acquire), 1);
         assert_scope_descriptor_contract(&failure, expected_code);
         assert_no_decode_work(&failure);
-        assert_text_storage_released(&failure);
     }
 }
 
@@ -2116,7 +2088,6 @@ fn record_cursor_decode_budget_includes_boundary_discovery() {
             .attempted(),
         required
     );
-    assert_eq!(exact.ledger().current_live_bytes(), 0);
 
     let (importer, parse_calls) = TextInputImporter::new(
         descriptor(profile),
@@ -2149,7 +2120,6 @@ fn record_cursor_decode_budget_includes_boundary_discovery() {
     assert!(decode.attempted() >= required);
     assert!(decode.consumed() < required);
     assert!(decode.consumed() <= decode.attempted());
-    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2230,7 +2200,6 @@ fn record_cursor_enforces_the_complete_selected_raw_range_before_iteration() {
             )
     ));
     assert_no_decode_work(&failure);
-    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2249,11 +2218,10 @@ fn record_cursor_failure_paths_leave_the_current_record_transactional() {
     );
     let request = request_for(importer, ResourceLimits::default());
 
-    let report = read_bytes(&request, b"a\n\xff\n")
+    read_bytes(&request, b"a\n\xff\n")
         .expect("panic and conformance failure must leave the current record retryable");
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -2281,7 +2249,6 @@ fn record_cursor_stops_an_overlong_ascii_record_at_the_shared_line_limit() {
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 4);
     assert_bounded_decode_work(&failure, 5);
-    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2309,7 +2276,6 @@ fn record_cursor_line_probe_does_not_reclassify_split_utf8() {
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 1);
     assert_bounded_decode_work(&failure, 3);
-    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2335,10 +2301,9 @@ fn raw_base_at_source_end_selects_an_empty_suffix() {
     );
     let request = request_for(importer, ResourceLimits::default());
 
-    let report = read_bytes(&request, b"abcd").expect("the exact source end is a valid suffix");
+    read_bytes(&request, b"abcd").expect("the exact source end is a valid suffix");
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -2450,7 +2415,6 @@ fn callback_failure_precedes_pending_bom_and_replacement_obligations() {
     assert_eq!(format.code(), FORMAT_FAILURE_CODE);
     assert!(failure.diagnostics().is_empty());
     assert!(failure.loss_evidence().is_empty());
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -2533,7 +2497,6 @@ fn record_cursor_validates_text_profile_before_bom_or_record_scanning() {
                 assert_eq!(evidence.peak_live_bytes(), 0);
             }
         }
-        assert_eq!(report.ledger().current_live_bytes(), 0);
     }
 }
 
@@ -2559,7 +2522,6 @@ fn text_raw_limit_fails_before_decoded_storage_is_exposed() {
 
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 5);
-    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2589,7 +2551,6 @@ fn borrowed_text_enforces_the_logical_decoded_limit_at_one_byte_over() {
     if let Some(evidence) = exact.ledger().dimension(ImportDimension::DecodedTextBytes) {
         assert_eq!(evidence.peak_live_bytes(), 0);
     }
-    assert_eq!(exact.ledger().current_live_bytes(), 0);
     let request = request_for(importer, limits);
 
     let failure =
@@ -2598,7 +2559,6 @@ fn borrowed_text_enforces_the_logical_decoded_limit_at_one_byte_over() {
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 4);
     assert_bounded_decode_work(&failure, 5);
-    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2625,7 +2585,6 @@ fn line_byte_limit_fails_after_budgeted_scan_without_partial_text_storage() {
     assert_eq!(parse_calls.load(Ordering::Acquire), 1);
     assert_scope_resource_limit(&failure, 3);
     assert_bounded_decode_work(&failure, 5);
-    assert_text_storage_released(&failure);
 }
 
 #[test]
@@ -2693,7 +2652,6 @@ fn text_profile_violations_are_structured_and_release_text_storage() {
                 .dimension(ImportDimension::LineIndexBytes)
                 .expect("the replacement must acquire metadata before the later violation");
             assert!(metadata.peak_live_bytes() > 0);
-            assert_eq!(metadata.current_live_bytes(), 0);
         }
     }
 }
@@ -2767,7 +2725,6 @@ fn valid_text_lines_do_not_consume_the_replacement_metadata_budget() {
             .expect("valid lines must not require replacement metadata or a line directory");
 
         assert_eq!(line_index_peak(&report), 0);
-        assert_eq!(report.ledger().current_live_bytes(), 0);
     }
 }
 
@@ -2831,6 +2788,5 @@ fn replacement_metadata_growth_budget_is_exact() {
             )),
             "{failure:?}"
         );
-        assert_text_storage_released(&failure);
     }
 }

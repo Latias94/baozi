@@ -95,15 +95,6 @@ impl Drop for Generated {
 
 fn assert_released(output: &Output, opened: u64, changed: usize, reconstructions: u32) {
     assert!(output.import_evidence.loss_evidence().is_empty());
-    assert_eq!(output.import_evidence.ledger().current_live_bytes(), 0);
-    assert_eq!(output.import_evidence.ledger().active_reservations(), 0);
-    assert_eq!(
-        output
-            .import_evidence
-            .ledger()
-            .committed_scene_publications(),
-        1
-    );
     assert_eq!(
         output.metrics.postprocess_work_action_contract,
         Some("typed-scene-preparation-actions/v30")

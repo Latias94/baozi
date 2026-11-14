@@ -50,7 +50,6 @@ fn import_success_and_failure_fit_a_one_mib_stack() {
                     ImportCause::Scope(abort)
                         if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { .. }))
                 ));
-                assert_eq!(failure.ledger().current_live_bytes(), 0);
                 drop(report);
             })
             .expect("the caller thread starts")

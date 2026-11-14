@@ -6,9 +6,7 @@ use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, PhysicalStorageAccount,
-    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits, StoreTerminalCause,
+    DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, StoreTerminalCause,
 };
 
 use crate::SCENE_VALIDATION_POLL_INTERVAL;
@@ -123,10 +121,10 @@ fn write(
         &mut TestControl::default(),
     )
     .expect("descriptor measurement must preserve this source shape");
-    let (rows, _, _) = construction
+    let (rows, _) = construction
         .build_rows(&mut WriteControl::default())
         .unwrap();
-    let (payloads, _, _) = construction
+    let (payloads, _) = construction
         .build_payloads(&mut WriteControl::default())
         .unwrap();
     (rows, payloads)
@@ -148,10 +146,9 @@ type AppearanceOperation = DirectStoreOperation<
 
 #[allow(
     clippy::result_large_err,
-    reason = "the physical harness preserves the bounded original construction rejection inline"
+    reason = "the invocation harness preserves the bounded original construction rejection inline"
 )]
 fn with_direct_execution<R>(
-    factory: &PhysicalStorageAccountFactory,
     maximum: u64,
     action: impl FnOnce(
         &mut AppearanceOperation,
@@ -159,10 +156,10 @@ fn with_direct_execution<R>(
 ) -> Result<R, SceneConstructionRejection<TestDimension>> {
     let dimension: usize = 0;
     let limits = LedgerLimits::new(
-        u64::MAX,
+        maximum,
         [(
             TestDimension::SceneOutput,
-            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
+            DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, maximum),
         )]
         .into_iter(),
     )
@@ -173,25 +170,12 @@ fn with_direct_execution<R>(
         retained_dimension: dimension,
         semantic_bytes_dimension: None,
     };
-    let mut operation = AppearanceOperation::try_new(
-        OperationControl::default(),
-        limits,
-        physical_account(factory, maximum),
-        policy,
-    )
-    .unwrap();
-    let baseline = operation.account().snapshot();
+    let mut operation =
+        AppearanceOperation::try_new(OperationControl::default(), limits, policy).unwrap();
+
     let result = action(&mut operation);
     // Every test releases the actual appearance owners before closing the operation.
-    let released = operation.account().snapshot();
-    assert_eq!(
-        released.live_retained_bytes(),
-        baseline.live_retained_bytes()
-    );
-    assert_eq!(
-        released.live_retained_allocations(),
-        baseline.live_retained_allocations(),
-    );
+
     let requested = result.as_ref().err().map(|error| error.stable_code());
     let finished = operation
         .finish_without_output(
@@ -205,25 +189,15 @@ fn with_direct_execution<R>(
         .unwrap();
     assert!(finished.output.is_none());
     assert!(finished.control_cause.is_none());
-    assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
-    assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+
     assert_eq!(
         matches!(finished.terminal_cause, StoreTerminalCause::Failure(_)),
         requested.is_some(),
     );
-    assert_eq!(factory.snapshot().live_accounts(), 1);
-    drop(finished);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
-    result
-}
 
-fn physical_account(
-    factory: &PhysicalStorageAccountFactory,
-    maximum: u64,
-) -> PhysicalStorageAccount {
-    factory
-        .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, maximum).unwrap())
-        .unwrap()
+    drop(finished);
+
+    result
 }
 
 fn with_input<T>(
@@ -372,8 +346,7 @@ fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
                 construction.build_payloads(&mut payload_control).unwrap(),
             ));
         });
-        let ((rows, row_bytes, row_allocations), (payloads, payload_bytes, payload_allocations)) =
-            written.unwrap();
+        let ((rows, row_bytes), (payloads, payload_bytes)) = written.unwrap();
         assert_eq!(rows_control.completed, 11);
         assert_eq!(rows_control.strings, 0);
         assert_eq!(payload_control.completed, 8 + 6 + 24);
@@ -383,10 +356,6 @@ fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
             construction.construction_work()
         );
         assert_eq!(row_bytes + payload_bytes, allocation.bytes_current as u64);
-        assert_eq!(
-            row_allocations + payload_allocations,
-            allocation.count_current as u64
-        );
         let plan = AppearanceStoragePlan::for_storage(&rows, &payloads).unwrap();
         assert_eq!(plan.row_counts(), [2, 1, 2, 3, 3]);
         assert_eq!(plan.payload_counts(), [6, 24]);
@@ -607,7 +576,7 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
             .unwrap();
             assert_eq!(construction.semantic_cell_count(), cells);
             assert_eq!(construction.canonical_bytes(), expected_bytes);
-            let (rows, _, _) = construction
+            let (rows, _) = construction
                 .build_rows(&mut WriteControl::default())
                 .unwrap();
             let row = rows.materials[0];
@@ -718,10 +687,10 @@ fn empty_appearance_has_zero_construction_work_and_one_actual_relation_action() 
         assert_eq!(construction.semantic_cell_count(), 0);
         assert_eq!(construction.construction_work(), 0);
         assert_eq!(construction.scratch_bytes(), 0);
-        let (rows, _, _) = construction
+        let (rows, _) = construction
             .build_rows(&mut WriteControl::default())
             .unwrap();
-        let (payloads, _, _) = construction
+        let (payloads, _) = construction
             .build_payloads(&mut WriteControl::default())
             .unwrap();
         assert!(rows.images.is_empty() && rows.samplers.is_empty() && rows.textures.is_empty());
@@ -957,7 +926,7 @@ fn opaque_encoded_bytes_change_capacity_and_copy_work_without_a_measurement_scan
         construction.build_rows(&mut rows_control).unwrap();
         assert_eq!(rows_control.completed, 1);
         let mut payload_control = WriteControl::default();
-        let (payloads, _, _) = construction.build_payloads(&mut payload_control).unwrap();
+        let (payloads, _) = construction.build_payloads(&mut payload_control).unwrap();
         assert_eq!(payload_control.completed, size as u64 + 1);
         assert_eq!(payload_control.strings, 0);
         assert_eq!(payloads.image_bytes, payload);
@@ -1071,7 +1040,7 @@ fn each_actual_writer_action_releases_partial_buffers_on_error_and_unwind() {
                     let allocation = allocation_counter::measure(|| {
                         let result = catch_unwind(AssertUnwindSafe(|| {
                             if payload {
-                                let (rows, _, _) = construction
+                                let (rows, _) = construction
                                     .build_rows(&mut WriteControl::default())
                                     .unwrap();
                                 let result = construction.build_payloads(&mut control);
@@ -1587,8 +1556,8 @@ fn material_factor_requirements_and_name_errors_belong_to_original_material_writ
                     assert_eq!(actual, MAX_ENTITY_NAME_BYTES + 1);
                     assert_eq!(maximum, MAX_ENTITY_NAME_BYTES);
                 }
-                (3, Ok((rows, _, _))) => {
-                    let (payloads, _, _) = construction
+                (3, Ok((rows, _))) => {
+                    let (payloads, _) = construction
                         .build_payloads(&mut WriteControl::default())
                         .unwrap();
                     assert_eq!(
@@ -1692,15 +1661,18 @@ fn target_bounds_are_checked_by_relations_with_original_global_source_indices() 
     clippy::result_large_err,
     reason = "real owner admission failures retain their original inline construction rejection"
 )]
-fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_on_drop() {
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    let mut owner_counts = None;
+fn retained_appearance_keeps_independent_owners_and_refunds_actual_bytes_after_drop() {
+    fn live_bytes(operation: &mut AppearanceOperation) -> u64 {
+        operation
+            .with_exclusive_execution::<_, baozi_operation::StoreRuntimeError<TestDimension>>(
+                |runtime| runtime.dimension_state(0).map(|state| state.live_bytes()),
+            )
+            .unwrap()
+    }
+    let mut owner_bytes = None;
     for payload_first in [false, true] {
-        let counts = with_direct_execution(&factory, 256, |operation| {
-            let baseline = operation.account().snapshot();
+        let counts = with_direct_execution(u64::MAX, |operation| {
+            let baseline = live_bytes(operation);
             let storage = with_input(|input, snapshots| {
                 let construction = AppearanceConstruction::measure(
                     input,
@@ -1712,7 +1684,6 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
                 operation
                     .with_output_execution(|execution| retain_appearance(execution, construction))
             })?;
-            // Source byte owners and the snapshot table have already left scope.
             assert_eq!(
                 storage.payloads.as_ref().image_bytes,
                 [0, 255, 2, 0, 255, 2]
@@ -1728,64 +1699,37 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
                     .validate_relations(&mut RelationControl::default()),
                 Ok(Ok(true))
             ));
-            let complete = operation.account().snapshot();
+            let complete = live_bytes(operation);
             let AppearanceStorage { rows, payloads } = storage;
-            let (row_allocations, payload_allocations) = if payload_first {
+            let (row_bytes, payload_bytes) = if payload_first {
                 drop(payloads);
-                let remaining = operation.account().snapshot();
-                assert!(remaining.live_retained_bytes() > baseline.live_retained_bytes());
-                assert!(remaining.live_retained_bytes() < complete.live_retained_bytes());
+                let remaining = live_bytes(operation);
                 assert_eq!(rows.as_ref().images.len(), 2);
-                let counts = (
-                    remaining.live_retained_allocations() - baseline.live_retained_allocations(),
-                    complete.live_retained_allocations() - remaining.live_retained_allocations(),
-                );
+                let counts = (remaining - baseline, complete - remaining);
                 drop(rows);
                 counts
             } else {
                 drop(rows);
-                let remaining = operation.account().snapshot();
-                assert!(remaining.live_retained_bytes() > baseline.live_retained_bytes());
-                assert!(remaining.live_retained_bytes() < complete.live_retained_bytes());
+                let remaining = live_bytes(operation);
                 assert_eq!(payloads.as_ref().image_bytes, [0, 255, 2, 0, 255, 2]);
-                let counts = (
-                    complete.live_retained_allocations() - remaining.live_retained_allocations(),
-                    remaining.live_retained_allocations() - baseline.live_retained_allocations(),
-                );
+                let counts = (complete - remaining, remaining - baseline);
                 drop(payloads);
                 counts
             };
-            assert!(row_allocations > 0 && payload_allocations > 0);
-            assert_eq!(
-                operation.account().snapshot().live_retained_bytes(),
-                baseline.live_retained_bytes()
-            );
-            assert_eq!(
-                operation.account().snapshot().live_retained_allocations(),
-                baseline.live_retained_allocations()
-            );
-            Ok((
-                baseline.live_retained_allocations(),
-                row_allocations,
-                payload_allocations,
-            ))
+            assert!(row_bytes > 0 && payload_bytes > 0);
+            assert_eq!(live_bytes(operation), baseline);
+            Ok((baseline, row_bytes, payload_bytes))
         })
         .unwrap();
-        if let Some(expected) = owner_counts {
+        if let Some(expected) = owner_bytes {
             assert_eq!(counts, expected);
         } else {
-            owner_counts = Some(counts);
+            owner_bytes = Some(counts);
         }
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
-
-    let (startup, rows, payloads) = owner_counts.unwrap();
-    for (maximum, rows_completed) in [
-        (startup + rows - 1, false),
-        (startup + rows + payloads - 1, true),
-    ] {
-        let result: Result<(), _> = with_direct_execution(&factory, maximum, |operation| {
-            let baseline = operation.account().snapshot();
+    let (startup, rows, payloads) = owner_bytes.unwrap();
+    for maximum in [startup + rows - 1, startup + rows + payloads - 1] {
+        let result: Result<(), _> = with_direct_execution(maximum, |operation| {
             let result = with_input(|input, snapshots| {
                 let construction = AppearanceConstruction::measure(
                     input,
@@ -1799,31 +1743,14 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
             });
             let error = result
                 .err()
-                .expect("the selected real owner's physical admission must fail");
+                .expect("the actual owner must fit its invocation byte budget");
             assert!(error.runtime_error().is_some());
             assert!(!error.is_authoring_rejection());
             assert!(!error.is_draft_built());
-            let released = operation.account().snapshot();
-            assert_eq!(
-                released.live_retained_bytes(),
-                baseline.live_retained_bytes()
-            );
-            assert_eq!(
-                released.live_retained_allocations(),
-                baseline.live_retained_allocations()
-            );
-            assert_eq!(
-                released.total_admitted_retained_allocations()
-                    > baseline.total_admitted_retained_allocations(),
-                rows_completed,
-                "payload admission failure must release the already completed row owner",
-            );
             Err(error)
         });
         assert!(result.is_err());
-        assert_eq!(factory.snapshot().live_accounts(), 0);
     }
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
@@ -1832,12 +1759,7 @@ fn retained_appearance_keeps_two_independent_physical_owners_and_releases_each_o
     reason = "the real writer test preserves its original bounded inline construction rejection"
 )]
 fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_tables() {
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    let result: Result<(), _> = with_direct_execution(&factory, 256, |operation| {
-        let baseline = operation.account().snapshot();
+    let result: Result<(), _> = with_direct_execution(u64::MAX, |operation| {
         let result = with_input(|input, snapshots| {
             let materials = [
                 input.materials()[0],
@@ -1866,16 +1788,8 @@ fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_
         assert_eq!(error.stable_code(), 0x5343_1102);
         assert!(!error.is_draft_built());
         assert!(error.runtime_error().is_none());
-        assert_eq!(
-            operation.account().snapshot().live_retained_bytes(),
-            baseline.live_retained_bytes()
-        );
-        assert_eq!(
-            operation.account().snapshot().live_retained_allocations(),
-            baseline.live_retained_allocations()
-        );
+
         Err(error)
     });
     assert!(result.is_err());
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

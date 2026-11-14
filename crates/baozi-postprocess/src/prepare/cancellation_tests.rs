@@ -126,13 +126,10 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
                 }
                 panic!("preparation failure")
             };
-            let resources = failure
-                .resources()
-                .expect("ordinary cancellation retains terminal facts");
-            assert_eq!(resources.current_live_bytes(), 0);
-            assert_eq!(resources.active_reservations(), 0);
-            assert_eq!(resources.committed_scene_outputs(), 0);
-            assert_eq!(resources.published_outcome_evidence_members(), 0);
+            assert!(
+                failure.resources().is_some(),
+                "ordinary cancellation retains terminal facts"
+            );
         }
     }
 }
@@ -176,10 +173,6 @@ fn read_only_selection_cancellation_stops_at_the_bounded_work_frontier() {
     assert_eq!(resources.attempted_work_actions(), interval as u64);
     assert_eq!(resources.consumed_work_actions(), interval as u64);
     assert_eq!(resources.peak_staging_bytes(), 0);
-    assert_eq!(resources.current_live_bytes(), 0);
-    assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_scene_outputs(), 0);
-    assert_eq!(resources.published_outcome_evidence_members(), 0);
 }
 
 #[test]
@@ -230,10 +223,6 @@ fn scene_non_surface_prefix_cancellation_stops_at_the_bounded_work_frontier() {
     assert_eq!(resources.attempted_work_actions(), interval as u64);
     assert_eq!(resources.consumed_work_actions(), interval as u64);
     assert_eq!(resources.peak_staging_bytes(), 0);
-    assert_eq!(resources.current_live_bytes(), 0);
-    assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_scene_outputs(), 0);
-    assert_eq!(resources.published_outcome_evidence_members(), 0);
 }
 
 #[test]
@@ -284,10 +273,6 @@ fn unchanged_scene_final_progress_cancellation_keeps_original_generation() {
     assert_eq!(resources.attempted_work_actions(), 0);
     assert_eq!(resources.consumed_work_actions(), 0);
     assert_eq!(resources.peak_staging_bytes(), 0);
-    assert_eq!(resources.current_live_bytes(), 0);
-    assert_eq!(resources.active_reservations(), 0);
-    assert_eq!(resources.committed_scene_outputs(), 0);
-    assert_eq!(resources.published_outcome_evidence_members(), 0);
 }
 
 #[test]
@@ -329,9 +314,6 @@ fn preserved_surface_summary_keeps_initial_and_final_control() {
             let resources = failure.resources().unwrap();
             assert_eq!(resources.attempted_work_actions(), 0);
             assert_eq!(resources.consumed_work_actions(), 0);
-            assert_eq!(resources.current_live_bytes(), 0);
-            assert_eq!(resources.active_reservations(), 0);
-            assert_eq!(resources.committed_scene_outputs(), 0);
         }
     }
 }

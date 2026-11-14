@@ -1788,10 +1788,9 @@ pub(crate) mod tests {
             inspected.load(AtomicOrdering::SeqCst),
             "admission failed before inspection"
         );
-        let failure = result
+        result
             .expect_err("inspection must stop before scene construction")
             .into_operation_failure()?;
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
         Ok(())
     }
 

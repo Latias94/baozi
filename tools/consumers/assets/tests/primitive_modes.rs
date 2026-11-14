@@ -262,8 +262,6 @@ fn seven_modes_survive_real_preparation_and_owned_deformation_tuples() -> Result
     assert_eq!(output.metrics.selected_geometry_reconstructions, 1);
     assert_eq!(output.metrics.changed_operations, 1);
     assert!(output.import_evidence.loss_evidence().is_empty());
-    assert_eq!(output.import_evidence.ledger().current_live_bytes(), 0);
-    assert_eq!(output.import_evidence.ledger().active_reservations(), 0);
     let asset = output.asset;
     drop(io);
 

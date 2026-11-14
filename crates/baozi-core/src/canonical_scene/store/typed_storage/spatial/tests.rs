@@ -157,7 +157,7 @@ fn measured_definitions_have_no_placement_input_or_scratch_and_keep_exact_work()
             + 3 * std::mem::size_of::<LightDefinition>()) as u64
     );
     let mut build = Control::default();
-    let (actual, bytes, allocations) = construction.build(&mut build).unwrap();
+    let (actual, bytes) = construction.build(&mut build).unwrap();
     assert_eq!(build.work, 6);
     assert_eq!(actual.space, source.space);
     assert_eq!(actual.cameras, source.cameras);
@@ -168,7 +168,7 @@ fn measured_definitions_have_no_placement_input_or_scratch_and_keep_exact_work()
         (actual.cameras.capacity() * std::mem::size_of::<CameraProjection>()
             + actual.lights.capacity() * std::mem::size_of::<LightDefinition>()) as u64
     );
-    assert_eq!(allocations, 2);
+
     let CameraProjection::Perspective(projection) = actual.cameras[0] else {
         panic!("perspective")
     };
@@ -227,14 +227,14 @@ fn empty_partial_space_preserves_f64_unit_extremes_and_one_actual_space_write() 
         assert_eq!(control.work, 0);
         assert_eq!(construction.build_work(), 1);
         assert_eq!(construction.construction_work(), 1);
-        let (actual, bytes, allocations) = construction.build(&mut control).unwrap();
+        let (actual, bytes) = construction.build(&mut control).unwrap();
         assert_eq!(
             actual.space.unit_scale_to_meters.map(f64::to_bits),
             scale.map(f64::to_bits)
         );
         assert_eq!(actual.space, space);
         assert_eq!(control.work, 1);
-        assert_eq!((bytes, allocations), (0, 0));
+        assert_eq!(bytes, 0);
     }
 }
 

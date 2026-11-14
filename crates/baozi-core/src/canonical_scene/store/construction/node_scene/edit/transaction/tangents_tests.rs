@@ -180,7 +180,6 @@ fn implicit_morph_dependencies_keep_geometry_bounds_and_controlled_inspection() 
 }
 
 fn precision_source(
-    account: baozi_operation::PhysicalStorageAccount,
     wide: Option<crate::attribute::AttributeSemanticKind>,
     sparse: bool,
 ) -> crate::canonical_scene::store::construction::node_scene::NodeSceneSuccessParts {
@@ -288,15 +287,11 @@ fn precision_source(
         animation,
         profile.batch(),
     );
-    let draft = NodeSceneTestTransaction::with_account(
-        account,
-        test_limits(),
-        input,
-        SceneValidationLimits::default(),
-    )
-    .unwrap()
-    .finish_draft()
-    .unwrap();
+    let draft =
+        NodeSceneTestTransaction::try_new(test_limits(), input, SceneValidationLimits::default())
+            .unwrap()
+            .finish_draft()
+            .unwrap();
     successful_parts(
         draft
             .complete_with_generation_source_for_test(SceneGenerationId::reserve)
@@ -308,9 +303,7 @@ fn precision_source(
 fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_source() {
     use crate::attribute::AttributeSemanticKind as K;
     use crate::canonical_scene::store::construction::node_scene::edit::tests::try_publish_selected_edit;
-    use crate::canonical_scene::store::construction::node_scene::tests::{
-        test_account, test_factory,
-    };
+
     use crate::canonical_scene::store::typed_storage::{
         StoredAttributePayload, StoredAttributeSemantic,
     };
@@ -328,9 +321,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
             (true, K::Texcoord),
             (true, K::Tangent),
         ] {
-            let factory = test_factory();
-            let account = test_account(&factory, 512);
-            let source = precision_source(account, Some(wide), sparse);
+            let source = precision_source(Some(wide), sparse);
             let scene = ValidatedScene::from_node_scene(source.scene);
             let target = scene
                 .meshes()
@@ -343,7 +334,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
             let generation = scene.generation();
             let geometry = scene.as_node_scene().read_geometry();
             let bits = f64_bits(geometry);
-            let baseline = scene.as_node_scene().lineage().account().snapshot();
+
             for is_f64 in [false, true] {
                 let mut replacement = SceneGeometryReplacement::new(target);
                 if tangent {
@@ -411,28 +402,9 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                     crate::geometry::TopologyKind::TriangleList
                 );
                 assert_eq!(f64_bits(geometry), bits);
-                assert_eq!(
-                    scene
-                        .as_node_scene()
-                        .lineage()
-                        .account()
-                        .snapshot()
-                        .live_retained_bytes(),
-                    baseline.live_retained_bytes()
-                );
-                assert_eq!(
-                    scene
-                        .as_node_scene()
-                        .lineage()
-                        .account()
-                        .snapshot()
-                        .live_retained_allocations(),
-                    baseline.live_retained_allocations()
-                );
             }
             drop(scene);
             drop(source.report);
-            assert_eq!(factory.snapshot().live_accounts(), 0);
         }
     }
 }
@@ -440,16 +412,12 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
 #[test]
 fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
     use crate::canonical_scene::store::construction::node_scene::edit::tests::publish_selected_edit;
-    use crate::canonical_scene::store::construction::node_scene::tests::{
-        test_account, test_factory,
-    };
+
     use crate::canonical_scene::store::typed_storage::{
         StoredAttributePayload, StoredAttributeSemantic,
     };
 
-    let factory = test_factory();
-    let account = test_account(&factory, 512);
-    let source = precision_source(account, None, false);
+    let source = precision_source(None, false);
     let scene = ValidatedScene::from_node_scene(source.scene);
     let target = scene
         .meshes()
@@ -501,5 +469,4 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
     }
     drop(scene);
     drop(source.report);
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

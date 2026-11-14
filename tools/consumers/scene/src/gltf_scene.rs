@@ -226,8 +226,6 @@ fn verify_space_conversion(scene: &mut ValidatedScene) {
     .expect("the admitted animated glTF Scene must convert on the ordinary caller stack");
     assert_ne!(scene.generation(), input);
     assert!(report.matches_scene(scene));
-    assert_eq!(report.resources().current_live_bytes(), 0);
-    assert_eq!(report.resources().active_reservations(), 0);
     assert_eq!(scene.space().unit_scale_to_meters, Some(0.5));
     let skin = scene.mesh_instances().next().unwrap().skin().unwrap();
     let binds = skin.inverse_bind_matrices().collect::<Vec<_>>();

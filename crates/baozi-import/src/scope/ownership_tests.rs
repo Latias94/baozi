@@ -5,26 +5,12 @@ use crate::authoring::{Presence, StaticSceneBuilder};
 use crate::ledger::ImportOperationControl;
 use crate::store::try_import_store_plan;
 use crate::{SourceScopeDisposition, TextInputOptions};
-use baozi_operation::{
-    PhysicalStorageAccountFactory, PhysicalStorageAccountFactoryLimits,
-    PhysicalStorageAccountLimits,
-};
 
-fn start_store() -> (ImportStoreSessionOwner, PhysicalStorageAccountFactory) {
+fn start_store() -> ImportStoreSessionOwner {
     let limits = ResourceLimits::default();
-    let factory = PhysicalStorageAccountFactory::try_new(
-        PhysicalStorageAccountFactoryLimits::new(u64::MAX, 1).unwrap(),
-    )
-    .unwrap();
-    let physical_account = factory
-        .try_create_account(PhysicalStorageAccountLimits::new(u64::MAX, u64::MAX).unwrap())
-        .unwrap();
 
     let plan = try_import_store_plan(&limits).unwrap();
-    let owner =
-        ImportStoreSessionOwner::try_new(ImportOperationControl::default(), physical_account, plan)
-            .unwrap();
-    (owner, factory)
+    ImportStoreSessionOwner::try_new(ImportOperationControl::default(), plan).unwrap()
 }
 
 fn with_sessions(
@@ -33,13 +19,9 @@ fn with_sessions(
         &mut ParseContext<'session, 'second_inv>,
     ),
 ) {
-    let (mut first_owner, first_account) = start_store();
-    let (mut second_owner, second_account) = start_store();
+    let mut first_owner = start_store();
+    let mut second_owner = start_store();
     testing::with_context_pair(&mut first_owner, &mut second_owner, action);
-    drop((first_owner, second_owner));
-    for factory in [first_account, second_account] {
-        assert_eq!(factory.snapshot().live_accounts(), 0);
-    }
 }
 
 fn assert_receiver_stopped(context: &mut ParseContext<'_, '_>, expected: &'static str) {
@@ -318,7 +300,5 @@ fn a_foreign_failure_cannot_publish_or_supply_the_receiving_sessions_cause() {
             abort.cause(), ScopeAbortCause::DescriptorContract { code: "scope-failure-without-terminal-cause" }
         ))
     );
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     assert!(failure.diagnostics().is_empty());
 }

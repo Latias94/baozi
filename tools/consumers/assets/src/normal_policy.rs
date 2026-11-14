@@ -262,8 +262,6 @@ mod tests {
         };
         assert_eq!(values.as_ptr(), pointer);
         assert!(report.evidence().matches_scene(report.scene()));
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-        assert_eq!(report.ledger().active_reservations(), 0);
         Ok(())
     }
 

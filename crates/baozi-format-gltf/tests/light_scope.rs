@@ -165,7 +165,6 @@ fn selected_unsupported_sites_and_bad_references_fail_before_dependency_io_under
                 0,
                 "mutation {mutation}: {failure:?}"
             );
-            assert_eq!(failure.ledger().current_live_bytes(), 0);
             assert!(failure.loss_evidence().is_empty());
         }
     }
@@ -194,8 +193,7 @@ fn root_shape_and_extension_declarations_are_global_even_with_empty_selection() 
             [(SOURCE, serde_json::to_vec(&json)?)],
             GltfTestOptions::memory(),
         )?;
-        let failure = expected_error(result)?;
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        expected_error(result)?;
     }
     Ok(())
 }
@@ -390,8 +388,6 @@ fn selected_light_names_are_admitted_together_before_dependency_io() -> TestResu
                 .attempted(),
             0
         );
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
     Ok(())
 }
@@ -438,8 +434,6 @@ fn light_inventory_limits_and_cancellation_release_temporary_storage() -> TestRe
             if matches!(abort.cause(), ScopeAbortCause::Control(_))),
             "{failure:?}"
         );
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
         assert_eq!(
             failure
                 .ledger()
@@ -463,8 +457,6 @@ fn light_inventory_limits_and_cancellation_release_temporary_storage() -> TestRe
             matches!(failure.cause(), ImportCause::Scope(_)),
             "{limit}: {failure:?}"
         );
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
     Ok(())
 }

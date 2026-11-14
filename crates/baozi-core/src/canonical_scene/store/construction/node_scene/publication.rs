@@ -63,8 +63,8 @@ impl SceneCandidate {
             operation.finish_output(Some((origin, candidate)), None, progress, || {
                 reserve().map_err(|_| GENERATION_EXHAUSTED_CODE)
             })?;
-        let scene = finished.output.map(|(candidate, generation, lineage)| {
-            ValidatedScene::from_node_scene(candidate.into_scene(generation.into_id(), lineage))
+        let scene = finished.output.map(|(candidate, generation)| {
+            ValidatedScene::from_node_scene(candidate.into_scene(generation.into_id()))
         });
         Ok(SceneDirectCompletion {
             scene,

@@ -3,11 +3,11 @@ use baozi_import::{
     AuthorizedDependency, CapabilityStatus, CauseOwner, CompiledOptions, DependencyPolicyError,
     DependencyReference, DependencyRequirement, DependencyResolver, DependencyRoleId,
     DetectionOutcome, DetectionResult, DetectionScope, Format, FormatCapability, FormatDescriptor,
-    FormatEncoding, FormatFailureEvidenceProducer, ImportCause, ImportConfigOverlay,
-    ImportDimension, ImportFailure, ImportLossKind, ImportOperationControl, ImportPlan,
-    ImportRequest, ImportRequestLayer, LossPolicy, NoFormatOptions, OptionCompileError,
-    OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
-    RegistryBuildScope, RegistryBuilder, ScopeAbortCause,
+    FormatEncoding, FormatFailureEvidenceProducer, ImportCause, ImportConfigOverlay, ImportFailure,
+    ImportLossKind, ImportOperationControl, ImportPlan, ImportRequest, ImportRequestLayer,
+    LossPolicy, NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext,
+    ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
+    RegistryBuilder, ScopeAbortCause,
 };
 use baozi_io::{
     AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenWorkError, AssetPath, AuthorityDomain,
@@ -219,21 +219,6 @@ fn assert_context(failure: &ImportFailure, origin_io: &LoggedIo, reference: &str
     assert!(!context.requested_reference_is_truncated());
     assert!(failure.optional_dependency_evidence().is_empty());
     assert!(failure.loss_evidence().is_empty());
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
-    for dimension in [
-        ImportDimension::ScratchBytes,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(dimension)
-                .unwrap()
-                .current_live_bytes(),
-            0
-        );
-    }
     let display = failure.to_string();
     assert!(display.contains(ORIGIN), "{display}");
     assert!(display.contains("payload.required"), "{display}");

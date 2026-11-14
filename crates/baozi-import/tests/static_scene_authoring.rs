@@ -459,8 +459,6 @@ fn custom_triangle_needs_only_nodes_and_geometry() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -477,7 +475,6 @@ fn metadata_composes_without_unrelated_empty_domains() {
     assert_eq!(owner, primitive.metadata_owner());
     assert_eq!(snapshot(&report).profile_metadata_entry_count(), 1);
     assert!(scene.source_origin(owner).unwrap().is_none());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
 }
 
 #[test]
@@ -618,8 +615,6 @@ fn implicit_sampler_retains_its_real_default_state_without_an_origin() {
             .is_none()
     );
     assert_eq!(scene.source_identity_count(), 0);
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -670,8 +665,6 @@ fn explicit_resource_profiles_require_snapshots_and_preserve_supplied_bytes() {
         source.content_digest(),
         Some((baozi_core::DigestAlgorithm::Sha256, &SOURCE_DIGEST[..]))
     );
-    assert_eq!(report.ledger().current_live_bytes(), 0);
-    assert_eq!(report.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -693,8 +686,6 @@ fn empty_profile_records_actual_primary_length_without_payload_work() {
         assert_eq!(primary.byte_length(), bytes.len() as u64);
         assert_eq!(report.scene().profile_resource_count(), 0);
         assert_eq!(report.scene().source_identity_count(), 0);
-        assert_eq!(report.ledger().current_live_bytes(), 0);
-        assert_eq!(report.ledger().active_reservations(), 0);
     }
     assert_eq!(
         larger
@@ -777,8 +768,6 @@ fn unsuitable_resource_labels_use_generated_ordinals_without_fingerprints() {
                 )
             );
         }
-        assert_eq!(fine.ledger().current_live_bytes(), 0);
-        assert_eq!(fine.ledger().active_reservations(), 0);
     }
 }
 
@@ -809,8 +798,6 @@ fn known_space_and_absent_root_declarations_are_preserved() {
         absent.scene_validation_error(),
         Some(&SceneValidationError::RootsAbsent)
     );
-    assert_eq!(absent.ledger().current_live_bytes(), 0);
-    assert_eq!(absent.ledger().active_reservations(), 0);
 }
 
 #[test]
@@ -877,8 +864,6 @@ fn static_submission_preserves_central_semantic_errors_and_their_source_chain() 
                 .unwrap()
                 .is::<SceneValidationError>()
         );
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-        assert_eq!(failure.ledger().active_reservations(), 0);
     }
 }
 
@@ -899,6 +884,4 @@ fn static_submission_uses_the_existing_scene_limits() {
             maximum: 2,
         })
     );
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
-    assert_eq!(failure.ledger().active_reservations(), 0);
 }

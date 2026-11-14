@@ -56,7 +56,6 @@ fn import_document(document: Vec<u8>) -> TestResult<ImportReport> {
     )?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(report.loss_evidence().is_empty());
-    assert_eq!(report.ledger().current_live_bytes(), 0);
     Ok(report)
 }
 
@@ -82,7 +81,6 @@ fn reject_before_dependencies(
         "material rejection must precede sidecar IO: {failure:?}",
     );
     assert!(failure.loss_evidence().is_empty());
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(failure)
 }
 

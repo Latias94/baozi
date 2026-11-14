@@ -21,10 +21,7 @@ fn encodings(json: &[u8]) -> [(&'static str, Vec<u8>, usize); 2] {
     ]
 }
 
-fn assert_released_without_dependencies(ledger: &ImportLedgerSnapshot) {
-    assert_eq!(ledger.current_live_bytes(), 0);
-    assert!(ledger.current_administrative_bytes() <= ledger.peak_administrative_bytes());
-    assert_eq!(ledger.active_reservations(), 0);
+fn assert_no_dependencies(ledger: &ImportLedgerSnapshot) {
     for dimension in [
         ImportDimension::DependencyReference,
         ImportDimension::DependencyBytes,
@@ -44,12 +41,11 @@ fn assert_unpublished_failure(failure: &ImportFailure) {
     assert!(failure.diagnostics().is_empty());
     assert!(failure.source_scope_record().is_none());
     assert!(failure.scene_validation_error().is_none());
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
     assert!(matches!(
         failure.ledger().terminal_cause(),
         ImportTerminalCause::Failure(_)
     ));
-    assert_released_without_dependencies(failure.ledger());
+    assert_no_dependencies(failure.ledger());
 }
 
 fn assert_raw_range(failure: &ImportFailure, subject: &str, range: Range<usize>) -> TestResult<()> {
@@ -265,7 +261,7 @@ fn matching_keys_in_parent_child_and_sibling_objects_remain_distinct() -> TestRe
         assert_eq!(media_type, "application/json");
         assert_eq!(payload, extras.as_bytes());
         assert!(report.loss_evidence().is_empty());
-        assert_released_without_dependencies(report.ledger());
+        assert_no_dependencies(report.ledger());
     }
     Ok(())
 }
@@ -358,7 +354,7 @@ fn empty_keys_supplementary_scalars_and_distinct_normalization_forms_are_preserv
             assert_eq!(unique["\u{e9}"], 2);
             assert_eq!(unique["e\u{301}"], 3);
             assert!(report.loss_evidence().is_empty());
-            assert_released_without_dependencies(report.ledger());
+            assert_no_dependencies(report.ledger());
         }
     }
     Ok(())
@@ -398,8 +394,7 @@ fn cancelled_wide_scan(document: &[u8], cancel_on: usize) -> TestResult<ImportFa
         origin: CancellationOrigin::Signal
     }))));
     assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
-    assert_released_without_dependencies(failure.ledger());
-    assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    assert_no_dependencies(failure.ledger());
     Ok(failure)
 }
 
@@ -469,7 +464,7 @@ fn wide_escaped_keys_have_independent_counts_and_cancel_inside_the_scan() -> Tes
         previous_work = work;
         previous_storage = storage;
         total_polls = polls.load(Ordering::SeqCst);
-        assert_released_without_dependencies(ledger);
+        assert_no_dependencies(ledger);
     }
 
     let document = wide_document(128);

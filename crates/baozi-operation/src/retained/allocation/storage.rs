@@ -1,218 +1,91 @@
-//! Inline retained storage using the same release mechanism as shared allocations.
-//!
-//! This module is a child of `allocation`: construction stays inside the physical subsystem, while
-//! the allocation's header can live in a containing table or output owner. A separately admitted
-//! shared header is unnecessary for each owned path or vector.
+//! Immutable payload owners coupled to their original invocation attribution.
 
 use super::{
-    AdmissionCharge, MAX_RETAINED_INLINE_BYTES, PhysicalStorageAccount, RetainedAllocation,
-    RetainedAllocationError, RetainedFinalOwnerInner, RetainedLeaseGuard, RetainedPayload,
-    UnarmedRetainedFinalOwner, map_retained_final_owner_error,
+    FinalOwnerAllocation, MAX_RETAINED_INLINE_BYTES, RetainedAllocationError,
+    RetainedFinalOwnerInner, UnarmedRetainedFinalOwner,
 };
 use crate::ledger::{RetainedStorageAttribution, RetainedStorageAttributionError};
-use crate::retained::physical::PendingRetainedAdmission;
 use std::mem::size_of;
 
-/// An inline storage header inseparable from its physical lease.
+/// Inline host-owned storage, destroyed before its original invocation attribution.
 ///
-/// Its containing allocation covers the inline header. Its physical admission covers only
-/// the planned backing allocations owned by `T`. Children with
-/// their own storage owners must not also contribute to the parent's allocation plan.
-///
-/// No consuming payload accessor or generic mutable payload borrow is provided: either could move
-/// backing storage out while leaving its lease behind. This owner is not a publication capability;
-/// its operation attribution must remain coupled by the enclosing operation-owned output.
-///
-/// This public type is hidden cross-crate integration for known host-owned payloads. Payloads are
-/// destroyed normally; quarantine of arbitrary user-defined destructors is not part of this
-/// contract. Extension owners contain their own destructor failures at their owning boundaries.
-#[must_use = "retained storage must keep its payload and physical lease together"]
+/// Its containing allocation covers this inline header. No consuming or mutable payload
+/// accessor can move backing out of its attributed owner. Known host payloads use ordinary
+/// Rust destruction; arbitrary extension destructor quarantine belongs to the extension host.
+#[must_use = "storage must keep its payload and invocation attribution together"]
 pub struct RetainedStorage<T> {
-    inner: RetainedFinalOwnerInner<RetainedPayload<T>>,
+    inner: RetainedFinalOwnerInner<T>,
 }
 
-/// A typed table whose immutable allocation can be shared across Scene generations.
-///
-/// The shared header uses the existing final-owner mechanism and is admitted once with the
-/// table's backing capacities. Ordinary inline evidence storage does not require this header.
-/// Like [`RetainedStorage`], this hidden integration type supports known host-owned payloads and
-/// ordinary destruction, with no quarantine contract for arbitrary user-defined destructors.
+/// One immutable allocation whose single attribution follows its last actual alias.
+/// Its actual shared header and backing capacity are admitted before construction.
 pub struct SharedRetainedStorage<T> {
-    // The one attribution lives in the allocation and follows its final alias.
-    allocation: RetainedAllocation<T>,
+    allocation: FinalOwnerAllocation<RetainedFinalOwnerInner<T>>,
 }
 
 impl<T> SharedRetainedStorage<T> {
     pub(crate) fn header_bytes() -> Result<u64, RetainedAllocationError> {
-        let bytes = size_of::<RetainedPayload<T>>();
+        let bytes = size_of::<RetainedFinalOwnerInner<T>>();
         if bytes > MAX_RETAINED_INLINE_BYTES {
             return Err(RetainedAllocationError::InlinePayloadTooLarge {
                 bytes,
                 limit: MAX_RETAINED_INLINE_BYTES,
             });
         }
-        super::FinalOwnerAllocation::<RetainedFinalOwnerInner<RetainedPayload<T>>>::checked_layout_bytes()
-            .map_err(map_retained_final_owner_error)
+        FinalOwnerAllocation::<RetainedFinalOwnerInner<T>>::checked_layout_bytes()
+            .ok_or(RetainedAllocationError::AccountingOverflow)
     }
 
-    pub(crate) fn belongs_to(&self, account: &PhysicalStorageAccount) -> bool {
-        self.allocation.belongs_to(account)
+    pub(crate) fn try_new(
+        value: T,
+        attribution: RetainedStorageAttribution,
+    ) -> Result<Self, RetainedAllocationError> {
+        let unarmed = match UnarmedRetainedFinalOwner::try_allocate() {
+            Ok(unarmed) => unarmed,
+            Err(cause) => {
+                drop(value);
+                drop(attribution);
+                return Err(cause);
+            }
+        };
+        Ok(Self {
+            allocation: unarmed.arm(value, attribution),
+        })
     }
 
-    pub(in crate::retained) fn allocation(&self) -> &RetainedAllocation<T> {
-        &self.allocation
-    }
-
-    pub(in crate::retained) fn from_allocation(allocation: RetainedAllocation<T>) -> Self {
-        Self { allocation }
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            allocation: self.allocation.share(),
+        }
     }
 }
 
 impl<T> AsRef<T> for SharedRetainedStorage<T> {
     fn as_ref(&self) -> &T {
-        self.allocation.as_ref()
-    }
-}
-
-/// A pre-allocation admission consumed when its actual payload is bound.
-pub(crate) struct RetainedStorageLease {
-    guard: RetainedLeaseGuard,
-    charge: AdmissionCharge,
-}
-
-impl RetainedStorageLease {
-    pub(crate) fn try_bind_shared<T>(
-        mut self,
-        value: T,
-        attribution: Option<RetainedStorageAttribution>,
-    ) -> Result<SharedRetainedStorage<T>, RetainedAllocationError>
-    where
-        T: Send + Sync + 'static,
-    {
-        let unarmed = match UnarmedRetainedFinalOwner::<RetainedPayload<T>>::try_allocate() {
-            Ok(unarmed) => unarmed,
-            Err(cause) => {
-                self.bind(value).release_before_attribution();
-                return Err(map_retained_final_owner_error(cause));
-            }
-        };
-        let lease = self
-            .guard
-            .lease
-            .take()
-            .expect("a retained admission owns its physical lease");
-        let inner = unarmed.arm(
-            RetainedPayload {
-                value,
-                charge: self.charge,
-            },
-            lease,
-            attribution,
-        );
-        Ok(SharedRetainedStorage {
-            allocation: RetainedAllocation { inner },
-        })
-    }
-
-    pub(crate) fn admitted_bytes(&self) -> u64 {
-        self.charge.bytes
-    }
-
-    /// Qualifies unused backing-capacity headroom after the allocator's actual capacity is known.
-    pub(crate) fn shrink_to(&mut self, bytes: u64) -> Result<(), RetainedAllocationError> {
-        self.shrink_to_shape(bytes, self.charge.allocations)
-    }
-
-    /// Reconciles fixed actual backing facts before binding the admitted storage owner.
-    pub(crate) fn shrink_to_shape(
-        &mut self,
-        bytes: u64,
-        allocations: u64,
-    ) -> Result<(), RetainedAllocationError> {
-        let released_bytes = self
-            .charge
-            .bytes
-            .checked_sub(bytes)
-            .ok_or(RetainedAllocationError::ConstructionInvariantUnverified)?;
-        let released_allocations = self
-            .charge
-            .allocations
-            .checked_sub(allocations)
-            .ok_or(RetainedAllocationError::ConstructionInvariantUnverified)?;
-        if released_bytes == 0 && released_allocations == 0 {
-            return Ok(());
-        }
-        let lease = self
-            .guard
-            .lease
-            .as_mut()
-            .expect("a retained admission owns its physical lease");
-        lease.armed = false;
-        lease
-            .owner
-            .release_retained_charge(AdmissionCharge::new(released_bytes, released_allocations));
-        self.charge = AdmissionCharge::new(bytes, allocations);
-        lease.charge = self.charge;
-        lease.armed = true;
-        Ok(())
-    }
-
-    pub(in crate::retained) fn from_admission(admission: PendingRetainedAdmission<'_>) -> Self {
-        let charge = admission.charge;
-        let mut guard = RetainedLeaseGuard::unarmed();
-        guard.arm(admission.into_lease());
-        Self { guard, charge }
-    }
-
-    pub(crate) fn bind<T>(mut self, value: T) -> RetainedStorage<T> {
-        let mut inner = RetainedFinalOwnerInner::unarmed();
-        inner.lease = std::mem::replace(&mut self.guard, RetainedLeaseGuard::unarmed());
-        inner.value = Some(RetainedPayload {
-            value,
-            charge: self.charge,
-        });
-        RetainedStorage { inner }
+        self.allocation.inner().value()
     }
 }
 
 impl<T> RetainedStorage<T> {
-    pub(crate) fn with_attribution(mut self, attribution: RetainedStorageAttribution) -> Self {
-        self.inner.attribution = Some(attribution);
-        self
-    }
-
-    /// Freezes the actual owner's operation attribution without ending its physical lease.
-    pub fn prepare_retained_output(&mut self) -> Result<(), RetainedStorageAttributionError> {
-        if let Some(attribution) = &mut self.inner.attribution {
-            attribution.retain_for_output()?;
+    pub(crate) fn new(value: T, attribution: RetainedStorageAttribution) -> Self {
+        Self {
+            inner: RetainedFinalOwnerInner::armed(value, attribution),
         }
-        Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn belongs_to(&self, account: &PhysicalStorageAccount) -> bool {
-        self.inner.lease().owner.is_same_account(account)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn charged_bytes(&self) -> u64 {
-        self.inner.value().charge.bytes
-    }
-
-    #[cfg(test)]
-    pub(crate) fn charged_allocations(&self) -> u64 {
-        self.inner.value().charge.allocations
-    }
-
-    /// Destroys backing storage before the enclosing operation releases its attribution.
-    pub(in crate::retained) fn release_before_attribution(mut self) {
-        self.inner.release_retained();
+    /// Classifies the same owner for completion without detaching its original attribution.
+    pub fn prepare_retained_output(&mut self) -> Result<(), RetainedStorageAttributionError> {
+        self.inner
+            .attribution
+            .as_mut()
+            .expect("live storage owns its attribution")
+            .retain_for_output()
     }
 }
 
 impl<T> AsRef<T> for RetainedStorage<T> {
     fn as_ref(&self) -> &T {
-        &self.inner.value().value
+        self.inner.value()
     }
 }
 

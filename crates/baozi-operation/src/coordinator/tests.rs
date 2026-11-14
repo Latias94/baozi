@@ -49,8 +49,8 @@ fn terminal_capture_rejects_progress_credit_that_disagrees_with_its_actual_buffe
         let (snapshot, cause) = coordinator.take_terminal_snapshot();
         assert_eq!(cause, Some(LedgerCause::FinalSnapshotShapeMismatch));
         assert_eq!(
-            snapshot.current_administrative_bytes(),
-            expected_administration
+            coordinator.ledger.known_administrative_bytes(actual),
+            Some(expected_administration - snapshot.owned_backing_capacity().unwrap())
         );
     }
 }

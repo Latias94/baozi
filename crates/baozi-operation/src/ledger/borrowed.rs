@@ -88,10 +88,10 @@ impl<O, D: Copy> LedgerReadView<'_, O, D> {
     }
 
     #[cfg(test)]
-    pub(crate) fn dimension_evidence(
+    pub(crate) fn dimension_state(
         &self,
         position: usize,
-    ) -> Result<DimensionSnapshot, LedgerCause<D>> {
+    ) -> Result<DimensionState, LedgerCause<D>> {
         self.work.check_integrity()?;
         let row = self
             .work
@@ -104,10 +104,7 @@ impl<O, D: Copy> LedgerReadView<'_, O, D> {
             .dimensions
             .get(position)
             .ok_or(LedgerCause::FinalSnapshotShapeMismatch)?;
-        Ok(dimension_snapshot(DimensionState::join(
-            row.state,
-            stored.state,
-        )))
+        Ok(DimensionState::join(row.state, stored.state))
     }
 
     pub(crate) fn terminal_residue_cause(&self) -> Option<LedgerCause<D>> {

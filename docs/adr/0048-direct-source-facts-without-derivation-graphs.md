@@ -1,6 +1,7 @@
 ---
 status: accepted
 date: 2026-11-13
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -37,8 +38,10 @@ coverage without proving that a plugin declared every contributor.
 The source-facts plan records the vertical migration. This ADR supersedes ADR
 0036 and the graph/history clauses in ADRs 0032, 0039 and 0045. Their actual
 precision, selected closure, source validation, metadata, generation, physical
-lifetime and edit-remap requirements remain. Physical account/publication
-lineage in ADR 0044 is an ownership mechanism and is not the removed graph.
+lifetime and edit-remap requirements remain. ADR 0044 replaces persistent
+accounts and publication lineage with invocation-local attribution and
+final-owner release. Neither that attribution nor Scene generation is source
+provenance or a replacement source certificate.
 
 ## Source identity and metadata
 
@@ -101,6 +104,16 @@ origins, source-domain mappings, metadata remapping and failure atomicity.
 Unchanged source inventories and payload bytes can share their existing physical
 owners. New generated fields need no fictitious origin. Editing values does not
 append a permanent derivation history to every affected owner.
+
+Core's edit transaction owns the exact source borrow and original operation
+together. Actual source/table checks, generation-qualified targets and the
+candidate's private original-ledger identity prevent substitution without a
+lineage registry. Each operation admits its actual new capacities under its own
+work, live-byte and evidence-storage limits. Published owners keep no strong
+ledger or control edge. Completed Scenes and reports may together exceed one
+invocation's budget; aggregate retained memory is no longer governed across
+operations. Public resource reports retain work and peaks, while semantic
+generations, selection counts and remap lengths retain their own meanings.
 
 Selection preserves the source reference while copying or projecting a retained
 attribute declaration. Generated Normal/Tangent descriptors have no direct

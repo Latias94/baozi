@@ -22,7 +22,7 @@ const MATRIX_SCALARS_PER_NODE: u64 = NODE_SCENE_MATRIX_SCALAR_COUNT as u64;
 const TRS_SCALARS_PER_NODE: u64 = NODE_SCENE_TRS_SCALAR_COUNT as u64;
 
 /// Real graph buffers stay live until their final map consumer finishes.
-/// Fields holding buffers precede their physical reservation in drop order.
+/// Fields holding buffers precede their invocation reservation in drop order.
 #[must_use = "keep the node map alive through its actual consumers"]
 pub(in crate::canonical_scene::store) struct NodeConstruction<'input, R> {
     pub(super) input: NodeAuthoringBatch<'input>,

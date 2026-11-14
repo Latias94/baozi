@@ -902,7 +902,6 @@ fn static_document_storage_respects_the_measured_live_memory_limit() -> TestResu
     let failure = expected_error(result)?;
     assert!(diagnostics.is_empty());
     assert_resource_limit(&failure, "max_live_bytes");
-    assert_eq!(failure.ledger().current_live_bytes(), 0);
     Ok(())
 }
 

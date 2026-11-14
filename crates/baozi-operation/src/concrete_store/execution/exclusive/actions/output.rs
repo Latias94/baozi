@@ -7,7 +7,7 @@ use crate::concrete_store::output::{
     StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError,
 };
 use crate::ledger::ReservedProducerRow;
-use crate::retained::{ExecutionOrdinaryStorage, SharedRetainedStorage, StoreOutputLineage};
+use crate::retained::{ExecutionOrdinaryStorage, SharedRetainedStorage};
 
 fn reject_output_work<D: Clone>(
     failure: &Cell<Option<PreparationFailureCode>>,
@@ -35,7 +35,6 @@ pub struct StoreOutputExecution<
 > {
     actions: StoreActionExecution<'op, O, PP, U, D>,
     policy: StoreExecutionPolicy,
-    source: Option<&'op StoreOutputLineage>,
     sticky: Option<StoreRuntimeError<D>>,
     origin: StoreOutputOrigin,
 }
@@ -256,19 +255,12 @@ impl<
     pub fn reserve(
         &mut self,
         bytes: u64,
-        allocations: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreWorkError<D>> {
         self.checkpoint()?;
-        let result = if allocations == 0 {
-            self.actions
-                .context
-                .ordinary_storage()
-                .reserve(self.policy.scratch_dimension, bytes)
-        } else {
-            self.actions
-                .context
-                .reserve_backing(self.policy.scratch_dimension, bytes, allocations)
-        };
+        let result = self
+            .actions
+            .context
+            .reserve_backing(self.policy.scratch_dimension, bytes);
         self.preserve(result)
     }
 
@@ -294,13 +286,7 @@ impl<
         source: &SharedRetainedStorage<T>,
     ) -> Result<SharedRetainedStorage<T>, StoreRuntimeError<D>> {
         self.checkpoint().map_err(StoreRuntimeError::from)?;
-        let lineage = self.source.ok_or(StoreRuntimeError::InvalidSourceSlot)?;
-        let context = &mut self.actions.context;
-        let account = context.parts.account;
-        let result = lineage
-            .share_storage_with(account, source)
-            .map_err(|cause| map_writer_error(&cause));
-        self.preserve(result).map_err(StoreRuntimeError::from)
+        Ok(source.share())
     }
 
     /// Binds actual storage and the backing totals qualified by the builder's capacity checks.
@@ -311,7 +297,7 @@ impl<
         semantic_bytes: u64,
         build: impl FnOnce(
             &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
-        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, D>>,
+        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
     where
         T: Send + Sync + 'static,
@@ -339,7 +325,7 @@ impl<
         build: impl FnOnce(
             Prepared,
             &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
-        ) -> Result<(T, u64, u64), StoreOutputStorageBuildError<R, D>>,
+        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
     where
         T: Send + Sync + 'static,
@@ -349,9 +335,8 @@ impl<
             return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
         }
         let header_bytes = SharedRetainedStorage::<T>::header_bytes()
-            .map_err(|cause| map_writer_error(&RetainedWriterError::Physical(cause)))?;
+            .map_err(|cause| map_allocation_error(&cause))?;
         let mut bytes = header_bytes;
-        let mut allocations = 1_u64;
         for capacity in capacities {
             if capacity.original_len() != 0 || capacity.original_capacity() != 0 {
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
@@ -362,16 +347,12 @@ impl<
             bytes = bytes
                 .checked_add(allocation)
                 .ok_or(StoreRuntimeError::AccountingOverflow)?;
-            allocations = allocations
-                .checked_add(u64::from(allocation != 0))
-                .ok_or(StoreRuntimeError::AccountingOverflow)?;
         }
         self.charge_semantic_bytes(semantic_bytes)?;
-        let mut reservation = self.actions.context.reserve_backing(
-            self.policy.retained_dimension,
-            bytes,
-            allocations,
-        )?;
+        let mut reservation = self
+            .actions
+            .context
+            .reserve_backing(self.policy.retained_dimension, bytes)?;
         let mut frame = None;
         let built = catch_unwind(AssertUnwindSafe(|| {
             let prepared = prepare(self)?;
@@ -456,7 +437,7 @@ impl<
                 .map_err(StoreRuntimeError::Ledger);
             let _ = self.preserve(resolved);
         }
-        let (value, backing_bytes, backing_allocations) = match built {
+        let (value, backing_bytes) = match built {
             Ok(Ok(value)) => value,
             Ok(Err(cause)) => {
                 reservation.release_storage(());
@@ -481,23 +462,10 @@ impl<
             let actual_bytes = header_bytes
                 .checked_add(backing_bytes)
                 .ok_or(StoreRuntimeError::AccountingOverflow)?;
-            let actual_allocations = 1_u64
-                .checked_add(backing_allocations)
-                .ok_or(StoreRuntimeError::AccountingOverflow)?;
-            if actual_bytes > bytes
-                || actual_allocations > allocations
-                || (backing_bytes == 0) != (backing_allocations == 0)
-                || backing_allocations > backing_bytes
-            {
+            if actual_bytes > bytes {
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified);
             }
-            self.actions.resize(&mut reservation, actual_bytes)?;
-            reservation
-                .physical
-                .as_mut()
-                .expect("admitted typed backing")
-                .shrink_to_shape(actual_bytes, actual_allocations)
-                .map_err(|cause| map_writer_error(&RetainedWriterError::Physical(cause)))
+            self.actions.resize(&mut reservation, actual_bytes)
         })();
         if let Err(cause) = actual {
             let cause = self.reject(cause);
@@ -509,10 +477,8 @@ impl<
             return Err(StoreRuntimeError::Ledger(cause).into());
         }
         let attribution = reservation.raw.take_storage_owner();
-        let physical = reservation.physical.take().expect("admitted typed backing");
-        physical
-            .try_bind_shared(value, Some(attribution))
-            .map_err(|cause| map_writer_error(&RetainedWriterError::Physical(cause)).into())
+        SharedRetainedStorage::try_new(value, attribution)
+            .map_err(|cause| map_allocation_error(&cause).into())
     }
 }
 
@@ -522,7 +488,6 @@ mod tests;
 pub(in crate::concrete_store) fn execute_store_output_parts<'op, O, PP, U, D, R, E>(
     parts: ExclusiveOperationParts<'op, O, PP, U, D>,
     policy: StoreExecutionPolicy,
-    source: Option<&'op StoreOutputLineage>,
     origin: StoreOutputOrigin,
     body: impl for<'region> FnOnce(&mut StoreOutputExecution<'region, O, PP, U, D>) -> Result<R, E>,
 ) -> Result<R, E>
@@ -553,7 +518,6 @@ where
     let mut execution = StoreOutputExecution {
         actions,
         policy,
-        source,
         sticky: None,
         origin,
     };

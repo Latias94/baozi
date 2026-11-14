@@ -175,6 +175,7 @@ where
     D: Copy,
 {
     /// Returns the live bytes owned by this token.
+    #[cfg(test)]
     pub const fn bytes(&self) -> u64 {
         self.core.bytes
     }
@@ -189,11 +190,11 @@ where
 
     /// Classifies an allocation-bound output owner without refunding live bytes.
     ///
-    /// The physical subsystem invokes this only while the actual payload and its physical lease
-    /// remain coupled and the unique finalizer owns the complete output until direct completion.
-    /// Ownership of live attribution moves into existing catalog rows. The weak edge to that same
+    /// Host construction couples this reservation to its actual storage before exposing the owner.
+    /// Output attribution accumulates in the existing dimension rows. The weak edge to that same
     /// ledger allocation supports exact rollback before publication without another shared header.
-    /// Direct completion retires attribution while the physical lease remains allocation-bound.
+    /// Consuming completion seals admissions before retiring output attribution; actual payloads
+    /// remain owned independently of the completed invocation.
     pub(crate) fn retain_for_output(&mut self) -> Result<(), LedgerCause<D>> {
         if self.core.retained_output {
             return Ok(());

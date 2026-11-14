@@ -1,11 +1,10 @@
 use super::public_metadata_read::build_metadata_scene;
-use super::{test_account, test_factory};
+
 use crate::{SourceOriginLookupError, ValidatedScene};
 
 #[test]
 fn direct_origins_are_sparse_borrowed_and_use_canonical_node_mapping() {
-    let factory = test_factory();
-    let parts = build_metadata_scene(test_account(&factory, 2048));
+    let parts = build_metadata_scene();
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let allocations = allocation_counter::measure(|| {
         assert_eq!(scene.source_origin(scene.metadata_owner()), Ok(None));
@@ -23,14 +22,12 @@ fn direct_origins_are_sparse_borrowed_and_use_canonical_node_mapping() {
     });
     assert_eq!(allocations.count_total, 0);
     drop((scene, parts.report));
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }
 
 #[test]
 fn origin_lookup_rejects_tokens_from_another_generation_even_when_no_origin_exists() {
-    let factory = test_factory();
-    let first = build_metadata_scene(test_account(&factory, 2048));
-    let second = build_metadata_scene(test_account(&factory, 2048));
+    let first = build_metadata_scene();
+    let second = build_metadata_scene();
     let first_scene = ValidatedScene::from_node_scene(first.scene);
     let second_scene = ValidatedScene::from_node_scene(second.scene);
     assert_eq!(
@@ -45,5 +42,4 @@ fn origin_lookup_rejects_tokens_from_another_generation_even_when_no_origin_exis
         Err(SourceOriginLookupError::GenerationMismatch { .. })
     ));
     drop((first_scene, second_scene, first.report, second.report));
-    assert_eq!(factory.snapshot().live_accounts(), 0);
 }

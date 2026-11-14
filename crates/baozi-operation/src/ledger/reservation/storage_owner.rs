@@ -197,20 +197,14 @@ mod tests {
             assert_eq!(ledger.state.read().current_live_bytes, bytes);
             assert_eq!(ledger.state.read().active_reservations, 2);
             assert_eq!(
-                ledger.dimension_evidence(1).unwrap().current_live_bytes(),
+                ledger.dimension_state(1).unwrap().current_live_bytes(),
                 bytes
             );
-            assert_eq!(
-                ledger.dimension_evidence(0).unwrap().current_live_bytes(),
-                0
-            );
+            assert_eq!(ledger.dimension_state(0).unwrap().current_live_bytes(), 0);
             drop(attribution);
             assert_eq!(ledger.state.read().current_live_bytes, 0);
             assert_eq!(ledger.state.read().active_reservations, 1);
-            assert_eq!(
-                ledger.dimension_evidence(1).unwrap().current_live_bytes(),
-                0
-            );
+            assert_eq!(ledger.dimension_state(1).unwrap().current_live_bytes(), 0);
             drop(zero);
             assert_eq!(ledger.state.read().active_reservations, 0);
         }

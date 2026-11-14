@@ -11,18 +11,24 @@ Dependencies require origin-qualified resolver authority. Registering a format
 does not establish Baozi maturity or authorize filesystem or network access.
 
 `max_work_units` bounds attempted and consumed general import work, including parser-declared
-actions, acquisition, hashing and delegated Core work. Sharing retained storage or account
-handles adds no work units. Source and account identity, physical capacity admission and lease
-lifetimes still apply. The shared physical account tracks live, peak and cumulative admitted byte
-and allocation counts. Expected overflow and capacity rejections remain typed; unused reservations
-roll back once after their storage is destroyed. Private counter invariant failures use native
-Rust panic and mutex semantics.
+actions, acquisition, hashing and delegated Core work. `max_live_bytes` bounds simultaneously
+live import-owned input, scratch, Scene output and evidence during one invocation. Actual capacity
+is admitted before allocation and checked against that envelope. Unused reservations roll back
+once after their storage is destroyed. Shared storage keeps its invocation attribution until the
+final owner releases its backing. Expected overflow and capacity rejections remain typed;
+private counter invariant failures use native Rust panic and mutex semantics.
+
+Each execution of an `ImportPlan` applies its own limits. Published Scenes and evidence retain
+their immutable storage without retaining an operation, control observer or persistent quota
+account. A plan has no retained-result count limit. Multiple completed results can together
+exceed any one invocation's storage budget; aggregate application retention is outside this
+contract. Terminal ledgers retain invocation peaks, per-dimension attempted and consumed work,
+and the original terminal cause.
 
 `ImportRunError::Finalization` retains the original `StoreCompletionError<ImportDimension>`:
-`PublicationIdExhausted` or `Ledger(LedgerCause<ImportDimension>)`. The complete typed Ledger cause
-remains available through the error source chain when terminal evidence could not be produced.
-Publication identity exhaustion, generation failure and local Ledger completion failures reject
-the current output while leaving independent Scenes on the account usable under its shared limits.
+`Ledger(LedgerCause<ImportDimension>)`. The complete typed Ledger cause remains available through
+the error source chain when terminal evidence could not be produced. Core generation failure and
+local Ledger completion failures reject the current output while independent Scenes remain usable.
 
 Conformed text borrows unchanged source bytes. Only actual UTF-8 replacements acquire decoded
 storage; the logical decoded and line limits apply to both. `ConformedTextInput::lines()` returns

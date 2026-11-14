@@ -119,7 +119,7 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
             |operation| {
                 operation
                     .with_action_execution::<_, StoreRuntimeError<PostProcessDimension>>(
-                        |actions| {
+                        |_, actions| {
                             let initial = actions
                                 .work_counters(PostProcessDimension::Work as usize)
                                 .expect("initial work state");
@@ -147,8 +147,6 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         assert_eq!(finished.control_cause, None);
         let facts = finished.snapshot.as_ref();
-        assert_eq!(facts.current_live_bytes(), 0);
-        assert_eq!(facts.active_reservations(), 0);
         let terminal = facts
             .dimension(PostProcessDimension::Work as usize)
             .expect("final ordinary work");

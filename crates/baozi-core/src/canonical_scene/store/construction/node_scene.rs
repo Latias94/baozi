@@ -5,7 +5,6 @@ use super::super::production::{
 };
 use super::super::typed_storage::SceneTables;
 use crate::identity::SceneGenerationId;
-use baozi_operation::__retained_store_integration::authority::StoreOutputLineage;
 use thiserror::Error;
 
 pub(in crate::canonical_scene::store) mod appearance;
@@ -235,12 +234,10 @@ impl NodeSceneCandidate {
     pub(in crate::canonical_scene::store) fn into_scene(
         self,
         generation: SceneGenerationId,
-        lineage: StoreOutputLineage,
     ) -> SceneStorage {
         SceneStorage {
             generation,
             tables: self.tables,
-            lineage,
             #[cfg(test)]
             semantic_read_fault: None,
         }
@@ -251,16 +248,11 @@ impl NodeSceneCandidate {
 pub(in crate::canonical_scene::store) struct SceneStorage {
     generation: SceneGenerationId,
     tables: super::super::typed_storage::SceneTables,
-    lineage: StoreOutputLineage,
     #[cfg(test)]
     semantic_read_fault: Option<semantic::NodeSceneSemanticReadFault>,
 }
 
 impl SceneStorage {
-    pub(in crate::canonical_scene::store) fn lineage(&self) -> &StoreOutputLineage {
-        &self.lineage
-    }
-
     pub(in crate::canonical_scene::store) fn read_nodes(
         &self,
     ) -> &super::super::typed_storage::NodeStorage {
