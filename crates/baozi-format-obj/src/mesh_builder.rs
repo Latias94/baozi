@@ -2,7 +2,9 @@ use crate::mtl::{
     self, MaterialLibrary, MaterialSource, ParsedMaterial, ParsedMetadata, ParsedMetadataValue,
     ParsedTexture,
 };
-use crate::obj::{ParsedObj, PrimitiveKind, PrimitiveRecord, StateNameId, VertexReference};
+use crate::obj::{
+    ParsedObj, ParsedTexcoord, PrimitiveKind, PrimitiveRecord, StateNameId, VertexReference,
+};
 use crate::parser::usize_amount;
 use crate::{FORMAT_ID, ObjFailure, material_texture_role};
 use baozi_import::authoring::{
@@ -10,15 +12,15 @@ use baozi_import::authoring::{
     AttributeSemantic, AuthoredTransform, AuthoringRange, Color, CustomAttributeSemantic,
     DeformationAuthoringBatch, ExtensionValueRef, FormatId, GeometryAttributeAuthoring,
     GeometryAuthoringBatch, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, ImageAuthoring, ImageLocalId,
-    LegacyMaterialFactors, LogicalMeshLocalId, MAX_ENTITY_NAME_BYTES, MaterialAuthoring,
-    MaterialBindingAuthoring, MaterialFactors, MaterialLocalId, MetadataAuthoringBatch,
-    MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
-    Presence, ProfileAuthoringBatch, ProfileOwner, ResourceIdentityLocalId, SamplerAuthoring,
-    SamplerLocalId, SceneAuthoringBatch, SceneSpace, ShadingModel as CanonicalShadingModel,
-    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
-    SourceOriginAuthoring, SpatialAuthoringBatch, TextureAuthoring, TextureBlendOperation,
-    TextureLocalId, Vec3,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, GeometryValueSource, ImageAuthoring,
+    ImageLocalId, LegacyMaterialFactors, LogicalMeshLocalId, MAX_ENTITY_NAME_BYTES,
+    MaterialAuthoring, MaterialBindingAuthoring, MaterialFactors, MaterialLocalId,
+    MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch,
+    NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch, ProfileOwner,
+    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, SceneAuthoringBatch, SceneSpace,
+    ShadingModel as CanonicalShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
+    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
+    TextureAuthoring, TextureBlendOperation, TextureLocalId, Vec3,
 };
 use baozi_import::{
     DiagnosticCode, ImportWorkClass, MeteredVec, ParseContext, ParseResult, SourceScopeEntityKind,
@@ -102,47 +104,197 @@ impl CornerChannelSelection {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum CornerChannel {
-    Texcoord,
-    Normal,
+// Each row touches one source/corner and at most one XYZ/UVW value, below eight actions.
+const ROWS_PER_POLL: usize = 32;
+
+fn for_rows<'session, 'inv: 'session>(
+    context: &mut ParseContext<'session, 'inv>,
+    len: usize,
+    resource: &'static str,
+    mut visit: impl FnMut(&mut ParseContext<'session, 'inv>, usize) -> ParseResult<()>,
+) -> ParseResult<()> {
+    #[cfg(test)]
+    dense_tests::before_rows(context, resource)?;
+    for start in (0..len).step_by(ROWS_PER_POLL) {
+        let end = start.saturating_add(ROWS_PER_POLL).min(len);
+        context.charge(
+            ImportWorkClass::WorkUnits,
+            usize_amount(context, end - start, resource)?,
+        )?;
+        for cursor in start..end {
+            visit(context, cursor)?;
+            #[cfg(test)]
+            dense_tests::row_completed(resource);
+        }
+    }
+    context.poll()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct IndexedCornerChannel {
-    channel: CornerChannel,
-    source_index: usize,
-    occurrence: usize,
+// Native pool ordinals in expanded corner order, independent of compact Position indices.
+struct BuiltCornerSources<'session> {
+    texcoords: Option<MeteredVec<'session, usize>>,
+    normals: Option<MeteredVec<'session, usize>>,
 }
 
-struct BuiltCornerProjection<'session, T> {
-    source_values: MeteredVec<'session, T>,
-    source_indices: MeteredVec<'session, u32>,
-}
-
-impl<'session, T> BuiltCornerProjection<'session, T> {
+impl<'session> BuiltCornerSources<'session> {
     fn new(
         context: &mut ParseContext<'session, '_>,
-        corner_count: usize,
-        source_value_count: usize,
-        values_resource: &'static str,
-        indices_resource: &'static str,
-        indices_work_resource: &'static str,
+        parsed: &ParsedObj<'_>,
+        corners: &[VertexReference],
+        channels: CornerChannelSelection,
     ) -> ParseResult<Self> {
-        let mut source_values = context.vec(values_resource);
-        let mut source_indices = context.vec(indices_resource);
-        context.reserve(&mut source_values, source_value_count)?;
-        context.reserve(&mut source_indices, corner_count)?;
-        mtl::for_work_chunks(
-            context,
-            corner_count,
-            indices_work_resource,
-            |context, range| context.resize(&mut source_indices, range.end, 0),
-        )?;
-        Ok(Self {
-            source_values,
-            source_indices,
-        })
+        let texcoords = if channels.texcoords {
+            let mut indices = context.vec("obj-segment-texcoord-source-indices");
+            context.reserve(&mut indices, corners.len())?;
+            for_rows(
+                context,
+                corners.len(),
+                "obj-texcoord-corner-sources-work",
+                |context, cursor| {
+                    let source = corners[cursor].texcoord.ok_or_else(|| {
+                        context.format_failure(ObjFailure::internal(
+                            "complete-texcoord-channel-has-missing-index",
+                        ))
+                    })?;
+                    if source >= parsed.texcoords.len() {
+                        return Err(context.format_failure(ObjFailure::internal(
+                            "obj-texcoord-source-index-out-of-range",
+                        )));
+                    }
+                    indices.try_push_reserved(source)
+                },
+            )?;
+            Some(indices)
+        } else {
+            None
+        };
+        let normals = if channels.normals {
+            let mut indices = context.vec("obj-segment-normal-source-indices");
+            context.reserve(&mut indices, corners.len())?;
+            for_rows(
+                context,
+                corners.len(),
+                "obj-normal-corner-sources-work",
+                |context, cursor| {
+                    let source = corners[cursor].normal.ok_or_else(|| {
+                        context.format_failure(ObjFailure::internal(
+                            "complete-normal-channel-has-missing-index",
+                        ))
+                    })?;
+                    if source >= parsed.normals.len() {
+                        return Err(context.format_failure(ObjFailure::internal(
+                            "obj-normal-source-index-out-of-range",
+                        )));
+                    }
+                    indices.try_push_reserved(source)
+                },
+            )?;
+            Some(indices)
+        } else {
+            None
+        };
+        Ok(Self { texcoords, normals })
+    }
+}
+
+fn read_corner_source<'a>(
+    indices: &[usize],
+    lanes: usize,
+    scalar_offset: usize,
+    destination: &mut [f32],
+    mut source_tuple: impl FnMut(usize) -> Option<&'a [f32]>,
+) -> usize {
+    if lanes == 0 {
+        return 0;
+    }
+    let Some(indices) = indices.get(scalar_offset / lanes..) else {
+        return 0;
+    };
+    let mut lane = scalar_offset % lanes;
+    let mut written = 0;
+    for source in indices {
+        if written == destination.len() {
+            break;
+        }
+        let count = (lanes - lane).min(destination.len() - written);
+        let Some(values) = source_tuple(*source).and_then(|tuple| tuple.get(lane..lane + count))
+        else {
+            return written;
+        };
+        destination[written..written + count].copy_from_slice(values);
+        written += count;
+        lane = 0;
+    }
+    written
+}
+
+struct TexcoordCornerSource<'a> {
+    values: &'a [ParsedTexcoord],
+    indices: &'a [usize],
+    key: &'a SegmentKey,
+}
+
+impl GeometryValueSource<f32> for TexcoordCornerSource<'_> {
+    fn read(
+        &self,
+        scalar_offset: usize,
+        destination: &mut [f32],
+    ) -> Result<usize, std::convert::Infallible> {
+        Ok(read_corner_source(
+            self.indices,
+            usize::from(self.key.texcoord_lanes),
+            scalar_offset,
+            destination,
+            |source| self.values.get(source).map(|value| value.values.as_slice()),
+        ))
+    }
+}
+
+struct NormalCornerSource<'a> {
+    values: &'a [[f32; 3]],
+    indices: &'a [usize],
+}
+
+impl GeometryValueSource<f32> for NormalCornerSource<'_> {
+    fn read(
+        &self,
+        scalar_offset: usize,
+        destination: &mut [f32],
+    ) -> Result<usize, std::convert::Infallible> {
+        Ok(read_corner_source(
+            self.indices,
+            3,
+            scalar_offset,
+            destination,
+            |source| self.values.get(source).map(<[f32; 3]>::as_slice),
+        ))
+    }
+}
+
+struct SegmentCornerSources<'a> {
+    texcoords: Option<TexcoordCornerSource<'a>>,
+    normals: Option<NormalCornerSource<'a>>,
+}
+
+impl<'a> SegmentCornerSources<'a> {
+    fn new(parsed: &'a ParsedObj<'_>, segment: &'a BuiltSegment<'_>) -> Self {
+        Self {
+            texcoords: segment.corner_sources.texcoords.as_ref().map(|indices| {
+                TexcoordCornerSource {
+                    values: parsed.texcoords.as_slice(),
+                    indices: indices.as_slice(),
+                    key: &segment.key,
+                }
+            }),
+            normals: segment
+                .corner_sources
+                .normals
+                .as_ref()
+                .map(|indices| NormalCornerSource {
+                    values: parsed.normals.as_slice(),
+                    indices: indices.as_slice(),
+                }),
+        }
     }
 }
 
@@ -465,15 +617,7 @@ impl<'session> SegmentBuilder<'session> {
         total_attribute_stream_count: usize,
     ) -> ParseResult<BuiltGeometryStreams<'session>> {
         let corner_count = self.corner_references.len();
-        if dense::eligible(
-            corner_count,
-            [
-                parsed.positions.len(),
-                parsed.texcoords.len(),
-                parsed.normals.len(),
-            ],
-            channels,
-        ) {
+        if dense::eligible(corner_count, parsed.positions.len()) {
             return dense::materialize(
                 context,
                 parsed,
@@ -485,98 +629,27 @@ impl<'session> SegmentBuilder<'session> {
         // Source-sparse segments retain the occurrence-based general algorithm.
         #[cfg(test)]
         dense_tests::general_segment();
-        let mut texcoord_lanes = 2_u8;
-        let mut normals = if channels.normals {
-            Some(BuiltCornerProjection::new(
-                context,
-                corner_count,
-                corner_count,
-                "obj-segment-normal-source-values",
-                "obj-segment-normal-source-indices",
-                "obj-normal-source-index-init-work",
-            )?)
-        } else {
-            None
-        };
-        let retained_channel_count = channels.retained_count();
         let mut sorted_positions = context.vec("obj-sorted-position-references");
         context.reserve(&mut sorted_positions, corner_count)?;
-        let channel_reference_count = corner_count
-            .checked_mul(retained_channel_count)
-            .ok_or_else(|| context.allocation_failure("obj-corner-channel-reference-count"))?;
-        let mut sorted_channels = context.vec("obj-sorted-corner-channel-references");
-        context.reserve(&mut sorted_channels, channel_reference_count)?;
         mtl::for_work_chunks(
             context,
             corner_count,
             "obj-corner-reference-copy-work",
-            |work, range| {
+            |_, range| {
                 for occurrence in range {
                     let corner = self.corner_references.as_slice()[occurrence];
                     sorted_positions.try_push_reserved(IndexedPosition {
                         source_index: corner.position,
                         occurrence,
                     })?;
-                    if channels.texcoords {
-                        let source_index = corner.texcoord.ok_or_else(|| {
-                            work.format_failure(ObjFailure::internal(
-                                "complete-texcoord-channel-has-missing-index",
-                            ))
-                        })?;
-                        let source_value = parsed
-                            .texcoords
-                            .as_slice()
-                            .get(source_index)
-                            .ok_or_else(|| {
-                                work.format_failure(ObjFailure::internal(
-                                    "obj-texcoord-source-index-out-of-range",
-                                ))
-                            })?;
-                        texcoord_lanes = texcoord_lanes.max(source_value.lanes);
-                        sorted_channels.try_push_reserved(IndexedCornerChannel {
-                            channel: CornerChannel::Texcoord,
-                            source_index,
-                            occurrence,
-                        })?;
-                    }
-                    if channels.normals {
-                        let source_index = corner.normal.ok_or_else(|| {
-                            work.format_failure(ObjFailure::internal(
-                                "complete-normal-channel-has-missing-index",
-                            ))
-                        })?;
-                        sorted_channels.try_push_reserved(IndexedCornerChannel {
-                            channel: CornerChannel::Normal,
-                            source_index,
-                            occurrence,
-                        })?;
-                    }
                 }
                 Ok(())
             },
         )?;
-        let mut texcoords = if channels.texcoords {
-            let scalar_count = corner_count
-                .checked_mul(usize::from(texcoord_lanes))
-                .ok_or_else(|| context.allocation_failure("obj-texcoord-source-scalar-count"))?;
-            Some(BuiltCornerProjection::new(
-                context,
-                corner_count,
-                scalar_count,
-                "obj-segment-texcoord-source-values",
-                "obj-segment-texcoord-source-indices",
-                "obj-texcoord-source-index-init-work",
-            )?)
-        } else {
-            None
-        };
         mtl::interruptible_sort_by(context, &mut sorted_positions, |work, left, right| {
             mtl::compare(work, || {
                 (left.source_index, left.occurrence).cmp(&(right.source_index, right.occurrence))
             })
-        })?;
-        mtl::interruptible_sort_by(context, &mut sorted_channels, |work, left, right| {
-            mtl::compare(work, || left.cmp(right))
         })?;
         let mut first_position_occurrences = context.vec("obj-first-position-occurrences");
         context.reserve(&mut first_position_occurrences, corner_count)?;
@@ -621,100 +694,6 @@ impl<'session> SegmentBuilder<'session> {
             "obj-position-index-init-work",
             |context, range| context.resize(&mut indices, range.end, 0),
         )?;
-
-        let mut previous_channel = None;
-        let mut previous_source_index = None;
-        let mut local_index = 0_u32;
-        mtl::for_work_chunks(
-            context,
-            sorted_channels.len(),
-            "obj-corner-source-projection-work",
-            |work, range| {
-                for cursor in range {
-                    let reference = sorted_channels.as_slice()[cursor];
-                    let is_new_source = previous_channel != Some(reference.channel)
-                        || previous_source_index != Some(reference.source_index);
-                    match reference.channel {
-                        CornerChannel::Texcoord => {
-                            let projection = texcoords.as_mut().ok_or_else(|| {
-                                work.format_failure(ObjFailure::internal(
-                                    "texcoord-channel-projection-not-retained",
-                                ))
-                            })?;
-                            if is_new_source {
-                                let source_value = parsed
-                                    .texcoords
-                                    .as_slice()
-                                    .get(reference.source_index)
-                                    .copied()
-                                    .ok_or_else(|| {
-                                        work.format_failure(ObjFailure::internal(
-                                            "obj-texcoord-source-index-out-of-range",
-                                        ))
-                                    })?;
-                                local_index = u32::try_from(
-                                    projection.source_values.len() / usize::from(texcoord_lanes),
-                                )
-                                .map_err(|_| {
-                                    work.allocation_failure("obj-texcoord-source-index-space")
-                                })?;
-                                projection.source_values.try_extend_from_slice_reserved(
-                                    &source_value.values[..usize::from(texcoord_lanes)],
-                                )?;
-                            }
-                            let destination = projection
-                                .source_indices
-                                .as_mut_slice()
-                                .get_mut(reference.occurrence)
-                                .ok_or_else(|| {
-                                    work.format_failure(ObjFailure::internal(
-                                        "obj-texcoord-corner-index-out-of-range",
-                                    ))
-                                })?;
-                            *destination = local_index;
-                        }
-                        CornerChannel::Normal => {
-                            let projection = normals.as_mut().ok_or_else(|| {
-                                work.format_failure(ObjFailure::internal(
-                                    "normal-channel-projection-not-retained",
-                                ))
-                            })?;
-                            if is_new_source {
-                                let source_value = parsed
-                                    .normals
-                                    .as_slice()
-                                    .get(reference.source_index)
-                                    .copied()
-                                    .ok_or_else(|| {
-                                        work.format_failure(ObjFailure::internal(
-                                            "obj-normal-source-index-out-of-range",
-                                        ))
-                                    })?;
-                                local_index = u32::try_from(projection.source_values.len())
-                                    .map_err(|_| {
-                                        work.allocation_failure("obj-normal-source-index-space")
-                                    })?;
-                                projection.source_values.try_push_reserved(source_value)?;
-                            }
-                            let destination = projection
-                                .source_indices
-                                .as_mut_slice()
-                                .get_mut(reference.occurrence)
-                                .ok_or_else(|| {
-                                    work.format_failure(ObjFailure::internal(
-                                        "obj-normal-corner-index-out-of-range",
-                                    ))
-                                })?;
-                            *destination = local_index;
-                        }
-                    }
-                    previous_channel = Some(reference.channel);
-                    previous_source_index = Some(reference.source_index);
-                }
-                Ok(())
-            },
-        )?;
-        drop(sorted_channels);
 
         for (chunk_index, first_flags) in
             first_position_occurrences.as_slice().chunks(64).enumerate()
@@ -773,11 +752,11 @@ impl<'session> SegmentBuilder<'session> {
 
         drop(first_position_occurrences);
         drop(sorted_positions);
+        let corner_sources =
+            BuiltCornerSources::new(context, parsed, self.corner_references.as_slice(), channels)?;
         Ok(BuiltGeometryStreams {
             positions,
-            texcoords,
-            texcoord_lanes,
-            normals,
+            corner_sources,
             indices,
             attribute_stream_count: total_attribute_stream_count,
             colors: None,
@@ -804,9 +783,7 @@ impl<'session> SegmentBuilder<'session> {
         drop(corner_references);
         let BuiltGeometryStreams {
             positions,
-            texcoords,
-            texcoord_lanes,
-            normals,
+            corner_sources,
             indices,
             attribute_stream_count,
             colors,
@@ -814,9 +791,7 @@ impl<'session> SegmentBuilder<'session> {
         Ok(BuiltSegment {
             key,
             positions,
-            texcoords,
-            texcoord_lanes,
-            normals,
+            corner_sources,
             indices,
             face_vertex_counts,
             smoothing_groups,
@@ -830,9 +805,7 @@ impl<'session> SegmentBuilder<'session> {
 
 struct BuiltGeometryStreams<'session> {
     positions: MeteredVec<'session, f32>,
-    texcoords: Option<BuiltCornerProjection<'session, f32>>,
-    texcoord_lanes: u8,
-    normals: Option<BuiltCornerProjection<'session, [f32; 3]>>,
+    corner_sources: BuiltCornerSources<'session>,
     indices: MeteredVec<'session, u32>,
     attribute_stream_count: usize,
     colors: Option<BuiltColors<'session>>,
@@ -853,9 +826,7 @@ struct BuiltColors<'session> {
 struct BuiltSegment<'session> {
     key: SegmentKey,
     positions: MeteredVec<'session, f32>,
-    texcoords: Option<BuiltCornerProjection<'session, f32>>,
-    texcoord_lanes: u8,
-    normals: Option<BuiltCornerProjection<'session, [f32; 3]>>,
+    corner_sources: BuiltCornerSources<'session>,
     indices: MeteredVec<'session, u32>,
     face_vertex_counts: MeteredVec<'session, u32>,
     smoothing_groups: Option<MeteredVec<'session, u32>>,
@@ -1267,6 +1238,8 @@ fn submit_complete_batch<'session>(
         },
     )?;
     let mesh_count = object_ranges.len();
+    // Borrowed readers must outlive the attributes through synchronous submission.
+    let mut corner_sources = context.vec("obj-complete-batch-corner-sources");
     let (roots, nodes, logical_meshes, primitives, attributes, mesh_instances) = {
         let mut roots = context.vec("obj-complete-batch-roots");
         let mut nodes = context.vec("obj-complete-batch-nodes");
@@ -1280,6 +1253,7 @@ fn submit_complete_batch<'session>(
         context.reserve(&mut primitives, segment_count)?;
         context.reserve(&mut mesh_instances, mesh_count)?;
         let mut attribute_count = 0usize;
+        let mut any_corner_sources = false;
         mtl::for_work_chunks(
             context,
             segment_count,
@@ -1289,11 +1263,29 @@ fn submit_complete_batch<'session>(
                     attribute_count = attribute_count
                         .checked_add(segment.attribute_stream_count)
                         .ok_or_else(|| context.allocation_failure("obj-attribute-count"))?;
+                    any_corner_sources |= segment.corner_sources.texcoords.is_some()
+                        || segment.corner_sources.normals.is_some();
                 }
                 Ok(())
             },
         )?;
         context.reserve(&mut attributes, attribute_count)?;
+        if any_corner_sources {
+            context.reserve(&mut corner_sources, segment_count)?;
+            mtl::for_work_chunks(
+                context,
+                segment_count,
+                "obj-authoring-corner-sources-work",
+                |_, range| {
+                    for segment in &segments.as_slice()[range] {
+                        corner_sources
+                            .try_push_reserved(SegmentCornerSources::new(parsed, segment))?;
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        let segment_sources = corner_sources.as_slice();
 
         mtl::for_work_chunks(
             context,
@@ -1302,6 +1294,7 @@ fn submit_complete_batch<'session>(
             |context, range| {
                 for index in range {
                     let segment = &segments.as_slice()[index];
+                    let sources = segment_sources.get(index);
                     let attribute_start = attributes.len();
                     let attribute_offset =
                         canonical_u32(context, attribute_start, "obj-attribute-offset")?;
@@ -1312,22 +1305,30 @@ fn submit_complete_batch<'session>(
                         segment.positions.as_slice(),
                         Presence::Absent,
                     ))?;
-                    if let Some(projection) = segment.normals.as_ref() {
-                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
+                    if let Some(source) = sources.and_then(|sources| sources.normals.as_ref()) {
+                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32_source(
                             AttributeSemantic::Normal,
                             AttributeDomain::Corner,
                             3,
-                            projection.source_values.as_slice().as_flattened(),
-                            Presence::Present(projection.source_indices.as_slice()),
+                            canonical_u32(
+                                context,
+                                source.indices.len(),
+                                "obj-normal-corner-count",
+                            )?,
+                            source,
                         ))?;
                     }
-                    if let Some(projection) = segment.texcoords.as_ref() {
-                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32(
+                    if let Some(source) = sources.and_then(|sources| sources.texcoords.as_ref()) {
+                        attributes.try_push_reserved(GeometryAttributeAuthoring::f32_source(
                             AttributeSemantic::Texcoord(0),
                             AttributeDomain::Corner,
-                            segment.texcoord_lanes,
-                            projection.source_values.as_slice(),
-                            Presence::Present(projection.source_indices.as_slice()),
+                            segment.key.texcoord_lanes,
+                            canonical_u32(
+                                context,
+                                source.indices.len(),
+                                "obj-texcoord-corner-count",
+                            )?,
+                            source,
                         ))?;
                     }
                     if let Some(colors) = segment.colors.as_ref() {

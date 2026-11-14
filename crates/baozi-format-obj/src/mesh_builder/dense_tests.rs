@@ -1,4 +1,5 @@
-use super::{BuiltGeometryStreams, CornerChannelSelection, dense};
+use super::{BuiltGeometryStreams, dense};
+use baozi_core::{AttributeData, AttributeDomain, AttributeRef};
 use baozi_import::{
     ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure, ImportOperationControl,
     ImportReport, ImportRequest, ImportRequestLayer, ImportTerminalFailureClass,
@@ -9,20 +10,12 @@ use baozi_io::AssetPath;
 use baozi_operation::{CancellationToken, ControlCause};
 use std::{cell::RefCell, marker::PhantomData, rc::Rc};
 
-const PASSES: [&str; 13] = [
+const PASSES: [&str; 5] = [
     "obj-dense-position-init-work",
     "obj-dense-position-discovery-work",
-    "obj-dense-texcoord-init-work",
-    "obj-dense-texcoord-discovery-work",
-    "obj-dense-normal-init-work",
-    "obj-dense-normal-discovery-work",
-    "obj-dense-texcoord-order-work",
-    "obj-dense-normal-order-work",
-    "obj-dense-texcoord-projection-work",
-    "obj-dense-texcoord-indices-work",
-    "obj-dense-normal-projection-work",
-    "obj-dense-normal-indices-work",
     "obj-dense-position-values-work",
+    "obj-texcoord-corner-sources-work",
+    "obj-normal-corner-sources-work",
 ];
 
 #[derive(Debug)]
@@ -32,11 +25,6 @@ struct Captured {
     normal_sources: Option<Vec<usize>>,
     positions: Vec<u32>,
     indices: Vec<u32>,
-    texcoord_lanes: u8,
-    texcoords: Option<Vec<u32>>,
-    texcoord_indices: Option<Vec<u32>>,
-    normals: Option<Vec<u32>>,
-    normal_indices: Option<Vec<u32>>,
 }
 
 struct Probe {
@@ -140,38 +128,24 @@ pub(super) fn general_segment() {
     });
 }
 
-pub(super) fn capture(
-    positions: &[usize],
-    texcoords: Option<&[usize]>,
-    normals: Option<&[usize]>,
-    built: &BuiltGeometryStreams<'_>,
-) {
+pub(super) fn capture(positions: &[usize], built: &BuiltGeometryStreams<'_>) {
     PROBE.with(|slot| {
         if let Some(probe) = slot.borrow_mut().as_mut() {
             probe.routes.push(true);
             probe.captured.push(Captured {
                 position_sources: positions.to_vec(),
-                texcoord_sources: texcoords.map(<[usize]>::to_vec),
-                normal_sources: normals.map(<[usize]>::to_vec),
+                texcoord_sources: built
+                    .corner_sources
+                    .texcoords
+                    .as_ref()
+                    .map(|indices| indices.as_slice().to_vec()),
+                normal_sources: built
+                    .corner_sources
+                    .normals
+                    .as_ref()
+                    .map(|indices| indices.as_slice().to_vec()),
                 positions: bits(built.positions.as_slice()),
                 indices: built.indices.as_slice().to_vec(),
-                texcoord_lanes: built.texcoord_lanes,
-                texcoords: built
-                    .texcoords
-                    .as_ref()
-                    .map(|p| bits(p.source_values.as_slice())),
-                texcoord_indices: built
-                    .texcoords
-                    .as_ref()
-                    .map(|p| p.source_indices.as_slice().to_vec()),
-                normals: built
-                    .normals
-                    .as_ref()
-                    .map(|p| bits(p.source_values.as_slice().as_flattened())),
-                normal_indices: built
-                    .normals
-                    .as_ref()
-                    .map(|p| p.source_indices.as_slice().to_vec()),
             });
         }
     });
@@ -179,6 +153,22 @@ pub(super) fn capture(
 
 fn bits(values: &[f32]) -> Vec<u32> {
     values.iter().map(|value| value.to_bits()).collect()
+}
+
+fn assert_corner_f32(attribute: AttributeRef<'_>, expected_lanes: u8, expected: &[f32]) {
+    assert_eq!(attribute.domain(), AttributeDomain::Corner);
+    assert_eq!(attribute.lanes(), expected_lanes);
+    assert_eq!(
+        attribute.len(),
+        expected.len() / usize::from(expected_lanes)
+    );
+    match attribute.data() {
+        AttributeData::DenseF32 { lanes, values } => {
+            assert_eq!(lanes, expected_lanes);
+            assert_eq!(bits(values), bits(expected));
+        }
+        payload => panic!("expected dense f32 corner attribute, got {payload:?}"),
+    }
 }
 
 #[allow(
@@ -258,24 +248,14 @@ fn wide_document(count: usize) -> String {
 }
 
 #[test]
-fn dense_choice_accounts_for_domains_minimum_capacity_and_overflow() {
-    let both = CornerChannelSelection {
-        texcoords: true,
-        normals: true,
-    };
-    let neither = CornerChannelSelection {
-        texcoords: false,
-        normals: false,
-    };
-    assert!(!dense::eligible(9, [10, 8, 8], both));
-    assert!(!dense::eligible(9, [8, 10, 8], both));
-    assert!(!dense::eligible(9, [8, 8, 10], both));
-    assert!(!dense::eligible(1, [1, 1, 1], both));
-    assert!(dense::eligible(9, [8, 8, 8], both));
-    assert!(dense::eligible(6, [3, usize::MAX, usize::MAX], neither));
-    assert!(!dense::eligible(usize::MAX, [usize::MAX; 3], both));
+fn dense_choice_accounts_for_position_storage_minimum_capacity_and_overflow() {
+    assert!(!dense::eligible(9, 10));
+    assert!(dense::eligible(1, 1));
+    assert!(dense::eligible(9, 8));
+    assert!(dense::eligible(6, 3));
+    assert!(!dense::eligible(usize::MAX, usize::MAX));
     // This allocation-free decision must not impose an unrelated fixed byte ceiling.
-    assert!(dense::eligible(1 << 20, [1 << 19; 3], both));
+    assert!(dense::eligible(1 << 20, 1 << 19));
 }
 
 fn identity_document() -> String {
@@ -303,25 +283,14 @@ fn dense_staging_preserves_source_identity_order_and_signed_zero() {
     assert_eq!(probe.routes, [true]);
     let built = &probe.captured[0];
     assert_eq!(built.position_sources, [7, 2, 5]);
-    assert_eq!(built.texcoord_sources.as_deref(), Some(&[2, 5, 7][..]));
-    assert_eq!(built.normal_sources.as_deref(), Some(&[2, 5, 7][..]));
+    for sources in [&built.texcoord_sources, &built.normal_sources] {
+        assert_eq!(sources.as_deref(), Some(&[7, 2, 7, 5, 2, 5, 7, 2, 5][..]));
+    }
     assert_eq!(built.indices, [0, 1, 0, 2, 1, 2, 0, 1, 2]);
     assert_eq!(
         built.positions,
         bits(&[-0.0, 7.0, -0.0, 2.0, 0.0, 0.0, 2.0, 0.0, 0.0]),
     );
-    assert_eq!(built.texcoord_lanes, 2);
-    assert_eq!(
-        built.texcoords.as_deref(),
-        Some(bits(&[0.5, -0.0, 0.5, -0.0, -0.0, 0.75]).as_slice()),
-    );
-    assert_eq!(
-        built.normals.as_deref(),
-        Some(bits(&[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, -0.0, 1.0, -0.0]).as_slice()),
-    );
-    for indices in [&built.texcoord_indices, &built.normal_indices] {
-        assert_eq!(indices.as_deref(), Some(&[2, 0, 2, 1, 0, 1, 2, 0, 1][..]));
-    }
     let primitive = report
         .scene()
         .meshes()
@@ -332,33 +301,59 @@ fn dense_staging_preserves_source_identity_order_and_signed_zero() {
         .unwrap();
     assert_eq!(primitive.vertex_count(), 3);
     assert_eq!(primitive.indices(), Some(built.indices.as_slice()));
+    assert_corner_f32(
+        primitive.texcoords(0, AttributeDomain::Corner).unwrap(),
+        2,
+        &[
+            -0.0, 0.75, 0.5, -0.0, -0.0, 0.75, 0.5, -0.0, 0.5, -0.0, 0.5, -0.0, -0.0, 0.75, 0.5,
+            -0.0, 0.5, -0.0,
+        ],
+    );
+    assert_corner_f32(
+        primitive.normals(AttributeDomain::Corner).unwrap(),
+        3,
+        &[
+            -0.0, 1.0, -0.0, 0.0, 0.0, 1.0, -0.0, 1.0, -0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0,
+            0.0, 1.0, -0.0, 1.0, -0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
+        ],
+    );
     let (scene, evidence) = report.into_parts();
     assert!(evidence.matches_scene(&scene));
 }
 
 #[test]
-fn complete_source_coverage_orders_attributes_without_reordering_positions() {
+fn complete_source_coverage_preserves_corner_order_across_scalar_chunks() {
     let token = CancellationToken::new();
     let guard = ProbeGuard::install("", None, token.clone());
     let report = read(wide_document(130).as_bytes(), None, token).unwrap();
     let probe = guard.finish();
     let built = &probe.captured[0];
-    let ascending: Vec<usize> = (0..130).collect();
-    let descending: Vec<usize> = ascending.iter().copied().rev().collect();
+    let descending: Vec<usize> = (0..130).rev().collect();
     assert_eq!(built.position_sources, descending);
-    assert_eq!(
-        built.texcoord_sources.as_deref(),
-        Some(ascending.as_slice())
+    for sources in [&built.texcoord_sources, &built.normal_sources] {
+        assert_eq!(sources.as_deref(), Some(descending.as_slice()));
+    }
+    let primitive = report
+        .scene()
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap();
+    let texcoords: Vec<f32> = (0..130)
+        .rev()
+        .flat_map(|source| [source as f32, 0.0])
+        .collect();
+    assert_corner_f32(
+        primitive.texcoords(0, AttributeDomain::Corner).unwrap(),
+        2,
+        &texcoords,
     );
-    assert_eq!(built.normal_sources.as_deref(), Some(ascending.as_slice()));
-    let reversed_indices: Vec<u32> = (0..130).rev().collect();
-    assert_eq!(
-        built.texcoord_indices.as_deref(),
-        Some(reversed_indices.as_slice())
-    );
-    assert_eq!(
-        built.normal_indices.as_deref(),
-        Some(reversed_indices.as_slice())
+    assert_corner_f32(
+        primitive.normals(AttributeDomain::Corner).unwrap(),
+        3,
+        &[0.0, 0.0, 1.0].repeat(130),
     );
     let (scene, evidence) = report.into_parts();
     assert!(evidence.matches_scene(&scene));
@@ -378,6 +373,44 @@ fn dense_and_sparse_segments_choose_independently_and_do_not_alias() {
     assert_eq!(probe.captured[1].position_sources, [2, 7, 5]);
     assert_eq!(probe.captured[1].indices, [0, 1, 2, 0, 2, 1, 0, 2, 1]);
     assert_eq!(report.scene().mesh_count(), 3);
+    let corner_sources: [&[usize]; 3] = [
+        &[7, 2, 7, 5, 2, 5, 7, 2, 5],
+        &[7, 2, 5],
+        &[2, 7, 5, 2, 5, 7, 2, 5, 7],
+    ];
+    for (mesh, sources) in report.scene().meshes().zip(corner_sources) {
+        let primitive = mesh.primitives().next().unwrap();
+        let texcoords: Vec<f32> = sources
+            .iter()
+            .flat_map(|source| {
+                if *source == 7 {
+                    [-0.0, 0.75]
+                } else {
+                    [0.5, -0.0]
+                }
+            })
+            .collect();
+        let normals: Vec<f32> = sources
+            .iter()
+            .flat_map(|source| {
+                if *source == 7 {
+                    [-0.0, 1.0, -0.0]
+                } else {
+                    [0.0, 0.0, 1.0]
+                }
+            })
+            .collect();
+        assert_corner_f32(
+            primitive.texcoords(0, AttributeDomain::Corner).unwrap(),
+            2,
+            &texcoords,
+        );
+        assert_corner_f32(
+            primitive.normals(AttributeDomain::Corner).unwrap(),
+            3,
+            &normals,
+        );
+    }
     let vertices = report
         .ledger()
         .dimension(ImportDimension::Vertices)
@@ -386,7 +419,7 @@ fn dense_and_sparse_segments_choose_independently_and_do_not_alias() {
 }
 
 #[test]
-fn every_dense_pass_cancels_at_a_physical_prefix_and_preserves_short_tails() {
+fn every_retained_pass_cancels_at_a_physical_prefix_and_preserves_short_tails() {
     let document = wide_document(130);
     for target in PASSES {
         let (before, probe) = failed_pass(document.as_bytes(), target, Some(0), None);
@@ -406,7 +439,7 @@ fn every_dense_pass_cancels_at_a_physical_prefix_and_preserves_short_tails() {
 }
 
 #[test]
-fn denied_dense_pass_admission_never_mutates_or_consumes_the_next_rows() {
+fn denied_retained_pass_admission_never_mutates_or_consumes_the_next_rows() {
     let document = wide_document(130);
     for target in PASSES {
         let (before, _) = failed_pass(document.as_bytes(), target, Some(0), None);
@@ -435,11 +468,10 @@ fn singleton_sources_do_not_alias_zero_or_consume_a_full_work_chunk() {
     let probe = guard.finish();
     let built = &probe.captured[0];
     assert_eq!(built.position_sources, [0]);
-    assert_eq!(built.texcoord_sources.as_deref(), Some(&[0][..]));
-    assert_eq!(built.normal_sources.as_deref(), Some(&[0][..]));
+    assert_eq!(built.texcoord_sources.as_deref(), Some(&[0; 9][..]));
+    assert_eq!(built.normal_sources.as_deref(), Some(&[0; 9][..]));
     assert_eq!(built.indices, [0; 9]);
     assert_eq!(built.positions, bits(&[-0.0, 0.0, -0.0]));
-    assert_eq!(built.texcoord_lanes, 3);
     let primitive = report
         .scene()
         .meshes()
@@ -449,12 +481,22 @@ fn singleton_sources_do_not_alias_zero_or_consume_a_full_work_chunk() {
         .next()
         .unwrap();
     assert_eq!(primitive.vertex_count(), 1);
+    assert_corner_f32(
+        primitive.texcoords(0, AttributeDomain::Corner).unwrap(),
+        3,
+        &[-0.0, 0.0, 0.0].repeat(9),
+    );
+    assert_corner_f32(
+        primitive.normals(AttributeDomain::Corner).unwrap(),
+        3,
+        &[-0.0, 0.0, 1.0].repeat(9),
+    );
     for target in PASSES {
         let (before, _) = failed_pass(document, target, Some(0), None);
         let (attempted, consumed) = counts(&before);
         let (failure, probe) = failed_pass(document, target, Some(1), None);
         assert_cancelled(&failure);
-        let expected = if target.contains("discovery") || target.contains("indices") {
+        let expected = if target.contains("discovery") || target.contains("corner-sources") {
             9
         } else {
             1
