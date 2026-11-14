@@ -21,29 +21,94 @@ use baozi_import::{
 const MATERIAL_NAME: &str = "STL Default Material";
 const FALLBACK_RESOURCE_IDENTITY: &str = "session/stl-primary";
 
-pub(crate) struct ParsedStl<'session> {
-    pub meshes: MeteredVec<'session, ParsedMesh<'session>>,
-    // The active object fallback, carried by either the material or face colors.
-    pub material_color: Option<Color>,
-}
-
 pub(crate) struct ParsedMesh<'session> {
     pub source_ordinal: u64,
     pub name: Option<MeteredString<'session>>,
     // Fixed arrays keep parser storage metered while allowing a safe flattened scalar view.
     pub positions: MeteredVec<'session, [f32; 3]>,
     pub normals: MeteredVec<'session, [f32; 3]>,
-    pub colors: Option<MeteredVec<'session, [f32; 4]>>,
 }
 
 pub(crate) fn read_stl(context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
     let bytes = context.primary_bytes();
     context.poll()?;
-    let parsed = match exact_binary_facets(bytes) {
-        Some(facets) => binary::parse(context, bytes, facets)?,
-        None => ascii::parse(context)?,
-    };
-    scene_from_parsed(context, parsed)
+    if let Some(facets) = exact_binary_facets(bytes) {
+        let parsed = binary::parse(context, bytes, facets)?;
+        scene_from_meshes(
+            context,
+            parsed.material_color,
+            std::iter::once_with(|| MeshInput::from_binary(&parsed)),
+        )
+    } else {
+        let meshes = ascii::parse(context)?;
+        scene_from_meshes(
+            context,
+            None,
+            meshes.as_slice().iter().map(MeshInput::from_parsed),
+        )
+    }
+}
+
+struct MeshInput<'input> {
+    source_ordinal: u64,
+    name: Option<&'input str>,
+    positions: GeometryAttributeAuthoring<'input>,
+    normals: GeometryAttributeAuthoring<'input>,
+    colors: Option<GeometryAttributeAuthoring<'input>>,
+}
+
+impl<'input> MeshInput<'input> {
+    fn from_parsed(mesh: &'input ParsedMesh<'_>) -> Self {
+        Self {
+            source_ordinal: mesh.source_ordinal,
+            name: mesh.name.as_ref().map(MeteredString::as_str),
+            positions: GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                mesh.positions.as_slice().as_flattened(),
+                Presence::Absent,
+            ),
+            normals: GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Normal,
+                AttributeDomain::Face,
+                3,
+                mesh.normals.as_slice().as_flattened(),
+                Presence::Absent,
+            ),
+            colors: None,
+        }
+    }
+
+    fn from_binary(mesh: &'input binary::BinaryStl<'_>) -> Self {
+        Self {
+            source_ordinal: 0,
+            name: Some(binary::MESH_NAME),
+            positions: GeometryAttributeAuthoring::f32_source(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                mesh.positions.logical_count(),
+                &mesh.positions,
+            ),
+            normals: GeometryAttributeAuthoring::f32_source(
+                AttributeSemantic::Normal,
+                AttributeDomain::Face,
+                3,
+                mesh.normals.logical_count(),
+                &mesh.normals,
+            ),
+            colors: mesh.colors.as_ref().map(|colors| {
+                GeometryAttributeAuthoring::f32_source(
+                    AttributeSemantic::Color(0),
+                    AttributeDomain::Face,
+                    4,
+                    colors.logical_count(),
+                    colors,
+                )
+            }),
+        }
+    }
 }
 
 struct SceneTables<'session, 'input> {
@@ -58,9 +123,10 @@ struct SceneTables<'session, 'input> {
 
 fn authoring_tables<'session, 'input>(
     context: &mut ParseContext<'session, '_>,
-    parsed: &'input ParsedStl<'session>,
+    material_color: Option<Color>,
+    meshes: impl Clone + ExactSizeIterator<Item = MeshInput<'input>>,
 ) -> ParseResult<SceneTables<'session, 'input>> {
-    if parsed.meshes.is_empty() {
+    if meshes.len() == 0 {
         return Err(context.format_failure(StlFailure::content(
             StlFailureCode::EmptyGeometry,
             "document",
@@ -68,16 +134,15 @@ fn authoring_tables<'session, 'input>(
         )));
     }
     let mut has_face_colors = false;
-    for (index, mesh) in parsed.meshes.as_slice().iter().enumerate() {
+    for (index, mesh) in meshes.clone().enumerate() {
         if index % MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS == 0 {
             context.poll()?;
         }
-        validate_mesh_shape(context, mesh)?;
         has_face_colors |= mesh.colors.is_some();
     }
 
     let shading_model = ShadingModel::Unspecified;
-    let alpha_mode = if parsed.material_color.is_some_and(|color| color.a < 1.0) {
+    let alpha_mode = if material_color.is_some_and(|color| color.a < 1.0) {
         AlphaMode::Blend
     } else {
         AlphaMode::Opaque
@@ -86,7 +151,7 @@ fn authoring_tables<'session, 'input>(
     let base_color = if has_face_colors {
         Color::WHITE
     } else {
-        parsed.material_color.unwrap_or(Color::WHITE)
+        material_color.unwrap_or(Color::WHITE)
     };
     let pbr_factors = PbrMetallicRoughnessFactors::try_new(base_color, 0.0, 1.0)
         .map_err(|_| canonical_contract_failure(context, "stl-default-material-factors"))?;
@@ -114,12 +179,12 @@ fn authoring_tables<'session, 'input>(
     let mut attributes = context.vec("stl-authoring-attributes");
     let mut mesh_instances = context.vec("stl-authoring-mesh-instances");
 
-    for (mesh_index, parsed_mesh) in parsed.meshes.as_slice().iter().enumerate() {
-        let mesh_name_bytes = parsed_mesh.name.as_ref().map_or(0, MeteredString::len);
+    for (mesh_index, mesh) in meshes.enumerate() {
+        let mesh_name_bytes = mesh.name.map_or(0, str::len);
         let canonical_name_bytes = mesh_name_bytes
             .checked_mul(2)
             .ok_or_else(|| context.allocation_failure("stl-string-byte-counter"))?;
-        let attribute_stream_count = 2 + u64::from(parsed_mesh.colors.is_some());
+        let attribute_stream_count = 2 + u64::from(mesh.colors.is_some());
         let local_id = u32::try_from(mesh_index)
             .map_err(|_| context.allocation_failure("stl-authoring-local-id"))?;
         context.charge_batch([
@@ -137,44 +202,17 @@ fn authoring_tables<'session, 'input>(
         let attribute_count = u32::try_from(attribute_stream_count)
             .map_err(|_| context.allocation_failure("stl-authoring-attribute-count"))?;
         let attribute_range = AuthoringRange::new(attribute_offset, attribute_count);
-        context.push(
-            &mut attributes,
-            GeometryAttributeAuthoring::f32(
-                AttributeSemantic::Position,
-                AttributeDomain::Vertex,
-                3,
-                parsed_mesh.positions.as_slice().as_flattened(),
-                Presence::Absent,
-            ),
-        )?;
-        context.push(
-            &mut attributes,
-            GeometryAttributeAuthoring::f32(
-                AttributeSemantic::Normal,
-                AttributeDomain::Face,
-                3,
-                parsed_mesh.normals.as_slice().as_flattened(),
-                Presence::Absent,
-            ),
-        )?;
-        if let Some(colors) = &parsed_mesh.colors {
-            context.push(
-                &mut attributes,
-                GeometryAttributeAuthoring::f32(
-                    AttributeSemantic::Color(0),
-                    AttributeDomain::Face,
-                    4,
-                    colors.as_slice().as_flattened(),
-                    Presence::Absent,
-                ),
-            )?;
+        context.push(&mut attributes, mesh.positions)?;
+        context.push(&mut attributes, mesh.normals)?;
+        if let Some(colors) = mesh.colors {
+            context.push(&mut attributes, colors)?;
         }
         let primitive_offset = u32::try_from(primitives.len())
             .map_err(|_| context.allocation_failure("stl-authoring-primitive-offset"))?;
         let mut logical_mesh =
             GeometryLogicalMeshAuthoring::new(AuthoringRange::new(primitive_offset, 1));
-        if let Some(name) = &parsed_mesh.name {
-            logical_mesh = logical_mesh.with_name(name.as_str());
+        if let Some(name) = mesh.name {
+            logical_mesh = logical_mesh.with_name(name);
         }
         context.push(&mut logical_meshes, logical_mesh)?;
         context.push(
@@ -195,8 +233,8 @@ fn authoring_tables<'session, 'input>(
             Presence::Absent,
             Presence::Absent,
         );
-        if let Some(name) = &parsed_mesh.name {
-            node = node.with_name(name.as_str());
+        if let Some(name) = mesh.name {
+            node = node.with_name(name);
         }
         context.push(&mut roots, node_id)?;
         context.push(&mut nodes, node)?;
@@ -217,9 +255,10 @@ fn authoring_tables<'session, 'input>(
     })
 }
 
-fn scene_from_parsed<'session>(
+fn scene_from_meshes<'session, 'input>(
     context: &mut ParseContext<'session, '_>,
-    parsed: ParsedStl<'session>,
+    material_color: Option<Color>,
+    meshes: impl Clone + ExactSizeIterator<Item = MeshInput<'input>>,
 ) -> ParseResult<()> {
     let SceneTables {
         materials,
@@ -229,7 +268,7 @@ fn scene_from_parsed<'session>(
         primitives,
         attributes,
         mesh_instances,
-    } = authoring_tables(context, &parsed)?;
+    } = authoring_tables(context, material_color, meshes.clone())?;
 
     let appearance = AppearanceAuthoringBatch::new(&[], &[], &[], &[], materials.as_slice());
     let geometry = GeometryAuthoringBatch::new(
@@ -250,7 +289,7 @@ fn scene_from_parsed<'session>(
     let format = FormatId::new(FORMAT_ID)
         .map_err(|_| context.allocation_failure("stl-profile-format-id"))?;
     let mut locators = context.vec("stl-source-locators");
-    for mesh in parsed.meshes.as_slice() {
+    for mesh in meshes {
         context.push(
             &mut locators,
             SourceObjectLocator::indexed(SourceObjectKind::Mesh, mesh.source_ordinal),
@@ -291,24 +330,6 @@ fn scene_from_parsed<'session>(
         animations,
         profile,
     ))
-}
-
-fn validate_mesh_shape(
-    context: &mut ParseContext<'_, '_>,
-    mesh: &ParsedMesh<'_>,
-) -> ParseResult<()> {
-    if mesh.normals.len().checked_mul(3) != Some(mesh.positions.len())
-        || mesh
-            .colors
-            .as_ref()
-            .is_some_and(|colors| colors.len() != mesh.normals.len())
-    {
-        return Err(canonical_contract_failure(
-            context,
-            "stl-attribute-cardinality",
-        ));
-    }
-    Ok(())
 }
 
 fn profile_resource_identity(

@@ -142,6 +142,19 @@ Its separate audit identifies real STL/OBJ/generated-field numeric replay. Resol
 actual buffer/lease movement and same-operation attribution before selecting an owned
 field interface; the rejected work-forecast rewrite is not required for that handoff.
 
+The [subsequent binary STL cut](../reviews/2026-11-14-binary-stl-sources.md) instead
+reuses the existing bounded numerical source interface, deleting its whole-model
+decoded transport arrays and obsolete ASCII wrapper fields without a new ownership
+protocol. Its two matched eight-path comparisons establish no repeated gain or
+regression; keep it as a data-flow simplification, not a qualified latency win.
+Current STL82, facade79, assets145/one skip, independent Scene9, fuzz16, strict
+affected1.95/1.100Clippy and formatting pass. Two current complete110 rounds and
+five same-method RSS cases retain all semantic/precision checks. OBJ16384 memory
+pipeline is3147.4585/3146.0625us versus3244.3125/3268.5 for Assimp; STL1 import is
+95.375/89.6665 versus16.6665/16.25. Forty identities remain above1.2 and the same
+sixteen above3 in both rounds. Continue attributing fixed construction and first-use
+costs; the overall goal is not complete.
+
 ---
 
 ## Product Contract

@@ -152,6 +152,74 @@ fn mixed_magics_colors_override_object_fallback_without_multiplying_rgba() -> Te
 }
 
 #[test]
+fn binary_fields_preserve_bits_and_color_fallback_across_source_reads() -> TestResult {
+    let facets: Vec<_> = (0..12)
+        .map(|index| BinaryFacet {
+            normal: [-0.0, index as f32, f32::from_bits(index + 1)],
+            vertices: [
+                [-0.0, f32::from_bits(index + 1), index as f32],
+                [index as f32 + 1.0, 0.0, 0.0],
+                [index as f32, 1.0, 0.0],
+            ],
+            attribute: if index % 2 == 0 { 0x801f } else { 0 },
+        })
+        .collect();
+    let bytes = binary_stl(b"COLOR=\x40\x80\xc0\x61", &facets);
+    let report = import_bytes("cross-field-reads.stl", &bytes)?;
+    let expected_colors: Vec<_> = (0..12)
+        .map(|index| {
+            if index % 2 == 0 {
+                [1.0, 0.0, 0.0, 1.0]
+            } else {
+                [64.0 / 255.0, 128.0 / 255.0, 192.0 / 255.0, 97.0 / 255.0]
+            }
+        })
+        .collect();
+    assert_composition(&report, [1.0; 4], &expected_colors, true, AlphaMode::Blend);
+    let primitive = report
+        .scene()
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap();
+    assert_eq!(primitive.face_count(), 12);
+    for (field, expected) in [
+        (
+            primitive.positions().unwrap(),
+            facets
+                .iter()
+                .flat_map(|facet| facet.vertices.as_flattened().iter().copied())
+                .collect::<Vec<_>>(),
+        ),
+        (
+            primitive.normals(AttributeDomain::Face).unwrap(),
+            facets
+                .iter()
+                .flat_map(|facet| facet.normal)
+                .collect::<Vec<_>>(),
+        ),
+    ] {
+        let AttributeData::DenseF32 { lanes: 3, values } = field.data() else {
+            panic!("binary fields must retain source F32 triples");
+        };
+        assert_eq!(field.len() * 3, expected.len());
+        assert_eq!(
+            values
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            expected
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_viscam_colors_use_white_fallback() -> TestResult {
     let bytes = binary_stl(
         b"binary",

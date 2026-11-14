@@ -158,25 +158,35 @@ fn declared_count_must_match_file_size() {
 
 #[test]
 fn non_finite_binary_float_reaches_canonical_validation() {
-    let mut facet = BinaryFacet::unit_triangle();
-    facet.vertices[1][0] = f32::NAN;
-    let bytes = binary_stl(b"binary", &[facet]);
-    let failure = import_bytes_with_limits("nan.stl", &bytes, ResourceLimits::default())
-        .expect_err("non-finite geometry must fail validation");
+    let mut first_position = [BinaryFacet::unit_triangle(); 1];
+    first_position[0].vertices[1][0] = f32::NAN;
+    let mut later_position_and_first_normal = [BinaryFacet::unit_triangle(); 12];
+    later_position_and_first_normal[3].vertices[1][2] = f32::INFINITY;
+    later_position_and_first_normal[0].normal[0] = f32::NAN;
+    let mut later_normal = [BinaryFacet::unit_triangle(); 12];
+    later_normal[10].normal[2] = f32::NEG_INFINITY;
+    for (facets, attribute, scalar) in [
+        (first_position.as_slice(), 0, 3),
+        (later_position_and_first_normal.as_slice(), 0, 32),
+        (later_normal.as_slice(), 1, 32),
+    ] {
+        let bytes = binary_stl(b"binary", facets);
+        let failure = import_bytes_with_limits("nonfinite.stl", &bytes, ResourceLimits::default())
+            .expect_err("non-finite geometry must fail validation");
 
-    assert_eq!(
-        failure.scene_validation_error(),
-        Some(
-            &baozi_import::SceneValidationError::NonFiniteAttributeValue {
-                attribute: 0,
-                scalar: 3,
-            }
-        )
-    );
-    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
-        panic!("expected canonical authoring rejection")
-    };
-    assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
+        assert_eq!(
+            failure.scene_validation_error(),
+            Some(
+                &baozi_import::SceneValidationError::NonFiniteAttributeValue { attribute, scalar }
+            )
+        );
+        let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+            panic!("expected canonical authoring rejection")
+        };
+        assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
+        assert_eq!(failure.ledger().current_live_bytes(), 0);
+        assert_eq!(failure.ledger().committed_scene_publications(), 0);
+    }
 }
 
 #[test]

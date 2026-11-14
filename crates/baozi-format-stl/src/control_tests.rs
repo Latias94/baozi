@@ -17,26 +17,16 @@ use std::fmt::Write;
 const FACET_COUNT: usize = 1025;
 const COLORED_FACET_COUNT: usize = 8193;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WriteSite {
-    AsciiFacet,
-    BinaryFacet,
-    BinaryColorRow,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct WrittenPrefix {
     rows: usize,
     positions: usize,
     normals: usize,
-    colors: usize,
     last_position: Option<[f32; 3]>,
     last_normal: Option<[f32; 3]>,
-    last_color: Option<[f32; 4]>,
 }
 
 struct Probe {
-    site: WriteSite,
     target: usize,
     token: Option<CancellationToken>,
     cancelled_at: Option<WrittenPrefix>,
@@ -52,7 +42,7 @@ thread_local! {
 struct ScopedProbe;
 
 impl ScopedProbe {
-    fn install(site: WriteSite, target: usize, token: CancellationToken) -> Self {
+    fn install(target: usize, token: CancellationToken) -> Self {
         WRITE_PROBE.with(|slot| {
             let mut slot = slot.borrow_mut();
             assert!(
@@ -60,7 +50,6 @@ impl ScopedProbe {
                 "a write probe must not replace an active probe"
             );
             *slot = Some(Probe {
-                site,
                 target,
                 token: Some(token),
                 cancelled_at: None,
@@ -84,55 +73,104 @@ impl Drop for ScopedProbe {
     }
 }
 
-pub(super) fn facet_written(
-    site: WriteSite,
-    facets: usize,
-    positions: &[[f32; 3]],
-    normals: &[[f32; 3]],
-) {
-    record_write(
-        site,
-        WrittenPrefix {
-            rows: facets,
-            positions: positions.len(),
-            normals: normals.len(),
-            last_position: positions.last().copied(),
-            last_normal: normals.last().copied(),
-            ..WrittenPrefix::default()
-        },
-    );
+pub(super) fn facet_written(facets: usize, positions: &[[f32; 3]], normals: &[[f32; 3]]) {
+    record_write(WrittenPrefix {
+        rows: facets,
+        positions: positions.len(),
+        normals: normals.len(),
+        last_position: positions.last().copied(),
+        last_normal: normals.last().copied(),
+    });
 }
 
-pub(super) fn color_row_written(colors: &[[f32; 4]]) {
-    record_write(
-        WriteSite::BinaryColorRow,
-        WrittenPrefix {
-            rows: colors.len(),
-            colors: colors.len(),
-            last_color: colors.last().copied(),
-            ..WrittenPrefix::default()
-        },
-    );
-}
-
-fn record_write(site: WriteSite, prefix: WrittenPrefix) {
+fn record_write(prefix: WrittenPrefix) {
     let token = WRITE_PROBE.with(|slot| {
         let mut slot = slot.borrow_mut();
         let probe = slot.as_mut()?;
-        if probe.site != site {
-            return None;
-        }
         probe.last = Some(prefix);
         probe.observations += 1;
-        let complete_row = match site {
-            WriteSite::BinaryColorRow => true,
-            WriteSite::AsciiFacet | WriteSite::BinaryFacet => {
-                prefix.positions == 3 * prefix.rows && prefix.normals == prefix.rows
-            }
-        };
+        let complete_row = prefix.positions == 3 * prefix.rows && prefix.normals == prefix.rows;
         if complete_row && prefix.rows == probe.target && probe.cancelled_at.is_none() {
             probe.cancelled_at = Some(prefix);
             probe.cancel_requests += 1;
+            probe.token.take()
+        } else {
+            None
+        }
+    });
+    if let Some(token) = token {
+        token.cancel();
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SourcePrefix {
+    start: usize,
+    end: usize,
+    last_scalar: f32,
+}
+
+struct SourceProbe {
+    field: &'static str,
+    target: usize,
+    token: Option<CancellationToken>,
+    observations: usize,
+    cancelled_at: Option<SourcePrefix>,
+    last: Option<SourcePrefix>,
+}
+
+thread_local! {
+    static SOURCE_PROBE: RefCell<Option<SourceProbe>> = const { RefCell::new(None) };
+}
+
+struct ScopedSourceProbe;
+
+impl ScopedSourceProbe {
+    fn install(field: &'static str, target: usize, token: CancellationToken) -> Self {
+        SOURCE_PROBE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            assert!(slot.is_none());
+            *slot = Some(SourceProbe {
+                field,
+                target,
+                token: Some(token),
+                observations: 0,
+                cancelled_at: None,
+                last: None,
+            });
+        });
+        Self
+    }
+
+    fn finish(self) -> SourceProbe {
+        SOURCE_PROBE.with(|slot| slot.borrow_mut().take().unwrap())
+    }
+}
+
+impl Drop for ScopedSourceProbe {
+    fn drop(&mut self) {
+        let probe = SOURCE_PROBE.with(|slot| slot.borrow_mut().take());
+        drop(probe);
+    }
+}
+
+pub(super) fn binary_values_read(field: &'static str, start: usize, values: &[f32]) {
+    let token = SOURCE_PROBE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let probe = slot.as_mut()?;
+        if probe.field != field || values.is_empty() {
+            return None;
+        }
+        assert_eq!(start, probe.last.map_or(0, |last| last.end));
+        let prefix = SourcePrefix {
+            start,
+            end: start + values.len(),
+            last_scalar: *values.last().unwrap(),
+        };
+        probe.last = Some(prefix);
+        probe.observations += 1;
+        if probe.observations == probe.target {
+            probe.cancelled_at = Some(prefix);
             probe.token.take()
         } else {
             None
@@ -359,24 +397,17 @@ fn assert_probe(probe: &Probe, token: &CancellationToken, total_rows: usize) -> 
         "{last:?}"
     );
     assert_eq!(probe.observations, last.rows);
-    if probe.site == WriteSite::BinaryColorRow {
-        assert_eq!(raised.colors, probe.target);
-        assert_eq!(last.colors, last.rows);
-        assert_eq!(raised.last_color, Some(facet_color(probe.target - 1)));
-        assert_eq!(last.last_color, Some(facet_color(last.rows - 1)));
-    } else {
-        assert_eq!(raised.positions, 3 * probe.target);
-        assert_eq!(raised.normals, probe.target);
-        assert_eq!(
-            raised.last_position,
-            Some([(probe.target - 1) as f32, 1.0, 0.0])
-        );
-        assert_eq!(
-            last.last_position,
-            Some([(last.positions / 3 - 1) as f32, 1.0, 0.0])
-        );
-        assert_eq!(last.last_normal, Some([0.0, 0.0, 1.0]));
-    }
+    assert_eq!(raised.positions, 3 * probe.target);
+    assert_eq!(raised.normals, probe.target);
+    assert_eq!(
+        raised.last_position,
+        Some([(probe.target - 1) as f32, 1.0, 0.0])
+    );
+    assert_eq!(
+        last.last_position,
+        Some([(last.positions / 3 - 1) as f32, 1.0, 0.0])
+    );
+    assert_eq!(last.last_normal, Some([0.0, 0.0, 1.0]));
     last
 }
 
@@ -386,8 +417,7 @@ fn assert_geometry_bound(probe: &Probe) {
     let subsequent = last.rows - raised.rows;
     assert!(
         subsequent < MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS,
-        "{:?}: {subsequent} subsequent geometry rows after row {}, stopped at row {}; bound is one admitted batch",
-        probe.site,
+        "{subsequent} subsequent geometry rows after row {}, stopped at row {}; bound is one admitted batch",
         raised.rows,
         last.rows,
     );
@@ -403,7 +433,7 @@ fn ascii_facet_257_cancellation_retains_prefix_and_scene() {
         .expect("valid ASCII baseline");
     let retained = retain_scene(baseline, FACET_COUNT, false);
     let token = CancellationToken::new();
-    let probe = ScopedProbe::install(WriteSite::AsciiFacet, 257, token.clone());
+    let probe = ScopedProbe::install(257, token.clone());
     let result = plan.read_bytes(
         source.clone(),
         &bytes,
@@ -450,17 +480,16 @@ fn ascii_facet_257_cancellation_retains_prefix_and_scene() {
     assert_geometry_bound(&probe);
 }
 
-#[test]
-fn binary_facet_257_cancellation_retains_prefix_and_scene() {
+fn assert_binary_source_cancellation(field: &'static str, facets: usize, colored: bool) {
     let plan = import_plan();
-    let source = AssetPath::new("p6-binary.stl").unwrap();
-    let bytes = binary_fixture(FACET_COUNT, false);
+    let source = AssetPath::new("binary-source-cancellation.stl").unwrap();
+    let bytes = binary_fixture(facets, colored);
     let baseline = plan
         .read_bytes(source.clone(), &bytes, ImportOperationControl::default())
         .expect("valid binary baseline");
-    let retained = retain_scene(baseline, FACET_COUNT, false);
+    let retained = retain_scene(baseline, facets, colored);
     let token = CancellationToken::new();
-    let probe = ScopedProbe::install(WriteSite::BinaryFacet, 257, token.clone());
+    let probe = ScopedSourceProbe::install(field, 1, token.clone());
     let result = plan.read_bytes(
         source.clone(),
         &bytes,
@@ -468,19 +497,53 @@ fn binary_facet_257_cancellation_retains_prefix_and_scene() {
     );
     let probe = probe.finish();
     let failure = result
-        .expect_err("binary facet cancellation")
+        .expect_err("a real binary source read must arm cancellation")
         .into_operation_failure()
         .expect("operation failure");
     assert_signal_failure(&failure, &source);
-    assert_before_mesh_construction(&failure);
-    let last = assert_probe(&probe, &token, FACET_COUNT);
-    let p = last.rows as u64;
+    assert_eq!(row(&failure, ImportDimension::Meshes).attempted(), 1);
+    assert_eq!(row(&failure, ImportDimension::Primitives).attempted(), 1);
+    assert!(token.is_cancelled());
+    assert!(probe.token.is_none());
+    let raised = probe.cancelled_at.unwrap();
+    let last = probe.last.unwrap();
+    assert_eq!(raised.start, 0);
+    assert!(raised.end > 0);
+    assert!(last.end >= raised.end);
+    assert!(last.end - raised.end < MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS);
+    let source_scalars = facets
+        * match field {
+            "positions" => 9,
+            "normals" => 3,
+            "colors" => 4,
+            _ => panic!("unknown fixture field"),
+        };
+    assert!(last.end <= source_scalars);
+    let expected_scalar = |scalar: usize| match field {
+        "positions" => {
+            let face = (scalar / 9) as f32;
+            [face, 0.0, 0.0, face + 1.0, 0.0, 0.0, face, 1.0, 0.0][scalar % 9]
+        }
+        "normals" => [0.0, 0.0, 1.0][scalar % 3],
+        "colors" => facet_color(scalar / 4)[scalar % 4],
+        _ => unreachable!(),
+    };
+    for prefix in [raised, last] {
+        assert_eq!(
+            prefix.last_scalar.to_bits(),
+            expected_scalar(prefix.end - 1).to_bits()
+        );
+    }
+    let facet_total = facets as u64;
     for (dimension, admitted) in [
-        (ImportDimension::DecodeWork, 84 + 50 * p),
-        (ImportDimension::Faces, p),
-        (ImportDimension::Vertices, 3 * p),
-        (ImportDimension::AttributeCells, 4 * p),
-        (ImportDimension::Records, p),
+        (ImportDimension::DecodeWork, bytes.len() as u64),
+        (ImportDimension::Faces, facet_total),
+        (ImportDimension::Vertices, 3 * facet_total),
+        (
+            ImportDimension::AttributeCells,
+            (4 + u64::from(colored)) * facet_total,
+        ),
+        (ImportDimension::Records, facet_total),
     ] {
         let row = row(&failure, dimension);
         assert_eq!(
@@ -489,9 +552,7 @@ fn binary_facet_257_cancellation_retains_prefix_and_scene() {
             "{dimension:?}"
         );
     }
-    assert_eq!(last.positions, 3 * last.rows);
-    assert_eq!(last.normals, last.rows);
-    assert_scene(&retained, FACET_COUNT, false);
+    assert_scene(&retained, facets, colored);
     let report = plan
         .clone()
         .read_bytes(
@@ -500,112 +561,32 @@ fn binary_facet_257_cancellation_retains_prefix_and_scene() {
             ImportOperationControl::default().with_cancellation(CancellationToken::new()),
         )
         .expect("fresh binary control reuses the same plan");
-    let reused = retain_scene(report, FACET_COUNT, false);
+    let reused = retain_scene(report, facets, colored);
     drop(plan);
     drop(bytes);
-    assert_scene(&retained, FACET_COUNT, false);
-    assert_scene(&reused, FACET_COUNT, false);
-    assert_geometry_bound(&probe);
+    assert_scene(&retained, facets, colored);
+    assert_scene(&reused, facets, colored);
 }
 
 #[test]
-fn binary_color_row_1_cancellation_respects_geometry_bound() {
-    let plan = import_plan();
-    let source = AssetPath::new("p6-binary-color.stl").unwrap();
-    let bytes = binary_fixture(COLORED_FACET_COUNT, true);
-    let baseline = plan
-        .read_bytes(source.clone(), &bytes, ImportOperationControl::default())
-        .expect("valid colored binary baseline");
-    let retained = retain_scene(baseline, COLORED_FACET_COUNT, true);
-    let token = CancellationToken::new();
-    let probe = ScopedProbe::install(WriteSite::BinaryColorRow, 1, token.clone());
-    let result = plan.read_bytes(
-        source.clone(),
-        &bytes,
-        ImportOperationControl::default().with_cancellation(token.clone()),
-    );
-    let probe = probe.finish();
-    let failure = result
-        .expect_err("binary face color composition cancellation")
-        .into_operation_failure()
-        .expect("operation failure");
-    assert_signal_failure(&failure, &source);
-    assert_before_mesh_construction(&failure);
-    let last = assert_probe(&probe, &token, COLORED_FACET_COUNT);
-    let n = COLORED_FACET_COUNT as u64;
-    for (dimension, attempted) in [
-        (ImportDimension::DecodeWork, bytes.len() as u64),
-        (ImportDimension::Faces, n),
-        (ImportDimension::Vertices, 3 * n),
-        (ImportDimension::Records, n),
-        (ImportDimension::AttributeCells, 4 * n + last.colors as u64),
-    ] {
-        assert_eq!(
-            row(&failure, dimension).attempted(),
-            attempted,
-            "{dimension:?}"
-        );
-        assert_eq!(row(&failure, dimension).consumed(), 0, "{dimension:?}");
+fn binary_position_and_normal_source_cancellation_retains_original_scene() {
+    for field in ["positions", "normals"] {
+        assert_binary_source_cancellation(field, FACET_COUNT, false);
     }
-    assert_scene(&retained, COLORED_FACET_COUNT, true);
-    let report = plan
-        .clone()
-        .read_bytes(
-            source,
-            &bytes,
-            ImportOperationControl::default().with_cancellation(CancellationToken::new()),
-        )
-        .expect("fresh colored binary control reuses the same plan");
-    let reused = retain_scene(report, COLORED_FACET_COUNT, true);
-    drop(plan);
-    drop(bytes);
-    assert_scene(&retained, COLORED_FACET_COUNT, true);
-    assert_scene(&reused, COLORED_FACET_COUNT, true);
-    // Keep this assertion last so the first failing run also exercises cleanup and reuse.
-    assert_geometry_bound(&probe);
+}
+
+#[test]
+fn binary_color_source_cancellation_respects_the_actual_read_bound() {
+    assert_binary_source_cancellation("colors", COLORED_FACET_COUNT, true);
 }
 
 #[test]
 fn binary_two_facets_cancel_before_publication_of_the_admitted_batch() {
-    let plan = import_plan();
-    let source = AssetPath::new("binary-two-facet-prefix.stl").unwrap();
-    let bytes = binary_fixture(2, false);
-    assert_eq!(bytes.len(), 184);
-    let token = CancellationToken::new();
-    let probe = ScopedProbe::install(WriteSite::BinaryFacet, 1, token.clone());
-    let result = plan.read_bytes(
-        source.clone(),
-        &bytes,
-        ImportOperationControl::default().with_cancellation(token.clone()),
-    );
-    let probe = probe.finish();
-    let failure = result
-        .expect_err("cancellation must reject the admitted batch before publication")
-        .into_operation_failure()
-        .unwrap();
-    assert_signal_failure(&failure, &source);
-    assert_before_mesh_construction(&failure);
-    let last = assert_probe(&probe, &token, 2);
-    assert_eq!((last.rows, last.positions, last.normals), (2, 6, 2));
-    for (dimension, attempted) in [
-        (ImportDimension::DecodeWork, 184),
-        (ImportDimension::Faces, 2),
-        (ImportDimension::Vertices, 6),
-        (ImportDimension::AttributeCells, 8),
-        (ImportDimension::Records, 2),
-    ] {
-        let row = row(&failure, dimension);
-        assert_eq!(
-            (row.attempted(), row.consumed()),
-            (attempted, 0),
-            "{dimension:?}"
-        );
-    }
-    assert_geometry_bound(&probe);
+    assert_binary_source_cancellation("positions", 2, false);
 }
 
 #[test]
-fn binary_geometry_budget_denial_precedes_the_next_facet_write() {
+fn binary_geometry_budget_denial_precedes_all_numerical_source_reads() {
     let batch = MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
     let mut faces = ResourceLimits::default();
     faces.max_faces = batch;
@@ -626,7 +607,7 @@ fn binary_geometry_budget_denial_precedes_the_next_facet_write() {
         let source = AssetPath::new("binary-budget-prefix.stl").unwrap();
         let bytes = binary_fixture(batch + 1, false);
         let token = CancellationToken::new();
-        let probe = ScopedProbe::install(WriteSite::BinaryFacet, usize::MAX, token.clone());
+        let probe = ScopedSourceProbe::install("positions", usize::MAX, token.clone());
         let failure = plan
             .read_bytes(source, &bytes, ImportOperationControl::default())
             .expect_err("the next facet exceeds its configured dimension")
@@ -635,13 +616,9 @@ fn binary_geometry_budget_denial_precedes_the_next_facet_write() {
         let probe = probe.finish();
 
         assert!(!token.is_cancelled());
-        assert_eq!(probe.observations, batch, "{dimension:?}");
-        let last = probe.last.expect("one fully admitted binary batch");
-        assert_eq!(
-            (last.rows, last.positions, last.normals),
-            (batch, 3 * batch, batch)
-        );
-        assert_eq!(last.last_position, Some([(batch - 1) as f32, 1.0, 0.0]));
+        assert_eq!(probe.observations, 0, "{dimension:?}");
+        assert!(probe.last.is_none());
+        assert!(probe.cancelled_at.is_none());
         assert!(
             matches!(
                 failure.cause(),

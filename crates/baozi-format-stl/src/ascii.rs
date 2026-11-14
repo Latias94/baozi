@@ -1,5 +1,5 @@
 use crate::error::{StlFailure, StlFailureCode};
-use crate::parser::{ParsedMesh, ParsedStl};
+use crate::parser::ParsedMesh;
 use baozi_import::authoring::Vec3;
 use baozi_import::{
     ConformedTextInput, DiagnosticByteRange, DiagnosticCode, DiagnosticSeverity,
@@ -12,7 +12,7 @@ const CHECKPOINT_CHUNK_BYTES: usize = 4 * 1024;
 
 pub(crate) fn parse<'session>(
     context: &mut ParseContext<'session, '_>,
-) -> ParseResult<ParsedStl<'session>> {
+) -> ParseResult<MeteredVec<'session, ParsedMesh<'session>>> {
     let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "stl-text-input")
         .with_decoded_resource("stl-decoded-text")
         .with_line_resource("line-bytes")
@@ -104,7 +104,7 @@ fn internal_text_conformance_failure(
 }
 
 struct AsciiParser<'session> {
-    parsed: ParsedStl<'session>,
+    meshes: MeteredVec<'session, ParsedMesh<'session>>,
     state: State,
     current: Option<SolidBuilder<'session>>,
     next_solid_ordinal: u64,
@@ -113,10 +113,7 @@ struct AsciiParser<'session> {
 impl<'session> AsciiParser<'session> {
     fn new(context: &mut ParseContext<'session, '_>) -> Self {
         Self {
-            parsed: ParsedStl {
-                material_color: None,
-                meshes: context.vec("stl-meshes"),
-            },
+            meshes: context.vec("stl-meshes"),
             state: State::Start,
             current: None,
             next_solid_ordinal: 0,
@@ -127,7 +124,7 @@ impl<'session> AsciiParser<'session> {
         mut self,
         context: &mut ParseContext<'session, '_>,
         input: &ConformedTextInput<'session, '_>,
-    ) -> ParseResult<ParsedStl<'session>> {
+    ) -> ParseResult<MeteredVec<'session, ParsedMesh<'session>>> {
         let mut token_buffer = TokenBuffer::new(context);
         let mut lines = input.lines();
         while let Some(line) = lines.next(context)? {
@@ -141,7 +138,7 @@ impl<'session> AsciiParser<'session> {
             self.parse_line(context, &line, line_number, &mut token_buffer)?;
         }
         self.finish_file(context)?;
-        Ok(self.parsed)
+        Ok(self.meshes)
     }
 
     fn parse_line(
@@ -392,13 +389,12 @@ impl<'session> AsciiParser<'session> {
         } else {
             context.charge(ImportWorkClass::Meshes, 1)?;
             context.push(
-                &mut self.parsed.meshes,
+                &mut self.meshes,
                 ParsedMesh {
                     source_ordinal: current.source_ordinal,
                     name: current.name,
                     positions: current.positions,
                     normals: current.normals,
-                    colors: None,
                 },
             )?;
         }
@@ -435,7 +431,6 @@ impl<'session> AsciiParser<'session> {
         current.normals.try_push_reserved(normal)?;
         #[cfg(test)]
         crate::control_tests::facet_written(
-            crate::control_tests::WriteSite::AsciiFacet,
             current.normals.len(),
             current.positions.as_slice(),
             current.normals.as_slice(),

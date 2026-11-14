@@ -468,7 +468,7 @@ fn binary_facet_cancellation_is_bounded_to_one_admitted_batch() {
 }
 
 #[test]
-fn binary_face_color_composition_cancellation_is_bounded_by_geometry_actions() {
+fn binary_color_source_declares_its_complete_field_before_numerical_reads() {
     const FACET_COUNT: usize = 8193;
     const SOURCE: &str = "face-color-composition.stl";
 
@@ -488,8 +488,6 @@ fn binary_face_color_composition_cancellation_is_bounded_by_geometry_actions() {
     let total_polls = calibration_polls.load(Ordering::SeqCst);
     assert!(total_polls > 0);
 
-    // Decode admission precedes face color composition. Measure the acquisition/hash prefix here
-    // instead of treating attempted WorkUnits as color-only admission.
     let (decoded_poll, decoded) = first_cancelled_admission_at_least(
         SOURCE,
         &bytes,
@@ -508,30 +506,26 @@ fn binary_face_color_composition_cancellation_is_bounded_by_geometry_actions() {
     );
     let work_before_composition = attempted(&decoded, ImportDimension::WorkUnits);
 
-    for admitted_batches in 1..=2 {
-        let rows = admitted_batches * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
-        let previous_rows = rows - MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
-        let (composition_poll, failure) = first_cancelled_admission_at_least(
-            SOURCE,
-            &bytes,
-            total_polls,
-            ImportDimension::AttributeCells,
-            decoded_cells + previous_rows + 1,
-        );
-        assert!(composition_poll > decoded_poll);
-        assert_eq!(
-            attempted(&failure, ImportDimension::WorkUnits) - work_before_composition,
-            rows
-        );
-        assert_eq!(
-            attempted(&failure, ImportDimension::AttributeCells) - decoded_cells,
-            rows
-        );
-        assert_eq!(
-            attempted(&failure, ImportDimension::Records),
-            FACET_COUNT as u64
-        );
-        assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
-        assert_eq!(failure.ledger().current_live_bytes(), 0);
-    }
+    let (declaration_poll, failure) = first_cancelled_admission_at_least(
+        SOURCE,
+        &bytes,
+        total_polls,
+        ImportDimension::AttributeCells,
+        decoded_cells + 1,
+    );
+    assert!(declaration_poll > decoded_poll);
+    assert_eq!(
+        attempted(&failure, ImportDimension::WorkUnits),
+        work_before_composition
+    );
+    assert_eq!(
+        attempted(&failure, ImportDimension::AttributeCells) - decoded_cells,
+        FACET_COUNT as u64
+    );
+    assert_eq!(
+        attempted(&failure, ImportDimension::Records),
+        FACET_COUNT as u64
+    );
+    assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
+    assert_eq!(failure.ledger().current_live_bytes(), 0);
 }

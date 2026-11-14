@@ -2519,3 +2519,29 @@ Investigate real buffer/lease movement and same-operation attribution before cho
 an ownership interface. Existing completed-Scene sharing is insufficient proof for
 fresh input fields; no new registry, validation flag or physical-layout treatment is
 selected. The factory protocol experiment is closed, while the overall goal remains active.
+
+### Decode binary STL through the existing source interface (2026-11-14)
+
+The [STL cut](../reviews/2026-11-14-binary-stl-sources.md) removes full Position,
+Face Normal and optional Face Color transport vectors, the singleton parsed-mesh
+vector, copied binary name and obsolete ASCII wrapper/color/fallback fields. It
+reuses the same bounded source interface as glTF and the independent format, with
+final finite/cardinality checks and exact source bits retained. The deleted parser
+color-composition pass has no replacement charge. Actual source-read cancellation,
+budget-first failure, zero publication, native bits, color fallback alpha and
+nonfinite error order pass their real regressions.
+
+STL82, facade79, assets145/one skip, Scene9 and fuzz16 pass; strict affected
+Clippy on1.95/1.100, fmt and diff checks pass. Two matched original eight-path
+memory pairs establish zero repeated gains/regressions. Keep the simpler data flow
+without claiming a latency win. Two complete110 rounds retain all semantic/precision
+checks: OBJ16384 memory pipeline3147.4585/3146.0625us versus3244.3125/3268.5 for
+Assimp; STL1 import95.375/89.6665 versus16.6665/16.25. All five same-method RSS
+cases complete. Forty paths exceed1.2 in both rounds; the same sixteen exceed3.
+Do not infer source-treatment gains from changes in complete-checkpoint counts.
+
+Confirmed shared causes remain the formerly per-scalar finite writer and uniform
+normal transport/grouping; first-use execution and fixed construction allocations
+remain incompletely priced. Inspect current fixed authoring/profile directories
+and actual destination allocation responsibilities next, distinguishing common
+construction from format-specific ingress. The overall goal remains active.

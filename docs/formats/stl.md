@@ -148,8 +148,12 @@ another complete solid block is accepted, so trailing garbage fails.
   Checked UTF-8 conversion of an individual returned line has before/after checkpoints and the
   configured line-length bound. Owned solid-name copies use UTF-8-boundary-safe4-KiB chunks.
   Matching solid names are compared in at-most4-KiB chunks with control checks.
-- Binary facet parsing and optional Face color composition admit batches of at most 256 facets
-  before processing or growing their storage, with control checks between batches.
+- Binary record metadata admits batches of at most 256 facets before scanning color flags, with
+  control checks between batches. Position, Face normal and optional Face color values are decoded
+  from the original records through the shared bounded geometry-source interface directly into
+  retained fields. There are no decoded binary numeric transport arrays. Optional colors declare
+  their complete logical field before reading values; composition runs within the bounded source
+  callbacks rather than a separate parser pass.
 - Parser `ParseContext::charge` admissions increase `attempted` work and enforce the input caps.
   They do not report an unobserved parser body as physically `consumed`; host IO and canonical
   operations retain their own observed consumption. Cancellation bounds are checked against actual
@@ -157,7 +161,7 @@ another complete solid block is accepted, so trailing garbage fails.
 
 Exact logical decoded-length admission without duplicate storage, one-byte-under rejection, binary-zero accounting, CRLF
 content limits, multiword name string/token limits, distant profile failure cancellation, long
-solid-name copying and comparison, facet admission, and Face color-composition bounds are covered
+solid-name copying and comparison, facet admission, and Face color-field declaration are covered
 by `crates/baozi-format-stl/tests/limits.rs`. Name preservation in node/mesh snapshots, mismatches,
 unnamed solids, comments, trailing garbage, and EOF behavior are covered by
 `crates/baozi-format-stl/tests/ascii.rs`.
