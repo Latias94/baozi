@@ -101,8 +101,6 @@ where
     AppearanceRelations(#[source] super::super::production::AppearanceAuthoringSemanticError),
     #[error("animation relations rejected the actual Scene tables")]
     AnimationRelations(#[source] super::super::production::AnimationAuthoringSemanticError),
-    #[error("profile relations rejected the actual Scene tables")]
-    ProfileRelations(#[source] super::super::production::ProfileAuthoringSemanticError),
     #[error("deformation relations rejected the actual Scene tables")]
     DeformationRelations(#[source] super::super::production::DeformationAuthoringSemanticError),
     #[error("spatial placements rejected the actual Scene tables")]
@@ -136,9 +134,7 @@ where
                 NODE_SCENE_ANIMATION_AUTHORING_REJECTION_CODE
             }
             Self::ProfileOwnerCatalog(_) => NODE_SCENE_PROFILE_OWNER_CATALOG_REJECTION_CODE,
-            Self::ProfileAuthoring(_) | Self::ProfileRelations(_) => {
-                NODE_SCENE_PROFILE_AUTHORING_REJECTION_CODE
-            }
+            Self::ProfileAuthoring(_) => NODE_SCENE_PROFILE_AUTHORING_REJECTION_CODE,
             Self::Aggregate(_) | Self::SceneRelations(_) => {
                 NODE_SCENE_AGGREGATE_AUTHORING_REJECTION_CODE
             }

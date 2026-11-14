@@ -111,7 +111,6 @@ where
                     | NodeSceneConstructionRejection::AppearanceRelations(_)
                     | NodeSceneConstructionRejection::GeometryRelations(_)
                     | NodeSceneConstructionRejection::AnimationRelations(_)
-                    | NodeSceneConstructionRejection::ProfileRelations(_)
                     | NodeSceneConstructionRejection::DeformationRelations(_)
                     | NodeSceneConstructionRejection::SpatialRelations(_)
                     | NodeSceneConstructionRejection::SceneRelations(_)
@@ -382,10 +381,6 @@ where
         },
         SceneRelationFailure::Animation(cause) => match cause.into_authoring(input.animations()) {
             Some(cause) => NodeSceneConstructionRejection::AnimationRelations(cause).into(),
-            None => SceneConstructionRejection::construction_invariant(),
-        },
-        SceneRelationFailure::Profile(cause) => match cause.into_authoring() {
-            Some(cause) => NodeSceneConstructionRejection::ProfileRelations(cause).into(),
             None => SceneConstructionRejection::construction_invariant(),
         },
         SceneRelationFailure::Spatial(cause) => {

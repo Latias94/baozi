@@ -2878,3 +2878,32 @@ The report retains246 summary rows and all limitations. No production treatment
 is selected solely from these inclusive clocks. Keep source-selection authority
 consolidation as a common interface question; do not present it as the measured
 main residual or reopen closed micro-experiments. The overall goal remains active.
+
+### Qualify Profile references at their actual writer (2026-11-15)
+
+The [complete Profile cut](../reviews/2026-11-15-profile-checked-writes.md)
+deletes final source/resource, origin owner/source/order and metadata-owner
+replay for Fresh and Space. Fresh construction already checks the complete
+actual layout; Space shares those same owners and preserves addresses.
+Keep Selected actual rewritten-metadata closure, the real Validate/DraftBuilt
+boundary, all remaining deferred domain relations, cumulative limits and
+physical lifetime. Delete the complete algorithm/work quote and unreachable
+error/adapter, with its dedicated traversal test. Literal action contract is v29.
+
+All 2087 affected tests/six skips, strict affected lint, independent Scene9,
+assets145/one skip, all fuzz-target checks and fmt pass. Two reversed-order
+24-path ordinary rounds pass every analytic/precision oracle, with zero
+repeated gains and zero repeated regressions. STL1 Import80.667/82.9165 to
+79.708/81.3545us does not exceed dispersion. Retain the responsibility cleanup
+without claiming a latency repair or rerunning an adjacent micro-experiment.
+The report exports all48 rows and actual reduced Import action evidence.
+
+One separate read-only Space audit finds that six-domain actual/source
+correspondence is followed by the entire Fresh relation scan. Its complete
+reference-preservation argument and private-constructor boundaries justify
+preparing one Space consumer/adapter deletion draft. No draft is applied while
+this Profile source is frozen. Also challenge whether functional correspondence
+requires runtime recalculation by the same conversion helpers: keep all checks
+that uniquely own new numerical predicates, source qualification or external
+values, rather than preserving a second full traversal by assumption. No new
+Space timing benefit or implementation is claimed at this checkpoint.

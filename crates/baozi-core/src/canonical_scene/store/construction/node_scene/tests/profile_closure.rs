@@ -5,11 +5,9 @@ use crate::canonical_scene::store::construction::{
 };
 use crate::canonical_scene::store::production::*;
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
-use crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work;
 use crate::canonical_scene::store::typed_storage::profile::{
     ProfileStorage, StoredMetadataValue, StoredResourceStability,
 };
-use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::extension::{ExtensionArrayRef, ExtensionMediaType, ExtensionValueRef};
 use crate::math::{Color, Mat4, Vec2, Vec3, Vec4};
 use crate::provenance::{ContentDigest, ResourceIdentity, SourceDisplayName, SourceObjectLocator};
@@ -170,24 +168,6 @@ fn retain(
         .map_err(Rejection::Materialization)?
 }
 
-#[derive(Default)]
-struct Relations {
-    completed: u64,
-    deny_before: Option<u64>,
-}
-
-impl TypedStorageValidationControl for Relations {
-    type Error = u64;
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, u64> {
-        if self.deny_before == Some(self.completed) {
-            return Err(self.completed);
-        }
-        let value = action();
-        self.completed += 1;
-        Ok(Some(value))
-    }
-}
-
 fn with_retained<R>(
     input: ProfileAuthoringBatch<'_>,
     map: &[u32],
@@ -196,15 +176,6 @@ fn with_retained<R>(
     let (factory, mut operation) = operation(OperationControl::default(), u64::MAX);
     let storage = retain(&mut operation, input, map, SceneValidationLimits::default())
         .expect("the real profile writer must accept the fixture");
-    let mut control = Relations::default();
-    assert_eq!(
-        storage.validate_relations(&mut control, layout(map.len())),
-        Ok(Ok(true))
-    );
-    assert_eq!(
-        Some(control.completed),
-        profile_relation_work(&storage, layout(map.len()))
-    );
     let result = body(&storage);
     drop(storage);
     drop(operation);
@@ -1133,25 +1104,5 @@ fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fal
                 resource_count: 1
             }
         ));
-    });
-}
-
-#[test]
-fn actual_relations_are_cancellable_without_enumerating_unannotated_owners() {
-    with_source_inventory(|input| {
-        with_retained(input, &[1], |profile| {
-            let work = profile_relation_work(profile, layout(1)).unwrap();
-            for denied in 0..work {
-                let mut control = Relations {
-                    completed: 0,
-                    deny_before: Some(denied),
-                };
-                assert_eq!(
-                    profile.validate_relations(&mut control, layout(1)),
-                    Err(denied)
-                );
-                assert_eq!(control.completed, denied);
-            }
-        })
     });
 }

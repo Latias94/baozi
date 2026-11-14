@@ -90,6 +90,15 @@ boundaries without isolating executable pages, allocator or cache state.
 All736 first/last observations agree and pass their existing oracles; no
 production source changes or ordinary speedup claims follow this measurement.
 
+The subsequent [Profile writer-ownership deletion](2026-11-15-profile-checked-writes.md)
+removes a verified duplicate source/origin/metadata scan and unreachable failure
+branches. Fresh writes already use the actual completed layout, and Space shares
+those exact owners. Selected rewritten metadata still closes against its actual
+destination. Its 24-path paired experiment has zero repeated gains or regressions;
+STL1 Import80.667/82.9165→79.708/81.3545us remains inside both IQRs. Keep this
+as removed redundant responsibility, not another claimed repair of first use.
+All2087 affected tests, strict lint and both public consumers pass.
+
 ## Directory coupling removed without a stable latency gain
 
 Adding only a missing Normal field previously planned and reconstructed logical-mesh

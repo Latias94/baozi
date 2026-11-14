@@ -155,6 +155,15 @@ where it could help; it is not a priced main-root repair. If the next question i
 specifically executable-page versus allocation/cache first use, it needs a
 separate causal observation. These coarse clocks cannot answer it.
 
+A follow-up read-only review of the actual construction/share factories finds
+no new complete responsibility to collapse. Physical leases follow the last
+shared allocation owner; operation attribution ends or rolls back this
+invocation's new-output budget. Neither replaces the other. Sharing already
+clones the concrete immutable owner without a new allocation or attribution.
+The previously identified bytes/shape reconciliation is not reopened. This
+source conclusion does not price the factory shell or prove its implementation
+optimal; no new factory treatment is selected.
+
 The final ordinary14-case/110-path and five-RSS results remain those in the
 [Attribute-origin report](2026-11-14-attribute-direct-origins.md). Sixteen original
 paths still exceed3x, and the user's1.2x objective remains unmet. No production

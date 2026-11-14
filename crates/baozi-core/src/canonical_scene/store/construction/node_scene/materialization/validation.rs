@@ -41,8 +41,9 @@ where
         | Rejection::AnimationRelations(cause) => animation_validation_error(cause),
         Rejection::SpatialAuthoring(SpatialAuthoringFailure::Semantic(cause))
         | Rejection::SpatialRelations(cause) => spatial_validation_error(cause),
-        Rejection::ProfileAuthoring(ProfileAuthoringFailure::Semantic(cause))
-        | Rejection::ProfileRelations(cause) => profile_validation_error(cause),
+        Rejection::ProfileAuthoring(ProfileAuthoringFailure::Semantic(cause)) => {
+            profile_validation_error(cause)
+        }
         Rejection::Aggregate(cause) | Rejection::SceneRelations(cause) => {
             aggregate_validation_error(cause)
         }

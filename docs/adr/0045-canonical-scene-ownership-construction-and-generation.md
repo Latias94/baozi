@@ -225,7 +225,9 @@ attribute addresses; if they require a profile-state rewrite, its actual metadat
 against the output before the constructor returns the existing candidate.
 Selected does not replay relations over those preserved columns or shared domains, or allocate
 and initialize their relation scratch. Space retains explicit
-source/result correspondence and full relation closure; fresh construction retains full closure.
+source/result correspondence and the remaining actual destination relations. Fresh Profile
+construction qualifies references against complete final tables; Space shares its exact owners.
+Those routes do not repeat Profile writer checks at the final relation boundary.
 No global validation switch, caller skip flag, inherited proof or transported count plan selects
 these obligations.
 
@@ -477,7 +479,7 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v28` contract describes the concrete
+`typed-scene-preparation-actions/v29` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 Generated Smooth normals may use V Vertex rows instead of C Corner rows when their actual
 vertex accumulators establish full vertex coverage and smoothing groups are absent or uniformly
@@ -570,11 +572,12 @@ descriptors also retain their owners and ranges, the edit shares the actual stat
 allocating, copying and sorting those same rows. Space conversion preserves these addresses by
 construction; selected geometry determines descriptor changes during its existing planning passes.
 Attribute origins live in their actual descriptors, so their removal or shifted addresses do not
-rebuild profile state. Deleted or shifted entity metadata still requires a state rewrite. Fresh
-and Space final profile relations close real
-source-to-resource links, supplied origin owner/source references and entity/source metadata owners
-against the actual destination. They perform no absent-origin coverage pass, graph-address check,
-text/scalar replay or writer-layout proof. Selected closes only actual rewritten metadata owners;
+rebuild profile state. Deleted or shifted entity metadata still requires a state rewrite.
+The fresh writer checks real source-to-resource links, supplied origin owner/source references
+and entity/source metadata owners against the complete actual destination-domain layout, while
+the node map still belongs to construction. Space shares those three exact Profile owners and
+its existing correspondence preserves their addresses. A final replay of those same checks and
+its source/origin/metadata work quote are removed. Selected closes actual rewritten metadata owners;
 its unchanged source/resource inventory and flat-origin domains introduce no new references. An
 entirely shared profile has no relation traversal. A remaining relation failure after complete tables retains DraftBuilt; a malformed
 local input rejected before complete tables cannot claim that boundary.

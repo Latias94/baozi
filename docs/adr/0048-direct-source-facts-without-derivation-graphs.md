@@ -112,8 +112,13 @@ still follows actual owner remapping and may require a profile-state rewrite.
 Selected completion closes only that actual rewritten metadata's owners against
 the destination. An entirely shared profile introduces no new source/resource,
 origin or metadata reference to validate. Actual consumed construction work still
-passes its total limit check. Fresh construction and Space retain their complete
-relation closure; this change introduces no generic validation inheritance mode.
+passes its total limit check. Fresh Profile construction checks references against
+the complete actual domain layout and the same source inventory. Space shares
+the exact Profile owners and preserves their addresses through actual domain
+correspondence. Neither route repeats those writer checks at final relation
+closure; new Selected metadata owners still close against the actual destination.
+The remaining domain relations and real Validate boundary stay in place. There
+is no generic validation inheritance mode.
 
 Public source lookup retains its generation check and reads an Attribute's
 current descriptor directly. Semantic snapshots merge its present reference

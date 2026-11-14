@@ -7,7 +7,6 @@ use baozi_operation::{
     OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
 };
 
-use super::construction::node_scene::SceneEvidenceCounts;
 use super::construction::node_scene::scratch::{
     ScopedSceneRelationScratch, envelope_bytes, initialization_work, relation_scratch_capacities,
 };
@@ -20,7 +19,6 @@ use super::typed_storage::deformation::error::{
 };
 use super::typed_storage::deformation::relations::DeformationRelationError;
 use super::typed_storage::geometry::relations::{GeometryRelationError, geometry_relation_work};
-use super::typed_storage::profile::relations::{ProfileRelationError, profile_relation_work};
 use super::typed_storage::spatial::SpatialRelationError;
 use super::typed_storage::spatial::relations::{
     spatial_relation_work, validate_placement_relations,
@@ -34,7 +32,6 @@ pub(in crate::canonical_scene::store) enum SceneRelationFailure<E> {
     Geometry(GeometryRelationError),
     Deformation(DeformationRelationError),
     Animation(AnimationRelationError),
-    Profile(ProfileRelationError),
     Spatial(SpatialRelationError),
     Work { actual: u64, maximum: u64 },
     Scratch { actual: u64, maximum: u64 },
@@ -57,9 +54,6 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let maximum = limits.max_work();
-    let counts = SceneEvidenceCounts::from_tables(tables)
-        .and_then(SceneEvidenceCounts::profile_owner_layout)
-        .ok_or(SceneRelationFailure::Invariant)?;
     let known_work = [
         spatial_relation_work(tables.nodes.as_ref(), tables.spatial.as_ref()),
         appearance_relation_work(tables.appearance.rows.as_ref()),
@@ -68,7 +62,6 @@ where
             tables.animation.as_ref().clips.len(),
             tables.animation.as_ref().channels.len(),
         ),
-        profile_relation_work(&tables.profile, counts),
     ]
     .into_iter()
     .try_fold(construction_work, |sum, work| sum.checked_add(work?))
@@ -205,10 +198,6 @@ where
             &mut scratch.animation
         ),
         Animation
-    );
-    relation!(
-        tables.profile.validate_relations(execution, counts),
-        Profile
     );
     Ok(())
 }

@@ -36,7 +36,6 @@ use crate::canonical_scene::store::production::{
 
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
-use crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work;
 use crate::canonical_scene::store::typed_storage::profile::{
     ProfileStorage, StoredMetadataEntry, StoredMetadataValue,
 };
@@ -502,12 +501,14 @@ fn assert_valid_profile(tables: &SceneTables, plan: impl Into<ProfileValidationF
     assert_eq!(layout, plan.into().output_layout);
     let mut control = Control::default();
     assert_eq!(
-        tables.profile.validate_relations(&mut control, layout),
+        tables
+            .profile
+            .validate_metadata_relations(&mut control, layout),
         Ok(Ok(true))
     );
     assert_eq!(
-        Some(control.0),
-        profile_relation_work(&tables.profile, layout)
+        control.0,
+        u64::try_from(tables.profile.state.as_ref().metadata_entries.len()).unwrap()
     );
 }
 

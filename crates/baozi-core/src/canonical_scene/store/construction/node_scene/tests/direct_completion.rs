@@ -1348,13 +1348,11 @@ fn actual_validation_work(
     >,
     tables: &SceneTables,
 ) -> Result<(u64, u64), SceneConstructionRejection<Dimension>> {
-    use super::super::SceneEvidenceCounts;
     use super::super::scratch::{initialization_work, relation_scratch_capacities};
     use crate::canonical_scene::store::typed_storage::{
         animation::validation::relation_work as animation_relation_work,
         appearance::relations::appearance_relation_work,
-        geometry::relations::geometry_relation_work, profile::relations::profile_relation_work,
-        spatial::relations::spatial_relation_work,
+        geometry::relations::geometry_relation_work, spatial::relations::spatial_relation_work,
     };
 
     let before_sizing = execution.consumed_work()?;
@@ -1372,9 +1370,6 @@ fn actual_validation_work(
     let capacities = relation_scratch_capacities(tables, deformation).unwrap();
     let initialization = initialization_work(&capacities).unwrap();
     assert!(initialization > 0);
-    let owners = SceneEvidenceCounts::from_tables(tables)
-        .and_then(SceneEvidenceCounts::profile_owner_layout)
-        .unwrap();
     // Measure the validation portion from actual tables, independently of Core admission.
     let relations = [
         spatial_relation_work(tables.nodes.as_ref(), tables.spatial.as_ref()).unwrap(),
@@ -1386,7 +1381,6 @@ fn actual_validation_work(
             tables.animation.as_ref().channels.len(),
         )
         .unwrap(),
-        profile_relation_work(&tables.profile, owners).unwrap(),
     ]
     .into_iter()
     .sum::<u64>();

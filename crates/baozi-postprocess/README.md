@@ -64,7 +64,7 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
 evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
 backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
-count zero. The current work contract is `typed-scene-preparation-actions/v28`.
+count zero. The current work contract is `typed-scene-preparation-actions/v29`.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares
@@ -78,7 +78,10 @@ operation history. Preserved mesh/material/instance columns and shared node/spat
 deformation and animation owners need no repeated relation loops, sizing or scratch initialization;
 removed actions contribute no fabricated consumed work. Remaining actions still require admission
 under the original cumulative Core and Operation limits. Scene-space conversion keeps explicit
-source/result correspondence and full relation closure; fresh construction also keeps full closure.
+source/result correspondence and the remaining destination relations. Fresh Profile writers
+qualify references against complete actual domain tables; Space shares those exact owners.
+Neither repeats that source/origin/metadata scan at the final relation boundary. Selected metadata
+rewrites still close new owner coordinates against the actual destination.
 
 Geometry retains its mesh/instance/text directory separately from current primitive/attribute
 fields. Adding a builtin Normal/Tangent shares the unchanged directory and builds current field
