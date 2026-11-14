@@ -831,6 +831,75 @@ fn widely_separated_coordinates_preserve_direction_under_cyclic_permutation() {
 }
 
 #[test]
+fn two_term_determinants_keep_rounding_cancellation_and_signed_zero_bits() {
+    let tiny = f64::from(f32::from_bits(0x3200_0000));
+    let largest = f64::from(f32::MAX);
+    let smallest = f64::from(f32::from_bits(1));
+    for (triangle, expected) in [
+        (
+            [[0.0; 3], [1.0, tiny * 2.0, 0.0], [-tiny, 1.0, 0.0]],
+            0x3ff0_0000_0000_0000_u64,
+        ),
+        (
+            [[0.0; 3], [1.0, tiny * 6.0, 0.0], [-tiny, 1.0, 0.0]],
+            0x3ff0_0000_0000_0002,
+        ),
+        (
+            [
+                [0.0; 3],
+                [largest, smallest, 0.0],
+                [-smallest, largest, 0.0],
+            ],
+            (largest * largest).to_bits(),
+        ),
+        (
+            [[0.0; 3], [smallest, 0.0, 0.0], [0.0, smallest, 0.0]],
+            (smallest * smallest).to_bits(),
+        ),
+        ([[0.0; 3], [1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], 0),
+    ] {
+        for (order, reversed) in [
+            ([0, 1, 2], false),
+            ([1, 2, 0], false),
+            ([2, 0, 1], false),
+            ([0, 2, 1], true),
+            ([2, 1, 0], true),
+            ([1, 0, 2], true),
+        ] {
+            let actual = super::determinant(
+                triangle[order[0]],
+                triangle[order[1]],
+                triangle[order[2]],
+                0,
+                1,
+            );
+            let expected = if expected == 0 {
+                0
+            } else {
+                expected | (u64::from(reversed) << 63)
+            };
+            assert_eq!(actual.to_bits(), expected);
+        }
+    }
+    for signs in 0_u16..512 {
+        let mut triangle = [[0.0; 3]; 3];
+        for (ordinal, value) in triangle.as_flattened_mut().iter_mut().enumerate() {
+            *value = if signs & (1 << ordinal) == 0 {
+                0.0
+            } else {
+                -0.0
+            };
+        }
+        for (left, right) in [(1, 2), (2, 0), (0, 1)] {
+            assert_eq!(
+                super::determinant(triangle[0], triangle[1], triangle[2], left, right).to_bits(),
+                0
+            );
+        }
+    }
+}
+
+#[test]
 fn exact_collinearity_survives_widely_separated_coordinates() {
     let epsilon = 2.0_f32.powi(-60);
     let positions = [[1.0; 3], [epsilon; 3], [0.0; 3]];

@@ -2715,3 +2715,15 @@ product guard bit-equivalent under the existing narrow-source contract, includin
 signed zeros and midpoint rounding. Any later guard-only experiment must keep
 the general expansion and price an analytic all-six-nonzero oblique fallback;
 no such algorithm change is implemented in this qualified reader checkpoint.
+
+### Close the two-term determinant experiment (2026-11-14)
+
+The [guard-only trial](../reviews/2026-11-14-two-term-determinant.md) passes
+all351 Postprocess tests and strict affected lint after an independent literal
+bit test first passes on the original algorithm. Two ordinary four-lane hit
+rounds and four-lane all-six-nonzero fallback rounds have zero repeated qualified
+gains or regressions. The intended1024-face Prepare80.187/82.375→72.8535/77.2295us
+differences are below the respective maximum IQRs. Remove the production guard;
+all611 accepted runtime inputs match75eab09 exactly. Keep the independent
+midpoint/cancellation/zero-sign regression. No broadened campaign or unchanged
+case retry follows this rejected numerical treatment. The goal remains active.

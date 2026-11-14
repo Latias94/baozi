@@ -123,6 +123,14 @@ zero repeated qualified wins. Twelve independent shape-control lanes have no
 repeated regressions. Keep the bounded representation improvement without
 claiming a stable speedup or changing the measurement rule.
 
+The later [two-term determinant experiment](2026-11-14-two-term-determinant.md)
+has a valid narrow-source equivalence proof but no repeated qualified timing
+gain. Zero-heavy GLB1024 Prepare80.187/82.375→72.8535/77.2295us stays within
+the endpoint IQRs. An independent oblique all-six-nonzero control also has no
+repeated gain or regression. The production guard is removed; only independent
+rounding/cancellation/signed-zero tests remain. Mathematical simplification
+alone is not an effective repair for the remaining gap.
+
 Recent ordinary directory-candidate prices, in microseconds, are:
 
 | Lane | Baozi R1/R2 | Contemporary Assimp R1/R2 |

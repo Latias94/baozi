@@ -269,6 +269,15 @@ The next bounded mathematical experiment may change only the existing zero-term
 determinant guard after a bit-equivalence audit, including an explicit
 all-six-nonzero fallback control. It is not implemented in this checkpoint.
 
+**Two-term guard outcome, 2026-11-14:** The
+[single guarded experiment](../reviews/2026-11-14-two-term-determinant.md)
+passes351 Postprocess tests and strict affected lint, but both four-lane hit and
+fallback comparisons have zero repeated qualified gains/regressions. The
+production predicate is restored; all611 accepted runtime hashes match75eab09.
+Retain the independently useful bit-contract test, which passes on the original
+algorithm before the treatment. No new full-matrix/RSS run is attributed to this
+rejected implementation. The overall goal remains active.
+
 ---
 
 ## Product Contract
