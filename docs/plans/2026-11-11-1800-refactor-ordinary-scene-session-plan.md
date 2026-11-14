@@ -2727,3 +2727,33 @@ differences are below the respective maximum IQRs. Remove the production guard;
 all611 accepted runtime inputs match75eab09 exactly. Keep the independent
 midpoint/cancellation/zero-sign regression. No broadened campaign or unchanged
 case retry follows this rejected numerical treatment. The goal remains active.
+
+### Reduce sparse F64 magnitude work through its stored values (2026-11-14)
+
+The [shared normal query](../reviews/2026-11-14-sparse-f64-magnitude.md) replaces
+logical sparse binary lookups with physical explicit-tuple traversal and one
+default only when the logical Position domain uses it. The complete logical
+maximum, F64 scale, output bits, actual source representation, bounded control
+and publication remain identical. Both normal routes use the same private
+query; tangent magnitude collection already has the correct physical traversal.
+The current action contract advances to v27 without retaining deleted work.
+
+Two matched public-caller rounds with 100003 logical rows/two explicit tuples
+reduce complete operation 399.271/423.396→24.5205/23.708 us, beyond both IQRs.
+Consumed actions 14319→33 and staging 960→960 bytes agree with the algorithmic
+change. The seven-logical-row control still consumes 33 actions and has no
+qualified gain or regression. All 184 fresh child operations agree on full
+imported/prepared snapshot digests for their logical size. This is a supplemental
+public sparse caller, not a new Assimp corpus or a claimed ordinary timing gain.
+
+Four focused tests and 353 all-feature Postprocess tests/two skips pass, alongside
+strict affected all-target lint/fmt. The old test requiring `ceil(N/7)` magnitude
+actions is replaced by actual output/representation/work/staging obligations.
+Twelve original/supplemental ordinary control paths have zero repeated qualified
+gains or regressions, with all existing precision/semantic oracles intact.
+Actual consumers pass 145 assets/one skip, 9 independent Scene and 16 fuzz-library
+tests. A missed live fuzz v26 assertion causes seven initial failures; migrating
+that assertion closes all failures without changing the priced runtime.
+All fuzz bins and root/assets/Scene/fuzz formatting pass. Previous
+complete 110/RSS/archive receipts retain their actual source identity.
+The overall goal remains active.

@@ -377,8 +377,10 @@ fn ungrouped_smooth_keeps_analytic_normals_across_source_and_output_widths() {
                     let mut expected_events = vec![WorkEvent::Checkpoint];
                     if positions.is_f64() {
                         expected_events.extend([
-                            WorkEvent::Begin(Action::PositionMagnitude {
-                                sparse: positions.is_sparse(),
+                            WorkEvent::Begin(if positions.is_sparse() {
+                                Action::StoredPositionMagnitude
+                            } else {
+                                Action::PositionMagnitude { sparse: false }
                             }),
                             WorkEvent::Complete,
                             WorkEvent::Begin(Action::PrimitiveScale),
@@ -1484,6 +1486,135 @@ fn magnitude_admission_and_storage_error_have_distinct_completions() {
             assert_eq!(result, Err(Error::InvalidPositionStorage { vertex: 4 }));
             assert_eq!(events.len(), 2);
             assert_eq!(events[1], WorkEvent::Complete);
+        }
+    }
+}
+
+#[test]
+fn sparse_magnitude_retains_full_domain_values_without_unused_defaults() {
+    for (logical_count, indices, values, default, expected) in [
+        (0, &[][..], &[][..], [f64::MAX; 3], 0.0),
+        (9, &[][..], &[][..], [-0.0, -7.0, 2.0], 7.0),
+        (
+            3,
+            &[0, 1, 2][..],
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0][..],
+            [f64::MAX; 3],
+            1.0,
+        ),
+        (
+            8,
+            &[0, 2, 7][..],
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -f64::MAX, 0.0][..],
+            [3.0; 3],
+            f64::MAX,
+        ),
+        (
+            8,
+            &[0, 2, 7][..],
+            &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0][..],
+            [-7.0, 0.0, 0.0],
+            7.0,
+        ),
+    ] {
+        let positions = super::BoundPositions {
+            count: logical_count,
+            data: baozi_core::AttributeData::SparseF64 {
+                lanes: 3,
+                logical_count: logical_count as u32,
+                indices,
+                values,
+                default: &default,
+            },
+        };
+        let mut events = Vec::new();
+        let maximum = positions
+            .maximum_magnitude(&mut |event| {
+                record_event(&mut events, event);
+                Ok::<_, Infallible>(())
+            })
+            .unwrap();
+        assert_eq!(maximum.to_bits(), expected.to_bits());
+        assert_eq!(
+            maximum.to_bits(),
+            super::logical_maximum_magnitude(positions, &mut |_| Ok::<_, Infallible>(()))
+                .unwrap()
+                .to_bits()
+        );
+        assert_eq!(
+            events,
+            if logical_count == 0 {
+                Vec::new()
+            } else {
+                vec![
+                    WorkEvent::Begin(Action::StoredPositionMagnitude),
+                    WorkEvent::Complete,
+                ]
+            }
+        );
+    }
+}
+
+#[test]
+fn sparse_magnitude_default_obeys_chunk_admission_and_logical_error_coordinates() {
+    let action = Action::StoredPositionMagnitude;
+    assert_eq!(action.chunk_len(), 64);
+    assert_eq!(
+        usize::from(action.control_cost()),
+        baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS
+    );
+    let indices: Vec<u32> = (0..64).collect();
+    let values = [1.0; 64 * 3];
+    for (indices, logical_count, expected_vertex, expected_actions) in [
+        (indices.as_slice(), 65, 64, 2),
+        ([0, 2, 4].as_slice(), 8, 1, 1),
+        ([1, 3, 5].as_slice(), 8, 0, 1),
+    ] {
+        for rejected_event in [
+            None,
+            Some(WorkEvent::Begin(action)),
+            Some(WorkEvent::Complete),
+        ] {
+            let mut events = Vec::new();
+            let mut begins = 0;
+            let result = super::sparse_maximum_magnitude(
+                logical_count,
+                indices,
+                &values[..indices.len() * 3],
+                &[0.0, f64::INFINITY, 0.0],
+                &mut |event| {
+                    record_event(&mut events, event);
+                    if matches!(event, WorkEvent::Begin(_)) {
+                        begins += 1;
+                    }
+                    if begins == expected_actions && Some(event) == rejected_event {
+                        Err("magnitude rejected")
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!(begins, expected_actions);
+            assert_eq!(
+                result,
+                Err(if rejected_event.is_some() {
+                    Error::Control("magnitude rejected")
+                } else {
+                    Error::PositionNumerical {
+                        vertex: expected_vertex,
+                        component: 1,
+                        issue: crate::GeometryNumericIssue::NonFiniteInput,
+                    }
+                })
+            );
+            assert_eq!(
+                events.last().copied(),
+                Some(if rejected_event == Some(WorkEvent::Begin(action)) {
+                    WorkEvent::Begin(action)
+                } else {
+                    WorkEvent::Complete
+                })
+            );
         }
     }
 }

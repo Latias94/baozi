@@ -129,7 +129,7 @@ without constructing a canonical operation.
 `committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
 `published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
 buffers, not an encoded record graph or terminal record count. Inline Space facts count zero.
-The current work contract is `typed-scene-preparation-actions/v26`, with semantic catalog revision 2.
+The current work contract is `typed-scene-preparation-actions/v27`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
 Version21 uses the Scene's actual immutable topology summary for whole-Scene discovery when
@@ -212,7 +212,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v26"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v27"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
@@ -295,17 +295,21 @@ Its sole production binding borrows a sealed Scene attribute; Core's finite scal
 qualify dense values, sparse explicit values and defaults at their actual write boundaries.
 The F32 kernel therefore performs no repeated whole-domain finite scan. A narrow source must
 return exact F32-to-F64 widenings so the determinant arithmetic above retains its prerequisites.
-F64 still collects magnitudes over every logical position, including unused vertices and implicit
-defaults, before deriving one primitive-wide scale. Referenced-only collection changes numerical
-admissibility and is not permitted. Complete pre-projection source qualification remains in Core,
+F64 still collects the maximum magnitude over the complete logical Position domain, including
+unused vertices and implicit defaults, before deriving one primitive-wide scale. Dense sources
+visit every row; sparse sources visit every explicit tuple and the default exactly once if the
+logical domain uses it. A completely covered sparse domain ignores its retained default for this
+reduction. Referenced-only collection changes numerical admissibility and is not permitted.
+Complete pre-projection source qualification remains in Core,
 because discarded source values cannot be recovered from the final retained attribute.
 Selector bounds, exact scaling, face/accumulation checks, normalization and output rounding remain
 at their actual use sites. NormalIssue has no NonFinitePosition variant: real nonfinite user input
 is rejected during authoring/import, before this operation can bind its positions.
 The v20 action contract removes the F32 position prefix and names the surviving F64 action
 PositionMagnitude. It adds no replacement charge for the deleted finite scan. The manual normal
-kernel diagnostic identifies the same change as `bounded-normal-actions/v4`; its JSON shape stays
-unchanged.
+kernel diagnostic now uses `bounded-normal-actions/v5` for the physical sparse magnitude query;
+its JSON shape stays unchanged. The v27 operation contract removes logical sparse magnitude
+lookups and repeated implicit-default visits without adding replacement actions.
 
 Ordering preserves the original Corner order within each smoothing bucket, including its
 floating accumulation and first-error attribution. Indexed Smooth input may use a stable

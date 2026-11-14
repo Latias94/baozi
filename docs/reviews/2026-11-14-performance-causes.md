@@ -18,6 +18,7 @@ the two rounds, in microseconds.
 | Common input observation | Every raw snapshot was hashed without an independent production requirement for the digest | Grid128 first import: 11863.979 / 11836.271 → 11250.938 / 11327.146 | Ordinary matched source treatment; actual authority, immutable owner, source paths and stability evidence retained |
 | Common normal generation | Independent faces still allocated ordering/cross buffers, sorted identities and traversed singleton smoothing buckets | Nonindexed GLB1024 prepare: 625.354 / 616.4585 → 94.875 / 95.0415 | Supplemental real missing-normal workload, not a replacement for the original fourteen cases; contemporary Assimp: 40.896 / 41.2705 |
 | Common Scene editing | Canonical profile rows were sorted again after an order-preserving owner remap | Named-mesh GLB256 prepare: 339.271 / 336.3955 → 258.8125 / 267.208 | Ordinary matched supplementary workload; 23.715 / 20.567% repeated reduction beyond both IQRs, with zero repeated regressions across eight observed paths |
+| Common sparse normal scaling | A full-domain magnitude reduction did a binary lookup for every logical vertex, repeatedly observing the same implicit default | Public normal operation, 100003 logical / two explicit Position rows: 399.271 / 423.396 → 24.5205 / 23.708 | Matched fresh public caller, same complete imported/prepared snapshots and exact output bits; 14319 → 33 actual actions, unchanged 960-byte staging peak; not an ordinary Assimp comparison |
 | glTF declaration reader | A generic structural tree was retained and replayed to build typed declarations despite having no remaining production consumer | Shared1024 import: 3506.792 / 3556.437 → 3380.083 / 3398.604 | Ordinary matched format-local experiment; six repeated gains across scaling/permuted paths, with no repeated regression |
 
 The source and qualification details are in the
@@ -27,7 +28,9 @@ The source and qualification details are in the
 [streamed glTF declarations](2026-11-13-streamed-gltf-declarations.md) reports.
 The [edited-profile order cut](2026-11-14-edited-profile-order.md) records the
 subsequent common edit repair.
-All five removed real work; none justifies removing finite checks, source-domain
+The [sparse F64 magnitude query](2026-11-14-sparse-f64-magnitude.md) now removes
+the logical sparse traversal while retaining the identical full-domain maximum.
+All six remove real work; none justifies removing finite checks, source-domain
 semantics or cancellation as a group.
 
 ## Causes located without an effective production repair
@@ -167,6 +170,10 @@ timing identities remain above3x. The report preserves all220 current rows.
 - Borrowing a descriptor once does not necessarily bind its representation.
   A general payload enum can still rediscover layout and width per value.
   Carry the concrete row representation into the numeric loop when useful.
+- Logical-domain semantics do not always require logical-row traversal. For a
+  sparse absolute maximum, all explicit tuples plus one actually used default
+  cover the complete value set. Keep unused explicit values, omit completely
+  covered defaults, and retire tests that prescribe the old redundant work.
 - Unchanged directories and changed fields need independent ownership only
   where actual edits benefit. Price new import headers alongside saved edit
   copies; allocation reduction alone does not establish lower latency.

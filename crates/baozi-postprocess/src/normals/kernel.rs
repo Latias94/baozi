@@ -28,6 +28,7 @@ pub(crate) enum Action {
     PositionMagnitude {
         sparse: bool,
     },
+    StoredPositionMagnitude,
     PrimitiveScale,
     FaceEvaluate {
         sparse: bool,
@@ -65,6 +66,7 @@ impl Action {
     pub(crate) const fn chunk_len(self) -> usize {
         match self {
             Self::PositionMagnitude { .. }
+            | Self::StoredPositionMagnitude
             | Self::FaceEvaluate { .. }
             | Self::DirectFaceAccumulate { .. }
             | Self::DirectVertexFinish
@@ -94,6 +96,7 @@ impl Action {
                     2
                 }
             }
+            Self::StoredPositionMagnitude => 4,
             Self::FaceEvaluate { sparse, wide, emit } => {
                 8 + if sparse { 99 } else { 0 }
                     + if wide { 9 } else { 0 }
@@ -204,6 +207,15 @@ pub(crate) trait PositionSource: Copy {
     fn is_f64(&self) -> bool;
     fn is_sparse(&self) -> bool;
     fn read<E>(&self, vertex: usize) -> Result<[f64; 3], Error<E>>;
+
+    /// Collects the full logical-domain absolute maximum, starting at zero.
+    /// The source admits its own bounded chunks outside any caller action.
+    fn maximum_magnitude<E>(
+        self,
+        control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+    ) -> Result<f64, Error<E>> {
+        logical_maximum_magnitude(self, control)
+    }
 }
 
 impl PositionSource for &[[f32; 3]] {
@@ -285,6 +297,22 @@ impl PositionSource for BoundPositions<'_> {
     }
     fn read<E>(&self, vertex: usize) -> Result<[f64; 3], Error<E>> {
         read_position_data(self.data, vertex)
+    }
+
+    fn maximum_magnitude<E>(
+        self,
+        control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+    ) -> Result<f64, Error<E>> {
+        match self.data {
+            AttributeData::SparseF64 {
+                lanes: 3,
+                indices,
+                values,
+                default,
+                ..
+            } => sparse_maximum_magnitude(self.count, indices, values, default, control),
+            _ => logical_maximum_magnitude(self, control),
+        }
     }
 }
 
@@ -506,7 +534,8 @@ pub(crate) enum Error<E> {
 /// fully referenced Vertex output. The caller supplies exactly C output slots here.
 ///
 /// Dense F32 work is O(C) for independent faces or vertex-bucket Smooth, O(C log C) for general Smooth.
-/// F64 adds O(V) to collect full-domain magnitudes for a single primitive scale.
+/// F64 collects full-domain magnitudes for a single primitive scale: O(V) for dense positions,
+/// O(K + 1) for K explicit sparse rows and one default only when the logical domain uses it.
 /// Sparse lookup has at most 33 comparisons per tuple. Grouped Smooth uses C caller-owned usize
 /// entries, optional V count/cursor entries bounded by C, and C / 3 face crosses.
 /// Independent faces need only constant stack space beyond the output.
@@ -729,6 +758,31 @@ fn primitive_scale<E>(
     if !positions.is_f64() {
         return Ok(None);
     }
+    let maximum = positions.maximum_magnitude(control)?;
+    Ok(Some(run_action(control, Action::PrimitiveScale, || {
+        Ok(precision::common_scale(maximum))
+    })?))
+}
+
+fn observe_position_magnitude<E>(
+    maximum: &mut f64,
+    vertex: usize,
+    position: [f64; 3],
+) -> Result<(), Error<E>> {
+    for (component, value) in position.into_iter().enumerate() {
+        precision::observe_magnitude(maximum, value).map_err(|issue| Error::PositionNumerical {
+            vertex,
+            component,
+            issue,
+        })?;
+    }
+    Ok(())
+}
+
+fn logical_maximum_magnitude<E>(
+    positions: impl PositionSource,
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<f64, Error<E>> {
     let mut maximum = 0.0_f64;
     let position_action = Action::PositionMagnitude {
         sparse: positions.is_sparse(),
@@ -738,22 +792,45 @@ fn primitive_scale<E>(
             let end = (positions.len() - start).min(position_action.chunk_len()) + start;
             for vertex in start..end {
                 let position = positions.read(vertex)?;
-                for (component, value) in position.into_iter().enumerate() {
-                    precision::observe_magnitude(&mut maximum, value).map_err(|issue| {
-                        Error::PositionNumerical {
-                            vertex,
-                            component,
-                            issue,
-                        }
-                    })?;
-                }
+                observe_position_magnitude(&mut maximum, vertex, position)?;
             }
             Ok(())
         })?;
     }
-    Ok(Some(run_action(control, Action::PrimitiveScale, || {
-        Ok(precision::common_scale(maximum))
-    })?))
+    Ok(maximum)
+}
+
+fn sparse_maximum_magnitude<E>(
+    logical_count: usize,
+    indices: &[u32],
+    values: &[f64],
+    default: &[f64],
+    control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
+) -> Result<f64, Error<E>> {
+    let mut maximum = 0.0_f64;
+    let mut first_default = 0;
+    let stored_count = indices.len() + usize::from(indices.len() < logical_count);
+    let action = Action::StoredPositionMagnitude;
+    for start in (0..stored_count).step_by(action.chunk_len()) {
+        run_action(control, action, || {
+            let end = start + (stored_count - start).min(action.chunk_len());
+            for row in start..end {
+                let (vertex, position) = match indices.get(row) {
+                    Some(&index) => {
+                        let vertex = index as usize;
+                        if vertex == first_default {
+                            first_default += 1;
+                        }
+                        (vertex, position_tuple(values, row, vertex)?)
+                    }
+                    None => (first_default, position_tuple(default, 0, first_default)?),
+                };
+                observe_position_magnitude(&mut maximum, vertex, position)?;
+            }
+            Ok(())
+        })?;
+    }
+    Ok(maximum)
 }
 
 /// Keeps the width-dependent numeric validation shared by every normal face evaluation.

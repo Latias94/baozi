@@ -704,6 +704,17 @@ fn unused_f64_positions_and_sparse_defaults_participate_in_the_common_scale() {
             }
         );
 
+        let mut unused_explicit = Fixture::triangle(triangle, Storage::Sparse { logical_count: 7 });
+        unused_explicit.positions.push([f64::MAX, 0.0, 0.0]);
+        assert_eq!(
+            reject(&unused_explicit, mode),
+            NormalIssue::PositionNumerical {
+                vertex: 1,
+                component: 0,
+                issue: GeometryNumericIssue::ScalingUnderflow,
+            }
+        );
+
         let mut sparse = Fixture::triangle(triangle, Storage::Sparse { logical_count: 7 });
         sparse.positions.insert(0, [0.0; 3]);
         sparse.indices = vec![1, 2, 3];
@@ -780,24 +791,26 @@ fn f32_only_inputs_keep_f32_output_and_f64_position_widens_f32_replacement() {
 }
 
 #[test]
-fn sparse_f64_logical_domain_is_scanned_without_densifying_positions() {
-    let logical_count = 100_003;
-    let fixture = Fixture::triangle(
-        [[-0.0, 0.0, -0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        Storage::Sparse { logical_count },
-    );
-    let result = generate(&fixture, NormalMode::Smooth);
-    assert_normals(&result.0, Width::F64, &[[0.0, 0.0, 1.0]; 3]);
-    let resources = result.1.resources();
-    assert!(resources.peak_staging_bytes() < 64 * 1024);
-    assert_eq!(resources.committed_scene_outputs(), 1);
-    // Full-domain F64 magnitude collection admits at most seven rows per work chunk.
-    let magnitude_chunks = u64::from(logical_count).div_ceil(7);
-    let attempted = resources.attempted_work_actions();
-    let consumed = resources.consumed_work_actions();
-    assert!(consumed >= magnitude_chunks);
-    assert!(attempted >= consumed);
-    assert!(attempted < magnitude_chunks + 10_000);
+fn sparse_f64_magnitude_work_depends_on_stored_rows_without_densifying_positions() {
+    for mode in [NormalMode::Flat, NormalMode::Smooth] {
+        let observations = [7, 100_003].map(|logical_count| {
+            let fixture = Fixture::triangle(
+                [[-0.0, 0.0, -0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                Storage::Sparse { logical_count },
+            );
+            let result = generate(&fixture, mode);
+            assert_normals(&result.0, Width::F64, &[[0.0, 0.0, 1.0]; 3]);
+            let resources = result.1.resources();
+            assert!(resources.peak_staging_bytes() < 64 * 1024);
+            assert_eq!(resources.committed_scene_outputs(), 1);
+            let attempted = resources.attempted_work_actions();
+            let consumed = resources.consumed_work_actions();
+            assert!(consumed > 0);
+            assert_eq!(attempted, consumed);
+            (attempted, consumed, resources.peak_staging_bytes())
+        });
+        assert_eq!(observations[0], observations[1]);
+    }
 }
 
 #[test]
