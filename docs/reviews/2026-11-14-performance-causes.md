@@ -76,6 +76,20 @@ per call. Historical warm samples or fewer actions cannot select the next
 refactor by themselves. Existing empty-header, batching, layout and prewarming
 experiments remain closed.
 
+That [current same-source diagnostic](2026-11-15-current-first-use.md) now runs.
+The plain complete caller reproduces OBJ1 first/subsequent Prepare at
+23.5415/24.792 versus2.667/2.667us. Instrumented per-child first-use differences
+put actual destination construction/sharing at5.833/5.9375us, source planning
+at3.7915/3.791us, input binding outside Normal production at3.356/3.188us,
+and Normal production at3.4585/3.3965us. Evidence is0.333/0.375us and direct
+completion0.875/0.958us. The excess is distributed; source-plan consolidation
+is not established as the main repair. STL materialization contributes
+26.29175/25.146us of the57.89575/57.3125us diagnostic first-use difference,
+with selection and parser work also visible. These locate responsibility
+boundaries without isolating executable pages, allocator or cache state.
+All736 first/last observations agree and pass their existing oracles; no
+production source changes or ordinary speedup claims follow this measurement.
+
 ## Directory coupling removed without a stable latency gain
 
 Adding only a missing Normal field previously planned and reconstructed logical-mesh

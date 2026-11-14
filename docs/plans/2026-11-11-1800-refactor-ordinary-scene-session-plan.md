@@ -2856,3 +2856,25 @@ first/subsequent caller control and coarse responsibility split before selecting
 that refactor. Do not reopen closed micro-experiments. The separately audited
 fresh/Space Profile relation deletion remains an unapplied draft; it contributes
 no timing claim and is not automatically the next treatment.
+
+### Reassess complete first-use responsibilities before another treatment (2026-11-15)
+
+The [current complete-caller diagnostic](../reviews/2026-11-15-current-first-use.md)
+executes the two reviews' distinguishing measurement, using current production
+source122cb2b with plain and coarse-phase executables. All368 fresh children
+complete;736 first/last analytic/precision summaries agree, as do all subsequent
+non-time observations. Original endpoint clocks and destruction locations stay
+unchanged. The plain current OBJ1 Prepare first/subsequent values are
+23.5415/24.792 versus2.667/2.667us; those different driver executables do not
+replace ordinary42.4585/43.396us observations.
+
+Per-child instrumented first-use differences are distributed: destination
+construction/sharing5.833/5.9375us, source plan3.7915/3.791us, input binding
+3.356/3.188us and Normal production3.4585/3.3965us. Evidence and direct
+completion are smaller. STL actual materialization is the leading boundary,
+26.29175/25.146us of the57.89575/57.3125us complete difference, without
+distinguishing individual domain owners or code-page/allocation/cache effects.
+The report retains246 summary rows and all limitations. No production treatment
+is selected solely from these inclusive clocks. Keep source-selection authority
+consolidation as a common interface question; do not present it as the measured
+main residual or reopen closed micro-experiments. The overall goal remains active.
