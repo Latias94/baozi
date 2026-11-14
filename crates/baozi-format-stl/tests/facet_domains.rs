@@ -2,9 +2,9 @@ mod common;
 
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, MaterialAssignment,
-    PrimitiveRef, SourceObjectKind, SourceObjectLocatorRef,
+    PrimitiveRef, SceneProfileOwner, SourceObjectKind, SourceObjectLocatorRef,
 };
-use baozi_import::ResourceKind;
+use baozi_import::{DiagnosticSeverity, ResourceKind};
 use baozi_postprocess::{
     ExistingNormals, NormalMode, NormalOptions, PostProcessControl, PostProcessRunDisposition,
     TangentPolicy, generate_normals, list_vertices, triangle_vertices,
@@ -104,84 +104,113 @@ fn coincident_ascii_and_binary_facets_retain_source_domains_and_exact_scalar_bit
 
 #[test]
 fn omitted_empty_solids_do_not_renumber_later_source_solids() {
-    let source = format!(
-        "solid empty\nendsolid empty\n{}solid empty\nendsolid empty\n{}",
-        ascii_triangle("same name"),
-        ascii_triangle("same name"),
-    );
-    let report = import_bytes("solid-ordinals.stl", source.as_bytes()).unwrap();
-    assert_eq!(report.diagnostics().len(), 2);
-    let scene = report.scene();
-    assert_eq!(scene.mesh_count(), 2);
-    assert_eq!(scene.source_identity_count(), 2);
-    assert_eq!(scene.profile_resource_count(), 1);
-    for (mesh, ordinal) in scene.meshes().zip([1, 3]) {
-        assert_eq!(mesh.name(), Some("same name"));
-        assert_eq!(mesh.morph_target_count(), 0);
-        assert!(mesh.default_morph_weights().is_empty());
-        let primitive = mesh.primitives().next().unwrap();
-        assert_eq!(primitive.morph_target_count(), 0);
-        assert!(primitive.influences().is_none());
-        for owner in [mesh.metadata_owner(), primitive.metadata_owner()] {
-            let source = scene
-                .source_origin(owner)
+    let empty_solid = "solid empty\nendsolid empty\n";
+    let triangle = ascii_triangle("same name");
+    for (source, source_ordinals) in [
+        (
+            format!("{empty_solid}{triangle}{empty_solid}{triangle}"),
+            &[1, 3][..],
+        ),
+        (format!("{empty_solid}{empty_solid}{triangle}"), &[2][..]),
+    ] {
+        let report = import_bytes("solid-ordinals.stl", source.as_bytes()).unwrap();
+        assert_eq!(report.diagnostics().len(), 2);
+        for diagnostic in report.diagnostics() {
+            assert_eq!(diagnostic.severity(), DiagnosticSeverity::Warning);
+            assert_eq!(diagnostic.code().as_str(), "stl.empty_solid");
+            assert_eq!(diagnostic.source().as_str(), "solid-ordinals.stl");
+        }
+        let scene = report.scene();
+        assert_eq!(scene.mesh_count(), source_ordinals.len());
+        assert_eq!(scene.primitive_count(), source_ordinals.len());
+        assert_eq!(scene.source_identity_count(), source_ordinals.len());
+        assert_eq!(scene.profile_resource_count(), 1);
+        for ((owner_index, mesh), ordinal) in scene
+            .meshes()
+            .enumerate()
+            .zip(source_ordinals.iter().copied())
+        {
+            assert_eq!(mesh.name(), Some("same name"));
+            assert_eq!(mesh.primitive_count(), 1);
+            assert_eq!(mesh.morph_target_count(), 0);
+            assert!(mesh.default_morph_weights().is_empty());
+            assert_eq!(
+                mesh.metadata_owner().descriptor(),
+                SceneProfileOwner::LogicalMesh(owner_index as u32)
+            );
+            let primitive = mesh.primitives().next().unwrap();
+            assert_eq!(primitive.morph_target_count(), 0);
+            assert!(primitive.influences().is_none());
+            assert_eq!(
+                primitive.metadata_owner().descriptor(),
+                SceneProfileOwner::Primitive(owner_index as u32)
+            );
+            let origin = scene
+                .source_origin(mesh.metadata_owner())
                 .unwrap()
                 .expect("a retained solid keeps its direct source declaration");
+            assert_eq!(
+                scene.source_origin(primitive.metadata_owner()).unwrap(),
+                Some(origin)
+            );
+            assert_eq!(origin.resource().identity(), "solid-ordinals.stl");
+            assert_eq!(origin.format(), baozi_format_stl::FORMAT_ID);
+            assert_eq!(
+                origin.locator(),
+                SourceObjectLocatorRef::Indexed {
+                    kind: SourceObjectKind::Mesh,
+                    index: ordinal
+                }
+            );
+            for attribute in primitive.attributes() {
+                assert!(
+                    scene
+                        .source_origin(attribute.metadata_owner())
+                        .unwrap()
+                        .is_none()
+                );
+            }
+        }
+        for instance in scene.mesh_instances() {
+            assert!(instance.skin().is_none());
+            assert!(instance.morph_weights().is_none());
+        }
+        for owner in [
+            scene.metadata_owner(),
+            scene.materials().next().unwrap().metadata_owner(),
+        ]
+        .into_iter()
+        .chain(scene.nodes().map(|node| node.metadata_owner()))
+        .chain(
+            scene
+                .mesh_instances()
+                .map(|instance| instance.metadata_owner()),
+        ) {
+            assert!(scene.source_origin(owner).unwrap().is_none());
+        }
+        for (source, ordinal) in scene
+            .source_identities()
+            .zip(source_ordinals.iter().copied())
+        {
             assert_eq!(source.resource().identity(), "solid-ordinals.stl");
             assert_eq!(source.format(), baozi_format_stl::FORMAT_ID);
             assert_eq!(
                 source.locator(),
                 SourceObjectLocatorRef::Indexed {
                     kind: SourceObjectKind::Mesh,
-                    index: ordinal
+                    index: ordinal,
                 }
             );
         }
-        for attribute in primitive.attributes() {
-            assert!(
-                scene
-                    .source_origin(attribute.metadata_owner())
-                    .unwrap()
-                    .is_none()
-            );
-        }
+        let observations = report.resources();
+        assert_eq!(observations.acquired().len(), 1);
+        let primary = observations
+            .resource(observations.primary())
+            .expect("the complete STL input remains an acquired primary resource");
+        assert_eq!(primary.kind(), ResourceKind::Primary);
+        assert_eq!(primary.identity().value().as_str(), "solid-ordinals.stl");
+        assert_eq!(primary.byte_length(), source.len() as u64);
     }
-    for instance in scene.mesh_instances() {
-        assert!(instance.skin().is_none());
-        assert!(instance.morph_weights().is_none());
-    }
-    for owner in [
-        scene.metadata_owner(),
-        scene.materials().next().unwrap().metadata_owner(),
-    ]
-    .into_iter()
-    .chain(scene.nodes().map(|node| node.metadata_owner()))
-    .chain(
-        scene
-            .mesh_instances()
-            .map(|instance| instance.metadata_owner()),
-    ) {
-        assert!(scene.source_origin(owner).unwrap().is_none());
-    }
-    for (source, ordinal) in scene.source_identities().zip([1, 3]) {
-        assert_eq!(source.resource().identity(), "solid-ordinals.stl");
-        assert_eq!(source.format(), baozi_format_stl::FORMAT_ID);
-        assert_eq!(
-            source.locator(),
-            SourceObjectLocatorRef::Indexed {
-                kind: SourceObjectKind::Mesh,
-                index: ordinal,
-            }
-        );
-    }
-    let observations = report.resources();
-    assert_eq!(observations.acquired().len(), 1);
-    let primary = observations
-        .resource(observations.primary())
-        .expect("the complete STL input remains an acquired primary resource");
-    assert_eq!(primary.kind(), ResourceKind::Primary);
-    assert_eq!(primary.identity().value().as_str(), "solid-ordinals.stl");
-    assert_eq!(primary.byte_length(), source.len() as u64);
 }
 
 fn assert_draw_tuples(primitive: PrimitiveRef<'_>, generated: bool) {

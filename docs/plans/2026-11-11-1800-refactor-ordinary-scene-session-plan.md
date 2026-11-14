@@ -2545,3 +2545,31 @@ normal transport/grouping; first-use execution and fixed construction allocation
 remain incompletely priced. Inspect current fixed authoring/profile directories
 and actual destination allocation responsibilities next, distinguishing common
 construction from format-specific ingress. The overall goal remains active.
+
+### Replace singleton STL directories with their actual fixed rows (2026-11-14)
+
+The [fixed-table implementation](../reviews/2026-11-14-stl-fixed-tables.md) deletes
+seven growable authoring directories and three growable profile directories when
+the document has one retained mesh. Binary and single-solid ASCII share the same
+existing borrowed-batch path; multi-solid ASCII retains metered directories. Actual
+input declarations, final field construction, precision, real cancellation and
+source-ordinal/dense-owner distinctions remain. No Core/Operation API changes.
+
+A public System allocation counter observes exactly ten fewer requests in every
+one of75 singleton complete imports, with unchanged complete digests. Fifteen
+multi-solid imports keep the same requests/digests. STL1 first/later counts
+62/61→52/51, Scratch peak8088→4536bytes; ASCII single counts68/67→58/57 and peak
+10152→6608. Scratch evidence is not process RSS.
+
+STL82, assets145/one skip, Scene9 and strict affected1.95/1.100Clippy pass. The
+bounded review finds no P1/P2 and is closed. Two ordinary eight-path pairs retain
+all oracles: STL1 import81.771/92.5→69.1045/73.8125us and STL1024
+96.4585/98.3335→92.2505/90.729. Both have lower nominal medians but do not separate
+the two variants' IQRs;zero repeated gains/regressions. Keep the verified directory
+reduction as a design improvement, without a qualified speedup claim.
+
+Two complete110 rounds and five separate RSS cases finish on the same frozen
+runtime. Current STL1 import84.271/85.7285us versus15.146/16.8955 for Assimp;
+OBJ16384 pipeline3289.042/3262.625 versus3353.271/3363.6875. Fifty paths remain
+above1.2 and the same sixteen above3 in both rounds. Historical workspace/archive
+checks are not relabeled as new runs. The overall goal remains active.

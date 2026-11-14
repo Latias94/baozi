@@ -155,6 +155,22 @@ pipeline is3147.4585/3146.0625us versus3244.3125/3268.5 for Assimp; STL1 import 
 sixteen above3 in both rounds. Continue attributing fixed construction and first-use
 costs; the overall goal is not complete.
 
+The [fixed singleton-table cut](../reviews/2026-11-14-stl-fixed-tables.md) removes
+seven authoring and three source-profile allocation requests from both binary and
+single-retained-solid ASCII without a new interface. Ninety matched public imports
+per variant preserve complete snapshot digests; every singleton call removes ten
+requests, while the real multi-solid caller is unchanged. STL1 first/later requests
+change62/61→52/51 and Scratch peak8088→4536bytes. Original source ordinals remain
+independent of dense Scene IDs.
+
+Current STL82, assets145/one skip, independent Scene9 and strict affected
+1.95/1.100Clippy pass. Two eight-path ordinary pairs have lower nominal Import
+medians but zero repeated gains/regressions by the maintained IQR rule. Two full110
+rounds and five RSS cases retain all original semantic/precision checks. STL1 import
+is84.271/85.7285us versus15.146/16.8955 for Assimp; fifty identities exceed1.2 and
+the same sixteen exceed3 in both rounds. Keep the verified construction reduction
+without claiming a qualified latency win; the full goal remains active.
+
 ---
 
 ## Product Contract

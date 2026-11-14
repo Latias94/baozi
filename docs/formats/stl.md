@@ -144,6 +144,11 @@ another complete solid block is accepted, so trailing garbage fails.
   against the string-byte limit before copying; closing-name comparison borrows the decoded text.
 - Binary STL has no decoded text surface or line index and consumes zero corresponding attempted,
   consumed, or live evidence, including when the binary header begins with `solid`.
+- A document with exactly one non-empty mesh submits fixed local authoring and source-profile
+  arrays through the shared batch interface. This includes binary STL and single-solid ASCII;
+  multiple retained ASCII solids use metered growable directories. The original solid ordinal
+  remains independent of dense Scene owner indices. Final retained fields and input declarations
+  keep their existing budgets; deleted temporary heap directories have no replacement charge.
 - ASCII qualification and forward boundary scanning poll control for every at-most4-KiB block.
   Checked UTF-8 conversion of an individual returned line has before/after checkpoints and the
   configured line-length bound. Owned solid-name copies use UTF-8-boundary-safe4-KiB chunks.
