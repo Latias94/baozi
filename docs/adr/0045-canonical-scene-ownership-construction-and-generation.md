@@ -465,8 +465,13 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v21` contract describes the concrete
+`typed-scene-preparation-actions/v22` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
+Generated Smooth normals may use V Vertex rows instead of C Corner rows when their existing
+histogram establishes full vertex coverage and a single nonzero smoothing group. Generated
+Tangent reads and the selected writer use that actual domain; the writer closes its corresponding
+cardinality locally. Replaced Normal dependencies and source-origin removal remain independent
+of the replacement domain. Output and finite-write actions describe only the rows actually written.
 Whole-Scene discovery reads the existing current topology summary once for a preserve-only
 request on TriangleList/point/line rows. It returns unchanged with zero discovery work and
 storage, retaining initial/final control. Complex surface kinds, normal/tangent changes and

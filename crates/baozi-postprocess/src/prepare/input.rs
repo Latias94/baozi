@@ -407,8 +407,10 @@ pub(super) fn prepare(
                 .orient(reverse, operation)
                 .map_err(|e| PreparationCause::Normal(e.into()))?;
         }
-        let mut normal_domain =
-            tangent_options.map_or(AttributeDomain::Corner, |t| t.normal_domain);
+        let normal_domain = normals.as_ref().map_or_else(
+            || tangent_options.map_or(AttributeDomain::Corner, |t| t.normal_domain),
+            |normals| normals.domain(),
+        );
         let tangents = if generate_tangent {
             let t = tangent_options.expect("requested tangents");
             if !matches!(
@@ -424,10 +426,7 @@ pub(super) fn prepare(
                 .filter(|a| a.lanes() == 2 && floating(*a))
                 .ok_or(PreparationCause::Tangent(TangentCause::UvField))?;
             let source_normal = match &normals {
-                Some(n) => {
-                    normal_domain = AttributeDomain::Corner;
-                    crate::tangents::input::ProjectedNormals::Generated(n.values())
-                }
+                Some(n) => crate::tangents::input::ProjectedNormals::Generated(n),
                 None => crate::tangents::input::ProjectedNormals::Authored(
                     selected_normal
                         .filter(|a| a.lanes() == 3 && floating(*a))

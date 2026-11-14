@@ -79,7 +79,7 @@ one finite request. `TriangleLowering::Lists` lowers polygons, strips and fans; 
 geometry reconstruction and its checked constructor publish at most one new generation. Work and
 storage caps come from `PostProcessBudgets::max_work_actions` and `storage_bytes`. Resource
 evidence exposes attempted/consumed work actions with its explicit `work_action_contract`;
-normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v21`, with delegated
+normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v22`, with delegated
 core/terminal units on the same ledger. Retained handle cloning adds no separate numerical actions.
 Generated normal/tangent qualification and writes
 process at most eight vectors per action.

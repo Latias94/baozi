@@ -4,10 +4,10 @@
 )]
 
 use baozi_core::__scene_integration::integration::SceneVectorValues;
-use baozi_core::AttributeRef;
+use baozi_core::{AttributeDomain, AttributeRef};
 use baozi_operation::{StorePlanError, StoreRuntimeError};
 
-use super::kernel;
+use super::kernel::{self, PositionSource};
 use super::options::NormalMode;
 use crate::PostProcessDimension;
 use crate::operation::runtime::{ActiveRuntime, ScratchVec};
@@ -34,9 +34,10 @@ pub(crate) struct NormalInput<'a> {
     wide_output: bool,
 }
 
-/// Only the generated Corner values and source facts survive into the Scene transaction.
+/// Only the generated values and their actual domain survive into the Scene transaction.
 pub(crate) struct GeneratedNormals {
     normals: NormalValues,
+    domain: AttributeDomain,
 }
 
 enum NormalValues {
@@ -45,6 +46,10 @@ enum NormalValues {
 }
 
 impl GeneratedNormals {
+    pub(crate) const fn domain(&self) -> AttributeDomain {
+        self.domain
+    }
+
     pub(crate) fn values(&self) -> SceneVectorValues<'_, 3> {
         match &self.normals {
             NormalValues::F32(values) => SceneVectorValues::F32(values.values()),
@@ -174,7 +179,7 @@ pub(crate) fn generate(
         }
         None => (&mut [][..], None),
     };
-    kernel::generate_into(
+    let domain = kernel::generate_into(
         input,
         mode,
         match &mut normals {
@@ -191,9 +196,16 @@ pub(crate) fn generate(
         |event| observe(operation, event),
     )
     .map_err(InputError::Kernel)?;
+    if domain == AttributeDomain::Vertex {
+        let vertices = source.positions.len();
+        match &mut normals {
+            NormalValues::F32(values) => values.values_mut().truncate(vertices),
+            NormalValues::F64(values) => values.values_mut().truncate(vertices),
+        }
+    }
     drop(crosses);
     drop(order);
-    Ok(GeneratedNormals { normals })
+    Ok(GeneratedNormals { normals, domain })
 }
 
 impl<'a> NormalInput<'a> {

@@ -487,7 +487,11 @@ fn assert_f64_bits(actual: &[f64], expected: &[f64]) {
     );
 }
 
-fn assert_output_geometry(scene: &ValidatedScene, output_target: PrimitiveId) {
+fn assert_output_geometry(
+    scene: &ValidatedScene,
+    output_target: PrimitiveId,
+    normal_domain: AttributeDomain,
+) {
     assert_eq!(scene.attribute_count(), 7);
     let primitive = scene
         .primitive(output_target)
@@ -517,14 +521,19 @@ fn assert_output_geometry(scene: &ValidatedScene, output_target: PrimitiveId) {
         panic!("retained position payload");
     };
     assert_f32_bits(values, &POSITIONS);
-    let normals = primitive
-        .normals(AttributeDomain::Corner)
-        .expect("generated normals");
-    assert_eq!(normals.domain(), AttributeDomain::Corner);
+    let normals = primitive.normals(normal_domain).expect("generated normals");
+    assert_eq!(normals.domain(), normal_domain);
     let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
         panic!("generated F32 normals");
     };
-    assert_eq!(values.len(), 18);
+    assert_eq!(
+        values.len(),
+        match normal_domain {
+            AttributeDomain::Vertex => 12,
+            AttributeDomain::Corner => 18,
+            _ => panic!("expected Vertex or Corner normals"),
+        }
+    );
     for normal in values.as_chunks::<3>().0 {
         assert_eq!(normal, &[0.0, 0.0, 1.0]);
     }
@@ -609,7 +618,12 @@ fn assert_attribute_origin(
     );
 }
 
-fn assert_retained_origins(scene: &ValidatedScene, output_target: PrimitiveId, had_normal: bool) {
+fn assert_retained_origins(
+    scene: &ValidatedScene,
+    output_target: PrimitiveId,
+    had_normal: bool,
+    normal_domain: AttributeDomain,
+) {
     assert_eq!(scene.profile_resource_count(), 1);
     assert_eq!(
         scene.source_identity_count(),
@@ -672,7 +686,7 @@ fn assert_retained_origins(scene: &ValidatedScene, output_target: PrimitiveId, h
             assert_attribute_origin(scene, attribute, original_index);
         } else {
             assert_eq!(attribute.semantic(), AttributeSemanticRef::Normal);
-            assert_eq!(attribute.domain(), AttributeDomain::Corner);
+            assert_eq!(attribute.domain(), normal_domain);
             assert!(
                 scene
                     .source_origin(attribute.metadata_owner())
@@ -843,8 +857,8 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         before.profile_resource_count()
     );
     assert_retained_metadata(&first_snapshot, true);
-    assert_output_geometry(&scene, first_target);
-    assert_retained_origins(&scene, first_target, true);
+    assert_output_geometry(&scene, first_target, AttributeDomain::Vertex);
+    assert_retained_origins(&scene, first_target, true, AttributeDomain::Vertex);
     assert_eq!(
         scene
             .source_identities()
@@ -904,13 +918,13 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
     );
     assert!(metadata_rows(&first_snapshot).eq(metadata_rows(&second_snapshot)));
     assert_retained_metadata(&second_snapshot, true);
-    assert_retained_origins(&scene, second_target, true);
+    assert_retained_origins(&scene, second_target, true, AttributeDomain::Corner);
     assert_eq!(source_raw_metadata(&scene).as_ptr(), raw_metadata_pointer);
     drop(first_report);
     drop(second_report);
-    assert_output_geometry(&scene, second_target);
+    assert_output_geometry(&scene, second_target, AttributeDomain::Corner);
     assert_retained_metadata(&snapshot(&scene), true);
-    assert_retained_origins(&scene, second_target, true);
+    assert_retained_origins(&scene, second_target, true, AttributeDomain::Corner);
 }
 
 #[test]
@@ -945,8 +959,8 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
         before.profile_resource_count()
     );
     assert_retained_metadata(&after, false);
-    assert_output_geometry(&scene, output);
-    assert_retained_origins(&scene, output, false);
+    assert_output_geometry(&scene, output, AttributeDomain::Vertex);
+    assert_retained_origins(&scene, output, false, AttributeDomain::Vertex);
     drop(scene);
     drop(import_evidence);
     let effects = report

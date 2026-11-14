@@ -422,11 +422,14 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v21`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v22`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning an account or storage handle no longer introduces two numerical micro-actions.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
 topology summary and consume no discovery actions; the deleted per-primitive scan is not charged.
+Eligible indexed Smooth normals publish one row per fully covered vertex instead of repeating
+that row at every Corner. Actual Output and retained-write actions shrink with the generated
+field; initial scratch still accounts for its physical capacity. No compatibility work is added.
 Explicit selection resolution/duplicates, complex topology and changing requests retain their work.
 Work totals and exact exhaustion boundaries describe this smaller vocabulary without replacement
 charges. Only one host-owned producer frame may be open; the old simultaneous Internal lane and

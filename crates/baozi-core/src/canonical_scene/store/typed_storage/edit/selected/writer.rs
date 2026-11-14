@@ -155,10 +155,10 @@ where
                     payload,
                 }
             }
-            AttributeOutput::Normal(values) => StoredAttribute {
+            AttributeOutput::Normal(domain, values) => StoredAttribute {
                 semantic: Semantic::Normal,
                 tangent_conventions: None,
-                domain: AttributeDomain::Corner,
+                domain,
                 lanes: 3,
                 element_count: u32::try_from(values.len()).map_err(|_| overflow())?,
                 payload: retain_generated(values, self.execution)

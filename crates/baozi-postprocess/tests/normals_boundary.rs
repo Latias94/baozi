@@ -54,11 +54,12 @@ fn smooth_normals_cross_uv_seams_and_keep_authored_data() {
     let output = scene.primitive(evidence.output_target()).unwrap();
     assert_eq!(output.indices().unwrap(), indices);
     assert_eq!(
-        output.normals(AttributeDomain::Corner).unwrap().domain(),
-        AttributeDomain::Corner
+        output.normals(AttributeDomain::Vertex).unwrap().domain(),
+        AttributeDomain::Vertex
     );
+    assert!(output.normals(AttributeDomain::Corner).is_none());
     let AttributeData::DenseF32 { values, lanes: 3 } =
-        output.normals(AttributeDomain::Corner).unwrap().data()
+        output.normals(AttributeDomain::Vertex).unwrap().data()
     else {
         panic!("normal values");
     };
@@ -67,9 +68,11 @@ fn smooth_normals_cross_uv_seams_and_keep_authored_data() {
         std::f32::consts::FRAC_1_SQRT_2,
         std::f32::consts::FRAC_1_SQRT_2,
     ];
-    for (corner, normal) in values.as_chunks::<3>().0.iter().enumerate() {
+    let normals = values.as_chunks::<3>().0;
+    assert_eq!(normals.len(), 4);
+    for (corner, &vertex) in indices.iter().enumerate() {
         assert_vector(
-            normal,
+            &normals[vertex as usize],
             if matches!(corner, 0 | 1 | 3 | 5) {
                 shared
             } else if corner == 2 {

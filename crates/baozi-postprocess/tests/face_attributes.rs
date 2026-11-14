@@ -524,7 +524,7 @@ fn selected_lowering_and_tangents_follow_original_faces_and_leave_sibling_source
 }
 
 #[test]
-fn replacing_face_normals_keeps_custom_keys_colors_and_binds_tangents_to_corner_normals() {
+fn replacing_face_normals_keeps_custom_keys_colors_and_binds_tangents_to_vertex_normals() {
     let mut scene = scene(TopologyKind::Polygons, true, true);
     let target = primitive(&scene, 0).id();
     let report = prepare_triangles(
@@ -560,10 +560,15 @@ fn replacing_face_normals_keeps_custom_keys_colors_and_binds_tangents_to_corner_
     assert_color_fields(selected, &corners, &[0, 0, 1], true);
     assert!(selected.normals(AttributeDomain::Face).is_none());
     assert_custom_fields(selected, &[0, 0, 1]);
-    let normals = selected.normals(AttributeDomain::Corner).unwrap();
-    assert_eq!(normals.len(), 9);
+    assert!(selected.normals(AttributeDomain::Corner).is_none());
+    let normals = selected.normals(AttributeDomain::Vertex).unwrap();
+    assert_eq!(normals.len(), 4);
+    let vertices = list_vertices(selected).unwrap();
+    let sampled = vertices
+        .attribute(AttributeSemanticRef::Normal, AttributeDomain::Vertex)
+        .unwrap();
     assert_eq!(
-        normals.element(8),
+        sampled.element(8),
         Some(AttributeElement::F64(&[0.0, 0.0, 1.0]))
     );
     assert!(

@@ -70,15 +70,19 @@ fn quad_seed_really_changes_triangulation() {
 
 #[test]
 fn smooth_and_flat_seeds_really_generate_normals() {
-    for (seed, mode, corners) in [
+    for (seed, mode, corners, domain, normal_rows) in [
         (
             include_bytes!("../corpus/edit_lifecycle/normals_smooth.bin").as_slice(),
             NormalMode::Smooth,
             6,
+            AttributeDomain::Vertex,
+            4,
         ),
         (
             include_bytes!("../corpus/edit_lifecycle/normals_flat.bin").as_slice(),
             NormalMode::Flat,
+            3,
+            AttributeDomain::Corner,
             3,
         ),
     ] {
@@ -91,8 +95,9 @@ fn smooth_and_flat_seeds_really_generate_normals() {
         assert!(!normals.replaced_authored_normals());
         let primitive = run.scene.primitive(normals.output_target()).unwrap();
         assert_eq!(primitive.corner_count(), corners);
-        for normal in dense_f32(primitive.normals(AttributeDomain::Corner).unwrap()).chunks_exact(3)
-        {
+        let generated = primitive.normals(domain).unwrap();
+        assert_eq!(generated.len(), normal_rows);
+        for normal in dense_f32(generated).chunks_exact(3) {
             assert_eq!(normal, &[0.0, 0.0, 1.0]);
         }
     }
@@ -157,7 +162,10 @@ fn selected_preparation_publishes_both_meshes_once() {
         assert_eq!(primitive.topology(), TopologyKind::TriangleList);
         assert_eq!(primitive.corner_count(), 6);
         assert_eq!(primitive.face_count(), 2);
-        let normals = dense_f32(primitive.normals(AttributeDomain::Corner).unwrap());
+        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        let generated = primitive.normals(AttributeDomain::Vertex).unwrap();
+        assert_eq!(generated.len(), 4);
+        let normals = dense_f32(generated);
         for normal in normals.chunks_exact(3) {
             assert_eq!(normal, [0.0, 0.0, 1.0]);
         }
@@ -214,7 +222,8 @@ fn complete_workflows_reacquire_ids_across_all_three_publications() {
             ),
             (4, 6, 2)
         );
-        assert!(primitive.normals(AttributeDomain::Corner).is_some());
+        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        assert_eq!(primitive.normals(AttributeDomain::Vertex).unwrap().len(), 4);
         read_digest(&run.scene);
     }
 }

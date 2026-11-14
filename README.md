@@ -108,7 +108,7 @@ benchmarks require `format-obj`.
 that registry before freezing it; `Importer::builder()` starts an empty registry. Format authoring
 remains in the `baozi_import` extension API.
 
-With `format-obj` and `postprocess` enabled, lower a polygon and generate Corner normals in one
+With `format-obj` and `postprocess` enabled, lower a polygon and generate smooth normals in one
 transaction:
 
 ```rust
@@ -136,10 +136,13 @@ assert!(report.matches_scene(&scene));
 let preparation = report.geometry_preparation().unwrap();
 assert_eq!(preparation.geometry_reconstruction_count(), 1);
 let target = preparation.target(0).unwrap().output_target();
-assert!(scene.primitive(target)?.normals(AttributeDomain::Corner).is_some());
+assert_eq!(scene.primitive(target)?.normals(AttributeDomain::Vertex).unwrap().len(), 4);
 ```
 
 Import evidence retains its original generation; the postprocess report identifies the output.
+Generated Smooth normals can use Vertex or Corner rows according to the actual indexed domain
+and smoothing groups. Read the field's domain when selecting it for a later standalone Tangent
+operation; combined preparation uses the generated field directly.
 Direct operations exclusively borrow the Scene and return a report. A typed error leaves the
 caller's Scene and generation unchanged; no recovery or result-unpacking step is needed.
 The selected request accepts any number of current-generation primitive IDs. It plans and

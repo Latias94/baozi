@@ -1,4 +1,6 @@
-use baozi_core::{AttributeDomain, AttributeSemanticRef, FormatId};
+mod common;
+
+use baozi_core::{AttributeData, AttributeDomain, AttributeSemanticRef, FormatId};
 use baozi_import::authoring::{
     AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, Presence, StaticSceneBuilder,
@@ -13,13 +15,83 @@ use baozi_import::{
 use baozi_io::AssetPath;
 use baozi_postprocess::{
     ExistingNormals, NormalCause, NormalOptions, PostProcessControl, PostProcessRunError,
-    generate_normals,
+    TangentOptions, TangentPolicy, generate_normals, generate_tangents,
 };
 
 #[derive(Clone, Copy)]
 enum MultipleFields {
     Normals,
     Tangents,
+}
+
+#[test]
+fn compact_smooth_normals_feed_combined_and_later_tangents() {
+    let bytes = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
+        vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\ns 1\n\
+        f 1/1 2/2 3/3\nf 1/1 3/3 4/4\n";
+    for combined in [false, true] {
+        let (mut scene, import) = common::import_obj(bytes).into_parts();
+        let input = scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let normals = generate_normals(
+            &mut scene,
+            input,
+            NormalOptions::default(),
+            if combined {
+                TangentPolicy::Generate(TangentOptions::new(
+                    AttributeDomain::Corner,
+                    0,
+                    AttributeDomain::Corner,
+                ))
+            } else {
+                TangentPolicy::Preserve
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        assert!(normals.matches_scene(&scene));
+        assert!(!import.matches_scene(&scene));
+        assert_eq!(normals.normal_generation().unwrap().input_target(), input);
+        assert_eq!(normals.resources().committed_scene_outputs(), 1);
+        if !combined {
+            let target = normals.normal_generation().unwrap().output_target();
+            let tangents = generate_tangents(
+                &mut scene,
+                target,
+                TangentOptions::new(AttributeDomain::Vertex, 0, AttributeDomain::Corner),
+                PostProcessControl::default(),
+            )
+            .unwrap();
+            assert!(tangents.matches_scene(&scene));
+            assert_eq!(tangents.resources().committed_scene_outputs(), 1);
+        }
+        let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+        assert_eq!(primitive.corner_count(), 6);
+        assert_eq!(primitive.indices(), Some([0, 1, 2, 0, 2, 3].as_slice()));
+        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        let normal = primitive.normals(AttributeDomain::Vertex).unwrap();
+        assert_eq!(normal.len(), 4);
+        let AttributeData::DenseF32 { lanes: 3, values } = normal.data() else {
+            panic!("generated normals retain dense F32 Vertex values");
+        };
+        assert_eq!(values, [0.0, 0.0, 1.0].repeat(4));
+        let tangent = primitive
+            .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+            .unwrap();
+        assert_eq!(tangent.len(), 6);
+        let AttributeData::DenseF32 { lanes: 4, values } = tangent.data() else {
+            panic!("generated tangents retain dense F32 Corner values");
+        };
+        assert_eq!(values, [1.0, 0.0, 0.0, 1.0].repeat(6));
+        drop(scene);
+        assert_eq!(normals.normal_generation().unwrap().input_target(), input);
+    }
 }
 
 struct DomainImporter(MultipleFields);

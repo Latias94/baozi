@@ -1,5 +1,7 @@
 use std::convert::Infallible;
 
+use baozi_core::AttributeDomain;
+
 use super::{
     Action, Buffer, Error, Input, Mode, Output, PositionSource, VertexIds, WorkEvent, Workspace,
     generate_into, stable_vertex_order, uniform_smoothing_groups,
@@ -40,16 +42,16 @@ fn oracle(input: Input<'_, impl PositionSource>) -> Vec<usize> {
 
 #[test]
 fn stable_buckets_and_general_groups_match_an_independent_total_order() {
-    for groups in [
-        None,
-        Some([1, 1].as_slice()),
-        Some([7, 7].as_slice()),
-        Some([u32::MAX, u32::MAX].as_slice()),
-        Some([0, 0].as_slice()),
-        Some([7, 0].as_slice()),
-        Some([0, 7].as_slice()),
-        Some([9, 7].as_slice()),
-        Some([7, 9].as_slice()),
+    for (groups, uniform) in [
+        (None, true),
+        (Some([1, 1].as_slice()), true),
+        (Some([7, 7].as_slice()), true),
+        (Some([u32::MAX, u32::MAX].as_slice()), true),
+        (Some([0, 0].as_slice()), false),
+        (Some([7, 0].as_slice()), false),
+        (Some([0, 7].as_slice()), false),
+        (Some([9, 7].as_slice()), false),
+        (Some([7, 9].as_slice()), false),
     ] {
         for supplied in [false, true] {
             let input = input(&POSITIONS, groups);
@@ -57,7 +59,7 @@ fn stable_buckets_and_general_groups_match_an_independent_total_order() {
             let mut order = [usize::MAX; 6];
             let mut cursors = [usize::MAX; 3];
             let mut crosses = [Estimate3::default(); 2];
-            generate_into(
+            let domain = generate_into(
                 input,
                 Mode::Smooth,
                 Output::F64(&mut output),
@@ -70,7 +72,14 @@ fn stable_buckets_and_general_groups_match_an_independent_total_order() {
             )
             .unwrap();
             assert_eq!(order.as_slice(), oracle(input));
-            assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
+            if supplied && uniform {
+                assert_eq!(domain, AttributeDomain::Vertex);
+                assert_eq!(output[..3], [[0.0, 0.0, 1.0]; 3]);
+                assert_eq!(output[3..], [[73.0; 3]; 3]);
+            } else {
+                assert_eq!(domain, AttributeDomain::Corner);
+                assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
+            }
             if groups.is_none() {
                 assert_eq!(order, [1, 5, 2, 3, 0, 4]);
             }
@@ -83,7 +92,7 @@ fn stable_buckets_and_general_groups_match_an_independent_total_order() {
 
 #[test]
 fn cursor_domain_bound_includes_unused_rows_without_allocating_for_larger_domains() {
-    for vertices in [3, 6, 7] {
+    for vertices in [3, 4, 6, 7] {
         let mut positions = vec![[0.0; 3]; vertices];
         positions[..3].copy_from_slice(&POSITIONS);
         let input = input(&positions, None);
@@ -94,7 +103,7 @@ fn cursor_domain_bound_includes_unused_rows_without_allocating_for_larger_domain
         let mut cursors = vec![usize::MAX; expected];
         let mut output = [[73.0; 3]; 6];
         let mut crosses = [Estimate3::default(); 2];
-        generate_into(
+        let domain = generate_into(
             input,
             Mode::Smooth,
             Output::F32(&mut output),
@@ -107,7 +116,14 @@ fn cursor_domain_bound_includes_unused_rows_without_allocating_for_larger_domain
         )
         .unwrap();
         assert_eq!(order.as_slice(), oracle(input));
-        assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
+        if vertices == 3 {
+            assert_eq!(domain, AttributeDomain::Vertex);
+            assert_eq!(output[..3], [[0.0, 0.0, 1.0]; 3]);
+            assert_eq!(output[3..], [[73.0; 3]; 3]);
+        } else {
+            assert_eq!(domain, AttributeDomain::Corner);
+            assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
+        }
     }
     let nonindexed = Input {
         positions: POSITIONS.as_slice(),
@@ -382,7 +398,7 @@ fn check_weighted_bits<P: PositionSource>(positions: P) {
             let mut order = vec![usize::MAX; ids.len()];
             let mut cursors = [usize::MAX; 5];
             let mut crosses = vec![Estimate3::default(); ids.len() / 3];
-            generate_into(
+            let domain = generate_into(
                 Input {
                     positions,
                     vertex_ids: VertexIds::Indexed(&ids),
@@ -398,9 +414,25 @@ fn check_weighted_bits<P: PositionSource>(positions: P) {
                 |_| Ok::<_, Infallible>(()),
             )
             .unwrap();
-            let bits: Vec<_> = output
-                .into_iter()
-                .map(|row| row.map(f64::to_bits))
+            assert_eq!(
+                domain,
+                if supplied {
+                    AttributeDomain::Vertex
+                } else {
+                    AttributeDomain::Corner
+                }
+            );
+            let bits: Vec<_> = ids
+                .iter()
+                .enumerate()
+                .map(|(corner, &vertex)| {
+                    let row = if domain == AttributeDomain::Vertex {
+                        vertex as usize
+                    } else {
+                        corner
+                    };
+                    output[row].map(f64::to_bits)
+                })
                 .collect();
             if let Some(expected) = &expected {
                 assert_eq!(&bits, expected);
@@ -467,6 +499,97 @@ fn face_validation_precedes_cursor_access() {
 }
 
 #[test]
+fn compact_vertex_output_denial_keeps_only_completed_row_prefixes() {
+    for (reject_begin, stop, written) in [
+        (true, 1, 0),
+        (false, 1, 1),
+        (true, 2, 1),
+        (false, 2, 2),
+        (true, 3, 2),
+        (false, 3, 3),
+    ] {
+        let mut output = [[73.0; 3]; 6];
+        let mut order = [usize::MAX; 6];
+        let mut cursors = [usize::MAX; 3];
+        let mut crosses = [Estimate3::default(); 2];
+        let mut output_active = false;
+        let mut begins = 0;
+        let mut completes = 0;
+        let result = generate_into(
+            input(&POSITIONS, None),
+            Mode::Smooth,
+            Output::F32(&mut output),
+            Workspace {
+                corner_order: &mut order,
+                vertex_cursors: Some(&mut cursors),
+                face_crosses: &mut crosses,
+            },
+            |event| {
+                if matches!(event, WorkEvent::Begin(Action::OutputElement)) {
+                    output_active = true;
+                    begins += 1;
+                    if reject_begin && begins == stop {
+                        return Err((reject_begin, stop));
+                    }
+                } else if event == WorkEvent::Complete && output_active {
+                    output_active = false;
+                    completes += 1;
+                    if !reject_begin && completes == stop {
+                        return Err((reject_begin, stop));
+                    }
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(result, Err(Error::Control((reject_begin, stop))));
+        assert_eq!(
+            (begins, completes),
+            (stop, stop - usize::from(reject_begin))
+        );
+        assert_eq!(output[..written], vec![[0.0, 0.0, 1.0]; written]);
+        assert_eq!(output[written..], vec![[73.0; 3]; 6 - written]);
+        assert_eq!(order, [1, 5, 2, 3, 0, 4]);
+    }
+}
+
+#[test]
+fn repeated_faces_publish_only_the_three_complete_vertex_rows() {
+    let ids = [0, 1, 2].repeat(65);
+    let mut output = vec![[73.0; 3]; ids.len()];
+    let mut order = vec![usize::MAX; ids.len()];
+    let mut cursors = [usize::MAX; 3];
+    let mut crosses = vec![Estimate3::default(); 65];
+    let mut writes = 0;
+    let domain = generate_into(
+        Input {
+            positions: POSITIONS.as_slice(),
+            vertex_ids: VertexIds::Indexed(&ids),
+            smoothing_groups: None,
+        },
+        Mode::Smooth,
+        Output::F32(&mut output),
+        Workspace {
+            corner_order: &mut order,
+            vertex_cursors: Some(&mut cursors),
+            face_crosses: &mut crosses,
+        },
+        |event| {
+            writes += usize::from(matches!(event, WorkEvent::Begin(Action::OutputElement)));
+            Ok::<_, Infallible>(())
+        },
+    )
+    .unwrap();
+    assert_eq!(domain, AttributeDomain::Vertex);
+    assert_eq!(writes, 3);
+    assert_eq!(output[..3], [[0.0, 0.0, 1.0]; 3]);
+    assert_eq!(output[3..], vec![[73.0; 3]; ids.len() - 3]);
+    assert!(
+        ids.iter()
+            .all(|&vertex| output[vertex as usize] == [0.0, 0.0, 1.0])
+    );
+}
+
+#[test]
 fn final_checkpoint_rejects_completed_bucket_output() {
     let mut output = [[73.0; 3]; 6];
     let mut order = [usize::MAX; 6];
@@ -494,5 +617,6 @@ fn final_checkpoint_rejects_completed_bucket_output() {
     );
     assert_eq!(result, Err(Error::Control("final control")));
     assert_eq!(order, [1, 5, 2, 3, 0, 4]);
-    assert_eq!(output, [[0.0, 0.0, 1.0]; 6]);
+    assert_eq!(output[..3], [[0.0, 0.0, 1.0]; 3]);
+    assert_eq!(output[3..], [[73.0; 3]; 3]);
 }

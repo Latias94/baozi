@@ -25,7 +25,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(report.resources().committed_scene_outputs(), 1);
     assert_eq!(
         report.resources().work_action_contract(),
-        "typed-scene-preparation-actions/v21"
+        "typed-scene-preparation-actions/v22"
     );
     assert_eq!(
         report.operation(),
@@ -151,14 +151,12 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     assert!(!normal_evidence.removed_tangents());
     assert_eq!(normal_evidence.removed_metadata_entries(), 0);
     let output = scene.primitive(normal_evidence.output_target()).unwrap();
-    assert_eq!(
-        output.normals(AttributeDomain::Corner).unwrap().domain(),
-        AttributeDomain::Corner
-    );
+    assert!(output.normals(AttributeDomain::Corner).is_none());
+    assert_eq!(output.normals(AttributeDomain::Vertex).unwrap().len(), 4);
     let AttributeData::DenseF32 { values, lanes: 3 } =
-        output.normals(AttributeDomain::Corner).unwrap().data()
+        output.normals(AttributeDomain::Vertex).unwrap().data()
     else {
-        panic!("generated corner normals must be dense F32");
+        panic!("generated vertex normals must be dense F32");
     };
     assert!(
         values
@@ -223,7 +221,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     let AttributeData::DenseF32 {
         values: normals,
         lanes: 3,
-    } = output.normals(AttributeDomain::Corner).unwrap().data()
+    } = output.normals(AttributeDomain::Vertex).unwrap().data()
     else {
         panic!("converted normals");
     };
@@ -236,7 +234,8 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
                 &uvs[corner * 2..corner * 2 + 2],
                 &expected_uvs[origin * 2..origin * 2 + 2]
             );
-            assert_eq!(&normals[corner * 3..corner * 3 + 3], &[0.0, 0.0, 1.0]);
+            let vertex = output.indices().unwrap()[corner] as usize;
+            assert_eq!(&normals[vertex * 3..vertex * 3 + 3], &[0.0, 0.0, 1.0]);
         }
     }
     let (vertices, indices) = {
@@ -258,7 +257,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
                 ),
                 normal: f32_element(
                     vertex
-                        .attribute(AttributeSemanticRef::Normal, AttributeDomain::Corner)
+                        .attribute(AttributeSemanticRef::Normal, AttributeDomain::Vertex)
                         .unwrap(),
                 ),
                 uv: f32_element(
@@ -280,7 +279,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
             let position = vertex as usize * 3;
             ApplicationVertex {
                 position: positions[position..position + 3].try_into().unwrap(),
-                normal: normals[corner * 3..corner * 3 + 3].try_into().unwrap(),
+                normal: normals[position..position + 3].try_into().unwrap(),
                 uv: uvs[corner * 2..corner * 2 + 2].try_into().unwrap(),
             }
         })

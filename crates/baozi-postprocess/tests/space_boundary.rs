@@ -143,10 +143,10 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
             );
         }
     }
-    for normal in dense_f32(output.normals(AttributeDomain::Corner).unwrap(), 3)
-        .as_chunks::<3>()
-        .0
-    {
+    assert!(output.normals(AttributeDomain::Corner).is_none());
+    let generated_normals = output.normals(AttributeDomain::Vertex).unwrap();
+    assert_eq!(generated_normals.len(), 4);
+    for normal in dense_f32(generated_normals, 3).as_chunks::<3>().0 {
         assert_eq!(normal, &[0.0, 0.0, 1.0]);
     }
     let output_generation = scene.generation();

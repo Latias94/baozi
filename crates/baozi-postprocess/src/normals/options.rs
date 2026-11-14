@@ -4,6 +4,8 @@ pub enum NormalMode {
     /// Every triangle has a separate face normal, stored per corner.
     Flat,
     /// Shared vertex identities and nonzero Face smoothing groups share area-weighted normals.
+    /// Fully referenced indexed vertices use Vertex output when V < C and the groups are
+    /// absent or uniformly nonzero. Other inputs use Corner output.
     #[default]
     Smooth,
 }

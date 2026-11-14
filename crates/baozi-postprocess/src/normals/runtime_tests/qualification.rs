@@ -102,8 +102,8 @@ fn assert_cancelled(result: Result<(), input::InputError>) {
     ));
 }
 
-fn assert_budget_rejection(
-    result: Result<(), input::InputError>,
+fn assert_budget_rejection<Output: std::fmt::Debug>(
+    result: Result<Output, input::InputError>,
     class: CounterClass,
     allowed: u64,
 ) {
@@ -247,8 +247,8 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
     // 9 output +9 order/tail +3 cache chunks and four face chunks complete before ordering.
     const BEFORE_ORDER: u64 = 21 + 4;
     // Ordering adds3 group +1 reset +9 histogram +1 prefix +9 scatter chunks =23 actions.
-    // Each of three buckets has two candidate chunks, two output chunks, a start and finish.
-    const COMPLETE: u64 = BEFORE_ORDER + 23 + 18;
+    // Each of three buckets has two candidate chunks, one output chunk, a start and finish.
+    const COMPLETE: u64 = BEFORE_ORDER + 23 + 15;
     let mut obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\ns 1\n".to_vec();
     for _ in 0..FACES {
         obj.extend_from_slice(b"f 1 2 3\n");
@@ -270,7 +270,12 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
         (14, BEFORE_ORDER + 23),
         (15, BEFORE_ORDER + 25),
         (16, BEFORE_ORDER + 27),
-        (19, BEFORE_ORDER + 33),
+        (17, BEFORE_ORDER + 29),
+        (18, BEFORE_ORDER + 30),
+        (19, BEFORE_ORDER + 32),
+        (20, BEFORE_ORDER + 34),
+        (21, BEFORE_ORDER + 35),
+        (22, BEFORE_ORDER + 37),
         (23, COMPLETE),
         (24, COMPLETE),
         (usize::MAX, COMPLETE),
@@ -302,7 +307,8 @@ fn projected_smooth_cancellation_keeps_ordering_and_final_short_prefixes() {
                     let SceneVectorValues::F32(values) = generated.values() else {
                         panic!("F32 positions must keep F32 normal output");
                     };
-                    assert_eq!(values.len(), CORNERS as usize);
+                    assert_eq!(generated.domain(), AttributeDomain::Vertex);
+                    assert_eq!(values.len(), 3);
                     assert!(values.iter().all(|value| *value == [0.0, 0.0, 1.0]));
                     returned_output = true;
                     Ok::<_, input::InputError>(())

@@ -1,6 +1,6 @@
 //! Allocation-free TriangleList normals. This sidecar is not a Scene operation.
 
-use baozi_core::{AttributeData, AttributeRef};
+use baozi_core::{AttributeData, AttributeDomain, AttributeRef};
 
 use crate::GeometryNumericIssue;
 use crate::precision::{self, AreaAccumulator3, Estimate3, Pow2Scale};
@@ -348,7 +348,7 @@ impl Output<'_> {
         }
     }
 
-    fn publish_corners(
+    fn publish_rows(
         &mut self,
         corners: &[usize],
         normal: [f64; 3],
@@ -468,12 +468,14 @@ pub(crate) enum Error<E> {
     },
 }
 
-/// Writes one finite unit normal per original corner, within f32 rounding.
+/// Writes finite unit normals and returns their actual Vertex or Corner domain.
 ///
 /// PositionSource supplies structurally valid, finite, width-faithful logical rows, including
 /// unused indexed vertices. No coordinate welding or UV inspection occurs. Only vertex identity
 /// and optional Face groups determine smoothing. The input slices are never modified.
-/// Output and workspace are provisional on any error.
+/// Output and workspace are provisional on any error. Indexed, fully referenced logical
+/// vertices with one nonzero smoothing group use the leading V output rows when V < C.
+/// Other inputs retain C Corner rows. The caller supplies C output slots in either case.
 ///
 /// Dense F32 work is O(C) for Flat or vertex-bucket Smooth, O(C log C) for general Smooth.
 /// F64 adds O(V) to collect full-domain magnitudes for a single primitive scale.
@@ -494,7 +496,7 @@ pub(crate) fn generate<E>(
     output: &mut [[f32; 3]],
     workspace: Workspace<'_>,
     control: impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<(), Error<E>> {
+) -> Result<AttributeDomain, Error<E>> {
     generate_into(input, mode, Output::F32(output), workspace, control)
 }
 
@@ -506,7 +508,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     mut output: Output<'_>,
     mut workspace: Workspace<'_>,
     mut control: impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<(), Error<E>> {
+) -> Result<AttributeDomain, Error<E>> {
     control(WorkEvent::Checkpoint).map_err(Error::Control)?;
     let corners = input.corner_count();
     if !corners.is_multiple_of(3) {
@@ -595,7 +597,7 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                     let base = 3 * face;
                     let corners = [base, base + 1, base + 2];
                     output
-                        .publish_corners(&corners, normal)
+                        .publish_rows(&corners, normal)
                         .map_err(|issue| Error::Numerical { face, issue })?;
                 }
             }
@@ -603,13 +605,18 @@ pub(crate) fn generate_into<E, P: PositionSource>(
         })?;
     }
 
+    let mut output_domain = AttributeDomain::Corner;
     if mode == Mode::Smooth {
         control(WorkEvent::Checkpoint).map_err(Error::Control)?;
         if let Some(cursors) = workspace.vertex_cursors.as_deref_mut()
             && !cursors.is_empty()
             && uniform_smoothing_groups(input.smoothing_groups, &mut control)?
         {
-            stable_vertex_order(input, workspace.corner_order, cursors, &mut control)?;
+            let all_referenced =
+                stable_vertex_order(input, workspace.corner_order, cursors, &mut control)?;
+            if all_referenced && input.positions.len() < corners {
+                output_domain = AttributeDomain::Vertex;
+            }
         } else {
             for (chunk_index, chunk) in workspace.corner_order.chunks_mut(32).enumerate() {
                 run_action(&mut control, Action::OrderInitChunk, || {
@@ -687,17 +694,24 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                     })
                 }
             })?;
-            for chunk in
-                workspace.corner_order[start..end].chunks(Action::OutputElement.chunk_len())
-            {
+            if output_domain == AttributeDomain::Vertex {
                 run_action(&mut control, Action::OutputElement, || {
-                    output.publish_corners(chunk, normal).map_err(numeric_error)
+                    output.publish_rows(&[key.0], normal).map_err(numeric_error)
                 })?;
+            } else {
+                for chunk in
+                    workspace.corner_order[start..end].chunks(Action::OutputElement.chunk_len())
+                {
+                    run_action(&mut control, Action::OutputElement, || {
+                        output.publish_rows(chunk, normal).map_err(numeric_error)
+                    })?;
+                }
             }
             start = end;
         }
     }
-    control(WorkEvent::Checkpoint).map_err(Error::Control)
+    control(WorkEvent::Checkpoint).map_err(Error::Control)?;
+    Ok(output_domain)
 }
 
 /// Keeps the width-dependent numeric validation shared by every normal face evaluation.
@@ -932,7 +946,7 @@ fn stable_vertex_order<E>(
     order: &mut [usize],
     cursors: &mut [usize],
     control: &mut impl FnMut(WorkEvent) -> Result<(), E>,
-) -> Result<(), Error<E>> {
+) -> Result<bool, Error<E>> {
     for chunk in cursors.chunks_mut(32) {
         run_action(control, Action::CursorResetChunk, || {
             chunk.fill(0);
@@ -949,10 +963,12 @@ fn stable_vertex_order<E>(
         })?;
     }
     let mut next = 0;
+    let mut all_referenced = true;
     for chunk in cursors.chunks_mut(32) {
         run_action(control, Action::PrefixChunk, || {
             for slot in chunk {
                 let count = *slot;
+                all_referenced &= count != 0;
                 *slot = next;
                 next += count;
             }
@@ -972,7 +988,7 @@ fn stable_vertex_order<E>(
             Ok(())
         })?;
     }
-    Ok(())
+    Ok(all_referenced)
 }
 
 fn heapsort<E>(

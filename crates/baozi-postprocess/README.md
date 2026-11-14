@@ -14,8 +14,12 @@ when every surface is already a triangle list, no normals are requested, and tan
 preserved. Such requests consume zero discovery actions and storage, including with a zero
 work budget; initial and final cancellation/deadline checks still run. Empty and non-surface
 Scenes keep the same constant-time behavior for every option. Other requests walk primitives
-in canonical Scene order, lower polygons/strips/fans, optionally generate flat or smooth Corner normals, and apply one
-explicit Tangent policy to surfaces. Points and lines retain all authored fields, including
+in canonical Scene order, lower polygons/strips/fans, optionally generate flat or smooth normals, and apply one
+explicit Tangent policy to surfaces. Flat normals use Corner rows. Smooth normals use Vertex
+rows when the indexed Position domain is fully referenced, smaller than the Corner domain,
+and has absent or uniformly nonzero smoothing groups. Remaining smooth inputs use Corner
+rows. Read the generated field's actual domain; per-corner sampling remains unchanged.
+Points and lines retain all authored fields, including
 normals and tangents. It collects no target IDs and uses no selection staging or target lookups.
 `prepare_triangles` accepts an explicit primitive ID selection and rejects selected points and
 lines. It resolves handles in caller order, reports the first lookup failure before duplicate or
@@ -56,7 +60,7 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
 evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
 backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
-count zero. The current work contract is `typed-scene-preparation-actions/v21`.
+count zero. The current work contract is `typed-scene-preparation-actions/v22`.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares

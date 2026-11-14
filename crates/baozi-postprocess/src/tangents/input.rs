@@ -100,11 +100,18 @@ pub(crate) fn generate(
                 ProjectedNormals::Authored(attribute) => {
                     read(attribute, vertex, original_corner, source_face, operation)?
                 }
-                ProjectedNormals::Generated(SceneVectorValues::F32(values)) => {
-                    run_unit(operation, || values[corner].map(f64::from))?
-                }
-                ProjectedNormals::Generated(SceneVectorValues::F64(values)) => {
-                    run_unit(operation, || values[corner])?
+                ProjectedNormals::Generated(normals) => {
+                    let index = match normals.domain() {
+                        AttributeDomain::Vertex => vertex,
+                        AttributeDomain::Corner => corner,
+                        _ => unreachable!("generated normals use Vertex or Corner rows"),
+                    };
+                    match normals.values() {
+                        SceneVectorValues::F32(values) => {
+                            run_unit(operation, || values[index].map(f64::from))?
+                        }
+                        SceneVectorValues::F64(values) => run_unit(operation, || values[index])?,
+                    }
                 }
             };
             uvs[local] = read(source.uvs, vertex, original_corner, source_face, operation)?;
@@ -356,7 +363,7 @@ pub(crate) fn read<const N: usize>(
 #[derive(Clone, Copy)]
 pub(crate) enum ProjectedNormals<'a> {
     Authored(AttributeRef<'a>),
-    Generated(SceneVectorValues<'a, 3>),
+    Generated(&'a crate::normals::input::GeneratedNormals),
 }
 impl<'a> TangentInput<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -372,7 +379,7 @@ impl<'a> TangentInput<'a> {
     ) -> Result<Self, InputError> {
         let normal_wide = match normals {
             ProjectedNormals::Authored(a) => is_f64(a),
-            ProjectedNormals::Generated(v) => v.is_f64(),
+            ProjectedNormals::Generated(normals) => normals.values().is_f64(),
         };
         let wide_output = replaced_wide || is_f64(positions) || normal_wide || is_f64(uvs);
         let sources = super::wide::Sources {

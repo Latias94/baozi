@@ -197,6 +197,8 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
         output.primitives[0].topology_payload().unwrap().as_ref(),
         source.primitives[0].topology_payload().unwrap().as_ref(),
     ));
+    assert_eq!(output.attributes[1].domain, AttributeDomain::Corner);
+    assert_eq!(output.attributes[1].element_count, CORNERS as u32);
     let Payload::DenseF64(values) = output.attributes[1].payload.as_ref() else {
         panic!()
     };
@@ -211,6 +213,228 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
             .map(|value| value.to_bits())
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_source_drop() {
+    let mut fixtures = GeometryFixtures::new();
+    let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
+    data.attributes[0].payload = fixtures.field(Payload::SparseF64 {
+        indices: vec![0, 2],
+        values: FiniteScalarPool::fixture(&[0.0, -0.0, 0.0, 0.0, 1.0, 0.0]),
+        default: FiniteScalarPool::fixture(&[1.0, 0.0, 0.0]),
+    });
+    data.attributes.push(StoredAttribute {
+        semantic: Semantic::Normal,
+        tangent_conventions: None,
+        domain: AttributeDomain::Corner,
+        lanes: 3,
+        element_count: 9,
+        payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
+            &[0.0, 0.0, 1.0].repeat(9),
+        ))),
+    });
+    data.primitives[0] = fixtures.primitive(
+        StoredPrimitiveView {
+            corner_count: 9,
+            face_count: 3,
+            attributes: TableRange::new(0, 2),
+            ..data.primitives[0].view()
+        },
+        Some(&[2, 0, 1, 1, 0, 2, 0, 2, 1]),
+        None,
+    );
+    let source = fixtures.finish(data);
+    let normals = [[1.0_f64, -0.0, 0.0], [0.0, 1.0, -0.0], [-0.0, 0.0, 1.0]];
+    let mut edits = requests(1);
+    edits[0].normal_domain = AttributeDomain::Vertex;
+    edits[0].normals = Some(VectorValues::F64(&normals));
+    let mut mappings = Vec::with_capacity(1);
+    let plan = GeometrySelectionPlan::try_new(
+        &source,
+        &edits,
+        SceneGeometryPlanScratch::for_test(&mut mappings),
+        &mut Control::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.mapping(0).normal, Some(1));
+    assert_eq!(plan.mapping(0).output_normal, Some(1));
+    assert_eq!(plan.output_attribute(1), Some(1));
+    assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
+    assert_eq!(plan.work(), 5);
+    let (retained, lineage, work) = retain(plan, &source.lineage);
+    let output = retained.as_ref();
+    assert_eq!(work, plan.work());
+    assert!(std::ptr::eq(
+        output.attributes[0].payload.as_ref(),
+        source.attributes[0].payload.as_ref()
+    ));
+    assert!(!std::ptr::eq(
+        output.attributes[1].payload.as_ref(),
+        source.attributes[1].payload.as_ref()
+    ));
+    assert!(std::ptr::eq(
+        output.primitives[0].topology_payload().unwrap().as_ref(),
+        source.primitives[0].topology_payload().unwrap().as_ref()
+    ));
+    assert_eq!(source.attributes[1].domain, AttributeDomain::Corner);
+    assert_eq!(source.attributes[1].element_count, 9);
+    drop(source);
+    assert_eq!(output.attributes.len(), 2);
+    assert_eq!(output.attributes[0].element_count, 3);
+    assert_eq!(output.primitives[0].vertex_count, 3);
+    assert_eq!(output.primitives[0].corner_count, 9);
+    assert_eq!(output.attributes[1].domain, AttributeDomain::Vertex);
+    assert_eq!(output.attributes[1].element_count, 3);
+    let Payload::DenseF64(values) = output.attributes[1].payload.as_ref() else {
+        panic!()
+    };
+    assert_eq!(values.len(), 9);
+    let expected = [
+        [-0.0_f64, 0.0, 1.0],
+        [1.0, -0.0, 0.0],
+        [0.0, 1.0, -0.0],
+        [0.0, 1.0, -0.0],
+        [1.0, -0.0, 0.0],
+        [-0.0, 0.0, 1.0],
+        [1.0, -0.0, 0.0],
+        [-0.0, 0.0, 1.0],
+        [0.0, 1.0, -0.0],
+    ];
+    let indices = output.primitives[0].indices().unwrap();
+    assert_eq!(indices, &[2, 0, 1, 1, 0, 2, 0, 2, 1]);
+    for (corner, expected) in expected.into_iter().enumerate() {
+        let start = indices[corner] as usize * 3;
+        assert_eq!(
+            values[start..start + 3]
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>(),
+            expected.map(f64::to_bits)
+        );
+    }
+    check_relations(output);
+    drop(retained);
+    assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
+    assert_eq!(lineage.account().snapshot().live_retained_allocations(), 0);
+}
+
+#[test]
+fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
+    let vertex_normals = [
+        [1.0_f64, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [-1.0, 0.0, 0.0],
+    ];
+    let corner_normals = [
+        [-1.0_f64, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ];
+    for (domain, normals) in [
+        (AttributeDomain::Vertex, &vertex_normals[..]),
+        (AttributeDomain::Corner, &corner_normals[..]),
+    ] {
+        let mut fixtures = GeometryFixtures::new();
+        let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
+        data.primitives[0] =
+            fixtures.primitive(data.primitives[0].view(), Some(&[3, 0, 2, 1]), None);
+        let source = fixtures.finish(data);
+        let mut edits = requests(1);
+        edits[0].origins = Some(SceneTriangleOrigins {
+            triangles: &[[0, 1, 2], [1, 3, 2]],
+            face_offsets: &[0, 1, 2],
+        });
+        edits[0].normal_domain = domain;
+        edits[0].normals = Some(VectorValues::F64(normals));
+        edits[0].tangents = Some(VectorValues::F64(&[[1.0, 0.0, 0.0, 1.0]; 6]));
+        let mut mappings = Vec::with_capacity(1);
+        let plan = GeometrySelectionPlan::try_new(
+            &source,
+            &edits,
+            SceneGeometryPlanScratch::for_test(&mut mappings),
+            &mut Control::default(),
+        )
+        .unwrap();
+        let (retained, _lineage, work) = retain(plan, &source.lineage);
+        let output = retained.as_ref();
+        assert_eq!(work, plan.work());
+        assert_eq!(output.primitives[0].topology, TopologyKind::TriangleList);
+        assert_eq!(output.primitives[0].vertex_count, 4);
+        assert_eq!(output.primitives[0].corner_count, 6);
+        assert_eq!(output.primitives[0].face_count, 2);
+        assert_eq!(
+            output.primitives[0].indices(),
+            Some(&[3, 0, 2, 0, 1, 2][..])
+        );
+        assert_eq!(output.attributes[1].domain, domain);
+        assert_eq!(output.attributes[1].element_count as usize, normals.len());
+        assert_eq!(output.attributes[2].domain, AttributeDomain::Corner);
+        assert_eq!(output.attributes[2].element_count, 6);
+        let Payload::DenseF64(values) = output.attributes[1].payload.as_ref() else {
+            panic!()
+        };
+        assert_eq!(&values[..], normals.as_flattened());
+        assert_eq!(source.primitives[0].topology, TopologyKind::TriangleStrip);
+        assert_eq!(source.primitives[0].corner_count, 4);
+        assert_eq!(source.primitives[0].indices(), Some(&[3, 0, 2, 1][..]));
+        check_relations(output);
+    }
+}
+
+#[test]
+fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
+    let mut fixtures = GeometryFixtures::new();
+    let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
+    data.primitives[0] = fixtures.primitive(data.primitives[0].view(), Some(&[3, 0, 2, 1]), None);
+    let source = fixtures.finish(data);
+    let baseline = source.lineage.account().snapshot();
+    let normals = [[0.0_f64, 0.0, 1.0]; 6];
+    let tangents = [[1.0_f64, 0.0, 0.0, 1.0]; 6];
+    for (domain, count, tangent_count) in [
+        (AttributeDomain::Vertex, 3, None),
+        (AttributeDomain::Vertex, 5, None),
+        (AttributeDomain::Vertex, 6, None),
+        (AttributeDomain::Corner, 4, None),
+        (AttributeDomain::Face, 2, None),
+        (AttributeDomain::Face, 6, None),
+        (AttributeDomain::Instance, 1, None),
+        (AttributeDomain::Instance, 6, None),
+        (AttributeDomain::Vertex, 4, Some(4)),
+        (AttributeDomain::Corner, 6, Some(4)),
+    ] {
+        let mut edits = requests(1);
+        edits[0].origins = Some(SceneTriangleOrigins {
+            triangles: &[[0, 1, 2], [1, 3, 2]],
+            face_offsets: &[0, 1, 2],
+        });
+        edits[0].normal_domain = domain;
+        edits[0].normals = Some(VectorValues::F64(&normals[..count]));
+        edits[0].tangents = tangent_count.map(|count| VectorValues::F64(&tangents[..count]));
+        let mut mappings = Vec::with_capacity(1);
+        assert!(matches!(
+            GeometrySelectionPlan::try_new(
+                &source,
+                &edits,
+                SceneGeometryPlanScratch::for_test(&mut mappings),
+                &mut Control::default(),
+            ),
+            Err(TypedStorageBuildError::Invariant)
+        ));
+        let after = source.lineage.account().snapshot();
+        assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
+        assert_eq!(
+            after.live_retained_allocations(),
+            baseline.live_retained_allocations()
+        );
+        assert_eq!(source.primitives[0].vertex_count, 4);
+        assert_eq!(source.primitives[0].corner_count, 4);
+        assert_eq!(source.primitives[0].indices(), Some(&[3, 0, 2, 1][..]));
+    }
 }
 
 #[test]

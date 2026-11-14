@@ -140,9 +140,10 @@ fn selected_geometry(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
     for primitive in scene.meshes().flat_map(|mesh| mesh.primitives()) {
         assert_eq!(primitive.topology(), TopologyKind::TriangleList);
         assert_eq!(primitive.face_count(), 2);
-        let AttributeData::DenseF32 { lanes: 3, values } =
-            primitive.normals(AttributeDomain::Corner).unwrap().data()
-        else {
+        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        let normals = primitive.normals(AttributeDomain::Vertex).unwrap();
+        assert_eq!(normals.len(), 4);
+        let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
             panic!("generated normals");
         };
         assert!(

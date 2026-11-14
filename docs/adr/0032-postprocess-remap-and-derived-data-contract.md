@@ -129,7 +129,7 @@ without constructing a canonical operation.
 `committed_scene_outputs()` is one only for accepted changed output and zero otherwise.
 `published_outcome_evidence_members()` counts actual nonempty target, corner-origin and face-offset
 buffers, not an encoded record graph or terminal record count. Inline Space facts count zero.
-The current work contract is `typed-scene-preparation-actions/v21`, with semantic catalog revision 2.
+The current work contract is `typed-scene-preparation-actions/v22`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
 Version21 uses the Scene's actual immutable topology summary for whole-Scene discovery when
@@ -139,6 +139,15 @@ storage. Initial and final control still run. Strip/Fan/Polygons, including zero
 the existing per-primitive policy checks. Explicit selections still resolve handles and check
 duplicates and supported topologies; a summary cannot replace those obligations. The removed
 scan's2N+1 actions are not replaced by a synthetic charge.
+
+Version22 retains generated Smooth normals in the Vertex domain when the existing indexed
+histogram establishes full logical-vertex coverage, the smoothing group is uniformly nonzero
+or absent, and V < C. Each vertex bucket publishes one row; generated Tangents sample that row
+through the projected vertex index. Flat normals, hard seams, mixed groups and unused vertices
+keep their Corner representation. Actual output and retained-write actions follow the resulting
+row count; removed Corner writes have no replacement charges. Numerical accumulation, F64
+scaling, rounding and source coordinates remain unchanged. Initial scratch capacity remains
+charged for its actual allocation, even when the successful logical output is shorter.
 
 ### Direct Single-Primitive Triangulation
 
@@ -195,7 +204,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v21"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v22"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
@@ -250,7 +259,8 @@ no-ops and Position-only morphs retain their meanings.
 ### Direct Normal Generation
 
 `generate_normals` targets one `TriangleList` primitive and produces a dense, three-lane
-Corner `Normal` attribute. It borrows dense or sparse F32/F64 Vertex positions. The output retains
+Vertex or Corner `Normal` attribute under the representation rules above. It borrows dense or
+sparse F32/F64 Vertex positions. The output retains
 the widest Position or replaced Normal width. Its oriented face cross
 is `(b - a) × (c - a)` in the stored numeric basis; it does not infer a front-facing direction from
 unknown Scene conventions. Smooth mode shares area-weighted normals by Vertex identity and

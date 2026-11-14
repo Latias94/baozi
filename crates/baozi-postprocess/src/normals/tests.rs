@@ -61,7 +61,7 @@ fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>>
     let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
     let mut crosses =
         vec![cross_slot(f64::NAN); if mode == Mode::Smooth { corners / 3 } else { 0 }];
-    generate(
+    let domain = generate(
         input,
         mode,
         &mut output,
@@ -72,7 +72,13 @@ fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>>
         },
         |_| Ok::<(), Infallible>(()),
     )?;
-    Ok(output)
+    if domain == baozi_core::AttributeDomain::Vertex {
+        Ok((0..corners)
+            .map(|corner| output[input.vertex(corner)])
+            .collect())
+    } else {
+        Ok(output)
+    }
 }
 
 fn assert_normal(actual: [f32; 3], expected: [f32; 3]) {
@@ -683,7 +689,7 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
             let mut crosses =
                 vec![cross_slot(73.0); if mode == Mode::Smooth { corners / 3 } else { 0 }];
             let mut events = Vec::new();
-            generate(
+            let domain = generate(
                 input,
                 mode,
                 &mut output,
@@ -753,7 +759,7 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
                         assert_eq!(output, expected);
                     }
                 } else {
-                    assert_eq!(result, Ok(()));
+                    assert_eq!(result, Ok(domain));
                     assert_eq!(calls, total);
                     assert_eq!(output, expected);
                 }
@@ -784,7 +790,7 @@ fn run_f64(
             0
         }
     ];
-    super::generate_into(
+    let domain = super::generate_into(
         input,
         mode,
         super::Output::F64(&mut output),
@@ -795,7 +801,11 @@ fn run_f64(
         },
         |_| Ok::<_, Infallible>(()),
     )?;
-    Ok(output)
+    if domain == baozi_core::AttributeDomain::Vertex {
+        Ok(ids.iter().map(|&vertex| output[vertex as usize]).collect())
+    } else {
+        Ok(output)
+    }
 }
 
 #[test]
@@ -961,7 +971,7 @@ fn invalid_output_store_completes_before_its_semantic_error_is_returned() {
             Action::OutputElement,
             || {
                 let result = output
-                    .publish_corners(&[0], [2.0, 0.0, 0.0])
+                    .publish_rows(&[0], [2.0, 0.0, 0.0])
                     .map_err(|issue| Error::Numerical { face: 0, issue });
                 stored.set(true);
                 result
@@ -1030,7 +1040,7 @@ fn output_corner_groups_keep_width_bits_and_first_write_failure_prefix() {
     ] {
         let mut narrow = [[73.0_f32; 3]; 6];
         assert_eq!(
-            super::Output::F32(&mut narrow).publish_corners(&corners, normal),
+            super::Output::F32(&mut narrow).publish_rows(&corners, normal),
             expected_result
         );
         assert_eq!(
@@ -1039,7 +1049,7 @@ fn output_corner_groups_keep_width_bits_and_first_write_failure_prefix() {
         );
         let mut wide = [[73.0_f64; 3]; 6];
         assert_eq!(
-            super::Output::F64(&mut wide).publish_corners(&corners, normal),
+            super::Output::F64(&mut wide).publish_rows(&corners, normal),
             expected_result
         );
         assert_eq!(

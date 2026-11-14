@@ -1,5 +1,6 @@
 use baozi_core::{
-    AttributeData, AttributeDomain, AttributeElement, FormatId, PrimitiveRef, SceneSpace,
+    AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, FormatId, PrimitiveRef,
+    SceneSpace,
 };
 use baozi_import::authoring::{
     AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
@@ -337,7 +338,11 @@ fn generate(
 
 fn assert_normals(scene: &baozi_core::ValidatedScene, width: Width, expected: &[[f64; 3]]) {
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
-    let data = primitive.normals(AttributeDomain::Corner).unwrap().data();
+    let normal = primitive
+        .attributes()
+        .find(|attribute| attribute.semantic() == AttributeSemanticRef::Normal)
+        .unwrap();
+    let data = normal.data();
     let (values, tolerance): (Vec<[f64; 3]>, f64) = match (width, data) {
         (Width::F32, AttributeData::DenseF32 { lanes: 3, values }) => {
             for &value in values {
@@ -364,6 +369,19 @@ fn assert_normals(scene: &baozi_core::ValidatedScene, width: Width, expected: &[
             (values.as_chunks::<3>().0.to_vec(), 8.0 * f64::EPSILON)
         }
         (_, data) => panic!("generated Normal must have selected width {width:?}, got {data:?}"),
+    };
+    let values = match normal.domain() {
+        AttributeDomain::Vertex => {
+            assert_eq!(values.len(), primitive.positions().unwrap().len());
+            primitive
+                .indices()
+                .unwrap()
+                .iter()
+                .map(|&vertex| values[vertex as usize])
+                .collect()
+        }
+        AttributeDomain::Corner => values,
+        domain => panic!("generated normals have an unexpected domain: {domain:?}"),
     };
     assert_eq!(values.len(), expected.len());
     for (actual, expected) in values.iter().zip(expected) {
@@ -503,8 +521,17 @@ fn f64_smooth_normals_use_one_primitive_scale_and_analytic_area_weights() {
                 normal: None,
                 groups: None,
             };
+            let (scene, _report) = generate(&fixture, NormalMode::Smooth);
+            let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+            if matches!(storage, Storage::Dense) {
+                assert_eq!(primitive.normals(AttributeDomain::Vertex).unwrap().len(), 5);
+                assert!(primitive.normals(AttributeDomain::Corner).is_none());
+            } else {
+                assert_eq!(primitive.normals(AttributeDomain::Corner).unwrap().len(), 6);
+                assert!(primitive.normals(AttributeDomain::Vertex).is_none());
+            }
             assert_normals(
-                &generate(&fixture, NormalMode::Smooth).0,
+                &scene,
                 Width::F64,
                 &[
                     shared,

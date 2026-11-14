@@ -49,6 +49,8 @@ pub struct SceneGeometryReplacement<'a> {
     pub tangents: Option<VectorValues<'a, 4>>,
     pub remove_tangents: bool,
     pub smooth: bool,
+    /// Generated Normal domain (Vertex or Corner) when `normals` is present.
+    /// Otherwise selects the authored Normal dependency for tangent generation.
     pub normal_domain: AttributeDomain,
     pub uv_set: u32,
     pub uv_domain: AttributeDomain,
@@ -384,9 +386,17 @@ fn validate_local<C: TypedStorageBuildControl>(
         None => p.corner_count as usize,
     };
     u32::try_from(corners).map_err(|_| overflow())?;
-    if edit.normals.is_some_and(|v| v.len() != corners)
-        || edit.tangents.is_some_and(|v| v.len() != corners)
-    {
+    if let Some(values) = edit.normals {
+        let expected = match edit.normal_domain {
+            AttributeDomain::Vertex => p.vertex_count as usize,
+            AttributeDomain::Corner => corners,
+            _ => return Err(TypedStorageBuildError::Invariant),
+        };
+        if values.len() != expected {
+            return Err(TypedStorageBuildError::Invariant);
+        }
+    }
+    if edit.tangents.is_some_and(|v| v.len() != corners) {
         return Err(TypedStorageBuildError::Invariant);
     }
     Ok(())
@@ -396,14 +406,14 @@ fn validate_local<C: TypedStorageBuildControl>(
 #[derive(Clone, Copy)]
 enum AttributeOutput<'a> {
     Source(&'a StoredAttribute),
-    Normal(VectorValues<'a, 3>),
+    Normal(AttributeDomain, VectorValues<'a, 3>),
     Tangent(VectorValues<'a, 4>),
 }
 
 struct AttributeOutputs<'a> {
     source: std::slice::Iter<'a, StoredAttribute>,
     current: Option<&'a StoredAttribute>,
-    normal: Option<VectorValues<'a, 3>>,
+    normal: Option<(AttributeDomain, VectorValues<'a, 3>)>,
     tangent: Option<VectorValues<'a, 4>>,
     remove_normals: bool,
     remove_tangents: bool,
@@ -416,7 +426,7 @@ impl<'a> AttributeOutputs<'a> {
         Self {
             source,
             current,
-            normal: edit.and_then(|edit| edit.normals),
+            normal: edit.and_then(|edit| edit.normals.map(|values| (edit.normal_domain, values))),
             tangent: edit.and_then(|edit| edit.tangents),
             remove_normals: edit.is_some_and(|edit| edit.normals.is_some()),
             remove_tangents: edit
@@ -434,13 +444,13 @@ impl<'a> Iterator for AttributeOutputs<'a> {
                 return self
                     .normal
                     .take()
-                    .map(AttributeOutput::Normal)
+                    .map(|(domain, values)| AttributeOutput::Normal(domain, values))
                     .or_else(|| self.tangent.take().map(AttributeOutput::Tangent));
             };
             if attribute.semantic != Semantic::Position
-                && let Some(values) = self.normal.take()
+                && let Some((domain, values)) = self.normal.take()
             {
-                return Some(AttributeOutput::Normal(values));
+                return Some(AttributeOutput::Normal(domain, values));
             }
             if !matches!(attribute.semantic, Semantic::Position | Semantic::Normal)
                 && let Some(values) = self.tangent.take()
@@ -520,13 +530,13 @@ fn plan_output<C: TypedStorageBuildControl>(
                         0
                     }
                 }
-                AttributeOutput::Normal(values) => generated_work(values.len())?,
+                AttributeOutput::Normal(_, values) => generated_work(values.len())?,
                 AttributeOutput::Tangent(values) => generated_work(values.len())?,
             };
             payload_work = payload_work.checked_add(work).ok_or_else(overflow)?;
             if let Some(mapping) = &mut mapping {
                 match output {
-                    AttributeOutput::Normal(_) => mapping.output_normal = Some(index as u32),
+                    AttributeOutput::Normal(_, _) => mapping.output_normal = Some(index as u32),
                     AttributeOutput::Tangent(_) => mapping.output_tangent = Some(index as u32),
                     AttributeOutput::Source(attribute) => match attribute.semantic {
                         Semantic::Normal if mapping.output_normal.is_none() => {
