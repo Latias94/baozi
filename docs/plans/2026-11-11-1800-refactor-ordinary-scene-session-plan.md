@@ -2499,3 +2499,23 @@ original semantic/precision checks. All five separate RSS cases pass, without an
 RSS-saving claim. Sixteen timing breaches and47over-1.2 identities repeat; the active
 overall goal is not complete. Keep the measured responsibility correction and continue
 from actual remaining causes rather than repeating the retired numerical transport.
+
+### Reject isolated factory forecasting removal and locate actual numeric replay (2026-11-14)
+
+The [actual-action experiment](../reviews/2026-11-14-actual-factory-actions-experiment.md)
+keeps the same original Ledger and borrowed row while admitting actual actions instead
+of a whole declared quota. Four focused budget/overflow/panic/preparation checks pass;
+254 of260Operation tests pass, with six old forecast expectations intentionally changed.
+Core forecasts remain in this bounded prototype. Two reversed32-path ordinary pairs
+retain every semantic/precision check but establish zero repeated gains/regressions.
+Restore all three owned files and verify all611qualified release inputs against871e8a1.
+No ignored argument, row adapter or candidate-only test remains.
+
+The format audit independently confirms48bytes/facet of STL Position/Face Normal
+replay and12bytes/vertex of completed OBJ Position replay into final Core fields.
+Generated Normal/Tangent retention has the same owned-then-borrowed copy seam.
+Projected OBJ fields and current glTF bounded source reads have different obligations.
+Investigate real buffer/lease movement and same-operation attribution before choosing
+an ownership interface. Existing completed-Scene sharing is insufficient proof for
+fresh input fields; no new registry, validation flag or physical-layout treatment is
+selected. The factory protocol experiment is closed, while the overall goal remains active.

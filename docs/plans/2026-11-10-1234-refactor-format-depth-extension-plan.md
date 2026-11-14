@@ -136,6 +136,12 @@ Forty-seven paths exceed 1.2 in both rounds and sixteen exceed three. The overal
 remains active; the next question is the remaining actual small-task and format work,
 without reopening already retired normal transport or neutral owner-layout treatments.
 
+A later [isolated factory protocol experiment](../reviews/2026-11-14-actual-factory-actions-experiment.md)
+has zero repeated gains/regressions on32original memory paths and is fully restored.
+Its separate audit identifies real STL/OBJ/generated-field numeric replay. Resolve
+actual buffer/lease movement and same-operation attribution before selecting an owned
+field interface; the rejected work-forecast rewrite is not required for that handoff.
+
 ---
 
 ## Product Contract
