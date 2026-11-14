@@ -366,7 +366,7 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
             assert_eq!(resources.published_outcome_evidence_members(), 0);
             assert_eq!(
                 resources.work_action_contract(),
-                "typed-scene-preparation-actions/v25"
+                "typed-scene-preparation-actions/v26"
             );
             let after = account.snapshot();
             assert_eq!(after.live_retained_bytes(), before.live_retained_bytes());

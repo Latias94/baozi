@@ -208,7 +208,7 @@ fn sort_work(length: usize) -> Result<u64, StorePlanError> {
 /// In-place heapsort keeps sparse normalization fallible, cancellable and allocation-free.
 /// Only fixed-size origin/metadata descriptors with numeric owner/range keys may use this helper.
 /// Key extraction must not read source text or metadata payloads.
-pub(in crate::canonical_scene::store) fn sort_rows<T, K: Ord, C: TypedStorageBuildControl>(
+pub(super) fn sort_rows<T, K: Ord, C: TypedStorageBuildControl>(
     rows: &mut [T],
     key: impl Fn(&T) -> K,
     control: &mut C,

@@ -17,7 +17,10 @@ pub(in crate::canonical_scene::store) use metadata::{
     MetadataDescriptorCursor, MetadataStoragePlan,
 };
 mod state;
-pub(in crate::canonical_scene::store) use state::{ProfileStatePlan, sort_rows};
+pub(in crate::canonical_scene::store) use state::ProfileStatePlan;
+
+#[cfg(test)]
+use state::sort_rows;
 
 #[cfg(test)]
 mod tests;

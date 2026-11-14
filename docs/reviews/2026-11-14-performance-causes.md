@@ -17,6 +17,7 @@ the two rounds, in microseconds.
 | Common geometry writer | Every floating scalar performed its own execution-management protocol, although writes were already capacity-admitted | Complete subsequent STL1024 import: 35.927 / 36.354 → 16.625 / 16.6145 | Same-caller warm diagnostic, original finite checks and bounded cancellation retained; not a cold Assimp comparison |
 | Common input observation | Every raw snapshot was hashed without an independent production requirement for the digest | Grid128 first import: 11863.979 / 11836.271 → 11250.938 / 11327.146 | Ordinary matched source treatment; actual authority, immutable owner, source paths and stability evidence retained |
 | Common normal generation | Independent faces still allocated ordering/cross buffers, sorted identities and traversed singleton smoothing buckets | Nonindexed GLB1024 prepare: 625.354 / 616.4585 → 94.875 / 95.0415 | Supplemental real missing-normal workload, not a replacement for the original fourteen cases; contemporary Assimp: 40.896 / 41.2705 |
+| Common Scene editing | Canonical profile rows were sorted again after an order-preserving owner remap | Named-mesh GLB256 prepare: 339.271 / 336.3955 → 258.8125 / 267.208 | Ordinary matched supplementary workload; 23.715 / 20.567% repeated reduction beyond both IQRs, with zero repeated regressions across eight observed paths |
 | glTF declaration reader | A generic structural tree was retained and replayed to build typed declarations despite having no remaining production consumer | Shared1024 import: 3506.792 / 3556.437 → 3380.083 / 3398.604 | Ordinary matched format-local experiment; six repeated gains across scaling/permuted paths, with no repeated regression |
 
 The source and qualification details are in the
@@ -24,7 +25,9 @@ The source and qualification details are in the
 [snapshot-hash removal](2026-11-13-snapshot-hash-removal.md),
 [independent-face normals](2026-11-14-independent-face-normals.md), and
 [streamed glTF declarations](2026-11-13-streamed-gltf-declarations.md) reports.
-All four removed real work; none justifies removing finite checks, source-domain
+The [edited-profile order cut](2026-11-14-edited-profile-order.md) records the
+subsequent common edit repair.
+All five removed real work; none justifies removing finite checks, source-domain
 semantics or cancellation as a group.
 
 ## Causes located without an effective production repair
@@ -92,15 +95,27 @@ Many-mesh GLB256 preparation assigns30.00/29.76% to profile editing and
 23.70/22.07% to geometry editing. The edited profile's heap-sift alone has
 12.47/11.35% self samples. The successful closed edit preserves source order:
 surviving owner remapping is strictly increasing and injective, while both shared
-and compacted metadata retain the second-key order. The two edit-only sorts are
-therefore a concrete deletion candidate. Fresh producer sorting remains necessary.
-No runtime change or measured saving from that deletion is claimed yet.
+and compacted metadata retain the second-key order.
+The [edit-only sort deletion](2026-11-14-edited-profile-order.md) now establishes
+a repeated23.715/20.567% improvement in the separate ordinary GLB256 Prepare
+comparison. Fresh producer sorting remains necessary. Original small/large OBJ
+lanes have no repeated gain or regression; the repair does not explain their
+remaining first-use behavior.
 
 One nonindexed1024-face primitive instead assigns77.56/81.19% to normal
 generation. Determinants, bound Position reads, face crosses and output writes
 are actual hot regions; those samples do not prove which checks or arithmetic
 can be removed. OBJ1 remains dominated by fixed/residual preparation work.
 Warm sample shares cannot be subtracted from ordinary cold medians.
+
+A separate source/linked-instruction audit confirms that the already borrowed
+Position binding still dispatches dense/sparse layout, F32/F64 representation
+and three-lane eligibility on each read. The sampled1024-face path entails3072
+such reads. Attribute-domain selection is already outside the loop. Assimp fixes
+typed vertex triplets before its loop. The next common-reader experiment is to
+bind dense-F32 triplets once for nonindexed input while retaining safe row
+bounds, the same kernel, both output widths, control and existing fallbacks.
+No timing benefit from that proposed reader change has been measured.
 
 Recent ordinary directory-candidate prices, in microseconds, are:
 

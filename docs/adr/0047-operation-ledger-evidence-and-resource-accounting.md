@@ -422,7 +422,7 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v25`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v26`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning an account or storage handle no longer introduces two numerical micro-actions.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable

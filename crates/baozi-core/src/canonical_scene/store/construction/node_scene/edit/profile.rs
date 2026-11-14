@@ -17,7 +17,7 @@ use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_totals,
     finish, push,
 };
-use crate::canonical_scene::store::typed_storage::profile::build::{ProfileStatePlan, sort_rows};
+use crate::canonical_scene::store::typed_storage::profile::build::ProfileStatePlan;
 use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
     MetadataEditCursor, MetadataEditPlan, MetadataOwnerEdit,
 };
@@ -190,7 +190,6 @@ impl ProfileStateRewrite<'_> {
                 )?;
             }
         }
-        sort_rows(&mut source_origins, |row| row.owner, control)?;
         let mut metadata_entries = allocate(p[1])?;
         let mut cursor = MetadataEditCursor::new();
         for &entry in &source.metadata_entries {
@@ -229,11 +228,6 @@ impl ProfileStateRewrite<'_> {
                 push(&mut metadata_entries, p[1], entry, control)?;
             }
         }
-        sort_rows(
-            &mut metadata_entries,
-            |row| (row.owner, row.key.0.start()),
-            control,
-        )?;
         let (bytes, allocations) = backing_totals([
             finish(&source_origins, p[0])?,
             finish(&metadata_entries, p[1])?,

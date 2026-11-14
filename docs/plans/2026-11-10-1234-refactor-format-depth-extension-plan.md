@@ -234,6 +234,21 @@ that independent change. Keep fresh producer sorting and destination closure;
 no sorting prepass, skip flag or new proof protocol is required. Warm sample
 shares are not removable cold microseconds. The overall goal remains active.
 
+**Edited-profile order repair, 2026-11-14:** The
+[two-sort deletion](../reviews/2026-11-14-edited-profile-order.md) is implemented.
+Fresh producer sorting and destination closure stay. Existing1075Core/Postprocess
+tests/six skips, strict affected all-target lint and formatting pass. Two reversed
+ordinary comparisons cover four original OBJ and four supplementary named-mesh
+lanes: one repeated gain and zero repeated regressions. GLB256 Prepare falls
+339.271/336.3955→258.8125/267.208us, a23.715/20.567% reduction beyond both IQRs;
+contemporary Assimp is44.0415/44.3755. Small/large OBJ and Pipeline nominal changes
+do not establish a gain. Assets145/one skip, independent Scene9, fuzz16 and
+strict Rust1.100 affected-library checks pass.
+Current action contract isv26. After the precise commit, independently price
+one concrete dense-F32 triplet binding for nonindexed normals, where linked
+instructions confirm repeated layout/width/lane dispatch. Keep arithmetic,
+safe row bounds, both output widths, control and all existing fallbacks.
+
 ---
 
 ## Product Contract

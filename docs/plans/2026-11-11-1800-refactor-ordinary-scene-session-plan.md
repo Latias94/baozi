@@ -2661,3 +2661,28 @@ actual remapping/compaction and destination references; do not replace sorting
 with a prepass or proof framework. The CPU shares locate work, not removable cold
 latency. A separate read-only source comparison examines the remaining bound
 normal-reader arithmetic against Assimp without changing this frozen unit.
+
+### Remove ordered-edit profile normalization (2026-11-14)
+
+The [closed-edit cut](../reviews/2026-11-14-edited-profile-order.md) removes exactly
+two `sort_rows` calls from the source-order remap builder and narrows the remaining
+helper to fresh construction/tests. No prepass, skip/proof protocol, new plan or
+runtime guard replaces them. Current action labels migrate tov26. The source-bound
+mapping preserves strict owner order/injectivity and the original or compacted
+metadata second key; fresh unordered authoring still sorts and checks duplicates.
+
+Existing1075Core/Postprocess tests/six skips, strict affected all-target lint and
+fmt pass. Two ordinary reversed-order comparisons retain every oracle across
+four original OBJ Prepare/Pipeline lanes and four supplementary named-mesh lanes.
+GLB256 Prepare339.271/336.3955→258.8125/267.208us is a23.715/20.567% repeated
+separated gain; contemporary Assimp44.0415/44.3755. Other nominal changes do not
+separate both IQRs in both rounds. There is one repeated gain and no repeated
+regression. Assets145/one skip, independent Scene9, fuzz16 and strict
+stable1.100 affected-library checks pass.
+Previous full110/RSS/package results retain their original source identity.
+
+The next independent experiment follows the linked-reader audit: bind a borrowed
+concrete dense-F32 triplet source once for nonindexed normal generation, retaining
+safe bounds, both output widths, unchanged arithmetic/control and current
+indexed/sparse/F64 fallbacks. That experiment is not implemented or measured here.
+The overall goal remains active.
