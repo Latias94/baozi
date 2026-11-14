@@ -2964,3 +2964,21 @@ OBJ1 Prepare42.8545/42.771us versus5.2505/5.1255us and STL1 Import
 76.1665/84.333us versus15.042/16.8545us remain unresolved. No subsequent
 preflight treatment is automatically selected from the Space result. The
 overall goal remains active.
+
+### Bound the remaining source-binding and descriptor hypotheses (2026-11-15)
+
+The [current-source diagnosis](../reviews/2026-11-15-remaining-edit-responsibilities.md)
+follows the completed `a76a07f` resource contract. Three bounded source reviews compare OBJ
+preparation, STL import and mutable-source edit feasibility against Assimp. One four-case
+Import diagnostic observes 276 complete calls; the nested preparation diagnostic observes
+552 complete calls in two reversed rounds. All maintained analytic/precision checks pass;
+all current shipping source hashes remain unchanged.
+
+OBJ1 first Core preflight is 1.000/1.0415 us; geometry plan 0.708/0.729 us; actual geometry
+destination including new numerical writes 3.000/3.1665 us. The ordinary 41-us residual cannot
+be assigned wholesale to a repeated source scan, and the differently linked diagnostic's
+27–28-us endpoint is not an ordinary win. A post-finish in-place large suffix/range update
+cannot simply discard bounded cancellation or fabricate completed work. The source-owned
+changed-domain alternative remains an unpriced candidate. No production implementation,
+empty-domain retry or new general proof/overlay is accepted at this checkpoint. Current
+two full110 rounds still have four repeated timing failures; the overall goal remains active.

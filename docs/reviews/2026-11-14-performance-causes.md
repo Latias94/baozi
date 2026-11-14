@@ -38,7 +38,24 @@ preserving complete source preflight and actual writer predicates.
 All eight remove real work; none justifies removing finite checks, source-domain
 semantics or cancellation as a group.
 
-The latest [Space-cut complete qualification](2026-11-15-space-checked-writes.md)
+The current [invocation-local storage qualification](2026-11-15-invocation-local-storage.md)
+removes the cross-operation quota mismatch and preserves the independent final-alias repair.
+Two matched extraction rounds establish 18 repeated gains and no regression, while the original
+24 Import/Prepare/Pipeline controls have no repeated change. The comparison includes both the
+alias correction and resource-contract replacement; extraction runs no account lock, so the
+gains cannot be attributed to account mutex removal. Both complete 110-path rounds pass all
+oracles, with four/six paths above 3x and four repeated identities. Five same-method RSS cases
+pass. Current OBJ1 memory Prepare remains 42.396/41.104 us versus Assimp 5.333/5.0625 us;
+STL1 memory Import remains 84.771/77.188 us versus 14.729/17.021 us.
+
+The [current remaining-responsibility diagnosis](2026-11-15-remaining-edit-responsibilities.md)
+then prices source binding, Core preflight, geometry plan/destination and normal generation in
+two diagnostic rounds. OBJ1 Core preflight is about one microsecond and its geometry plan
+less than one: neither explains the complete ordinary gap. A general in-place commit still
+needs an honest bounded cancellation and capacity-attribution design; no new production
+treatment or cross-executable speedup is inferred. The current goal remains open.
+
+The earlier [Space-cut complete qualification](2026-11-15-space-checked-writes.md)
 passes 2895 workspace tests, strict checks, public/package consumers, actual
 archives, both original 110-path rounds and five RSS cases. Its ordinary small
 OBJ Prepare is 42.8545 / 42.771 us versus Assimp 5.2505 / 5.1255 us; STL1 Import

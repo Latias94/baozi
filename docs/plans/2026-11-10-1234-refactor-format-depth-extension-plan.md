@@ -41,6 +41,14 @@ pass. Paired ordinary Import/Prepare/Pipeline has no repeated change; paired ext
 RSS comparisons pass. Small OBJ preparation and STL import remain unresolved. Reports below
 retain their historical source-specific counts and do not supersede this current measurement.
 
+The [remaining-responsibility analysis](../reviews/2026-11-15-remaining-edit-responsibilities.md)
+adds three bounded source reviews and current Import/Prepare locating measurements. All 552
+two-round complete preparation observations pass. The repeated Core preflight is about one
+microsecond on OBJ1; its geometry plan is less than one, so a source-binding rewrite alone is
+not a measured explanation of the ordinary 41-us gap. General in-place descriptor commit has
+an unresolved bounded-cancellation/capacity boundary. No empty-domain retry, thread/async
+treatment, persistent overlay or unpriced production patch is selected by that analysis.
+
 **Product priority update, 2026-11-13:** The user clarifies that performance is a diagnostic
 indicator; the objective is a model-loading library that is more useful and easier to extend than
 Assimp. Distinguish shared responsibilities from format-specific work before selecting a change.
