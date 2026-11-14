@@ -2792,3 +2792,29 @@ metadata loop, shared/no-rewrite route, final relation closure and physical
 owners unchanged. Price the actual complete public request and retain zero-work
 OBJ1 as a control. Metadata and selection-scratch batching remain separate,
 unimplemented candidates; no origin-row timing benefit has been measured yet.
+
+### Reject the isolated origin-row batch (2026-11-14)
+
+The [one-writer treatment](../reviews/2026-11-14-origin-row-batch-experiment.md)
+uses existing bounded actions for identical ordered origin mapping, membership,
+capacity and writes, with a mapping-count-aware comparison bound. Candidate
+Core/Postprocess1079 tests/six skips, strict affected lint and fmt pass.
+Two four-lane named-mesh rounds and two eight-lane original control rounds keep
+every oracle but establish zero repeated qualified gains or regressions.
+GLB256 Prepare257.917/262.9585→248.3335/245.896 us separates both IQRs only in
+round two. Do not retry this treatment until green or call its reduced action
+granularity a proved speedup.
+
+Remove the production/helper/candidate-only test and v28 labels. All 17 owned
+paths are reviewed before removal, and all 611 ordinary runtime inputs match
+accepted `ccafc13` afterward. Current work contract stays v27. No actual source
+or metadata responsibility is weakened, and no new full qualification is
+inferred from the rejected candidate's1079 tests.
+
+Do not automatically move to the adjacent metadata/scratch/relation micro-batch
+list. Metadata is absent from the actual named-mesh case, and the source-count
+diagnostic already distinguishes this path from no-rewrite OBJ1. The next
+architectural question is whether generated attribute insertion should force
+rewriting all canonical source-origin records, given the actual unchanged
+identities. Price the actual representation and reference duties before adding
+an alternative owner mapping or sharing mechanism. The active goal remains open.

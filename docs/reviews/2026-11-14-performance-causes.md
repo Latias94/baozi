@@ -185,6 +185,17 @@ rather than assigning all table construction or accounting the same cause.
 The diagnostic additions are removed and all 611 ordinary inputs match the
 accepted runtime afterward.
 
+The [isolated origin-batch treatment](2026-11-14-origin-row-batch-experiment.md)
+then groups the same map/check/write work through bounded, mapping-aware
+actions. Its 256-mesh Prepare prices are 257.917/262.9585→248.3335/245.896 us;
+only the second round exceeds both IQRs. Twelve ordinary paths establish zero
+repeated qualified gains or regressions. The production treatment, helper,
+candidate-only test and v28 label migration are removed; all 611 accepted
+runtime inputs match afterward. This confirms the difference between a
+located repeated protocol and a proved first-use latency repair.
+The remaining profile question is the whole-record rewrite caused by changed
+attribute addresses, rather than another batch-size or empty-executor trial.
+
 ## Development lessons
 
 - Fresh arbitrary input and a source-bound internal edit have different
