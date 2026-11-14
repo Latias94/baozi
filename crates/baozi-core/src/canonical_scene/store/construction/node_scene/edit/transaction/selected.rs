@@ -35,7 +35,7 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
             .run_unit(|| {
                 let mesh = source
                     .read_geometry()
-                    .logical_meshes
+                    .logical_meshes()
                     .get(replacement.target.logical_mesh().index() as usize)?;
                 mesh.primitives
                     .start()
@@ -65,9 +65,9 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
             },
             control,
         )?;
-        let attributes = source.read_geometry().primitives[target]
+        let attributes = source.read_geometry().primitives()[target]
             .attributes
-            .get(&source.read_geometry().attributes)
+            .get(source.read_geometry().attributes())
             .ok_or(SceneEditCompileError::InvalidSource)?;
         for attribute in attributes {
             if control.run_unit(|| {
@@ -200,7 +200,7 @@ pub(super) fn target_row(
 ) -> Option<SceneGeometryTargetRow> {
     let edit = plan.edits().get(index)?;
     let mapping = plan.mapping(index);
-    let primitive = plan.source_geometry().primitives.get(mapping.row)?;
+    let primitive = plan.source_geometry().primitives().get(mapping.row)?;
     let (output_corner_count, output_face_count, corner_range, face_range) =
         if let Some(origins) = edit.origins {
             let corners = origins.triangles.len().checked_mul(3)?;

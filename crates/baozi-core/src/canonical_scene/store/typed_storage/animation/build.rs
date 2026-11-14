@@ -756,13 +756,13 @@ fn non_finite_sample<E>(
         AnimationTargetAuthoring::NodeTranslation(_) | AnimationTargetAuthoring::NodeScale(_) => 3,
         AnimationTargetAuthoring::NodeRotation(_) => 4,
         AnimationTargetAuthoring::MeshInstanceMorphWeights(mesh_instance) => {
-            let Some(instance) = geometry.mesh_instances.get(mesh_instance as usize) else {
+            let Some(instance) = geometry.mesh_instances().get(mesh_instance as usize) else {
                 return Ok(
                     AnimationAuthoringSemanticError::MeshInstanceTargetOutOfRange {
                         clip,
                         channel,
                         mesh_instance,
-                        mesh_instance_count: geometry.mesh_instances.len(),
+                        mesh_instance_count: geometry.mesh_instances().len(),
                     },
                 );
             };
@@ -770,7 +770,7 @@ fn non_finite_sample<E>(
                 .mesh_instance(geometry, mesh_instance as usize)
                 .ok_or(TypedStorageBuildError::Invariant)?;
             geometry
-                .logical_meshes
+                .logical_meshes()
                 .get(instance.logical_mesh.0 as usize)
                 .ok_or(TypedStorageBuildError::Invariant)?;
             let logical = deformation

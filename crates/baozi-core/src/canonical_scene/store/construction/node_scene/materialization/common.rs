@@ -69,7 +69,7 @@ where
 
 /// The actual retained geometry owner and the limits left by its construction.
 pub struct SceneGeometryOutput {
-    pub(super) geometry: RetainedStorage<GeometryStorage>,
+    pub(super) geometry: GeometryStorage,
     pub(super) remaining: SceneValidationLimits,
 }
 
@@ -296,7 +296,7 @@ where
     } = geometry;
     let deformation = DeformationConstruction::measure(
         input.deformation,
-        geometry.as_ref(),
+        &geometry,
         compiled.canonical_index_by_local(),
         remaining,
         &mut ScopedAuthoringControl::new(execution),
@@ -324,7 +324,7 @@ where
                 animation
                     .build(
                         compiled.canonical_index_by_local(),
-                        geometry.as_ref(),
+                        &geometry,
                         deformation.as_ref(),
                         control,
                     )
@@ -366,10 +366,10 @@ where
         textures: count(appearance.rows.as_ref().textures.len())?,
         texture_bindings: count(appearance.rows.as_ref().bindings.len())?,
         materials: count(appearance.rows.as_ref().materials.len())?,
-        logical_meshes: count(geometry.as_ref().logical_meshes.len())?,
-        primitives: count(geometry.as_ref().primitives.len())?,
-        attributes: count(geometry.as_ref().attributes.len())?,
-        mesh_instances: count(geometry.as_ref().mesh_instances.len())?,
+        logical_meshes: count(geometry.logical_meshes().len())?,
+        primitives: count(geometry.primitives().len())?,
+        attributes: count(geometry.attributes().len())?,
+        mesh_instances: count(geometry.mesh_instances().len())?,
         skins: count(deformation.as_ref().skins.len())?,
         morph_definitions: count(deformation.as_ref().morph_definitions.len())?,
         morph_deltas: count(deformation.as_ref().morph_deltas.len())?,

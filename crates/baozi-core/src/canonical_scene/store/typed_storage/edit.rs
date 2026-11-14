@@ -7,7 +7,7 @@ fn source_attribute_for_output(
     plan: selected::GeometrySelectionPlan<'_>,
     output: u32,
 ) -> Option<u32> {
-    (0..plan.source_geometry().attributes.len() as u32)
+    (0..plan.source_geometry().attributes().len() as u32)
         .find(|&source| plan.output_attribute(source) == Some(output))
 }
 
@@ -98,7 +98,7 @@ mod tests {
     use super::*;
     use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
     use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-        GeometryFixtures, derived, finish_output,
+        GeometryFixtureData, GeometryFixtures, derived, finish_output,
     };
     use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
     use crate::canonical_scene::store::typed_storage::tests::{
@@ -162,7 +162,7 @@ mod tests {
     }
 
     /// Two source faces and an unrelated implicit triangle, with independent field owners.
-    fn geometry(fixtures: &mut GeometryFixtures) -> GeometryStorage {
+    fn geometry(fixtures: &mut GeometryFixtures) -> GeometryFixtureData {
         let mut names = Vec::new();
         let corner_f64 = name(&mut names, "edit:corner_f64");
         let corner_sparse = name(&mut names, "edit:corner_sparse");
@@ -171,7 +171,7 @@ mod tests {
         let corner_normals: Vec<_> = (0..7)
             .flat_map(|corner| [corner as f32, -(corner as f32), 1.0])
             .collect();
-        GeometryStorage {
+        GeometryFixtureData {
             logical_meshes: vec![StoredLogicalMesh {
                 primitives: TableRange::new(0, 2),
                 name: Some(mesh_name),
@@ -320,7 +320,7 @@ mod tests {
             .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
             .unwrap();
         let (output, _lineage) = finish_output(operation, output);
-        let output = output.as_ref();
+        let output = &output;
         let mut validation = Control::default();
         assert_eq!(
             output.validate_relations(&mut validation, &relation_nodes(2), &relation_appearance(1)),
@@ -331,36 +331,39 @@ mod tests {
             geometry_relation_work(output).unwrap()
         );
         assert_eq!(validation.completed, 3);
-        assert_eq!(output.primitives[0].topology, TopologyKind::TriangleList);
-        assert_eq!(output.primitives[0].material, source.primitives[0].material);
-        assert_eq!(output.primitives[0].vertex_count, 5);
-        assert_eq!(output.primitives[0].face_count, 3);
-        assert_eq!(output.primitives[0].corner_count, 9);
+        assert_eq!(output.primitives()[0].topology, TopologyKind::TriangleList);
         assert_eq!(
-            output.primitives[0].indices(),
+            output.primitives()[0].material,
+            source.primitives()[0].material
+        );
+        assert_eq!(output.primitives()[0].vertex_count, 5);
+        assert_eq!(output.primitives()[0].face_count, 3);
+        assert_eq!(output.primitives()[0].corner_count, 9);
+        assert_eq!(
+            output.primitives()[0].indices(),
             Some(&[0, 1, 2, 0, 2, 3, 0, 3, 4][..])
         );
-        assert!(output.primitives[0].polygon_face_sizes().is_none());
-        assert!(output.primitives[1].indices().is_none());
-        assert!(output.primitives[1].topology_payload().is_none());
-        assert_eq!(output.names, source.names);
-        assert_eq!(output.logical_meshes[0].primitives, TableRange::new(0, 2));
+        assert!(output.primitives()[0].polygon_face_sizes().is_none());
+        assert!(output.primitives()[1].indices().is_none());
+        assert!(output.primitives()[1].topology_payload().is_none());
+        assert_eq!(output.names(), source.names());
+        assert_eq!(output.logical_meshes()[0].primitives, TableRange::new(0, 2));
         assert_eq!(
-            output.mesh_instances[0].owner_node,
-            source.mesh_instances[0].owner_node
+            output.mesh_instances()[0].owner_node,
+            source.mesh_instances()[0].owner_node
         );
         for row in [0, 6] {
             assert!(std::ptr::eq(
-                output.attributes[row].payload.as_ref(),
-                source.attributes[row].payload.as_ref()
+                output.attributes()[row].payload.as_ref(),
+                source.attributes()[row].payload.as_ref()
             ));
         }
-        let StoredAttributePayload::DenseF32(normals) = output.attributes[1].payload.as_ref()
+        let StoredAttributePayload::DenseF32(normals) = output.attributes()[1].payload.as_ref()
         else {
             panic!("authored corner normals must remain dense F32");
         };
         let StoredAttributePayload::DenseF32(source_normals) =
-            source.attributes[1].payload.as_ref()
+            source.attributes()[1].payload.as_ref()
         else {
             unreachable!()
         };
@@ -370,10 +373,12 @@ mod tests {
                 &source_normals[origin * 3..origin * 3 + 3]
             );
         }
-        let StoredAttributePayload::DenseF64(values) = output.attributes[3].payload.as_ref() else {
+        let StoredAttributePayload::DenseF64(values) = output.attributes()[3].payload.as_ref()
+        else {
             panic!("custom F64 data retains its scalar kind")
         };
-        let StoredAttributePayload::DenseF64(source_values) = source.attributes[3].payload.as_ref()
+        let StoredAttributePayload::DenseF64(source_values) =
+            source.attributes()[3].payload.as_ref()
         else {
             unreachable!()
         };
@@ -389,7 +394,7 @@ mod tests {
             indices,
             values,
             default,
-        } = output.attributes[4].payload.as_ref()
+        } = output.attributes()[4].payload.as_ref()
         else {
             panic!("sparse Corner data remains sparse")
         };
@@ -400,28 +405,29 @@ mod tests {
             indices,
             values,
             default,
-        } = output.attributes[2].payload.as_ref()
+        } = output.attributes()[2].payload.as_ref()
         else {
             panic!("sparse Face data remains sparse")
         };
         assert_eq!(indices, &[2]);
         assert_eq!(values, &[7]);
         assert_eq!(default, &[0]);
-        let StoredAttributePayload::DenseU32(values) = output.attributes[5].payload.as_ref() else {
+        let StoredAttributePayload::DenseU32(values) = output.attributes()[5].payload.as_ref()
+        else {
             panic!("Face data retains its encoding")
         };
         assert_eq!(values, &[41, 41, 42]);
-        assert_eq!(source.primitives[0].topology, TopologyKind::Polygons);
+        assert_eq!(source.primitives()[0].topology, TopologyKind::Polygons);
         assert_eq!(
-            source.primitives[0].indices(),
+            source.primitives()[0].indices(),
             Some(&[0, 1, 2, 3, 0, 3, 4][..])
         );
         drop(source);
         assert_eq!(
-            output.primitives[0].indices(),
+            output.primitives()[0].indices(),
             Some(&[0, 1, 2, 0, 2, 3, 0, 3, 4][..])
         );
-        let StoredAttributePayload::DenseF32(position) = output.attributes[0].payload.as_ref()
+        let StoredAttributePayload::DenseF32(position) = output.attributes()[0].payload.as_ref()
         else {
             unreachable!()
         };
@@ -499,7 +505,7 @@ mod tests {
                 .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
                 .unwrap();
             let (output, _lineage) = finish_output(operation, output);
-            let output = output.as_ref();
+            let output = &output;
             let mut validation = Control::default();
             assert_eq!(
                 output.validate_relations(
@@ -514,15 +520,15 @@ mod tests {
                 geometry_relation_work(output).unwrap()
             );
             assert_eq!(
-                output.attributes[row].semantic,
-                source.attributes[row].semantic
+                output.attributes()[row].semantic,
+                source.attributes()[row].semantic
             );
-            assert_eq!(output.attributes[row].domain, domain);
-            assert_eq!(output.attributes[row].lanes, 2);
+            assert_eq!(output.attributes()[row].domain, domain);
+            assert_eq!(output.attributes()[row].lanes, 2);
             assert_eq!(
                 std::ptr::eq(
-                    output.attributes[row].payload.as_ref(),
-                    source.attributes[row].payload.as_ref()
+                    output.attributes()[row].payload.as_ref(),
+                    source.attributes()[row].payload.as_ref()
                 ),
                 domain == AttributeDomain::Vertex
             );
@@ -530,7 +536,7 @@ mod tests {
                 indices,
                 values,
                 default,
-            } = output.attributes[row].payload.as_ref()
+            } = output.attributes()[row].payload.as_ref()
             else {
                 panic!("sparse F64 retains its encoding")
             };
@@ -550,7 +556,7 @@ mod tests {
                 indices,
                 values,
                 default,
-            } = source.attributes[row].payload.as_ref()
+            } = source.attributes()[row].payload.as_ref()
             else {
                 unreachable!()
             };
@@ -652,7 +658,7 @@ mod tests {
             [-0.0, 0.0, 1.0, -1.0],
             [1.0, 0.0, 0.0, 1.0],
         ];
-        let data = GeometryStorage {
+        let data = GeometryFixtureData {
             logical_meshes: vec![StoredLogicalMesh {
                 primitives: TableRange::new(0, 1),
                 name: None,
@@ -725,17 +731,17 @@ mod tests {
             .with_output_execution_from(&source.lineage, |execution| plan.retain(execution))
             .unwrap();
         let (output, _lineage) = finish_output(operation, output);
-        let output = output.as_ref();
-        assert_eq!(output.attributes[1].element_count, 6);
-        assert_eq!(output.attributes[1].tangent_conventions, declarations);
-        assert_eq!(output.names, source.names);
+        let output = &output;
+        assert_eq!(output.attributes()[1].element_count, 6);
+        assert_eq!(output.attributes()[1].tangent_conventions, declarations);
+        assert_eq!(output.names(), source.names());
         assert!(std::ptr::eq(
-            output.attributes[0].payload.as_ref(),
-            source.attributes[0].payload.as_ref()
+            output.attributes()[0].payload.as_ref(),
+            source.attributes()[0].payload.as_ref()
         ));
         assert!(!std::ptr::eq(
-            output.attributes[1].payload.as_ref(),
-            source.attributes[1].payload.as_ref()
+            output.attributes()[1].payload.as_ref(),
+            source.attributes()[1].payload.as_ref()
         ));
         assert_eq!(
             output.validate_relations(
@@ -745,7 +751,8 @@ mod tests {
             ),
             Ok(Ok(true))
         );
-        let StoredAttributePayload::DenseF32(values) = output.attributes[1].payload.as_ref() else {
+        let StoredAttributePayload::DenseF32(values) = output.attributes()[1].payload.as_ref()
+        else {
             panic!("authored tangents retain F32 width")
         };
         assert_eq!(

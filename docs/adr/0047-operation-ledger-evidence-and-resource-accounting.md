@@ -422,7 +422,7 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v24`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v25`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning an account or storage handle no longer introduces two numerical micro-actions.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
@@ -430,6 +430,11 @@ topology summary and consume no discovery actions; the deleted per-primitive sca
 Eligible indexed Smooth normals publish one row per fully covered vertex instead of repeating
 that row at every Corner. Actual Output and retained-write actions shrink with the generated
 field; scratch still accounts for its actual physical capacity. No compatibility work is added.
+Geometry's unchanged mesh/instance/text directory and current primitive/attribute fields have
+separate existing retained owners. Fresh construction admits both actual headers and each
+backing once, before numerical source reads. Sharing the directory adds no numerical action.
+Actual named-field deletion still plans, admits and writes its compacted directory; other
+selected edits remove those static planning/copy/text actions and their semantic-byte charges.
 The direct uniform route now admits V arithmetic/provenance states and V output rows instead of
 the C-row Normal staging, F-row face cache and C+V order storage. Its fused face cost includes the
 three accumulations and provenance accesses. Actual vertex-finalization and necessary Corner

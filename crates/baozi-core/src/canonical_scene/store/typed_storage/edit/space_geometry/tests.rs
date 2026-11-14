@@ -1,11 +1,12 @@
 use super::*;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixture, GeometryFixtures, derived, finish_output,
+    GeometryFixture, GeometryFixtureData, GeometryFixtures, derived, finish_output,
 };
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::{
-    StoredLogicalMeshIndex, StoredNodeIndex, StoredPrimitiveView, TableRange, TextRange,
+    StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNodeIndex,
+    StoredPrimitiveView, TableRange, TextRange,
 };
 use crate::scene_space::{Axis, FrontFaceWinding, Handedness, SceneSpace};
 use crate::space_conversion::TargetSpace;
@@ -50,8 +51,8 @@ fn values<T: Copy>(pool: &mut Vec<T>, values: &[T]) -> TableRange<T> {
     pool.extend_from_slice(values);
     TableRange::new(start, values.len())
 }
-fn empty() -> GeometryStorage {
-    GeometryStorage {
+fn empty() -> GeometryFixtureData {
+    GeometryFixtureData {
         logical_meshes: Vec::new(),
         primitives: Vec::new().into(),
         attributes: Vec::new(),
@@ -59,15 +60,12 @@ fn empty() -> GeometryStorage {
         names: Vec::new(),
     }
 }
-fn fixture(build: impl FnOnce(&mut GeometryFixtures) -> GeometryStorage) -> GeometryFixture {
+fn fixture(build: impl FnOnce(&mut GeometryFixtures) -> GeometryFixtureData) -> GeometryFixture {
     let mut fixtures = GeometryFixtures::new();
     let data = build(&mut fixtures);
     fixtures.finish(data)
 }
-fn converted(
-    source: &GeometryFixture,
-    conversion: SpaceConversion,
-) -> SharedRetainedStorage<GeometryStorage> {
+fn converted(source: &GeometryFixture, conversion: SpaceConversion) -> GeometryStorage {
     let plan = GeometrySpacePlan::try_new(source, conversion, &mut Control::default()).unwrap();
     let mut operation = derived(&source.lineage);
     let value = operation
@@ -77,7 +75,7 @@ fn converted(
 }
 fn attribute(
     fixtures: &mut GeometryFixtures,
-    storage: &mut GeometryStorage,
+    storage: &mut GeometryFixtureData,
     semantic: StoredAttributeSemantic,
     domain: AttributeDomain,
     lanes: u8,
@@ -99,7 +97,7 @@ fn attribute(
 }
 fn finish_fixture(
     fixtures: &mut GeometryFixtures,
-    storage: &mut GeometryStorage,
+    storage: &mut GeometryFixtureData,
     topology: TopologyKind,
     shape: [u32; 3],
     boundaries: Option<&[u32]>,
@@ -148,7 +146,7 @@ fn reflected() -> SpaceConversion {
 fn winding_only() -> SpaceConversion {
     conversion(Handedness::Right, 1.0, FrontFaceWinding::Clockwise)
 }
-fn triangle_data(fixtures: &mut GeometryFixtures, indexed: bool) -> GeometryStorage {
+fn triangle_data(fixtures: &mut GeometryFixtures, indexed: bool) -> GeometryFixtureData {
     let mut storage = empty();
     let vertices = if indexed { 4 } else { 6 };
     let positions = [
@@ -397,8 +395,10 @@ fn bits(values: &[f32]) -> Vec<u32> {
     values.iter().map(|value| value.to_bits()).collect()
 }
 fn dense_f32(storage: &GeometryStorage, index: usize) -> &[f32] {
-    let StoredAttributePayload::DenseF32(values) = storage.attributes[index].payload.as_ref()
-    else {
+    dense_f32_attribute(&storage.attributes()[index])
+}
+fn dense_f32_attribute(attribute: &StoredAttribute) -> &[f32] {
+    let StoredAttributePayload::DenseF32(values) = attribute.payload.as_ref() else {
         panic!("expected DenseF32")
     };
     values
@@ -473,14 +473,14 @@ fn copied_payload(source: &StoredAttributePayload) -> StoredAttributePayload {
 }
 fn copy_fixture(
     source: &GeometryStorage,
-    change: impl FnOnce(&mut GeometryFixtures, &mut GeometryStorage),
+    change: impl FnOnce(&mut GeometryFixtures, &mut GeometryFixtureData),
 ) -> GeometryFixture {
     fixture(|fixtures| {
         let mut storage = empty();
-        storage.logical_meshes = source.logical_meshes.clone();
-        storage.mesh_instances = source.mesh_instances.clone();
-        storage.names = source.names.clone();
-        for source in &source.attributes {
+        storage.logical_meshes = source.logical_meshes().to_vec();
+        storage.mesh_instances = source.mesh_instances().to_vec();
+        storage.names = source.names().to_vec();
+        for source in source.attributes() {
             storage.attributes.push(StoredAttribute {
                 semantic: source.semantic,
                 tangent_conventions: source.tangent_conventions,
@@ -490,7 +490,7 @@ fn copy_fixture(
                 payload: fixtures.field(copied_payload(source.payload.as_ref())),
             });
         }
-        for source in &source.primitives {
+        for source in source.primitives() {
             storage.primitives.push(fixtures.primitive(
                 source.view(),
                 source.indices(),
@@ -520,7 +520,7 @@ fn space_conversion_checks_remapped_indices_at_the_actual_write_boundary() {
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         assert_eq!(
-            source.primitives[0].indices(),
+            source.primitives()[0].indices(),
             Some(&[0, 1, 2, 2, 1, 3][..])
         );
     }
@@ -610,7 +610,7 @@ fn default_only_integer_attributes_keep_exact_values_and_empty_explicit_fields()
         indices,
         values,
         default,
-    } = output.as_ref().attributes[1].payload.as_ref()
+    } = output.attributes()[1].payload.as_ref()
     else {
         panic!()
     };
@@ -618,12 +618,12 @@ fn default_only_integer_attributes_keep_exact_values_and_empty_explicit_fields()
     assert!(values.is_empty());
     assert_eq!(default, &[0, u32::MAX]);
     assert!(std::ptr::eq(
-        source.attributes[1].payload.as_ref(),
-        output.as_ref().attributes[1].payload.as_ref()
+        source.attributes()[1].payload.as_ref(),
+        output.attributes()[1].payload.as_ref()
     ));
     assert_correspondence(
         GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap(),
-        output.as_ref(),
+        &output,
     );
 }
 
@@ -681,7 +681,7 @@ fn precision_contract_space_conversion_transports_f64_builtins_without_narrowing
         &[0.0, 1.0, 0.0, 0.0][..],
         &[16_777_217.0, f64::from_bits(1)][..],
     ];
-    for (attribute, expected) in output.as_ref().attributes.iter().zip(expected) {
+    for (attribute, expected) in output.attributes().iter().zip(expected) {
         let StoredAttributePayload::DenseF64(values) = attribute.payload.as_ref() else {
             panic!("F64 width must survive")
         };
@@ -694,7 +694,7 @@ fn precision_contract_space_conversion_transports_f64_builtins_without_narrowing
     }
     assert_correspondence(
         GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-        output.as_ref(),
+        &output,
     );
 }
 
@@ -791,7 +791,7 @@ fn precision_contract_sparse_f64_conversion_remaps_explicit_values_and_transform
         indices,
         values,
         default,
-    } = output.as_ref().attributes[1].payload.as_ref()
+    } = output.attributes()[1].payload.as_ref()
     else {
         panic!()
     };
@@ -815,7 +815,7 @@ fn precision_contract_sparse_f64_conversion_remaps_explicit_values_and_transform
     );
     assert_correspondence(
         GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-        output.as_ref(),
+        &output,
     );
 }
 
@@ -863,14 +863,14 @@ fn geometry_conversion_retains_each_tangent_declaration_and_its_schema_ranges() 
     });
     assert_relations(&source);
     let output = converted(&source, winding_only());
-    assert_eq!(source.names, output.as_ref().names);
-    for (source, actual) in source.attributes.iter().zip(&output.as_ref().attributes) {
+    assert_eq!(source.names(), output.names());
+    for (source, actual) in source.attributes().iter().zip(output.attributes()) {
         assert_eq!(source.tangent_conventions, actual.tangent_conventions);
     }
     let plan =
         GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap();
-    assert_correspondence(plan, output.as_ref());
-    let changed = copy_fixture(output.as_ref(), |_, storage| {
+    assert_correspondence(plan, &output);
+    let changed = copy_fixture(&output, |_, storage| {
         storage
             .attributes
             .iter_mut()
@@ -894,32 +894,32 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
         let source = triangles(indexed);
         assert_relations(&source);
         let output = converted(&source, reflected());
-        let actual = output.as_ref();
+        let actual = &output;
         assert_correspondence(
             GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
             actual,
         );
         assert_eq!(
-            actual.primitives[0].vertex_count,
+            actual.primitives()[0].vertex_count,
             if indexed { 4 } else { 6 }
         );
-        assert_eq!(actual.primitives[0].corner_count, 6);
-        assert_eq!(actual.primitives[0].face_count, 2);
+        assert_eq!(actual.primitives()[0].corner_count, 6);
+        assert_eq!(actual.primitives()[0].face_count, 2);
         assert_eq!(
-            actual.primitives[0].attributes,
-            source.primitives[0].attributes
+            actual.primitives()[0].attributes,
+            source.primitives()[0].attributes
         );
         assert_eq!(
-            actual.logical_meshes[0].primitives,
-            source.logical_meshes[0].primitives
+            actual.logical_meshes()[0].primitives,
+            source.logical_meshes()[0].primitives
         );
-        assert_eq!(actual.names, source.names);
-        for (source, actual) in source.mesh_instances.iter().zip(&actual.mesh_instances) {
+        assert_eq!(actual.names(), source.names());
+        for (source, actual) in source.mesh_instances().iter().zip(actual.mesh_instances()) {
             assert_eq!(source.owner_node, actual.owner_node);
             assert_eq!(source.logical_mesh, actual.logical_mesh);
         }
         assert_eq!(
-            actual.primitives[0].indices(),
+            actual.primitives()[0].indices(),
             Some(if indexed {
                 &[0, 2, 1, 2, 3, 1][..]
             } else {
@@ -945,7 +945,7 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
             indices,
             values,
             default,
-        } = actual.attributes[2].payload.as_ref()
+        } = actual.attributes()[2].payload.as_ref()
         else {
             panic!()
         };
@@ -959,7 +959,7 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
             indices,
             values,
             default,
-        } = actual.attributes[4].payload.as_ref()
+        } = actual.attributes()[4].payload.as_ref()
         else {
             panic!()
         };
@@ -971,7 +971,8 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
             ])
         );
         assert_eq!(bits(default), bits(&[-2.0, 3.0, 5.0, 0.0]));
-        let StoredAttributePayload::DenseU32(values) = actual.attributes[7].payload.as_ref() else {
+        let StoredAttributePayload::DenseU32(values) = actual.attributes()[7].payload.as_ref()
+        else {
             panic!()
         };
         assert_eq!(values, &[u32::MAX, 0]);
@@ -1063,26 +1064,26 @@ fn mixed_primitives_keep_topology_and_attribute_payloads_independent_and_preserv
     });
     assert_relations(&source);
     let output = converted(&source, winding_only());
-    let actual = output.as_ref();
-    assert_eq!(actual.primitives[0].indices(), Some(&[0, 2, 1][..]));
-    assert_eq!(actual.primitives[1].indices(), Some(&[2, 0, 1][..]));
-    assert_eq!(actual.primitives[2].indices(), Some(&[][..]));
+    let actual = &output;
+    assert_eq!(actual.primitives()[0].indices(), Some(&[0, 2, 1][..]));
+    assert_eq!(actual.primitives()[1].indices(), Some(&[2, 0, 1][..]));
+    assert_eq!(actual.primitives()[2].indices(), Some(&[][..]));
     assert!(std::ptr::eq(
-        source.primitives[2].topology_payload().unwrap().as_ref(),
-        actual.primitives[2].topology_payload().unwrap().as_ref()
+        source.primitives()[2].topology_payload().unwrap().as_ref(),
+        actual.primitives()[2].topology_payload().unwrap().as_ref()
     ));
     let StoredAttributePayload::SparseU32 {
         indices,
         values,
         default,
-    } = actual.attributes[1].payload.as_ref()
+    } = actual.attributes()[1].payload.as_ref()
     else {
         panic!()
     };
     assert_eq!(indices, &[1, 2]);
     assert_eq!(values, &[20, 10]);
     assert_eq!(default, &[30]);
-    let StoredAttributePayload::DenseU32(values) = actual.attributes[3].payload.as_ref() else {
+    let StoredAttributePayload::DenseU32(values) = actual.attributes()[3].payload.as_ref() else {
         panic!()
     };
     assert_eq!(values, &[7, 13, 11]);
@@ -1098,19 +1099,16 @@ fn reflection_with_opposite_target_winding_changes_tangent_w_without_corner_reor
     let conversion = conversion(Handedness::Left, 1.0, FrontFaceWinding::Clockwise);
     assert!(!conversion.reverse_winding());
     let output = converted(&source, conversion);
-    assert!(output.as_ref().primitives[0].indices().is_none());
+    assert!(output.primitives()[0].indices().is_none());
     assert!(std::ptr::eq(
-        source.attributes[5].payload.as_ref(),
-        output.as_ref().attributes[5].payload.as_ref()
+        source.attributes()[5].payload.as_ref(),
+        output.attributes()[5].payload.as_ref()
     ));
-    assert_eq!(
-        bits(dense_f32(output.as_ref(), 5)),
-        bits(dense_f32(&source, 5))
-    );
-    assert_eq!(&dense_f32(output.as_ref(), 3)[..4], &[-2.0, 3.0, 5.0, -1.0]);
+    assert_eq!(bits(dense_f32(&output, 5)), bits(dense_f32(&source, 5)));
+    assert_eq!(&dense_f32(&output, 3)[..4], &[-2.0, 3.0, 5.0, -1.0]);
     assert_correspondence(
         GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap(),
-        output.as_ref(),
+        &output,
     );
 }
 
@@ -1119,13 +1117,13 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
     let source = opaque();
     assert_relations(&source);
     let output = converted(&source, winding_only());
-    let actual = output.as_ref();
-    assert_eq!(actual.names, source.names);
+    let actual = &output;
+    assert_eq!(actual.names(), source.names());
     assert_eq!(
         bits(dense_f32(actual, 1)),
         bits(&[-0.0, f32::MAX, f32::from_bits(1), -1.0, 3.0, 2.0])
     );
-    let StoredAttributePayload::DenseF64(values) = actual.attributes[2].payload.as_ref() else {
+    let StoredAttributePayload::DenseF64(values) = actual.attributes()[2].payload.as_ref() else {
         panic!()
     };
     assert!(
@@ -1139,11 +1137,11 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
         ]
         .map(f64::to_bits))
     );
-    let StoredAttributePayload::DenseU32(values) = actual.attributes[3].payload.as_ref() else {
+    let StoredAttributePayload::DenseU32(values) = actual.attributes()[3].payload.as_ref() else {
         panic!()
     };
     assert_eq!(values, &[0, 1, u32::MAX, 2, 4, 3]);
-    let StoredAttributePayload::DenseI32(values) = actual.attributes[4].payload.as_ref() else {
+    let StoredAttributePayload::DenseI32(values) = actual.attributes()[4].payload.as_ref() else {
         panic!()
     };
     assert_eq!(values, &[i32::MIN, 0, -1, 1, 2, i32::MAX]);
@@ -1151,7 +1149,7 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
         indices,
         values,
         default,
-    } = actual.attributes[5].payload.as_ref()
+    } = actual.attributes()[5].payload.as_ref()
     else {
         panic!()
     };
@@ -1162,7 +1160,7 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
         indices,
         values,
         default,
-    } = actual.attributes[6].payload.as_ref()
+    } = actual.attributes()[6].payload.as_ref()
     else {
         panic!()
     };
@@ -1173,7 +1171,7 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
         indices,
         values,
         default,
-    } = actual.attributes[7].payload.as_ref()
+    } = actual.attributes()[7].payload.as_ref()
     else {
         panic!()
     };
@@ -1201,31 +1199,31 @@ fn no_flip_shares_strip_fan_polygon_and_linear_topologies_with_their_payloads() 
         assert_relations(&source);
         let conversion = conversion(Handedness::Left, 0.5, FrontFaceWinding::Clockwise);
         let output = converted(&source, conversion);
-        let actual = output.as_ref();
-        assert_eq!(actual.primitives[0].topology, topology);
-        assert!(actual.primitives.topologies().contains(topology));
+        let actual = &output;
+        assert_eq!(actual.primitives()[0].topology, topology);
+        assert!(actual.primitives().topologies().contains(topology));
         assert_eq!(
-            actual.primitives.topologies().has_surfaces(),
+            actual.primitives().topologies().has_surfaces(),
             matches!(
                 topology,
                 TopologyKind::TriangleStrip | TopologyKind::TriangleFan | TopologyKind::Polygons
             )
         );
         assert_eq!(
-            actual.primitives[0].polygon_face_sizes(),
-            source.primitives[0].polygon_face_sizes()
+            actual.primitives()[0].polygon_face_sizes(),
+            source.primitives()[0].polygon_face_sizes()
         );
         assert_eq!(
-            actual.primitives[0].indices(),
-            source.primitives[0].indices()
+            actual.primitives()[0].indices(),
+            source.primitives()[0].indices()
         );
         assert!(std::ptr::eq(
-            source.primitives[0].topology_payload().unwrap().as_ref(),
-            actual.primitives[0].topology_payload().unwrap().as_ref()
+            source.primitives()[0].topology_payload().unwrap().as_ref(),
+            actual.primitives()[0].topology_payload().unwrap().as_ref()
         ));
         assert!(std::ptr::eq(
-            source.attributes[1].payload.as_ref(),
-            actual.attributes[1].payload.as_ref()
+            source.attributes()[1].payload.as_ref(),
+            actual.attributes()[1].payload.as_ref()
         ));
         assert_correspondence(
             GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap(),
@@ -1250,7 +1248,7 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
         let output = converted(&source, reflected());
         assert_correspondence(
             GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-            output.as_ref(),
+            &output,
         );
     }
     for topology in [
@@ -1262,17 +1260,14 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
         let source = topology_fixture(topology, false);
         let output = converted(&source, reflected());
         assert_eq!(
-            output.as_ref().primitives[0].indices(),
-            source.primitives[0].indices()
+            output.primitives()[0].indices(),
+            source.primitives()[0].indices()
         );
         assert!(std::ptr::eq(
-            source.primitives[0].topology_payload().unwrap().as_ref(),
-            output.as_ref().primitives[0]
-                .topology_payload()
-                .unwrap()
-                .as_ref()
+            source.primitives()[0].topology_payload().unwrap().as_ref(),
+            output.primitives()[0].topology_payload().unwrap().as_ref()
         ));
-        assert_relations(output.as_ref());
+        assert_relations(&output);
     }
 }
 
@@ -1297,7 +1292,7 @@ fn planning_rejects_custom_spatial_semantics_and_actual_dense_or_sparse_numeric_
     ] {
         let source = fixture(|fixtures| {
             let mut source = triangle_data(fixtures, true);
-            let mut positions = dense_f32(&source, 0).to_vec();
+            let mut positions = dense_f32_attribute(&source.attributes[0]).to_vec();
             positions[0] = value;
             source.attributes[0].payload = fixtures.field(StoredAttributePayload::DenseF32(
                 FiniteScalarPool::fixture(&positions),
@@ -1355,13 +1350,20 @@ fn planning_and_central_comparison_allocate_nothing_and_finish_at_exact_work() {
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     let plan = planned.unwrap();
-    assert_eq!(plan.capacities.len(), 5);
-    assert_eq!(plan.capacities[4].desired_capacity(), source.names.len());
+    assert_eq!(plan.capacities.len(), 2);
+    assert_eq!(
+        plan.capacities[0].desired_capacity(),
+        source.primitives().len()
+    );
+    assert_eq!(
+        plan.capacities[1].desired_capacity(),
+        source.attributes().len()
+    );
     let output = converted(&source, reflected());
     let mut compared = Control::default();
     let allocations = allocation_counter::measure(|| {
         assert_eq!(
-            plan.validate_correspondence(output.as_ref(), &mut compared),
+            plan.validate_correspondence(&output, &mut compared),
             Ok(true)
         );
     });
@@ -1388,7 +1390,7 @@ fn planning_and_central_comparison_allocate_nothing_and_finish_at_exact_work() {
             ..Control::default()
         };
         assert_eq!(
-            plan.validate_correspondence(output.as_ref(), &mut control),
+            plan.validate_correspondence(&output, &mut control),
             Err(stop)
         );
         let mut control = Control {
@@ -1396,7 +1398,7 @@ fn planning_and_central_comparison_allocate_nothing_and_finish_at_exact_work() {
             ..Control::default()
         };
         assert_eq!(
-            plan.validate_correspondence(output.as_ref(), &mut control),
+            plan.validate_correspondence(&output, &mut control),
             Ok(false)
         );
         assert_eq!(control.completed, stop);
@@ -1407,14 +1409,14 @@ fn planning_and_central_comparison_allocate_nothing_and_finish_at_exact_work() {
         plan.retain(execution)
     });
     assert!(matches!(result, Err(StoreRuntimeError::Ledger(_))));
-    assert_eq!(source.primitives[0].indices(), None);
+    assert_eq!(source.primitives()[0].indices(), None);
 }
 
 #[test]
 fn transformed_field_factories_preserve_exact_work_and_interrupted_prefixes() {
     let source = triangles(true);
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    for attribute in &source.attributes {
+    for attribute in source.attributes() {
         let remap = attribute.domain == AttributeDomain::Corner;
         let spatial = changed_spatial(attribute, reflected()).unwrap();
         let capacities = payload_capacities(attribute.payload.as_ref()).unwrap();
@@ -1451,9 +1453,9 @@ fn central_correspondence_rejects_changed_bits_field_shapes_owner_rows_and_forei
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     let output = converted(&source, reflected());
     for fault in 0..10 {
-        let changed = copy_fixture(output.as_ref(), |fixtures, target| match fault {
+        let changed = copy_fixture(&output, |fixtures, target| match fault {
             0 | 7 => {
-                let mut positions = dense_f32(target, 0).to_vec();
+                let mut positions = dense_f32_attribute(&target.attributes[0]).to_vec();
                 if fault == 0 {
                     positions[0] = -positions[0];
                 } else {
@@ -1465,7 +1467,9 @@ fn central_correspondence_rejects_changed_bits_field_shapes_owner_rows_and_forei
             }
             1 => target.primitives[0].vertex_count += 1,
             2 => target.primitives[0].face_count += 1,
-            3 => target.primitives[0].attributes = TableRange::new(1, source.attributes.len() - 1),
+            3 => {
+                target.primitives[0].attributes = TableRange::new(1, source.attributes().len() - 1)
+            }
             4 => target.mesh_instances[0].owner_node = StoredNodeIndex(2),
             5 => target.logical_meshes[0].primitives = TableRange::new(0, 0),
             6 => target.names[0] ^= 1,
@@ -1501,7 +1505,7 @@ fn central_correspondence_rejects_changed_bits_field_shapes_owner_rows_and_forei
     }
     let foreign = fixture(|fixtures| {
         let mut target = triangle_data(fixtures, true);
-        let mut positions = dense_f32(&target, 0).to_vec();
+        let mut positions = dense_f32_attribute(&target.attributes[0]).to_vec();
         positions[0] = 23.0;
         target.attributes[0].payload = fixtures.field(StoredAttributePayload::DenseF32(
             FiniteScalarPool::fixture(&positions),
@@ -1509,9 +1513,9 @@ fn central_correspondence_rejects_changed_bits_field_shapes_owner_rows_and_forei
         target
     });
     let foreign_output = converted(&foreign, reflected());
-    assert_relations(foreign_output.as_ref());
+    assert_relations(&foreign_output);
     assert_eq!(
-        plan.validate_correspondence(foreign_output.as_ref(), &mut Control::default()),
+        plan.validate_correspondence(&foreign_output, &mut Control::default()),
         Ok(false)
     );
 }
@@ -1548,20 +1552,17 @@ fn sparse_vertex_positions_scale_explicit_values_and_default_without_remapping_v
         indices,
         values,
         default,
-    } = output.as_ref().attributes[0].payload.as_ref()
+    } = output.attributes()[0].payload.as_ref()
     else {
         panic!()
     };
     assert_eq!(indices, &[1]);
     assert_eq!(&**values, &[-10.0, 14.0, 22.0]);
     assert_eq!(&**default, &[-4.0, 6.0, 10.0]);
-    assert_eq!(
-        output.as_ref().primitives[0].indices(),
-        Some(&[0, 2, 1][..])
-    );
+    assert_eq!(output.primitives()[0].indices(), Some(&[0, 2, 1][..]));
     assert_correspondence(
         GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-        output.as_ref(),
+        &output,
     );
 }
 
@@ -1571,7 +1572,7 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
     let output = converted(&source, reflected());
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     assert_eq!(plan.correspondence_work(), 0);
-    assert_correspondence(plan, output.as_ref());
+    assert_correspondence(plan, &output);
     let source = fixture(|fixtures| {
         let mut source = empty();
         attribute(
@@ -1602,7 +1603,7 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
         indices,
         values,
         default,
-    } = output.as_ref().attributes[0].payload.as_ref()
+    } = output.attributes()[0].payload.as_ref()
     else {
         panic!()
     };
@@ -1611,7 +1612,7 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
     assert_eq!(&**default, &[-4.0, 6.0, 10.0]);
     assert_correspondence(
         GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-        output.as_ref(),
+        &output,
     );
 }
 
@@ -1620,33 +1621,45 @@ fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_
     let source = triangles(true);
     let conversion = conversion(Handedness::Right, 0.5, FrontFaceWinding::CounterClockwise);
     let output = converted(&source, conversion);
-    let actual = output.as_ref();
+    let actual = &output;
+    assert!(std::ptr::eq(
+        actual.directory.as_ref(),
+        source.directory.as_ref()
+    ));
+    assert!(!std::ptr::eq(
+        actual.fields.as_ref(),
+        source.fields.as_ref()
+    ));
     for index in [1, 2, 3, 4, 5, 6, 7] {
         assert!(
             std::ptr::eq(
-                source.attributes[index].payload.as_ref(),
-                actual.attributes[index].payload.as_ref()
+                source.attributes()[index].payload.as_ref(),
+                actual.attributes()[index].payload.as_ref()
             ),
             "field {index}"
         );
     }
     assert!(!std::ptr::eq(
-        source.attributes[0].payload.as_ref(),
-        actual.attributes[0].payload.as_ref()
+        source.attributes()[0].payload.as_ref(),
+        actual.attributes()[0].payload.as_ref()
     ));
     assert!(std::ptr::eq(
-        source.primitives[0].topology_payload().unwrap().as_ref(),
-        actual.primitives[0].topology_payload().unwrap().as_ref()
+        source.primitives()[0].topology_payload().unwrap().as_ref(),
+        actual.primitives()[0].topology_payload().unwrap().as_ref()
     ));
     assert_correspondence(
         GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap(),
         actual,
     );
     drop(source);
+    assert_eq!(
+        actual.logical_meshes()[0].name.unwrap().get(actual.names()),
+        Some("shared")
+    );
     assert_eq!(&dense_f32(actual, 0)[..3], &[2.0, 4.0, 6.0]);
     assert_eq!(&dense_f32(actual, 1)[..3], &[2.0, 3.0, 5.0]);
     assert_eq!(
-        actual.primitives[0].indices(),
+        actual.primitives()[0].indices(),
         Some(&[0, 1, 2, 2, 1, 3][..])
     );
     assert_relations(actual);

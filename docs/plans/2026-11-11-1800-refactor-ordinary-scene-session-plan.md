@@ -2617,3 +2617,47 @@ repeated gains and two short preserve-only preparation regressions. The qualifie
 1.95baseline remains, with no MSRV/source API or allocator change. This compiler
 treatment is separate from the unpriced geometry-directory hypothesis.
 All agents are closed; the broader goal remains active.
+
+### Share the unchanged geometry directory and locate residual preparation (2026-11-14)
+
+The [directory implementation](../reviews/2026-11-14-geometry-directory-sharing.md)
+uses two existing retained owners for unchanged mesh/instance/text rows and current
+primitive/attribute fields. Selected and Space edits share the unchanged directory.
+Removing an actual named declaration compacts text and rebases every surviving
+reference. Fresh construction admits both actual headers and disjoint backings
+before numerical source reads. There is no ancestor root, compatibility Deref,
+public API or new ownership mechanism. Current preparation action contract isv25.
+
+The final System-counter caller agrees on all120 imported/prepared complete Scene
+snapshot pairs. Every import adds one request; changed OBJ/PLY Prepare removes three,
+nonindexed GLB removes two, and authored-normal unchanged Prepare remains0.
+OBJ1 actual actions61→50 and operation peak2044→1916bytes are ledger observations,
+not process RSS. Two ordinary reversed-order comparisons cover20 original memory
+lanes and four supplementary named-mesh lanes. All maintained oracles pass; no
+lane has a repeated gain or regression exceeding both variants' IQRs in both rounds.
+Keep the concrete responsibility reduction without a latency-win claim.
+
+The complete workspace passes2902/six skips after six fixture compile migrations
+and two obsolete physical/identity expectations are corrected. Strict Core
+all-target/all-feature lint, assets145/one skip, independent Scene9 and fuzz16 pass.
+Serial qualification completes strict workspace/assets lint,29docs, all fuzz bins
+and formatting, stable1.100library lint, twelve package feature consumers,
+independent8 and glTF8/one skip. Ten actual archives match446Rust members.
+Both complete110 rounds pass every oracle. Current OBJ16384 memory Import is
+2446.7915/2413.8545us versus2417.333/2383.938; OBJ1 Prepare remains41.938/42.771
+versus4.9165/4.5835. Exactly the same16historical identities exceed3x in both
+rounds;41repeat above1.2. All five whole-child RSS cases pass3x. These complete
+results are separate from the paired affected-lane comparisons.
+
+The [six-child native capture](../reviews/2026-11-14-preparation-residual-cpu.md)
+locates distinct residuals: small OBJ1 fixed/construction work, one1024-face
+primitive's normal generation77.56/81.19%, and many-mesh profile editing
+30.00/29.76% plus geometry editing23.70/22.07%. Heap-sift self samples alone are
+12.47/11.35% of many-mesh Prepare. A separate bounded source audit proves current
+successful edits preserve strict surviving owner order and metadata's second key.
+After this qualified unit and its precise commit, remove only the two redundant
+edited-profile sorts and their unused import. Keep fresh producer sorting,
+actual remapping/compaction and destination references; do not replace sorting
+with a prepass or proof framework. The CPU shares locate work, not removable cold
+latency. A separate read-only source comparison examines the remaining bound
+normal-reader arithmetic against Assimp without changing this frozen unit.

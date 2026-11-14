@@ -5,7 +5,9 @@ use crate::canonical_scene::store::typed_storage::deformation::{
     DeformationStorage, StoredMorphDelta, StoredMorphDeltaPayload, StoredMorphTarget,
     StoredMorphTargetIndex, StoredPrimitiveDeformation,
 };
-use crate::canonical_scene::store::typed_storage::geometry::fixtures::f64_bits;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    GeometryFixtureData, GeometryFixtures, f64_bits,
+};
 use crate::canonical_scene::store::typed_storage::{
     GeometryStorage, StoredLogicalMesh, StoredPrimitiveView, TableRange,
 };
@@ -52,7 +54,7 @@ fn source() -> (GeometryStorage, DeformationStorage) {
         material: crate::MaterialAssignment::Unspecified,
         attributes: TableRange::new(0, 0),
     };
-    let geometry = GeometryStorage {
+    let geometry = GeometryFixtureData {
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, 2),
             name: None,
@@ -102,7 +104,7 @@ fn source() -> (GeometryStorage, DeformationStorage) {
         morph_values: Vec::new(),
         morph_sparse_indices: Vec::new(),
     };
-    (geometry, deformation)
+    (GeometryFixtures::new().finish(geometry).data, deformation)
 }
 
 #[test]
@@ -146,7 +148,7 @@ fn implicit_morph_dependencies_keep_geometry_bounds_and_controlled_inspection() 
     deformation.primitives.clear();
     deformation.morph_targets.clear();
     deformation.morph_deltas.clear();
-    for target in 0..geometry.primitives.len() {
+    for target in 0..geometry.primitives().len() {
         let mut control = Control::default();
         assert!(
             check_morph_dependencies(&deformation, &geometry, target, |_| true, &mut control)
@@ -158,7 +160,7 @@ fn implicit_morph_dependencies_keep_geometry_bounds_and_controlled_inspection() 
         check_morph_dependencies(
             &deformation,
             &geometry,
-            geometry.primitives.len(),
+            geometry.primitives().len(),
             |_| true,
             &mut Control::default(),
         ),
@@ -366,14 +368,14 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                     let output = result.unwrap_or_else(|cause| {
                         panic!("the F64 candidate must retain {wide:?} precision: {cause:?}")
                     });
-                    let geometry = output.output().geometry.as_ref();
+                    let geometry = &output.output().geometry;
                     let semantic = if tangent {
                         StoredAttributeSemantic::Tangent
                     } else {
                         StoredAttributeSemantic::Normal
                     };
                     let attribute = geometry
-                        .attributes
+                        .attributes()
                         .iter()
                         .find(|a| a.semantic == semantic)
                         .unwrap();
@@ -471,14 +473,14 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
             replacement.remove_tangents = true;
         }
         let output = publish_selected_edit(&scene, &[replacement]);
-        let geometry = output.output().geometry.as_ref();
+        let geometry = &output.output().geometry;
         let semantic = if tangent {
             StoredAttributeSemantic::Tangent
         } else {
             StoredAttributeSemantic::Normal
         };
         let attribute = geometry
-            .attributes
+            .attributes()
             .iter()
             .find(|a| a.semantic == semantic)
             .unwrap();
@@ -487,7 +489,7 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
             StoredAttributePayload::DenseF32(_)
         ));
         let unrelated = geometry
-            .attributes
+            .attributes()
             .iter()
             .find(|a| a.semantic == StoredAttributeSemantic::Texcoord(8))
             .unwrap();

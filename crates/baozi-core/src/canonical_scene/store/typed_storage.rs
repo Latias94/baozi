@@ -33,7 +33,7 @@ pub(super) mod validation;
 pub(super) struct SceneTables {
     pub(super) nodes: RetainedStorage<NodeStorage>,
     pub(super) spatial: RetainedStorage<spatial::SpatialStorage>,
-    pub(super) geometry: RetainedStorage<GeometryStorage>,
+    pub(super) geometry: GeometryStorage,
     pub(super) deformation: RetainedStorage<deformation::DeformationStorage>,
     pub(super) animation: RetainedStorage<animation::AnimationStorage>,
     pub(super) appearance: appearance::AppearanceStorage,
@@ -324,9 +324,39 @@ pub(super) struct StoredMeshInstance {
 /// Compact current geometry rows retain each field and topology payload directly.
 /// No current row retains an ancestor geometry directory or another field's numeric allocation.
 pub(super) struct GeometryStorage {
+    pub(super) directory: RetainedStorage<GeometryDirectory>,
+    pub(super) fields: RetainedStorage<GeometryFields>,
+}
+
+pub(super) struct GeometryDirectory {
     pub(super) logical_meshes: Vec<StoredLogicalMesh>,
-    pub(super) primitives: geometry::PrimitiveTable,
-    pub(super) attributes: Vec<StoredAttribute>,
     pub(super) mesh_instances: Vec<StoredMeshInstance>,
     pub(super) names: Vec<u8>,
+}
+
+pub(super) struct GeometryFields {
+    pub(super) primitives: geometry::PrimitiveTable,
+    pub(super) attributes: Vec<StoredAttribute>,
+}
+
+impl GeometryStorage {
+    pub(super) fn logical_meshes(&self) -> &[StoredLogicalMesh] {
+        &self.directory.as_ref().logical_meshes
+    }
+
+    pub(super) fn primitives(&self) -> &geometry::PrimitiveTable {
+        &self.fields.as_ref().primitives
+    }
+
+    pub(super) fn attributes(&self) -> &[StoredAttribute] {
+        &self.fields.as_ref().attributes
+    }
+
+    pub(super) fn mesh_instances(&self) -> &[StoredMeshInstance] {
+        &self.directory.as_ref().mesh_instances
+    }
+
+    pub(super) fn names(&self) -> &[u8] {
+        &self.directory.as_ref().names
+    }
 }

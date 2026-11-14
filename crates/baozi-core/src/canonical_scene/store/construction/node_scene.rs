@@ -175,7 +175,7 @@ impl SceneEvidenceCounts {
         let nodes = tables.nodes.as_ref();
         let spatial = tables.spatial.as_ref();
         let appearance = tables.appearance.rows.as_ref();
-        let geometry = tables.geometry.as_ref();
+        let geometry = &tables.geometry;
         let deformation = tables.deformation.as_ref();
         let animation = tables.animation.as_ref();
         let count = |value: usize| u32::try_from(value).ok();
@@ -188,10 +188,10 @@ impl SceneEvidenceCounts {
             texture_count: count(appearance.textures.len())?,
             material_count: count(appearance.materials.len())?,
             material_binding_count: count(appearance.bindings.len())?,
-            logical_mesh_count: count(geometry.logical_meshes.len())?,
-            primitive_count: count(geometry.primitives.len())?,
-            attribute_count: count(geometry.attributes.len())?,
-            mesh_instance_count: count(geometry.mesh_instances.len())?,
+            logical_mesh_count: count(geometry.logical_meshes().len())?,
+            primitive_count: count(geometry.primitives().len())?,
+            attribute_count: count(geometry.attributes().len())?,
+            mesh_instance_count: count(geometry.mesh_instances().len())?,
             skin_count: count(deformation.skins.len())?,
             morph_definition_count: count(deformation.morph_definitions.len())?,
             morph_delta_count: count(deformation.morph_deltas.len())?,
@@ -280,7 +280,7 @@ impl SceneStorage {
     pub(in crate::canonical_scene::store) fn read_geometry(
         &self,
     ) -> &super::super::typed_storage::GeometryStorage {
-        self.tables.geometry.as_ref()
+        &self.tables.geometry
     }
 
     pub(in crate::canonical_scene::store) fn read_deformation(

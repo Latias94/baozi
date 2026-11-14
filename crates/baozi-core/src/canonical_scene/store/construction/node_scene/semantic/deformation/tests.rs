@@ -4,7 +4,9 @@ use crate::canonical_scene::store::typed_storage::deformation::{
     StoredMorphDelta, StoredMorphTarget, StoredMorphTargetIndex, StoredPrimitiveDeformation,
     StoredSkinIndex,
 };
-use crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    GeometryFixtureData, GeometryFixtures,
+};
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredPrimitiveView,
 };
@@ -35,8 +37,8 @@ fn empty_storage() -> DeformationStorage {
     }
 }
 
-fn empty_geometry() -> GeometryStorage {
-    GeometryStorage {
+fn empty_geometry() -> GeometryFixtureData {
+    GeometryFixtureData {
         logical_meshes: Vec::new(),
         primitives: Vec::new().into(),
         attributes: Vec::new(),
@@ -250,21 +252,21 @@ fn explicit_defaults(geometry: &GeometryStorage) -> DeformationStorage {
             definitions: TableRange::new(0, 0),
             default_weights: TableRange::new(0, 0),
         };
-        geometry.logical_meshes.len()
+        geometry.logical_meshes().len()
     ];
     storage.primitives = vec![
         StoredPrimitiveDeformation {
             influences: None,
             morph_targets: TableRange::new(0, 0),
         };
-        geometry.primitives.len()
+        geometry.primitives().len()
     ];
     storage.mesh_instances = vec![
         StoredMeshInstanceDeformation {
             skin: None,
             morph_weights: None,
         };
-        geometry.mesh_instances.len()
+        geometry.mesh_instances().len()
     ];
     storage
 }
@@ -274,7 +276,7 @@ fn implicit_and_explicit_defaults_have_the_same_logical_reads_without_allocation
     let geometry = geometry_fixture();
     let implicit = empty_storage();
     let explicit = explicit_defaults(&geometry);
-    let empty_geometry = empty_geometry();
+    let empty_geometry = GeometryFixtures::new().finish(empty_geometry()).data;
     tables(&implicit, &empty_geometry)
         .into_cursor()
         .finish()
@@ -800,10 +802,13 @@ fn finish_rejects_each_unexhausted_phase_and_cannot_return_to_an_earlier_phase()
 
 #[test]
 fn empty_storage_finishes_without_inventing_payloads() {
-    tables(&empty_storage(), &empty_geometry())
-        .into_cursor()
-        .finish()
-        .unwrap();
+    tables(
+        &empty_storage(),
+        &GeometryFixtures::new().finish(empty_geometry()).data,
+    )
+    .into_cursor()
+    .finish()
+    .unwrap();
 }
 
 #[test]

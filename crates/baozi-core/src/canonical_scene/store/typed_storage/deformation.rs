@@ -154,7 +154,7 @@ impl DeformationStorage {
         geometry: &GeometryStorage,
         index: usize,
     ) -> Option<StoredLogicalMorph> {
-        geometry.logical_meshes.get(index)?;
+        geometry.logical_meshes().get(index)?;
         if self.is_implicit_default() {
             Some(StoredLogicalMorph {
                 definitions: TableRange::new(0, 0),
@@ -170,7 +170,7 @@ impl DeformationStorage {
         geometry: &GeometryStorage,
         index: usize,
     ) -> Option<StoredPrimitiveDeformation> {
-        geometry.primitives.get(index)?;
+        geometry.primitives().get(index)?;
         if self.is_implicit_default() {
             Some(StoredPrimitiveDeformation {
                 influences: None,
@@ -186,7 +186,7 @@ impl DeformationStorage {
         geometry: &GeometryStorage,
         index: usize,
     ) -> Option<StoredMeshInstanceDeformation> {
-        geometry.mesh_instances.get(index)?;
+        geometry.mesh_instances().get(index)?;
         if self.is_implicit_default() {
             Some(StoredMeshInstanceDeformation {
                 skin: None,

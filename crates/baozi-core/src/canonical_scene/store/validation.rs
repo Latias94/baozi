@@ -63,7 +63,7 @@ where
     let known_work = [
         spatial_relation_work(tables.nodes.as_ref(), tables.spatial.as_ref()),
         appearance_relation_work(tables.appearance.rows.as_ref()),
-        geometry_relation_work(tables.geometry.as_ref()),
+        geometry_relation_work(&tables.geometry),
         relation_work(
             tables.animation.as_ref().clips.len(),
             tables.animation.as_ref().channels.len(),
@@ -180,7 +180,7 @@ where
         Appearance
     );
     relation!(
-        tables.geometry.as_ref().validate_relations(
+        tables.geometry.validate_relations(
             execution,
             tables.nodes.as_ref(),
             tables.appearance.rows.as_ref()
@@ -191,7 +191,7 @@ where
         tables.deformation.as_ref().validate_relations(
             execution,
             tables.nodes.as_ref(),
-            tables.geometry.as_ref(),
+            &tables.geometry,
             &mut scratch.deformation
         ),
         Deformation
@@ -200,7 +200,7 @@ where
         tables.animation.as_ref().validate_relations(
             execution,
             tables.nodes.as_ref(),
-            tables.geometry.as_ref(),
+            &tables.geometry,
             tables.deformation.as_ref(),
             &mut scratch.animation
         ),

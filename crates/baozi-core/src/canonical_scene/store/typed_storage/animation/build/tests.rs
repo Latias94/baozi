@@ -1,8 +1,6 @@
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage;
-
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring, AuthoringRange,
     CanonicalAuthoringControl, DeformationAuthoringBatch, GeometryAuthoringBatch,
@@ -112,7 +110,7 @@ fn retain_geometry(
     input: GeometryAuthoringBatch<'_>,
     canonical_index_by_local: &[u32],
     limits: SceneValidationLimits,
-) -> SharedRetainedStorage<GeometryStorage> {
+) -> GeometryStorage {
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
@@ -185,7 +183,7 @@ fn with_fixture<T>(
             &primitive_deformations,
             &deformations,
         ),
-        geometry_storage.as_ref(),
+        &geometry_storage,
         nodes.canonical_index_by_local(),
         limits,
         &mut authoring,
@@ -322,7 +320,7 @@ fn with_fixture<T>(
     action(
         AnimationAuthoringBatch::new(&clips, &channels),
         nodes.canonical_index_by_local(),
-        geometry_storage.as_ref(),
+        &geometry_storage,
         &deformation_storage,
     )
 }
@@ -796,7 +794,7 @@ fn with_empty_targets<T>(
     );
     let deformation = DeformationConstruction::measure(
         DeformationAuthoringBatch::empty(),
-        geometry.as_ref(),
+        &geometry,
         nodes.canonical_index_by_local(),
         limits,
         &mut authoring,
@@ -805,11 +803,7 @@ fn with_empty_targets<T>(
     .build(&mut Control::default())
     .unwrap()
     .0;
-    action(
-        nodes.canonical_index_by_local(),
-        geometry.as_ref(),
-        &deformation,
-    )
+    action(nodes.canonical_index_by_local(), &geometry, &deformation)
 }
 
 fn channel<'a>(
@@ -1489,7 +1483,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
         )];
         let deformation = DeformationConstruction::measure(
             DeformationAuthoringBatch::new(&[], &definitions, &logical, &primitives, &instances),
-            geometry.as_ref(),
+            &geometry,
             nodes.canonical_index_by_local(),
             limits,
             &mut authoring,
@@ -1515,7 +1509,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
         };
         let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
             nodes.canonical_index_by_local(),
-            geometry.as_ref(),
+            &geometry,
             &deformation,
             &mut Control::default(),
         );
@@ -1564,7 +1558,7 @@ fn nonfinite_implicit_morph_samples_keep_target_errors_before_shape_and_scalar_e
         assert!(deformation.logical_morphs.is_empty());
         assert!(deformation.primitives.is_empty());
         assert!(deformation.mesh_instances.is_empty());
-        assert_eq!(geometry.mesh_instances.len(), 2);
+        assert_eq!(geometry.mesh_instances().len(), 2);
         let clips = [clip(7, 0, 1), clip(11, 1, 2)];
         let finite = [-0.0, 1.0];
         for mesh_instance in [1, 2] {

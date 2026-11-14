@@ -66,15 +66,15 @@ impl<'scene> NodeSceneDeformationTables<'scene> {
     }
 
     pub(in crate::canonical_scene::store) fn logical_morph_count(self) -> usize {
-        self.geometry.logical_meshes.len()
+        self.geometry.logical_meshes().len()
     }
 
     pub(in crate::canonical_scene::store) fn primitive_count(self) -> usize {
-        self.geometry.primitives.len()
+        self.geometry.primitives().len()
     }
 
     pub(in crate::canonical_scene::store) fn mesh_instance_count(self) -> usize {
-        self.geometry.mesh_instances.len()
+        self.geometry.mesh_instances().len()
     }
 
     pub(super) fn into_cursor(self) -> NodeSceneDeformationCursor<'scene> {

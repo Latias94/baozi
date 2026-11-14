@@ -646,6 +646,14 @@ fn implicit_defaults_are_shared_and_read_after_selected_normal_edits_release_the
         scene.as_node_scene().read_geometry(),
         output.as_node_scene().read_geometry(),
     ));
+    assert!(std::ptr::eq(
+        scene.as_node_scene().read_geometry().directory.as_ref(),
+        output.as_node_scene().read_geometry().directory.as_ref(),
+    ));
+    assert!(!std::ptr::eq(
+        scene.as_node_scene().read_geometry().fields.as_ref(),
+        output.as_node_scene().read_geometry().fields.as_ref(),
+    ));
     let SceneEditEvidence::Selection(evidence) = evidence else {
         panic!("selected evidence")
     };
@@ -1013,6 +1021,10 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
     let input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
     let baseline = input.as_node_scene().lineage().account().snapshot();
+    let geometry = input.as_node_scene().read_geometry();
+    let directory = std::ptr::from_ref(geometry.directory.as_ref());
+    let fields = std::ptr::from_ref(geometry.fields.as_ref());
+    let original_bits = f64_bits(geometry);
     let target = input
         .meshes()
         .next()
@@ -1069,6 +1081,10 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         matches!(completed.terminal_cause, StoreTerminalCause::Failure(cause) if cause.class() == StorePreparationFailureClass::Ledger)
     );
     assert_eq!(input.generation(), generation);
+    let geometry = input.as_node_scene().read_geometry();
+    assert_eq!(std::ptr::from_ref(geometry.directory.as_ref()), directory);
+    assert_eq!(std::ptr::from_ref(geometry.fields.as_ref()), fields);
+    assert_eq!(f64_bits(geometry), original_bits);
     assert_eq!(
         input.primitive(target).unwrap().topology(),
         TopologyKind::TriangleStrip
@@ -1147,6 +1163,10 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
     let input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
     let baseline = input.as_node_scene().lineage().account().snapshot();
+    let geometry = input.as_node_scene().read_geometry();
+    let directory = std::ptr::from_ref(geometry.directory.as_ref());
+    let fields = std::ptr::from_ref(geometry.fields.as_ref());
+    let original_bits = f64_bits(geometry);
     let target = input
         .meshes()
         .next()
@@ -1203,6 +1223,10 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
     assert!(evidence.peak_live_bytes() > 0);
     assert_eq!(evidence.current_live_bytes(), 0);
     assert_eq!(input.generation(), generation);
+    let geometry = input.as_node_scene().read_geometry();
+    assert_eq!(std::ptr::from_ref(geometry.directory.as_ref()), directory);
+    assert_eq!(std::ptr::from_ref(geometry.fields.as_ref()), fields);
+    assert_eq!(f64_bits(geometry), original_bits);
     assert_eq!(
         input.primitive(target).unwrap().topology(),
         TopologyKind::TriangleStrip

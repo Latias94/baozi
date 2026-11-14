@@ -3,7 +3,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, SharedRetainedStorage, StoreExecutionPolicy,
+    DirectStoreOperation, StoreExecutionPolicy,
 };
 use baozi_operation::{
     DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, PhysicalStorageAccount,
@@ -127,7 +127,7 @@ fn initialize(
     Ok(true)
 }
 
-fn geometry(input: GeometryAuthoringBatch<'_>) -> SharedRetainedStorage<GeometryStorage> {
+fn geometry(input: GeometryAuthoringBatch<'_>) -> GeometryStorage {
     let construction = GeometryConstruction::measure(
         input,
         SceneValidationLimits::default(),
@@ -213,7 +213,7 @@ fn empty_deformation_charges_its_real_header_without_measurement_scratch() {
     let mut control = TestControl::default();
     let construction = DeformationConstruction::measure(
         DeformationAuthoringBatch::empty(),
-        geometry.as_ref(),
+        &geometry,
         &[1],
         limits,
         &mut control,
@@ -233,7 +233,7 @@ fn empty_deformation_charges_its_real_header_without_measurement_scratch() {
     let mut control = TestControl::default();
     assert!(matches!(
         DeformationConstruction::measure(
-            DeformationAuthoringBatch::empty(), geometry.as_ref(), &[1],
+            DeformationAuthoringBatch::empty(), &geometry, &[1],
             limits.with_max_canonical_bytes(expected - 1), &mut control,
         ),
         Err(DeformationAuthoringFailure::Semantic(
@@ -284,8 +284,7 @@ fn skin_footprint_counts_used_matrices_and_inline_correction_exactly_once() {
         let input = DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]);
         let mut control = TestControl::default();
         let construction =
-            DeformationConstruction::measure(input, geometry.as_ref(), &[1], limits, &mut control)
-                .unwrap();
+            DeformationConstruction::measure(input, &geometry, &[1], limits, &mut control).unwrap();
         assert_eq!(construction.canonical_bytes(), expected);
         assert_eq!(
             construction.semantic_cell_count(),
@@ -329,7 +328,7 @@ fn skin_footprint_counts_used_matrices_and_inline_correction_exactly_once() {
         assert_eq!(control.current_bytes.get(), 0);
         assert!(matches!(
             DeformationConstruction::measure(
-                input, geometry.as_ref(), &[1], limits.with_max_canonical_bytes(expected - 1), &mut control,
+                input, &geometry, &[1], limits.with_max_canonical_bytes(expected - 1), &mut control,
             ),
             Err(DeformationAuthoringFailure::Semantic(
                 DeformationAuthoringSemanticError::LimitExceeded {
@@ -357,7 +356,7 @@ fn zero_measurement_scratch_does_not_qualify_matrix_scalars() {
     let mut control = TestControl::default();
     let construction = DeformationConstruction::measure(
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
-        geometry.as_ref(),
+        &geometry,
         &[1],
         SceneValidationLimits::default().with_max_scratch_bytes(0),
         &mut control,
@@ -392,7 +391,7 @@ fn actual_skin_writer_rejects_finite_projective_inverse_binds_at_original_coordi
         )];
         let construction = DeformationConstruction::measure(
             DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
-            geometry.as_ref(),
+            &geometry,
             &[1],
             SceneValidationLimits::default(),
             &mut TestControl::default(),
@@ -439,7 +438,7 @@ fn node_projection_errors_keep_original_local_ids_and_skin_joint_coordinates() {
         ];
         let construction = DeformationConstruction::measure(
             DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
-            geometry.as_ref(),
+            &geometry,
             &map,
             SceneValidationLimits::default(),
             &mut TestControl::default(),
@@ -488,7 +487,7 @@ fn unresolved_geometry_mesh_targets_do_not_skip_checked_instance_writes() {
     )];
     let storage = write(
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &instances),
-        geometry.as_ref(),
+        &geometry,
     );
     assert_eq!(storage.mesh_instances[0].skin.unwrap().0, 0);
     assert_eq!(storage.morph_weights, [0.5]);
@@ -499,7 +498,7 @@ fn unresolved_geometry_mesh_targets_do_not_skip_checked_instance_writes() {
     )];
     let construction = DeformationConstruction::measure(
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &instances),
-        geometry.as_ref(),
+        &geometry,
         &[1],
         SceneValidationLimits::default(),
         &mut TestControl::default(),
@@ -548,10 +547,10 @@ fn actual_instance_relations_reject_bad_skin_ids_and_complete_override_widths() 
     )];
     let storage = write(
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &instances),
-        geometry.as_ref(),
+        &geometry,
     );
     assert!(matches!(
-        relation_error(&storage, geometry.as_ref()),
+        relation_error(&storage, &geometry),
         DeformationAuthoringSemanticError::InstanceSkinOutOfRange {
             instance: 0,
             skin: 1,
@@ -565,10 +564,10 @@ fn actual_instance_relations_reject_bad_skin_ids_and_complete_override_widths() 
     )];
     let storage = write(
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &instances),
-        geometry.as_ref(),
+        &geometry,
     );
     assert!(matches!(
-        relation_error(&storage, geometry.as_ref()),
+        relation_error(&storage, &geometry),
         DeformationAuthoringSemanticError::InstanceMorphWidth {
             instance: 0,
             expected: 0,
@@ -646,8 +645,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
     let limits = SceneValidationLimits::default().with_max_canonical_bytes(expected);
     let mut baseline = TestControl::default();
     let construction =
-        DeformationConstruction::measure(input, geometry.as_ref(), &[1], limits, &mut baseline)
-            .unwrap();
+        DeformationConstruction::measure(input, &geometry, &[1], limits, &mut baseline).unwrap();
     assert_eq!(construction.canonical_bytes(), expected);
     assert_eq!(construction.entity_count(), 15);
     assert_eq!(construction.semantic_cell_count(), 3);
@@ -681,7 +679,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
     );
     assert!(
         storage
-            .validate_relations(&mut relations, &nodes(), geometry.as_ref(), &mut scratch)
+            .validate_relations(&mut relations, &nodes(), &geometry, &mut scratch)
             .unwrap()
             .unwrap()
     );
@@ -710,7 +708,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
             ..TestControl::default()
         };
         assert!(matches!(
-            DeformationConstruction::measure(input, geometry.as_ref(), &[1], limits, &mut control),
+            DeformationConstruction::measure(input, &geometry, &[1], limits, &mut control),
             Err(DeformationAuthoringFailure::Control(
                 TestControlError::WorkRejected
             ))
@@ -725,7 +723,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
             ..TestControl::default()
         };
         assert!(matches!(
-            DeformationConstruction::measure(input, geometry.as_ref(), &[1], limits, &mut control),
+            DeformationConstruction::measure(input, &geometry, &[1], limits, &mut control),
             Err(DeformationAuthoringFailure::Control(
                 TestControlError::Cancelled
             ))
@@ -737,7 +735,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
         for unwind in [false, true] {
             let construction = DeformationConstruction::measure(
                 input,
-                geometry.as_ref(),
+                &geometry,
                 &[1],
                 limits,
                 &mut TestControl::default(),
@@ -794,7 +792,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
         };
         let completed = initialize(&mut scratch, &mut control).unwrap()
             && storage
-                .validate_relations(&mut control, &nodes(), geometry.as_ref(), &mut scratch)
+                .validate_relations(&mut control, &nodes(), &geometry, &mut scratch)
                 .unwrap()
                 .unwrap();
         assert!(!completed);
@@ -803,7 +801,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
     for maximum in [declared_work, declared_work - 1] {
         let result = DeformationConstruction::measure(
             input,
-            geometry.as_ref(),
+            &geometry,
             &[1],
             limits.with_max_work(maximum),
             &mut TestControl::default(),
@@ -823,7 +821,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
     }
     assert!(matches!(
         DeformationConstruction::measure(
-            input, geometry.as_ref(), &[1], limits.with_max_canonical_bytes(expected - 1),
+            input, &geometry, &[1], limits.with_max_canonical_bytes(expected - 1),
             &mut TestControl::default(),
         ),
         Err(DeformationAuthoringFailure::Semantic(
@@ -872,7 +870,7 @@ fn borrowed_deformation_names_are_checked_at_writes_and_retained_verbatim() {
             )];
             let construction = DeformationConstruction::measure(
                 DeformationAuthoringBatch::new(&skins, &definitions, &logical, &[], &[]),
-                geometry.as_ref(),
+                &geometry,
                 &[1],
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
@@ -950,25 +948,25 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
                     &instances[..1]
                 },
             ),
-            geometry.as_ref(),
+            &geometry,
         );
         let physical_count = usize::from(explicit != 0);
         assert_eq!(storage.logical_morphs.len(), physical_count);
         assert_eq!(storage.primitives.len(), physical_count);
         assert_eq!(storage.mesh_instances.len(), physical_count);
         assert_eq!(storage.is_implicit_default(), explicit == 0);
-        let logical = storage.logical_morph(geometry.as_ref(), 0).unwrap();
+        let logical = storage.logical_morph(&geometry, 0).unwrap();
         assert!(logical.definitions.is_empty());
         assert!(logical.default_weights.is_empty());
-        let primitive = storage.primitive(geometry.as_ref(), 0).unwrap();
+        let primitive = storage.primitive(&geometry, 0).unwrap();
         assert!(primitive.influences.is_none());
         assert!(primitive.morph_targets.is_empty());
-        let instance = storage.mesh_instance(geometry.as_ref(), 0).unwrap();
+        let instance = storage.mesh_instance(&geometry, 0).unwrap();
         assert!(instance.skin.is_none());
         assert!(instance.morph_weights.is_none());
-        assert!(storage.logical_morph(geometry.as_ref(), 1).is_none());
-        assert!(storage.primitive(geometry.as_ref(), 1).is_none());
-        assert!(storage.mesh_instance(geometry.as_ref(), 1).is_none());
+        assert!(storage.logical_morph(&geometry, 1).is_none());
+        assert!(storage.primitive(&geometry, 1).is_none());
+        assert!(storage.mesh_instance(&geometry, 1).is_none());
     }
     for input in [
         DeformationAuthoringBatch::new(&[], &[], &logical, &[], &[]),
@@ -978,7 +976,7 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
         assert!(matches!(
             DeformationConstruction::measure(
                 input,
-                geometry.as_ref(),
+                &geometry,
                 &[1],
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
@@ -998,7 +996,7 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
     )];
     let storage = write(
         DeformationAuthoringBatch::new(&[], &[], &[], &[], &instances),
-        geometry.as_ref(),
+        &geometry,
     );
     assert!(storage.mesh_instances[0].morph_weights.unwrap().is_empty());
     let deformation = [PrimitiveDeformationAuthoring::new(
@@ -1007,7 +1005,7 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
     )];
     let storage = write(
         DeformationAuthoringBatch::new(&[], &[], &[], &deformation, &[]),
-        geometry.as_ref(),
+        &geometry,
     );
     let influences = storage.primitives[0].influences.unwrap();
     assert!(influences.influences.is_empty());
@@ -1041,7 +1039,7 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
     )];
     let storage = write(
         DeformationAuthoringBatch::new(&[], &definitions, &logical, &deformation, &[]),
-        geometry.as_ref(),
+        &geometry,
     );
     assert!(matches!(
         storage.morph_deltas[0].payload,
@@ -1049,7 +1047,7 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
             if indices.is_empty() && values.is_empty()
     ));
     assert!(matches!(
-        relation_error(&storage, geometry.as_ref()),
+        relation_error(&storage, &geometry),
         DeformationAuthoringSemanticError::MorphBaseAttributeMissing {
             primitive: 0,
             target: 0,
@@ -1063,10 +1061,10 @@ fn omitted_tables_write_independent_final_defaults_and_nonempty_wrong_lengths_fa
     )];
     let storage = write(
         DeformationAuthoringBatch::new(&[], &[], &[], &[], &instances),
-        geometry.as_ref(),
+        &geometry,
     );
     assert!(matches!(
-        relation_error(&storage, geometry.as_ref()),
+        relation_error(&storage, &geometry),
         DeformationAuthoringSemanticError::InstanceSkinOutOfRange {
             instance: 0,
             skin: 0,
@@ -1103,10 +1101,10 @@ fn unselected_definitions_and_overrides_keep_their_writer_and_relation_obligatio
     )];
     let storage = write(
         DeformationAuthoringBatch::new(&[], &definitions, &logical, &[], &[]),
-        geometry.as_ref(),
+        &geometry,
     );
     assert!(matches!(
-        relation_error(&storage, geometry.as_ref()),
+        relation_error(&storage, &geometry),
         DeformationAuthoringSemanticError::DuplicateMorphTargetIdentity {
             logical_mesh: 0,
             target: 1,
@@ -1115,7 +1113,7 @@ fn unselected_definitions_and_overrides_keep_their_writer_and_relation_obligatio
     ));
     let construction = DeformationConstruction::measure(
         DeformationAuthoringBatch::new(&[], &definitions, &[], &[], &[]),
-        geometry.as_ref(),
+        &geometry,
         &[1],
         SceneValidationLimits::default(),
         &mut TestControl::default(),
@@ -1136,7 +1134,7 @@ fn unselected_definitions_and_overrides_keep_their_writer_and_relation_obligatio
     )];
     let construction = DeformationConstruction::measure(
         DeformationAuthoringBatch::new(&[], &[], &[], &[], &instances),
-        geometry.as_ref(),
+        &geometry,
         &[1],
         SceneValidationLimits::default(),
         &mut TestControl::default(),
@@ -1267,7 +1265,7 @@ fn actual_retained_deformation_outlives_source_and_releases_its_complete_backing
             let map = vec![1];
             let construction = DeformationConstruction::measure(
                 DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
-                geometry.as_ref(),
+                &geometry,
                 &map,
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
@@ -1328,7 +1326,7 @@ fn rejected_actual_skin_write_releases_the_real_retained_reservation_and_buffers
         )];
         let construction = DeformationConstruction::measure(
             DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
-            geometry.as_ref(),
+            &geometry,
             &[1],
             SceneValidationLimits::default(),
             &mut TestControl::default(),

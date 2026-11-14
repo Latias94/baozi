@@ -348,18 +348,18 @@ fn target_shape(
     let index = usize::try_from(instance.0).map_err(|_| Kind::Invariant)?;
     let instance_row =
         geometry
-            .mesh_instances
+            .mesh_instances()
             .get(index)
             .ok_or(Kind::MeshInstanceTargetOutOfRange {
                 mesh_instance: instance.0,
-                mesh_instance_count: geometry.mesh_instances.len(),
+                mesh_instance_count: geometry.mesh_instances().len(),
             })?;
     deformation
         .mesh_instance(geometry, index)
         .ok_or(Kind::Invariant)?;
     let logical_mesh = usize::try_from(instance_row.logical_mesh.0).map_err(|_| Kind::Invariant)?;
     geometry
-        .logical_meshes
+        .logical_meshes()
         .get(logical_mesh)
         .ok_or(Kind::Invariant)?;
     let logical = deformation

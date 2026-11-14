@@ -394,7 +394,7 @@ fn deformation_relation_limits_reject_each_one_short() {
         })
         .expect("empty geometry storage must build for the skin fixture");
     let (geometry_owner, _) = finish_output(operation, geometry);
-    let geometry = geometry_owner.as_ref();
+    let geometry = &geometry_owner;
     let joints = [NodeLocalId::new(0), NodeLocalId::new(1)];
     let inverse_bind_matrices = [Mat4::IDENTITY, Mat4::IDENTITY];
     let skins = [SkinAuthoring::new(

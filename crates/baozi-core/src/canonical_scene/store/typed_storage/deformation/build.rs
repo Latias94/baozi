@@ -282,7 +282,7 @@ impl DeformationConstruction<'_, '_> {
                         }
                     };
                     let owned = offset + count;
-                    if logical_mesh + 1 == self.geometry.logical_meshes.len()
+                    if logical_mesh + 1 == self.geometry.logical_meshes().len()
                         && owned != definition_count
                     {
                         return Err(Semantic::UnownedMorphDefinitions {
@@ -361,7 +361,7 @@ impl DeformationConstruction<'_, '_> {
                 }
             }
         }
-        if self.geometry.logical_meshes.is_empty() && definition_count != 0 {
+        if self.geometry.logical_meshes().is_empty() && definition_count != 0 {
             // There is no logical row into which this ownership check can be folded. A rejected
             // source still completes its real semantic action, without allocating a fake row.
             return control

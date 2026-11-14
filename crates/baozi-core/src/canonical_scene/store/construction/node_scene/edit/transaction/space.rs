@@ -142,7 +142,8 @@ pub(super) fn check_capabilities<
     let input = resolved.input;
     let conversion = resolved.conversion;
     if conversion.determinant_sign() < 0 {
-        let count = control.run_unit(|| input.as_node_scene().read_geometry().attributes.len())?;
+        let count =
+            control.run_unit(|| input.as_node_scene().read_geometry().attributes().len())?;
         for attribute in 0..count {
             if control.run_unit(|| tangent_requires_encoding(input, attribute))? {
                 return Err(SceneSpaceConversionIssue::TangentEncoding { attribute }.into());
@@ -168,7 +169,7 @@ pub(super) fn assumed_mask(conversion: SpaceConversion) -> u8 {
 }
 
 pub(super) fn tangent_requires_encoding(input: &ValidatedScene, attribute: usize) -> bool {
-    let attribute = &input.as_node_scene().read_geometry().attributes[attribute];
+    let attribute = &input.as_node_scene().read_geometry().attributes()[attribute];
     matches!(attribute.semantic, StoredAttributeSemantic::Tangent)
         && !attribute.tangent_conventions.is_some_and(|conventions| {
             matches!(conventions.encoding, StoredTangentEncoding::SignInW)

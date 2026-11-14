@@ -15,7 +15,7 @@ fn tables(scene: &ValidatedScene) -> NodeSceneAnimationTables<'_> {
     NodeSceneAnimationTables::new(
         owner.read_animation(),
         owner.read_nodes().authored_node_count(),
-        owner.read_geometry().mesh_instances.len(),
+        owner.read_geometry().mesh_instances().len(),
     )
 }
 

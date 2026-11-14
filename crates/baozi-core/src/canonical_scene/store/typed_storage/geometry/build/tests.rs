@@ -422,7 +422,7 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
             })
             .unwrap();
         let (geometry, lineage) = finish_output(operation, geometry);
-        let primitive = &geometry.as_ref().primitives[0];
+        let primitive = &geometry.primitives()[0];
         assert_eq!(primitive.indices(), expected_indices);
         assert_eq!(primitive.polygon_face_sizes(), expected_polygons);
         assert_eq!(

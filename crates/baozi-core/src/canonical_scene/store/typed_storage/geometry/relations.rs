@@ -14,9 +14,9 @@ use super::error::GeometryAuthoringSemanticError;
 pub(in crate::canonical_scene::store) fn geometry_relation_work(
     storage: &GeometryStorage,
 ) -> Option<u64> {
-    u64::try_from(storage.primitives.len())
+    u64::try_from(storage.primitives().len())
         .ok()?
-        .checked_add(u64::try_from(storage.mesh_instances.len()).ok()?)
+        .checked_add(u64::try_from(storage.mesh_instances().len()).ok()?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +110,7 @@ impl GeometryStorage {
         nodes: &NodeStorage,
         appearance: &AppearanceRows,
     ) -> Result<Result<bool, GeometryRelationError>, C::Error> {
-        for (primitive, row) in self.primitives.iter().enumerate() {
+        for (primitive, row) in self.primitives().iter().enumerate() {
             let result = control.run_unit(|| {
                 if let Some(material) = row.material.effective()
                     && appearance.materials.get(material as usize).is_none()
@@ -129,7 +129,7 @@ impl GeometryStorage {
                 None => return Ok(Ok(false)),
             }
         }
-        for (instance, row) in self.mesh_instances.iter().enumerate() {
+        for (instance, row) in self.mesh_instances().iter().enumerate() {
             let result = control.run_unit(|| {
                 if row.owner_node.0 == 0 || nodes.nodes.get(row.owner_node.0 as usize).is_none() {
                     return Err(GeometryRelationError::InstanceOwner {
@@ -139,14 +139,14 @@ impl GeometryStorage {
                     });
                 }
                 if self
-                    .logical_meshes
+                    .logical_meshes()
                     .get(row.logical_mesh.0 as usize)
                     .is_none()
                 {
                     return Err(GeometryRelationError::InstanceMesh {
                         instance,
                         logical_mesh: row.logical_mesh.0,
-                        logical_mesh_count: self.logical_meshes.len(),
+                        logical_mesh_count: self.logical_meshes().len(),
                     });
                 }
                 Ok(())

@@ -648,8 +648,8 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
         profile.metadata.as_ref()
     ));
 
-    let output_geometry = output.output().geometry.as_ref();
-    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes[1].payload.as_ref()
+    let output_geometry = &output.output().geometry;
+    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes()[1].payload.as_ref()
     else {
         panic!("generated normals retain F32 width")
     };
@@ -725,13 +725,11 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     ));
 
     assert_eq!(
-        output.output().geometry.as_ref().primitives[1]
-            .attributes
-            .start(),
+        output.output().geometry.primitives()[1].attributes.start(),
         5
     );
-    let output_geometry = output.output().geometry.as_ref();
-    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes[1].payload.as_ref()
+    let output_geometry = &output.output().geometry;
+    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes()[1].payload.as_ref()
     else {
         panic!("generated normals retain F32 width")
     };
@@ -799,8 +797,8 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
         input.as_node_scene().tables.profile.metadata.as_ref(),
         profile.metadata.as_ref()
     ));
-    let output_geometry = output.output().geometry.as_ref();
-    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes[1].payload.as_ref()
+    let output_geometry = &output.output().geometry;
+    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes()[1].payload.as_ref()
     else {
         panic!("generated normals retain F32 width")
     };
@@ -879,7 +877,7 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     assert_valid_profile(output.output(), plan);
     assert!(
         geometry
-            .validate_correspondence(output.output().geometry.as_ref(), &mut Control::default())
+            .validate_correspondence(&output.output().geometry, &mut Control::default())
             .unwrap()
     );
     drop(output);
@@ -926,8 +924,12 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
         input.as_node_scene().tables.nodes.as_ref()
     ));
     assert!(std::ptr::eq(
-        tables.geometry.as_ref(),
-        input.as_node_scene().tables.geometry.as_ref()
+        tables.geometry.directory.as_ref(),
+        input.as_node_scene().tables.geometry.directory.as_ref()
+    ));
+    assert!(std::ptr::eq(
+        tables.geometry.fields.as_ref(),
+        input.as_node_scene().tables.geometry.fields.as_ref()
     ));
     assert!(!std::ptr::eq(
         tables.spatial.as_ref(),

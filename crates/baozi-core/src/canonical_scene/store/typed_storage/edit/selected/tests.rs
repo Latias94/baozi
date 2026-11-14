@@ -2,7 +2,7 @@ use super::writer::{append_selector, write_generated_f32, write_generated_f64};
 use super::*;
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    self, GeometryFixture, GeometryFixtures,
+    self, GeometryFixture, GeometryFixtureData, GeometryFixtures,
 };
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
@@ -40,8 +40,8 @@ fn source_data(
     fixtures: &mut GeometryFixtures,
     count: usize,
     topology: TopologyKind,
-) -> GeometryStorage {
-    let mut geometry = GeometryStorage {
+) -> GeometryFixtureData {
+    let mut geometry = GeometryFixtureData {
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, count),
             name: None,
@@ -113,11 +113,7 @@ fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
 fn retain(
     plan: GeometrySelectionPlan<'_>,
     lineage: &StoreOutputLineage,
-) -> (
-    SharedRetainedStorage<GeometryStorage>,
-    StoreOutputLineage,
-    u64,
-) {
+) -> (GeometryStorage, StoreOutputLineage, u64) {
     let mut operation = fixtures::derived(lineage);
     let (output, work) = operation
         .with_output_execution_from(lineage, |execution| {
@@ -178,28 +174,28 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
     .expect("planning must not spend the later scalar-write allowance");
     assert_eq!(
         plan.capacities().map(|plan| plan.desired_capacity()),
-        [1, 1, 2, 0, 0]
+        [1, 2]
     );
     assert_eq!(
         plan.work(),
-        CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 4
+        CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 3
     );
     let (retained, _lineage, work) = retain(plan, &source.lineage);
-    let output = retained.as_ref();
+    let output = &retained;
     // New directory and Normal owners; shared Position and topology storage handles.
     assert_eq!(work, plan.work());
     assert!(planning.completed < plan.work());
     assert!(std::ptr::eq(
-        output.attributes[0].payload.as_ref(),
-        source.attributes[0].payload.as_ref()
+        output.attributes()[0].payload.as_ref(),
+        source.attributes()[0].payload.as_ref()
     ));
     assert!(std::ptr::eq(
-        output.primitives[0].topology_payload().unwrap().as_ref(),
-        source.primitives[0].topology_payload().unwrap().as_ref(),
+        output.primitives()[0].topology_payload().unwrap().as_ref(),
+        source.primitives()[0].topology_payload().unwrap().as_ref(),
     ));
-    assert_eq!(output.attributes[1].domain, AttributeDomain::Corner);
-    assert_eq!(output.attributes[1].element_count, CORNERS as u32);
-    let Payload::DenseF64(values) = output.attributes[1].payload.as_ref() else {
+    assert_eq!(output.attributes()[1].domain, AttributeDomain::Corner);
+    assert_eq!(output.attributes()[1].element_count, CORNERS as u32);
+    let Payload::DenseF64(values) = output.attributes()[1].payload.as_ref() else {
         panic!()
     };
     assert_eq!(
@@ -261,32 +257,32 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     assert_eq!(plan.mapping(0).output_normal, Some(1));
     assert_eq!(plan.output_attribute(1), Some(1));
     assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
-    assert_eq!(plan.work(), 5);
+    assert_eq!(plan.work(), 4);
     let (retained, lineage, work) = retain(plan, &source.lineage);
-    let output = retained.as_ref();
+    let output = &retained;
     assert_eq!(work, plan.work());
     assert!(std::ptr::eq(
-        output.attributes[0].payload.as_ref(),
-        source.attributes[0].payload.as_ref()
+        output.attributes()[0].payload.as_ref(),
+        source.attributes()[0].payload.as_ref()
     ));
     assert!(!std::ptr::eq(
-        output.attributes[1].payload.as_ref(),
-        source.attributes[1].payload.as_ref()
+        output.attributes()[1].payload.as_ref(),
+        source.attributes()[1].payload.as_ref()
     ));
     assert!(std::ptr::eq(
-        output.primitives[0].topology_payload().unwrap().as_ref(),
-        source.primitives[0].topology_payload().unwrap().as_ref()
+        output.primitives()[0].topology_payload().unwrap().as_ref(),
+        source.primitives()[0].topology_payload().unwrap().as_ref()
     ));
-    assert_eq!(source.attributes[1].domain, AttributeDomain::Corner);
-    assert_eq!(source.attributes[1].element_count, 9);
+    assert_eq!(source.attributes()[1].domain, AttributeDomain::Corner);
+    assert_eq!(source.attributes()[1].element_count, 9);
     drop(source);
-    assert_eq!(output.attributes.len(), 2);
-    assert_eq!(output.attributes[0].element_count, 3);
-    assert_eq!(output.primitives[0].vertex_count, 3);
-    assert_eq!(output.primitives[0].corner_count, 9);
-    assert_eq!(output.attributes[1].domain, AttributeDomain::Vertex);
-    assert_eq!(output.attributes[1].element_count, 3);
-    let Payload::DenseF64(values) = output.attributes[1].payload.as_ref() else {
+    assert_eq!(output.attributes().len(), 2);
+    assert_eq!(output.attributes()[0].element_count, 3);
+    assert_eq!(output.primitives()[0].vertex_count, 3);
+    assert_eq!(output.primitives()[0].corner_count, 9);
+    assert_eq!(output.attributes()[1].domain, AttributeDomain::Vertex);
+    assert_eq!(output.attributes()[1].element_count, 3);
+    let Payload::DenseF64(values) = output.attributes()[1].payload.as_ref() else {
         panic!()
     };
     assert_eq!(values.len(), 9);
@@ -301,7 +297,7 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
         [-0.0, 0.0, 1.0],
         [0.0, 1.0, -0.0],
     ];
-    let indices = output.primitives[0].indices().unwrap();
+    let indices = output.primitives()[0].indices().unwrap();
     assert_eq!(indices, &[2, 0, 1, 1, 0, 2, 0, 2, 1]);
     for (corner, expected) in expected.into_iter().enumerate() {
         let start = indices[corner] as usize * 3;
@@ -361,27 +357,27 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
         )
         .unwrap();
         let (retained, _lineage, work) = retain(plan, &source.lineage);
-        let output = retained.as_ref();
+        let output = &retained;
         assert_eq!(work, plan.work());
-        assert_eq!(output.primitives[0].topology, TopologyKind::TriangleList);
-        assert_eq!(output.primitives[0].vertex_count, 4);
-        assert_eq!(output.primitives[0].corner_count, 6);
-        assert_eq!(output.primitives[0].face_count, 2);
+        assert_eq!(output.primitives()[0].topology, TopologyKind::TriangleList);
+        assert_eq!(output.primitives()[0].vertex_count, 4);
+        assert_eq!(output.primitives()[0].corner_count, 6);
+        assert_eq!(output.primitives()[0].face_count, 2);
         assert_eq!(
-            output.primitives[0].indices(),
+            output.primitives()[0].indices(),
             Some(&[3, 0, 2, 0, 1, 2][..])
         );
-        assert_eq!(output.attributes[1].domain, domain);
-        assert_eq!(output.attributes[1].element_count as usize, normals.len());
-        assert_eq!(output.attributes[2].domain, AttributeDomain::Corner);
-        assert_eq!(output.attributes[2].element_count, 6);
-        let Payload::DenseF64(values) = output.attributes[1].payload.as_ref() else {
+        assert_eq!(output.attributes()[1].domain, domain);
+        assert_eq!(output.attributes()[1].element_count as usize, normals.len());
+        assert_eq!(output.attributes()[2].domain, AttributeDomain::Corner);
+        assert_eq!(output.attributes()[2].element_count, 6);
+        let Payload::DenseF64(values) = output.attributes()[1].payload.as_ref() else {
             panic!()
         };
         assert_eq!(&values[..], normals.as_flattened());
-        assert_eq!(source.primitives[0].topology, TopologyKind::TriangleStrip);
-        assert_eq!(source.primitives[0].corner_count, 4);
-        assert_eq!(source.primitives[0].indices(), Some(&[3, 0, 2, 1][..]));
+        assert_eq!(source.primitives()[0].topology, TopologyKind::TriangleStrip);
+        assert_eq!(source.primitives()[0].corner_count, 4);
+        assert_eq!(source.primitives()[0].indices(), Some(&[3, 0, 2, 1][..]));
         check_relations(output);
     }
 }
@@ -431,9 +427,9 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
             after.live_retained_allocations(),
             baseline.live_retained_allocations()
         );
-        assert_eq!(source.primitives[0].vertex_count, 4);
-        assert_eq!(source.primitives[0].corner_count, 4);
-        assert_eq!(source.primitives[0].indices(), Some(&[3, 0, 2, 1][..]));
+        assert_eq!(source.primitives()[0].vertex_count, 4);
+        assert_eq!(source.primitives()[0].corner_count, 4);
+        assert_eq!(source.primitives()[0].indices(), Some(&[3, 0, 2, 1][..]));
     }
 }
 
@@ -458,7 +454,7 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         assert_eq!(allocations.count_total, 0);
         let plan = plan.unwrap();
         let (retained, _lineage, work) = retain(plan, &source.lineage);
-        let output = retained.as_ref();
+        let output = &retained;
         // One new directory owner, count Normal owners, and count shared Position handles.
         assert_eq!(work, plan.work());
         check_relations(output);
@@ -469,10 +465,11 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         previous = Some(plan.work());
         for index in 0..count {
             assert!(std::ptr::eq(
-                output.attributes[2 * index].payload.as_ref(),
-                source.attributes[index].payload.as_ref()
+                output.attributes()[2 * index].payload.as_ref(),
+                source.attributes()[index].payload.as_ref()
             ));
-            let Payload::DenseF64(position) = output.attributes[2 * index].payload.as_ref() else {
+            let Payload::DenseF64(position) = output.attributes()[2 * index].payload.as_ref()
+            else {
                 panic!()
             };
             assert_eq!(
@@ -482,7 +479,7 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
                     .collect::<Vec<_>>(),
                 [0.0_f64, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].map(f64::to_bits)
             );
-            let Payload::DenseF64(normals) = output.attributes[2 * index + 1].payload.as_ref()
+            let Payload::DenseF64(normals) = output.attributes()[2 * index + 1].payload.as_ref()
             else {
                 panic!()
             };
@@ -512,24 +509,24 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         )
         .unwrap();
         let (retained, _lineage, work) = retain(plan, &source.lineage);
-        let output = retained.as_ref();
+        let output = &retained;
         // New directory and index-topology owners; one shared Position handle.
         assert_eq!(work, plan.work());
-        assert!(source.primitives.topologies().contains(topology));
+        assert!(source.primitives().topologies().contains(topology));
         assert!(
             output
-                .primitives
+                .primitives()
                 .topologies()
                 .contains(TopologyKind::TriangleList)
         );
-        assert!(!output.primitives.topologies().contains(topology));
+        assert!(!output.primitives().topologies().contains(topology));
         assert_eq!(
-            output.primitives[0].indices(),
+            output.primitives()[0].indices(),
             Some(expected.as_flattened())
         );
         assert!(std::ptr::eq(
-            source.attributes[0].payload.as_ref(),
-            output.attributes[0].payload.as_ref()
+            source.attributes()[0].payload.as_ref(),
+            output.attributes()[0].payload.as_ref()
         ));
         check_relations(output);
         let rotated = expected.map(|[a, b, c]| [b, c, a]);
@@ -588,13 +585,13 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
         } else {
             let output = output.unwrap();
             assert_eq!(
-                output.as_ref().primitives[0].indices(),
+                output.primitives()[0].indices(),
                 Some(&[3, 0, 2, 0, 1, 2][..])
             );
-            check_relations(output.as_ref());
+            check_relations(&output);
         }
         drop(operation);
-        assert_eq!(source.primitives[0].indices(), Some(&[3, 0, 2, 1][..]));
+        assert_eq!(source.primitives()[0].indices(), Some(&[3, 0, 2, 1][..]));
         let after = source.lineage.account().snapshot();
         assert_eq!(after.live_retained_bytes(), baseline.live_retained_bytes());
         assert_eq!(
@@ -633,8 +630,8 @@ fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
         );
         assert!(matches!(result, Err(TypedStorageBuildError::Control(actual)) if actual == stop));
     }
-    assert_eq!(source.attributes.len(), 3);
-    for attribute in &source.attributes {
+    assert_eq!(source.attributes().len(), 3);
+    for attribute in source.attributes() {
         let Payload::DenseF64(position) = attribute.payload.as_ref() else {
             panic!()
         };
@@ -710,7 +707,7 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
     for stop in 0..successful_polls {
         attempt(Some(stop));
     }
-    for attribute in &source.attributes {
+    for attribute in source.attributes() {
         let Payload::DenseF64(position) = attribute.payload.as_ref() else {
             panic!()
         };
@@ -766,11 +763,10 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
             } else {
                 let output = result.unwrap();
                 assert_eq!(
-                    output.as_ref().primitives[0].indices(),
+                    output.primitives()[0].indices(),
                     Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..])
                 );
-                let Payload::DenseF64(values) = output.as_ref().attributes[2].payload.as_ref()
-                else {
+                let Payload::DenseF64(values) = output.attributes()[2].payload.as_ref() else {
                     panic!()
                 };
                 assert_eq!(
@@ -901,22 +897,22 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
         )
         .unwrap();
         let (retained, lineage, work) = retain(plan, &source.lineage);
-        let output = retained.as_ref();
+        let output = &retained;
         // One new directory owner; Position and any present topology share storage handles.
         assert_eq!(work, plan.work());
-        assert_eq!(output.primitives[0].indices(), indices);
-        assert_eq!(output.primitives[0].polygon_face_sizes(), sizes);
+        assert_eq!(output.primitives()[0].indices(), indices);
+        assert_eq!(output.primitives()[0].polygon_face_sizes(), sizes);
         match (
-            source.primitives[0].topology_payload(),
-            output.primitives[0].topology_payload(),
+            source.primitives()[0].topology_payload(),
+            output.primitives()[0].topology_payload(),
         ) {
             (Some(source), Some(output)) => assert!(std::ptr::eq(source.as_ref(), output.as_ref())),
             (None, None) => {}
             _ => panic!("topology presence changed"),
         }
         drop(source);
-        assert_eq!(output.primitives[0].indices(), indices);
-        assert_eq!(output.primitives[0].polygon_face_sizes(), sizes);
+        assert_eq!(output.primitives()[0].indices(), indices);
+        assert_eq!(output.primitives()[0].polygon_face_sizes(), sizes);
         drop(retained);
         assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
         assert_eq!(lineage.account().snapshot().live_retained_allocations(), 0);
@@ -980,11 +976,11 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         assert_eq!(plan.output_attribute(normal), Some(normal));
         assert_eq!(plan.mapping(0).output_tangent, Some(4));
         let (retained, _lineage, work) = retain(plan, &source.lineage);
-        let output = retained.as_ref();
+        let output = &retained;
         // New directory and Tangent owners; Position, three Normals, and UV share five handles.
         assert_eq!(work, plan.work());
         check_relations(output);
-        let Payload::DenseF64(values) = output.attributes[4].payload.as_ref() else {
+        let Payload::DenseF64(values) = output.attributes()[4].payload.as_ref() else {
             panic!()
         };
         assert_eq!(
@@ -993,13 +989,13 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         );
         for index in 0..4 {
             assert!(std::ptr::eq(
-                output.attributes[index].payload.as_ref(),
-                source.attributes[index].payload.as_ref()
+                output.attributes()[index].payload.as_ref(),
+                source.attributes()[index].payload.as_ref()
             ));
         }
         assert!(std::ptr::eq(
-            output.attributes[5].payload.as_ref(),
-            source.attributes[4].payload.as_ref()
+            output.attributes()[5].payload.as_ref(),
+            source.attributes()[4].payload.as_ref()
         ));
     }
 }
@@ -1061,19 +1057,19 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
     )
     .unwrap();
     let (retained, lineage, work) = retain(plan, &source.lineage);
-    let output = retained.as_ref();
+    let output = &retained;
     // New directory, topology, and three projected payload owners; two Vertex fields share handles.
     assert_eq!(work, plan.work());
     for index in 0..2 {
         assert!(std::ptr::eq(
-            output.attributes[index].payload.as_ref(),
-            source.attributes[index].payload.as_ref()
+            output.attributes()[index].payload.as_ref(),
+            source.attributes()[index].payload.as_ref()
         ));
     }
     for index in 2..5 {
         assert!(!std::ptr::eq(
-            output.attributes[index].payload.as_ref(),
-            source.attributes[index].payload.as_ref()
+            output.attributes()[index].payload.as_ref(),
+            source.attributes()[index].payload.as_ref()
         ));
         assert_eq!(
             super::super::source_attribute_for_output(plan, index as u32),
@@ -1084,7 +1080,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         indices,
         values,
         default: output_default,
-    } = output.attributes[2].payload.as_ref()
+    } = output.attributes()[2].payload.as_ref()
     else {
         panic!()
     };
@@ -1111,24 +1107,24 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
             .collect::<Vec<_>>(),
         default.map(f64::to_bits)
     );
-    let Payload::DenseU32(corner) = output.attributes[3].payload.as_ref() else {
+    let Payload::DenseU32(corner) = output.attributes()[3].payload.as_ref() else {
         panic!()
     };
     assert_eq!(corner, &[7, 8, 9, 7, 9, 10]);
-    let Payload::DenseI32(face) = output.attributes[4].payload.as_ref() else {
+    let Payload::DenseI32(face) = output.attributes()[4].payload.as_ref() else {
         panic!()
     };
     assert_eq!(face, &[-9, -9]);
     check_relations(output);
     drop(source);
-    assert_eq!(output.attributes[2].element_count, 6);
+    assert_eq!(output.attributes()[2].element_count, 6);
     assert_eq!(values[0].to_bits(), (-0.0_f64).to_bits());
     drop(retained);
     assert_eq!(lineage.account().snapshot().live_retained_bytes(), 0);
 }
 
 #[test]
-fn repeated_normal_replacement_releases_only_the_obsolete_numeric_field() {
+fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
     data.attributes.push(StoredAttribute {
@@ -1156,44 +1152,54 @@ fn repeated_normal_replacement_releases_only_the_obsolete_numeric_field() {
     assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
     let (first, first_lineage, _) = retain(plan, &source.lineage);
     assert!(!std::ptr::eq(
-        first.as_ref().attributes[1].payload.as_ref(),
-        source.attributes[1].payload.as_ref()
+        first.attributes()[1].payload.as_ref(),
+        source.attributes()[1].payload.as_ref()
     ));
     assert!(std::ptr::eq(
-        first.as_ref().attributes[0].payload.as_ref(),
-        source.attributes[0].payload.as_ref()
+        first.attributes()[0].payload.as_ref(),
+        source.attributes()[0].payload.as_ref()
     ));
+    assert!(std::ptr::eq(
+        first.directory.as_ref(),
+        source.directory.as_ref()
+    ));
+    assert!(!std::ptr::eq(first.fields.as_ref(), source.fields.as_ref()));
     let before = first_lineage.account().snapshot();
     drop(source);
     let after = first_lineage.account().snapshot();
     assert_eq!(
         before.live_retained_allocations() - after.live_retained_allocations(),
-        2
+        5
     );
 
     edits[0].normals = Some(VectorValues::F64(&[[1.0, 0.0, 0.0]; 3]));
     let mut mappings = Vec::with_capacity(1);
     let plan = GeometrySelectionPlan::try_new(
-        first.as_ref(),
+        &first,
         &edits,
         SceneGeometryPlanScratch::for_test(&mut mappings),
         &mut Control::default(),
     )
     .unwrap();
     let (second, second_lineage, _) = retain(plan, &first_lineage);
+    assert!(std::ptr::eq(
+        second.directory.as_ref(),
+        first.directory.as_ref()
+    ));
+    assert!(!std::ptr::eq(second.fields.as_ref(), first.fields.as_ref()));
     let before = second_lineage.account().snapshot();
     drop(first);
     let after = second_lineage.account().snapshot();
-    // The first replacement's root and its Normal die; shared Position remains independently live.
+    // The old fields header/two backings and Normal header/backing die; directory/Position stay.
     assert_eq!(
         before.live_retained_allocations() - after.live_retained_allocations(),
-        6
+        5
     );
-    let Payload::DenseF64(position) = second.as_ref().attributes[0].payload.as_ref() else {
+    let Payload::DenseF64(position) = second.attributes()[0].payload.as_ref() else {
         panic!()
     };
     assert_eq!(position[1].to_bits(), (-0.0_f64).to_bits());
-    let Payload::DenseF64(normals) = second.as_ref().attributes[1].payload.as_ref() else {
+    let Payload::DenseF64(normals) = second.attributes()[1].payload.as_ref() else {
         panic!()
     };
     assert_eq!(&normals[..], &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);

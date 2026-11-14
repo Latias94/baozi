@@ -441,6 +441,16 @@ Runtime, resource, control or structural rejection can precede an ordinary inval
 has not been observed. Once a cause is observed, existing first-cause and cleanup ownership
 rules apply. Unpublished historical prevalidation ordering does not require another float pass.
 
+Geometry retains its logical-mesh, mesh-instance and text directory independently from its
+current primitive and attribute fields. Each uses the existing shared retained owner; their
+backing capacities and actual headers are admitted separately. Fresh construction admits both
+directories before the first numerical source callback. Selected geometry and space edits share
+the unchanged directory while building their real current fields. Builtin Normal/Tangent
+additions preserve existing text offsets. Removing a named declaration triggers real text
+compaction and rebases all surviving attribute and mesh names. No directory retains an ancestor
+geometry owner or an obsolete numeric field. Removed static-directory planning, copying and
+text writes introduce no replacement work or semantic-byte charges.
+
 Import's fixed semantic rows count the geometry writer's real row/payload/text actions, descriptor
 measurement and necessary complete projected-source checks. Authored primitive indices qualify
 and copy in batches of at most 32 indices. Sparse selectors qualify in their actual append actions;
@@ -465,7 +475,7 @@ their historical counts. Fresh and Space geometry, appearance and animation fina
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v24` contract describes the concrete
+`typed-scene-preparation-actions/v25` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 Generated Smooth normals may use V Vertex rows instead of C Corner rows when their actual
 vertex accumulators establish full vertex coverage and smoothing groups are absent or uniformly

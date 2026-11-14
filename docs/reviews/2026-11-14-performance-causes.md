@@ -50,18 +50,18 @@ caches or branch state. It does not establish that all remaining Core constructi
 is removable. The [same-caller report](2026-11-14-small-preparation-first-use.md)
 and [coarse phase study](2026-11-14-small-preparation-phases.md) keep those limits.
 
-## A current coupling defect to measure next
+## Directory coupling removed without a stable latency gain
 
-Adding only a missing Normal field still plans and reconstructs logical-mesh
+Adding only a missing Normal field previously planned and reconstructed logical-mesh
 rows, mesh-instance rows and applicable geometry name bytes. Their primitive,
-node and mesh indices do not change, but `GeometryStorage` puts these directories
+node and mesh indices do not change, but `GeometryStorage` put these directories
 under the same owner as the changed primitive/attribute directory.
 
-The current anchors are
-`crates/baozi-core/src/canonical_scene/store/typed_storage.rs::GeometryStorage`,
-`typed_storage/edit/selected.rs::plan_output`, and
-`typed_storage/edit/selected/writer.rs::Writer::build`. The writer copies each
-unchanged mesh and instance and rebases referenced names into a new pool.
+The [directory-sharing implementation](2026-11-14-geometry-directory-sharing.md)
+separates the unchanged mesh/instance/text directory from changed
+primitive/attribute fields through the existing retained owners. Actual named
+deletion still compacts text and rebases references. Obsolete fields retire
+without retaining an ancestor geometry root.
 
 Assimp 6.0.6's `GenMeshVertexNormals` updates normal storage without rebuilding
 mesh names, nodes, instances, materials or metadata. Its spatial/angle smoothing
@@ -69,13 +69,13 @@ differs from Baozi's identity/group semantics. Its flat-normal path can split
 vertices and consequently rebuild actual vertex fields; it is not universally
 a normals-only write.
 
-The bounded source audit establishes one independent removable responsibility,
-not a measured share of the remaining latency. A suitable change must give the
-unchanged directories an independent sharing boundary, preserve original text
-offsets when text is unchanged, and still compact/rebuild when named content
-actually changes. It must release obsolete fields without retaining an ancestor
-geometry directory. New import allocation/header costs must be measured alongside
-edit savings.
+The final-source counting comparison agrees on all120 complete imported/prepared
+Scene snapshot pairs. Fresh import adds one allocation request; changed OBJ/PLY
+preparation removes three and nonindexed GLB removes two. The original20 affected
+memory lanes and four supplementary named-mesh lanes each complete two ordinary
+rounds with zero repeated qualified gains and zero repeated regressions. This is
+a concrete design improvement, not evidence that directory copying dominated
+the remaining elapsed time.
 
 The node, spatial, appearance, deformation and animation owners are already
 shared for selected geometry edits. Unchanged numeric fields and topology
@@ -83,6 +83,44 @@ payloads are also shared. Unchanged profile state already has a sharing route.
 These are not additional unimplemented optimizations. New Normal storage,
 changed attribute ranges, real profile-address remapping, final control and
 atomic Scene replacement remain actual responsibilities.
+
+## The remaining preparation costs depend on scene shape
+
+The [current six-child native capture](2026-11-14-preparation-residual-cpu.md)
+uses the frozen directory candidate and partitions only real preparation stacks.
+Many-mesh GLB256 preparation assigns30.00/29.76% to profile editing and
+23.70/22.07% to geometry editing. The edited profile's heap-sift alone has
+12.47/11.35% self samples. The successful closed edit preserves source order:
+surviving owner remapping is strictly increasing and injective, while both shared
+and compacted metadata retain the second-key order. The two edit-only sorts are
+therefore a concrete deletion candidate. Fresh producer sorting remains necessary.
+No runtime change or measured saving from that deletion is claimed yet.
+
+One nonindexed1024-face primitive instead assigns77.56/81.19% to normal
+generation. Determinants, bound Position reads, face crosses and output writes
+are actual hot regions; those samples do not prove which checks or arithmetic
+can be removed. OBJ1 remains dominated by fixed/residual preparation work.
+Warm sample shares cannot be subtracted from ordinary cold medians.
+
+Recent ordinary directory-candidate prices, in microseconds, are:
+
+| Lane | Baozi R1/R2 | Contemporary Assimp R1/R2 |
+| --- | ---: | ---: |
+| OBJ16384 memory Pipeline | 3269.7710 / 3261.8545 | 3358.6250 / 3353.8545 |
+| OBJ1 memory Prepare | 45.2285 / 44.4790 | 5.4165 / 5.3125 |
+| Supplementary named-mesh GLB256 Prepare | 337.7290 / 342.7500 | 43.3955 / 45.0625 |
+| STL1 memory Import | 83.3125 / 89.9795 | 16.6460 / 14.8540 |
+
+Those values identify the remaining problem rather than claiming a universal
+Rust/C++ disadvantage. The ordinary candidate is
+`82ed284d1a826e91d2a3a64a440c0bfcbf217a66b866387b9d3042c2f68deb78`;
+the table above comes from its paired affected-lane observations.
+Its [completed full qualification](2026-11-14-geometry-directory-sharing.md)
+now records all consumers, ten actual archives, two original110-path rounds and
+five whole-child RSS cases. Current full-checkpoint OBJ16384 memory import is
+2446.7915/2413.8545us versus2417.333/2383.938 for Assimp; OBJ1 Prepare remains
+41.938/42.771 versus4.9165/4.5835. The same16 historical timing identities still
+exceed3x in both rounds; directory separation has not repaired them.
 
 ## Scope decisions
 

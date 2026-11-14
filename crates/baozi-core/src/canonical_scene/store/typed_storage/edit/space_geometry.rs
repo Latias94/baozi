@@ -25,8 +25,8 @@ use super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
 use super::super::validation::TypedStorageValidationControl;
 use super::super::{
-    GeometryStorage, StoredAttribute, StoredAttributePayload, StoredAttributeSemantic,
-    StoredLogicalMesh, StoredMeshInstance, StoredPrimitive,
+    GeometryFields, GeometryStorage, StoredAttribute, StoredAttributePayload,
+    StoredAttributeSemantic, StoredPrimitive,
 };
 
 #[derive(Debug)]
@@ -51,7 +51,7 @@ pub(in crate::canonical_scene::store) enum GeometrySpacePlanError<E> {
 pub(in crate::canonical_scene::store) struct GeometrySpacePlan<'a> {
     source: &'a GeometryStorage,
     conversion: SpaceConversion,
-    capacities: [CapacityPlan; 5],
+    capacities: [CapacityPlan; 2],
     correspondence_work: u64,
 }
 
@@ -70,7 +70,7 @@ impl<'a> GeometrySpacePlan<'a> {
         control: &mut C,
     ) -> Result<Self, GeometrySpacePlanError<C::Error>> {
         let mut payload_work = 0_u64;
-        for (index, primitive) in source.primitives.iter().enumerate() {
+        for (index, primitive) in source.primitives().iter().enumerate() {
             let work = control
                 .run_unit(|| -> Result<_, GeometrySpacePlanError<C::Error>> {
                     if conversion.reverse_winding()
@@ -89,7 +89,7 @@ impl<'a> GeometrySpacePlan<'a> {
                     }
                     if primitive
                         .attributes
-                        .checked(source.attributes.len())
+                        .checked(source.attributes().len())
                         .is_none()
                     {
                         return Err(GeometrySpacePlanError::Invariant);
@@ -111,7 +111,7 @@ impl<'a> GeometrySpacePlan<'a> {
                 .map_err(GeometrySpacePlanError::Control)??;
             add_work(&mut payload_work, work).map_err(GeometrySpacePlanError::Plan)?;
         }
-        for (index, attribute) in source.attributes.iter().enumerate() {
+        for (index, attribute) in source.attributes().iter().enumerate() {
             let (spatial, work) = control
                 .run_unit(|| -> Result<_, GeometrySpacePlanError<C::Error>> {
                     if conversion.changes_coordinates()
@@ -162,27 +162,18 @@ impl<'a> GeometrySpacePlan<'a> {
             }
         }
         let capacities = [
-            capacity::<StoredLogicalMesh>(source.logical_meshes.len()),
-            capacity::<StoredPrimitive>(source.primitives.len()),
-            capacity::<StoredAttribute>(source.attributes.len()),
-            capacity::<StoredMeshInstance>(source.mesh_instances.len()),
-            capacity::<u8>(source.names.len()),
-        ];
-        let [meshes, primitives, attributes, instances, names] = capacities;
-        let capacities = [
-            meshes.map_err(GeometrySpacePlanError::Plan)?,
-            primitives.map_err(GeometrySpacePlanError::Plan)?,
-            attributes.map_err(GeometrySpacePlanError::Plan)?,
-            instances.map_err(GeometrySpacePlanError::Plan)?,
-            names.map_err(GeometrySpacePlanError::Plan)?,
+            capacity::<StoredPrimitive>(source.primitives().len())
+                .map_err(GeometrySpacePlanError::Plan)?,
+            capacity::<StoredAttribute>(source.attributes().len())
+                .map_err(GeometrySpacePlanError::Plan)?,
         ];
         let correspondence_work = sum_counts([
-            source.logical_meshes.len(),
-            source.primitives.len(),
-            source.primitives.len(),
-            source.attributes.len(),
-            source.mesh_instances.len(),
-            source.names.len(),
+            source.logical_meshes().len(),
+            source.primitives().len(),
+            source.primitives().len(),
+            source.attributes().len(),
+            source.mesh_instances().len(),
+            source.names().len(),
         ])
         .map_err(GeometrySpacePlanError::Plan)?
         .checked_add(payload_work)
@@ -202,31 +193,30 @@ impl<'a> GeometrySpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    ) -> Result<SharedRetainedStorage<GeometryStorage>, StoreRuntimeError<D>>
+    ) -> Result<GeometryStorage, StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        execution
-            .try_retain_storage_prepared::<_, _, Infallible, 5>(
+        let directory = execution.try_share_storage(&self.source.directory)?;
+        let fields = execution
+            .try_retain_storage_prepared::<_, _, Infallible, 2>(
                 self.capacities,
                 0,
                 0,
-                |execution| {
-                    execution.charge_semantic_bytes(self.source.names.len() as u64)?;
-                    self.materialize(execution)
-                },
+                |execution| self.materialize(execution),
                 |prepared, _| Ok(prepared),
             )
-            .map_err(StoreOutputStorageBuildError::into_runtime)
+            .map_err(StoreOutputStorageBuildError::into_runtime)?;
+        Ok(GeometryStorage { directory, fields })
     }
 
     fn materialize<O, PP, U, D>(
         self,
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    ) -> Result<(GeometryStorage, u64, u64), StoreRuntimeError<D>>
+    ) -> Result<(GeometryFields, u64, u64), StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -234,24 +224,21 @@ impl<'a> GeometrySpacePlan<'a> {
         D: Copy + Debug + Send + Sync + 'static,
     {
         let c = self.capacities;
-        let mut output = GeometryStorage {
-            logical_meshes: allocate(c[0]).map_err(map_build)?,
-            primitives: super::super::geometry::PrimitiveTable::allocate(c[1])
+        let mut output = GeometryFields {
+            primitives: super::super::geometry::PrimitiveTable::allocate(c[0])
                 .map_err(map_build)?,
-            attributes: allocate(c[2]).map_err(map_build)?,
-            mesh_instances: allocate(c[3]).map_err(map_build)?,
-            names: allocate(c[4]).map_err(map_build)?,
+            attributes: allocate(c[1]).map_err(map_build)?,
         };
-        for primitive in &self.source.primitives {
+        for primitive in self.source.primitives() {
             let (attributes, flip) = execution
                 .run_unit(|| owner(self.source, primitive, self.conversion))?
                 .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
             for index in attributes {
-                let attribute = &self.source.attributes[index];
+                let attribute = &self.source.attributes()[index];
                 let payload = self.retain_payload(attribute, flip, execution)?;
                 push(
                     &mut output.attributes,
-                    c[2],
+                    c[1],
                     StoredAttribute {
                         semantic: attribute.semantic,
                         tangent_conventions: attribute.tangent_conventions,
@@ -265,7 +252,7 @@ impl<'a> GeometrySpacePlan<'a> {
                 .map_err(map_build)?;
             }
         }
-        for primitive in &self.source.primitives {
+        for primitive in self.source.primitives() {
             let topology =
                 if flip_triangles(primitive, self.conversion) && primitive.corner_count != 0 {
                     Some(self.retain_topology(primitive, execution)?)
@@ -275,7 +262,7 @@ impl<'a> GeometrySpacePlan<'a> {
                         .map(|payload| execution.try_share_storage(payload))
                         .transpose()?
                 };
-            room(&output.primitives, c[1], 1).map_err(map_build)?;
+            room(&output.primitives, c[0], 1).map_err(map_build)?;
             execution
                 .run_unit(|| -> BuildResult<(), StoreRuntimeError<D>> {
                     let row = StoredPrimitive::new(primitive.view(), topology)?;
@@ -284,22 +271,9 @@ impl<'a> GeometrySpacePlan<'a> {
                 })?
                 .map_err(map_build)?;
         }
-        for &mesh in &self.source.logical_meshes {
-            push(&mut output.logical_meshes, c[0], mesh, execution).map_err(map_build)?;
-        }
-        for &instance in &self.source.mesh_instances {
-            push(&mut output.mesh_instances, c[3], instance, execution).map_err(map_build)?;
-        }
-        for &byte in &self.source.names {
-            room(&output.names, c[4], 1).map_err(map_build)?;
-            execution.run_string_unit(|| output.names.push(byte))?;
-        }
         let (bytes, allocations) = backing_totals([
-            finish(&output.logical_meshes, c[0]).map_err(map_build)?,
-            finish(&output.primitives, c[1]).map_err(map_build)?,
-            finish(&output.attributes, c[2]).map_err(map_build)?,
-            finish(&output.mesh_instances, c[3]).map_err(map_build)?,
-            finish(&output.names, c[4]).map_err(map_build)?,
+            finish(&output.primitives, c[0]).map_err(map_build)?,
+            finish(&output.attributes, c[1]).map_err(map_build)?,
         ])
         .map_err(map_build)?;
         Ok((output, bytes, allocations))
@@ -568,23 +542,23 @@ impl<'a> GeometrySpacePlan<'a> {
         actual: &GeometryStorage,
         control: &mut C,
     ) -> Result<bool, C::Error> {
-        if self.source.logical_meshes.len() != actual.logical_meshes.len()
-            || self.source.primitives.len() != actual.primitives.len()
-            || self.source.attributes.len() != actual.attributes.len()
-            || self.source.mesh_instances.len() != actual.mesh_instances.len()
-            || self.source.names.len() != actual.names.len()
+        if self.source.logical_meshes().len() != actual.logical_meshes().len()
+            || self.source.primitives().len() != actual.primitives().len()
+            || self.source.attributes().len() != actual.attributes().len()
+            || self.source.mesh_instances().len() != actual.mesh_instances().len()
+            || self.source.names().len() != actual.names().len()
         {
             return Ok(false);
         }
-        for primitive in &self.source.primitives {
+        for primitive in self.source.primitives() {
             let Some(Some((attributes, flip))) =
                 control.run_unit(|| owner(self.source, primitive, self.conversion))?
             else {
                 return Ok(false);
             };
             for index in attributes {
-                let attribute = &self.source.attributes[index];
-                let row = &actual.attributes[index];
+                let attribute = &self.source.attributes()[index];
+                let row = &actual.attributes()[index];
                 if control.run_unit(|| {
                     row.semantic == attribute.semantic
                         && row.tangent_conventions == attribute.tangent_conventions
@@ -600,7 +574,7 @@ impl<'a> GeometrySpacePlan<'a> {
                 }
             }
         }
-        for (source, row) in self.source.primitives.iter().zip(&actual.primitives) {
+        for (source, row) in self.source.primitives().iter().zip(actual.primitives()) {
             let expected_indices = source.indices().map(<[u32]>::len).or_else(|| {
                 needs_implicit_indices(source, self.conversion)
                     .then_some(source.corner_count as usize)
@@ -652,9 +626,9 @@ impl<'a> GeometrySpacePlan<'a> {
         }
         for (source, row) in self
             .source
-            .logical_meshes
+            .logical_meshes()
             .iter()
-            .zip(&actual.logical_meshes)
+            .zip(actual.logical_meshes())
         {
             if control
                 .run_unit(|| source.primitives == row.primitives && source.name == row.name)?
@@ -665,9 +639,9 @@ impl<'a> GeometrySpacePlan<'a> {
         }
         for (source, row) in self
             .source
-            .mesh_instances
+            .mesh_instances()
             .iter()
-            .zip(&actual.mesh_instances)
+            .zip(actual.mesh_instances())
         {
             if control.run_unit(|| {
                 source.owner_node == row.owner_node && source.logical_mesh == row.logical_mesh
@@ -676,7 +650,7 @@ impl<'a> GeometrySpacePlan<'a> {
                 return Ok(false);
             }
         }
-        for (&source, &byte) in self.source.names.iter().zip(&actual.names) {
+        for (&source, &byte) in self.source.names().iter().zip(actual.names()) {
             if control.run_unit(|| source == byte)? != Some(true) {
                 return Ok(false);
             }
@@ -876,7 +850,7 @@ fn owner(
     conversion: SpaceConversion,
 ) -> Option<(std::ops::Range<usize>, bool)> {
     Some((
-        primitive.attributes.checked(source.attributes.len())?,
+        primitive.attributes.checked(source.attributes().len())?,
         flip_triangles(primitive, conversion),
     ))
 }

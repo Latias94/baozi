@@ -8,6 +8,9 @@ use crate::canonical_scene::store::production::input::{NodeLocalId, Presence};
 use crate::canonical_scene::store::typed_storage::deformation::{
     StoredLogicalMorph, StoredMeshInstanceDeformation, StoredMorphDefinition,
 };
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    GeometryFixtureData, GeometryFixtures,
+};
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNode, StoredNodeIndex,
 };
@@ -64,6 +67,10 @@ impl Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_geometry(|_| {})
+}
+
+fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixture {
     let node = |transform, children| StoredNode {
         children,
         transform,
@@ -87,7 +94,7 @@ fn fixture() -> Fixture {
         children: vec![StoredNodeIndex(1), StoredNodeIndex(2), StoredNodeIndex(3)],
         names: Vec::new(),
     };
-    let geometry = GeometryStorage {
+    let mut geometry = GeometryFixtureData {
         logical_meshes: vec![
             StoredLogicalMesh {
                 primitives: TableRange::new(0, 0),
@@ -112,6 +119,8 @@ fn fixture() -> Fixture {
         ],
         names: Vec::new(),
     };
+    change(&mut geometry);
+    let geometry = GeometryFixtures::new().finish(geometry).data;
     let instance = StoredMeshInstanceDeformation {
         skin: None,
         morph_weights: None,
@@ -652,8 +661,9 @@ fn duplicate_targets_retain_the_first_clip_local_channel_and_authored_target() {
 
 #[test]
 fn instances_sharing_one_logical_mesh_have_distinct_morph_targets() {
-    let mut fixture = fixture();
-    fixture.geometry.mesh_instances[0].logical_mesh = StoredLogicalMeshIndex(0);
+    let mut fixture = fixture_with_geometry(|geometry| {
+        geometry.mesh_instances[0].logical_mesh = StoredLogicalMeshIndex(0)
+    });
     fixture.storage = empty();
     fixture.storage.clips.push(StoredAnimationClip {
         source_index: 17,
@@ -702,7 +712,7 @@ fn one_shared_mark_array_uses_actual_node_and_instance_indices_without_a_root_sl
     let requirements = AnimationValidationScratchRequirements::try_new(
         fixture.storage.channels.len(),
         fixture.nodes.nodes.len(),
-        fixture.geometry.mesh_instances.len(),
+        fixture.geometry.mesh_instances().len(),
     )
     .unwrap();
     assert_eq!(requirements.target_marks, 14);

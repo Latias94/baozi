@@ -430,7 +430,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         })
         .expect("empty geometry storage builds independently");
     let (geometry_owner, _) = finish_output(geometry_operation, geometry);
-    let geometry = geometry_owner.as_ref();
+    let geometry = &geometry_owner;
     let deformation_batch = DeformationConstruction::measure(
         deformation_input,
         geometry,
@@ -462,10 +462,10 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         textures: appearance_input.textures().len() as u32,
         texture_bindings: appearance_input.bindings().len() as u32,
         materials: appearance_input.materials().len() as u32,
-        logical_meshes: u32::try_from(geometry.logical_meshes.len()).unwrap(),
-        primitives: u32::try_from(geometry.primitives.len()).unwrap(),
-        attributes: u32::try_from(geometry.attributes.len()).unwrap(),
-        mesh_instances: u32::try_from(geometry.mesh_instances.len()).unwrap(),
+        logical_meshes: u32::try_from(geometry.logical_meshes().len()).unwrap(),
+        primitives: u32::try_from(geometry.primitives().len()).unwrap(),
+        attributes: u32::try_from(geometry.attributes().len()).unwrap(),
+        mesh_instances: u32::try_from(geometry.mesh_instances().len()).unwrap(),
         skins: u32::try_from(deformation.skins.len()).unwrap(),
         morph_definitions: u32::try_from(deformation.morph_definitions.len()).unwrap(),
         morph_deltas: u32::try_from(deformation.morph_deltas.len()).unwrap(),

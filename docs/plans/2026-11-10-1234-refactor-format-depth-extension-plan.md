@@ -200,6 +200,40 @@ twelve original memory endpoints in two reversed rounds: zero repeated gains and
 two short preserve-only preparation regressions. No MSRV, source API, allocator
 or accepted1.95complete-matrix identity changes.
 
+**Current geometry-directory qualification, 2026-11-14:** The
+[implemented separation](../reviews/2026-11-14-geometry-directory-sharing.md)
+shares unchanged logical-mesh/instance/text storage independently from changed
+primitive/attribute fields. Actual named deletion still compacts and rebases text;
+obsolete fields retire without ancestor retention. Fresh import adds one real
+owner header. Final counting agrees on120 complete imported/prepared Scene
+snapshot pairs: changed OBJ/PLY Prepare removes three allocation requests,
+nonindexed GLB removes two, and every import adds one. Current work contract isv25.
+
+Two ordinary affected comparisons cover20 original memory lanes and four
+supplementary named-mesh lanes, with zero repeated qualified gains or regressions.
+Current OBJ1 Prepare is45.2285/44.479us against5.4165/5.3125; named-mesh GLB256
+Prepare is337.729/342.75 against43.3955/45.0625. Keep the real copy/allocation
+reduction without claiming that it fixes preparation latency. Workspace2902/six
+skips, strict Core all-target lint, assets145/one skip, Scene9 and fuzz16 pass.
+Final serial qualification completes: strict workspace/assets lint,29docs,
+all fuzz bins and formatting, stable1.100library lint, twelve package feature
+consumers, independent8 and glTF8/one skip. Ten archives match446Rust members.
+Both complete110 rounds pass all oracles. Current OBJ16384 Import is
+2446.7915/2413.8545us versus2417.333/2383.938; OBJ1 Prepare remains
+41.938/42.771 versus4.9165/4.5835. Both rounds retain the same16historical
+over3identities;41repeat above1.2. All five whole-child RSS cases pass3x.
+
+[Current preparation CPU attribution](../reviews/2026-11-14-preparation-residual-cpu.md)
+separates three causes: small-scene fixed/first-use cost; single1024-face
+primitive generation77.56/81.19%; and many-mesh profile editing30.00/29.76%.
+The latter's heap-sift alone has12.47/11.35% self samples. A bounded closed-edit
+audit establishes that surviving profile-owner mapping is strictly increasing
+and injective and preserves metadata's second-key order. After this
+qualified unit is committed, delete its two edit-only sorts and price
+that independent change. Keep fresh producer sorting and destination closure;
+no sorting prepass, skip flag or new proof protocol is required. Warm sample
+shares are not removable cold microseconds. The overall goal remains active.
+
 ---
 
 ## Product Contract

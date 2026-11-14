@@ -52,6 +52,16 @@ impl<'a> IntoIterator for &'a PrimitiveTable {
 }
 
 #[cfg(test)]
+impl IntoIterator for PrimitiveTable {
+    type Item = StoredPrimitive;
+    type IntoIter = std::vec::IntoIter<StoredPrimitive>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.into_iter()
+    }
+}
+
+#[cfg(test)]
 impl From<Vec<StoredPrimitive>> for PrimitiveTable {
     fn from(rows: Vec<StoredPrimitive>) -> Self {
         let mut topologies = PrimitiveTopologies::default();

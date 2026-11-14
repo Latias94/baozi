@@ -3,7 +3,7 @@ use std::convert::Infallible;
 use super::appearance::{AppearanceRows, StoredMaterial};
 use super::build::TypedStorageBuildControl;
 use super::finite::FiniteScalarPool;
-use super::geometry::fixtures::GeometryFixtures;
+use super::geometry::fixtures::{GeometryFixtureData, GeometryFixtures};
 use super::geometry::relations::{GeometryRelationError, geometry_relation_work};
 use super::node::build::NodeStorageShape;
 use super::node::construction::NodeConstruction;
@@ -40,8 +40,12 @@ impl TypedStorageValidationControl for Control {
 }
 
 fn geometry() -> GeometryStorage {
+    geometry_with(|_| {})
+}
+
+fn geometry_with(change: impl FnOnce(&mut GeometryFixtureData)) -> GeometryStorage {
     let mut fixtures = GeometryFixtures::new();
-    let storage = GeometryStorage {
+    let mut storage = GeometryFixtureData {
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, 1),
             name: None,
@@ -107,6 +111,7 @@ fn geometry() -> GeometryStorage {
         }],
         names: b"ply:mass".to_vec(),
     };
+    change(&mut storage);
     fixtures.finish(storage).data
 }
 
@@ -115,7 +120,7 @@ fn f64_geometry() -> GeometryStorage {
     let values: Vec<_> = (0..41)
         .map(|index| [-0.0, f64::from_bits(1), 16_777_217.0, f64::MAX][index % 4])
         .collect();
-    let storage = GeometryStorage {
+    let storage = GeometryFixtureData {
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, 1),
             name: None,
@@ -235,7 +240,8 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
     let storage = geometry();
     let nodes = relation_nodes(2);
     let appearance = relation_appearance(0);
-    let StoredAttributePayload::DenseF32(positions) = storage.attributes[0].payload.as_ref() else {
+    let StoredAttributePayload::DenseF32(positions) = storage.attributes()[0].payload.as_ref()
+    else {
         panic!("F32 positions")
     };
     let before = positions.as_ptr();
@@ -250,11 +256,12 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
     assert_eq!(allocations.bytes_total, 0);
     assert_eq!(control.completed, 2);
     assert_eq!(geometry_relation_work(&storage), Some(2));
-    let StoredAttributePayload::DenseF32(positions) = storage.attributes[0].payload.as_ref() else {
+    let StoredAttributePayload::DenseF32(positions) = storage.attributes()[0].payload.as_ref()
+    else {
         panic!("F32 positions")
     };
     assert_eq!(positions.as_ptr(), before);
-    let StoredAttributePayload::DenseF64(masses) = storage.attributes[3].payload.as_ref() else {
+    let StoredAttributePayload::DenseF64(masses) = storage.attributes()[3].payload.as_ref() else {
         panic!("F64 custom values")
     };
     assert_eq!(&masses[..], &[1.0e200, 2.0e200, 3.0e200]);
@@ -266,7 +273,8 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
         Ok(Ok(true))
     );
     assert_eq!(control.completed, 1);
-    let StoredAttributePayload::DenseF64(positions) = storage.attributes[0].payload.as_ref() else {
+    let StoredAttributePayload::DenseF64(positions) = storage.attributes()[0].payload.as_ref()
+    else {
         panic!("F64 positions")
     };
     assert_eq!(positions[0].to_bits(), (-0.0_f64).to_bits());
@@ -280,8 +288,7 @@ fn material_assignment_tags_close_against_actual_material_rows_with_typed_coordi
         crate::MaterialAssignment::Authored(0),
         crate::MaterialAssignment::ImplicitDefault(0),
     ] {
-        let mut storage = geometry();
-        storage.primitives[0].material = assignment;
+        let storage = geometry_with(|storage| storage.primitives[0].material = assignment);
         let nodes = relation_nodes(2);
         assert_eq!(
             storage.validate_relations(&mut Control::default(), &nodes, &relation_appearance(0)),
@@ -312,8 +319,8 @@ fn instance_relations_reject_synthetic_root_missing_node_and_missing_mesh() {
     let nodes = relation_nodes(2);
     let appearance = relation_appearance(0);
     for owner in [0, 2] {
-        let mut storage = geometry();
-        storage.mesh_instances[0].owner_node = StoredNodeIndex(owner);
+        let storage =
+            geometry_with(|storage| storage.mesh_instances[0].owner_node = StoredNodeIndex(owner));
         let mut control = Control::default();
         assert_eq!(
             storage.validate_relations(&mut control, &nodes, &appearance),
@@ -325,8 +332,8 @@ fn instance_relations_reject_synthetic_root_missing_node_and_missing_mesh() {
         );
         assert_eq!(control.completed, 2);
     }
-    let mut storage = geometry();
-    storage.mesh_instances[0].logical_mesh = StoredLogicalMeshIndex(1);
+    let storage =
+        geometry_with(|storage| storage.mesh_instances[0].logical_mesh = StoredLogicalMeshIndex(1));
     assert_eq!(
         storage.validate_relations(&mut Control::default(), &nodes, &appearance),
         Ok(Err(GeometryRelationError::InstanceMesh {
@@ -440,8 +447,9 @@ fn every_geometry_relation_action_is_interruptible_before_observation() {
         );
         assert_eq!(control.completed, completed);
     }
-    let mut storage = storage;
-    storage.primitives[0].material = crate::MaterialAssignment::Authored(8);
+    let storage = geometry_with(|storage| {
+        storage.primitives[0].material = crate::MaterialAssignment::Authored(8)
+    });
     assert_eq!(
         storage.validate_relations(
             &mut Control {

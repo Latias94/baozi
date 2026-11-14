@@ -64,7 +64,7 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of both Scene lifetimes. Resource
 evidence copies scalar facts from the original admitted ledger snapshot, then releases its physical
 backing. `published_outcome_evidence_members()` counts only nonempty real buffers; inline Space facts
-count zero. The current work contract is `typed-scene-preparation-actions/v24`.
+count zero. The current work contract is `typed-scene-preparation-actions/v25`.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
 `graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, shares
@@ -78,11 +78,13 @@ removed actions contribute no fabricated consumed work. Remaining actions still 
 under the original cumulative Core and Operation limits. Scene-space conversion keeps explicit
 source/result correspondence and full relation closure; fresh construction also keeps full closure.
 
-The current geometry directory directly retains complete immutable attribute and topology payloads.
-Adding or replacing Normal/Tangent builds only the changed field; unchanged Position/UV/index
-payloads retain their original allocation. Topology lowering builds affected Corner/Face fields
-from actual origins while sharing Vertex fields. Replaced numeric fields are not retained through
-an ancestor geometry root. Import and Space use the same field storage and ordinary typed slices.
+Geometry retains its mesh/instance/text directory separately from current primitive/attribute
+fields. Adding a builtin Normal/Tangent shares the unchanged directory and builds current field
+descriptors; unchanged Position/UV/index payloads retain their original allocation. Actual named
+declaration removal compacts text and rebases surviving names. Topology lowering builds affected
+Corner/Face fields from actual origins while sharing Vertex fields. Replaced numeric fields are
+not retained through an ancestor geometry root. Import and Space use the same field storage and
+ordinary typed slices.
 
 Canonical execution uses one source-bound `DirectStoreOperation` for construction, evidence copying
 and completion. Scratch is released before final control and generation admission.

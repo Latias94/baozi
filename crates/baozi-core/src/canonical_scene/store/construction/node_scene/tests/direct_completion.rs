@@ -232,8 +232,9 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
         assert_eq!(*index_reads.borrow(), [(0, 32), (32, 32), (64, 3)]);
         (candidate, expected)
     };
-    let stored = candidate.candidate.tables.geometry.as_ref();
-    let StoredAttributePayload::DenseF64(positions) = stored.attributes[0].payload.as_ref() else {
+    let stored = &candidate.candidate.tables.geometry;
+    let StoredAttributePayload::DenseF64(positions) = stored.attributes()[0].payload.as_ref()
+    else {
         panic!("the F64 source must retain its original scalar width");
     };
     assert_eq!(
@@ -243,7 +244,8 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
             .collect::<Vec<_>>(),
         expected_positions
     );
-    let StoredAttributePayload::DenseF32(texcoords) = stored.attributes[1].payload.as_ref() else {
+    let StoredAttributePayload::DenseF32(texcoords) = stored.attributes()[1].payload.as_ref()
+    else {
         panic!("the F32 source must retain its original scalar width");
     };
     assert!(
@@ -251,21 +253,21 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
             .iter()
             .all(|value| value.to_bits() == (-0.0_f32).to_bits())
     );
-    let StoredAttributePayload::DenseU32(unsigned) = stored.attributes[2].payload.as_ref() else {
+    let StoredAttributePayload::DenseU32(unsigned) = stored.attributes()[2].payload.as_ref() else {
         panic!("the U32 source must retain its original scalar width");
     };
     assert_eq!(unsigned, &[u32::MAX; 23]);
-    let StoredAttributePayload::DenseI32(signed) = stored.attributes[3].payload.as_ref() else {
+    let StoredAttributePayload::DenseI32(signed) = stored.attributes()[3].payload.as_ref() else {
         panic!("the I32 source must retain its original scalar width");
     };
     assert_eq!(signed, &[i32::MIN; 23]);
     assert_eq!(
-        stored.primitives[0].indices().unwrap(),
+        stored.primitives()[0].indices().unwrap(),
         (0..67).map(|index| index % 23).collect::<Vec<u32>>()
     );
     assert!(!std::ptr::eq(
-        stored.attributes[0].payload.as_ref(),
-        stored.attributes[1].payload.as_ref()
+        stored.attributes()[0].payload.as_ref(),
+        stored.attributes()[1].payload.as_ref()
     ));
     let completed = candidate
         .complete_direct(operation, final_progress())
@@ -1304,7 +1306,7 @@ fn declared_construction_work(
     let geometry = GeometryConstruction::measure(input.geometry(), limits, &mut control).unwrap();
     let deformation = DeformationConstruction::measure(
         input.deformation(),
-        tables.geometry.as_ref(),
+        &tables.geometry,
         nodes.canonical_index_by_local(),
         limits,
         &mut control,
@@ -1377,7 +1379,7 @@ fn actual_validation_work(
     let relations = [
         spatial_relation_work(tables.nodes.as_ref(), tables.spatial.as_ref()).unwrap(),
         appearance_relation_work(tables.appearance.rows.as_ref()).unwrap(),
-        geometry_relation_work(tables.geometry.as_ref()).unwrap(),
+        geometry_relation_work(&tables.geometry).unwrap(),
         deformation.relation_work(),
         animation_relation_work(
             tables.animation.as_ref().clips.len(),

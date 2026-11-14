@@ -32,11 +32,12 @@ use super::super::build::{
 use super::super::finite::{FiniteScalar, FiniteScalarPool, FiniteWriteError};
 use super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
 use super::super::{
-    GeometryStorage, StoredAttribute, StoredAttributePayload, StoredAttributeSemantic,
-    StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNodeIndex,
-    StoredPrimitive, StoredPrimitiveView, StoredTangentBasis, StoredTangentConventions,
-    StoredTangentEncoding, TableRange, TextRange,
+    GeometryDirectory, GeometryFields, GeometryStorage, StoredAttribute, StoredAttributePayload,
+    StoredAttributeSemantic, StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance,
+    StoredNodeIndex, StoredPrimitive, StoredPrimitiveView, StoredTangentBasis,
+    StoredTangentConventions, StoredTangentEncoding, TableRange, TextRange,
 };
+use super::BuiltGeometry;
 use super::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
@@ -301,10 +302,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         self,
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         canonical_index_by_local: &[u32],
-    ) -> Result<
-        SharedRetainedStorage<GeometryStorage>,
-        StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>,
-    >
+    ) -> Result<GeometryStorage, StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -313,27 +311,53 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     {
         let plans = self.capacities().map_err(StoreRuntimeError::Plan)?;
         let name_bytes = self.name_bytes() as u64;
-        execution.try_retain_storage_prepared(
-            plans,
+        let mut fields = None;
+        let directory = execution.try_retain_storage_prepared(
+            [plans[MESHES], plans[INSTANCES], plans[NAMES]],
             0,
             0,
             |execution| {
                 execution.charge_semantic_bytes(name_bytes)?;
-                match self.build(plans, canonical_index_by_local, execution) {
-                    Ok(built) => Ok(Ok(built)),
-                    Err(GeometryConstructionError::Write(GeometryStorageBuildError::Storage(
-                        cause,
-                    ))) => Err(map_build(cause)),
-                    Err(GeometryConstructionError::Write(GeometryStorageBuildError::Semantic(
-                        cause,
-                    ))) => Ok(Err(GeometryConstructionRejection::Semantic(cause))),
-                    Err(GeometryConstructionError::Source(cause)) => {
-                        Ok(Err(GeometryConstructionRejection::Source(cause)))
+                let mut built_directory = None;
+                let result = execution.try_retain_storage_prepared(
+                    [plans[PRIMITIVES], plans[ATTRIBUTES]],
+                    0,
+                    0,
+                    |execution| match self.build(plans, canonical_index_by_local, execution) {
+                        Ok(built) => Ok(Ok(built)),
+                        Err(GeometryConstructionError::Write(
+                            GeometryStorageBuildError::Storage(cause),
+                        )) => Err(map_build(cause)),
+                        Err(GeometryConstructionError::Write(
+                            GeometryStorageBuildError::Semantic(cause),
+                        )) => Ok(Err(GeometryConstructionRejection::Semantic(cause))),
+                        Err(GeometryConstructionError::Source(cause)) => {
+                            Ok(Err(GeometryConstructionRejection::Source(cause)))
+                        }
+                    },
+                    |prepared, _| {
+                        let built = prepared.map_err(StoreOutputStorageBuildError::Rejected)?;
+                        built_directory = built.directory;
+                        Ok(built.fields)
+                    },
+                );
+                match result {
+                    Ok(retained) => {
+                        fields = Some(retained);
+                        Ok(Ok(built_directory.ok_or(
+                            StoreRuntimeError::ConstructionInvariantUnverified,
+                        )?))
                     }
+                    Err(StoreOutputStorageBuildError::Runtime(cause)) => Err(cause),
+                    Err(StoreOutputStorageBuildError::Rejected(cause)) => Ok(Err(cause)),
                 }
             },
             |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
-        )
+        )?;
+        Ok(GeometryStorage {
+            directory,
+            fields: fields.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
+        })
     }
 
     /// The prepared root reserves only its directory; each complete payload uses the same execution.
@@ -342,19 +366,21 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         plans: [CapacityPlan; 5],
         canonical_index_by_local: &[u32],
         mut control: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    ) -> GeometryConstructionResult<(GeometryStorage, u64, u64), StoreRuntimeError<D>, E>
+    ) -> GeometryConstructionResult<BuiltGeometry, StoreRuntimeError<D>, E>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let mut storage = GeometryStorage {
+        let mut directory = GeometryDirectory {
             logical_meshes: allocate(plans[MESHES])?,
-            primitives: super::PrimitiveTable::allocate(plans[PRIMITIVES])?,
-            attributes: allocate(plans[ATTRIBUTES])?,
             mesh_instances: allocate(plans[INSTANCES])?,
             names: allocate(plans[NAMES])?,
+        };
+        let mut storage = GeometryFields {
+            primitives: super::PrimitiveTable::allocate(plans[PRIMITIVES])?,
+            attributes: allocate(plans[ATTRIBUTES])?,
         };
 
         for (primitive_index, primitive) in self.input.primitives().iter().copied().enumerate() {
@@ -451,7 +477,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 }
                 let custom = match attribute.semantic() {
                     AttributeSemantic::Custom(name) => append_name(
-                        &mut storage.names,
+                        &mut directory.names,
                         plans[NAMES],
                         Presence::Present(name.as_str()),
                         &mut control,
@@ -460,7 +486,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     _ => TextRange(TableRange::new(0, 0)),
                 };
                 let tangent_conventions = append_tangent_conventions(
-                    &mut storage.names,
+                    &mut directory.names,
                     plans[NAMES],
                     attribute.tangent_conventions(),
                     &mut control,
@@ -617,9 +643,14 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 })
                 .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)??;
-            let name = append_name(&mut storage.names, plans[NAMES], mesh.name(), &mut control)?;
+            let name = append_name(
+                &mut directory.names,
+                plans[NAMES],
+                mesh.name(),
+                &mut control,
+            )?;
             push(
-                &mut storage.logical_meshes,
+                &mut directory.logical_meshes,
                 plans[MESHES],
                 StoredLogicalMesh {
                     primitives: TableRange::new(
@@ -645,7 +676,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             .map_err(StoreRuntimeError::from)
             .map_err(TypedStorageBuildError::Control)??;
         for (index, instance) in self.input.mesh_instances().iter().copied().enumerate() {
-            ensure_room(&storage.mesh_instances, plans[INSTANCES])?;
+            ensure_room(&directory.mesh_instances, plans[INSTANCES])?;
             control
                 .run_unit(|| {
                     let owner = canonical_index_by_local
@@ -656,7 +687,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                             owner: instance.owner().index(),
                             node_count: canonical_index_by_local.len(),
                         })?;
-                    storage.mesh_instances.push(StoredMeshInstance {
+                    directory.mesh_instances.push(StoredMeshInstance {
                         owner_node: StoredNodeIndex(owner),
                         logical_mesh: StoredLogicalMeshIndex(instance.logical_mesh().index()),
                     });
@@ -665,14 +696,19 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 .map_err(StoreRuntimeError::from)
                 .map_err(TypedStorageBuildError::Control)??;
         }
+        let (directory_bytes, directory_allocations) = backing_totals([
+            finish(&directory.logical_meshes, plans[MESHES])?,
+            finish(&directory.mesh_instances, plans[INSTANCES])?,
+            finish(&directory.names, plans[NAMES])?,
+        ])?;
         let (bytes, allocations) = backing_totals([
-            finish(&storage.logical_meshes, plans[MESHES])?,
             finish(&storage.primitives, plans[PRIMITIVES])?,
             finish(&storage.attributes, plans[ATTRIBUTES])?,
-            finish(&storage.mesh_instances, plans[INSTANCES])?,
-            finish(&storage.names, plans[NAMES])?,
         ])?;
-        Ok((storage, bytes, allocations))
+        Ok(BuiltGeometry {
+            directory: Some((directory, directory_bytes, directory_allocations)),
+            fields: (storage, bytes, allocations),
+        })
     }
 }
 
@@ -1248,7 +1284,8 @@ fn check_limits(
         checked_sum(
             [
                 usize_count(
-                    std::mem::size_of::<GeometryStorage>(),
+                    std::mem::size_of::<GeometryDirectory>()
+                        + std::mem::size_of::<GeometryFields>(),
                     "typed geometry header",
                 )?,
                 checked_mul(

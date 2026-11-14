@@ -1,8 +1,6 @@
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage;
-
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::production::{
     AuthoringRange, CanonicalAuthoringControl, DeformationAuthoringBatch,
@@ -109,7 +107,7 @@ fn retain_geometry(
     input: GeometryAuthoringBatch<'_>,
     canonical_index_by_local: &[u32],
     limits: SceneValidationLimits,
-) -> SharedRetainedStorage<GeometryStorage> {
+) -> GeometryStorage {
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
@@ -305,7 +303,7 @@ fn with_fixture<T>(
         &primitives,
         &instances,
     );
-    action(geometry.as_ref(), &node_map, input)
+    action(&geometry, &node_map, input)
 }
 
 #[test]
@@ -623,7 +621,7 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
     let skins = [skin];
     let construction = DeformationConstruction::measure(
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
-        geometry.as_ref(),
+        &geometry,
         &node_map,
         limits,
         &mut authoring,
@@ -698,7 +696,7 @@ fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_hea
             plan
         );
     }
-    check(geometry.as_ref(), &node_map);
+    check(&geometry, &node_map);
     with_fixture(|geometry, node_map, _| check(geometry, node_map));
 }
 
@@ -871,7 +869,7 @@ fn omitted_logical_rows_still_reject_unowned_definitions() {
         );
         assert!(matches!(
             writer_error(
-                empty_geometry.as_ref(),
+                &empty_geometry,
                 node_map,
                 DeformationAuthoringBatch::new(
                     &[],

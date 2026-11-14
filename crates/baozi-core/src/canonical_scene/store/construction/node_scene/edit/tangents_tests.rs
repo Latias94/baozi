@@ -221,9 +221,7 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
                 .unwrap()
                 .is_none()
         );
-        let other = output.output().geometry.as_ref().primitives[1]
-            .attributes
-            .start() as u32;
+        let other = output.output().geometry.primitives()[1].attributes.start() as u32;
         assert_eq!(profile.state.as_ref().source_origins.len(), 1);
         assert_eq!(
             profile.state.as_ref().source_origins[0].owner,
@@ -231,9 +229,7 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
         );
         assert_eq!(profile.state.as_ref().source_origins[0].source, 0);
         let crate::canonical_scene::store::typed_storage::StoredAttributePayload::DenseF32(values) =
-            output.output().geometry.as_ref().attributes[3]
-                .payload
-                .as_ref()
+            output.output().geometry.attributes()[3].payload.as_ref()
         else {
             panic!("tangent width")
         };

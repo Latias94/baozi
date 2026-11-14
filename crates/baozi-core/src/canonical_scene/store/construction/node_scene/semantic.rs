@@ -159,7 +159,7 @@ impl<'scene> NodeSceneSemanticView<'scene> {
         let animation = animation::NodeSceneAnimationTables::new(
             scene.read_animation(),
             nodes.authored_node_count(),
-            scene.read_geometry().mesh_instances.len(),
+            scene.read_geometry().mesh_instances().len(),
         );
         let profile = profile::NodeSceneProfileTables::try_new(&scene.tables.profile)?;
         Ok(Self {

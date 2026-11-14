@@ -54,17 +54,17 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             .map_err(DeformationAuthoringFailure::Control)?;
         let logical_count = aligned_count(
             "logical morphs",
-            geometry.logical_meshes.len(),
+            geometry.logical_meshes().len(),
             input.logical_meshes().len(),
         )?;
         let primitive_count = aligned_count(
             "primitive deformation",
-            geometry.primitives.len(),
+            geometry.primitives().len(),
             input.primitives().len(),
         )?;
         let instance_count = aligned_count(
             "mesh instance deformation",
-            geometry.mesh_instances.len(),
+            geometry.mesh_instances().len(),
             input.mesh_instances().len(),
         )?;
         let implicit_default = input.skins().is_empty()

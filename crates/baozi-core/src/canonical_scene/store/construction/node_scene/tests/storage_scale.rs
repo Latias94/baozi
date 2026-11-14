@@ -73,14 +73,14 @@ fn measured_scene(
         nodes.nodes.len(),
         size_of_val(nodes.nodes.as_slice()),
         size_of_val(nodes.children.as_slice()),
-        size_of_val(geometry.logical_meshes.as_slice()),
-        size_of_val(geometry.primitives.as_slice()),
-        size_of_val(geometry.attributes.as_slice()),
-        size_of_val(geometry.mesh_instances.as_slice()),
-        geometry.logical_meshes.len(),
-        geometry.primitives.len(),
-        geometry.attributes.len(),
-        geometry.mesh_instances.len()
+        size_of_val(geometry.logical_meshes()),
+        size_of_val(geometry.primitives().as_slice()),
+        size_of_val(geometry.attributes()),
+        size_of_val(geometry.mesh_instances()),
+        geometry.logical_meshes().len(),
+        geometry.primitives().len(),
+        geometry.attributes().len(),
+        geometry.mesh_instances().len()
     );
     (parts, allocations)
 }

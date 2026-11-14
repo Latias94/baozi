@@ -27,7 +27,7 @@ pub(in crate::canonical_scene::store) fn relation_scratch_capacities(
     let animation = AnimationValidationScratchRequirements::try_new(
         tables.animation.as_ref().channels.len(),
         tables.nodes.as_ref().nodes.len(),
-        tables.geometry.as_ref().mesh_instances.len(),
+        tables.geometry.mesh_instances().len(),
     )
     .ok_or(StorePlanError::SizeOverflow)?;
     Ok([

@@ -50,7 +50,7 @@ impl<'a> SceneSpacePlan<'a> {
     ) -> Result<Self, SceneSpacePlanError<C::Error>> {
         let nodes = NodeSpacePlan::try_new(source.nodes.as_ref(), conversion, control)
             .map_err(SceneSpacePlanError::Nodes)?;
-        let geometry = GeometrySpacePlan::try_new(source.geometry.as_ref(), conversion, control)
+        let geometry = GeometrySpacePlan::try_new(&source.geometry, conversion, control)
             .map_err(SceneSpacePlanError::Geometry)?;
         let deformation =
             DeformationSpacePlan::try_new(source.deformation.as_ref(), conversion, control)
@@ -132,7 +132,7 @@ impl<'a> SceneSpacePlan<'a> {
             .validate_correspondence(actual.nodes.as_ref(), control)?
             && self
                 .geometry
-                .validate_correspondence(actual.geometry.as_ref(), control)?
+                .validate_correspondence(&actual.geometry, control)?
             && self
                 .deformation
                 .validate_correspondence(actual.deformation.as_ref(), control)?

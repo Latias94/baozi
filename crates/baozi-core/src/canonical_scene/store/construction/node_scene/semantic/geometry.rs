@@ -21,16 +21,16 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
     }
 
     pub(super) fn logical_mesh_count(&self) -> usize {
-        self.storage.logical_meshes.len()
+        self.storage.logical_meshes().len()
     }
     pub(super) fn primitive_count(&self) -> usize {
-        self.storage.primitives.len()
+        self.storage.primitives().len()
     }
     pub(super) fn attribute_count(&self) -> usize {
-        self.storage.attributes.len()
+        self.storage.attributes().len()
     }
     pub(super) fn mesh_instance_count(&self) -> usize {
-        self.storage.mesh_instances.len()
+        self.storage.mesh_instances().len()
     }
 
     pub(super) const fn into_cursor(self) -> NodeSceneGeometryCursor<'scene> {
@@ -50,14 +50,14 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
     ) -> NodeSceneSemanticResult<NodeSceneGeometryLogicalMesh<'scene>> {
         let mesh = self
             .storage
-            .logical_meshes
+            .logical_meshes()
             .get(row)
             .ok_or_else(|| invariant("logical-mesh row is absent"))?;
         let name = mesh
             .name
             .map(|range| {
                 range
-                    .get(&self.storage.names)
+                    .get(self.storage.names())
                     .ok_or_else(|| invariant("logical-mesh name range is unavailable"))
             })
             .transpose()?;
@@ -75,7 +75,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
     ) -> NodeSceneSemanticResult<NodeSceneGeometryPrimitive<'scene>> {
         let primitive = self
             .storage
-            .primitives
+            .primitives()
             .get(row)
             .ok_or_else(|| invariant("primitive row is absent"))?;
         let shape = primitive.view();
@@ -109,7 +109,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
     ) -> NodeSceneSemanticResult<NodeSceneGeometryAttribute<'scene>> {
         let attribute = self
             .storage
-            .attributes
+            .attributes()
             .get(row)
             .ok_or_else(|| invariant("attribute row is absent"))?;
         let semantic = match attribute.semantic {
@@ -125,7 +125,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
             }
             StoredAttributeSemantic::Custom(range) => NodeSceneGeometryAttributeSemantic::Custom(
                 range
-                    .get(&self.storage.names)
+                    .get(self.storage.names())
                     .ok_or_else(|| invariant("attribute semantic name is unavailable"))?,
             ),
         };
@@ -141,7 +141,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
                         }
                         StoredTangentBasis::Namespaced { name, version } => {
                             NodeSceneGeometryTangentBasis::Namespaced {
-                                name: name.get(&self.storage.names).ok_or_else(|| {
+                                name: name.get(self.storage.names()).ok_or_else(|| {
                                     invariant("tangent basis schema name is unavailable")
                                 })?,
                                 version,
@@ -153,7 +153,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
                         StoredTangentEncoding::SignInW => NodeSceneGeometryTangentEncoding::SignInW,
                         StoredTangentEncoding::Namespaced { name, version } => {
                             NodeSceneGeometryTangentEncoding::Namespaced {
-                                name: name.get(&self.storage.names).ok_or_else(|| {
+                                name: name.get(self.storage.names()).ok_or_else(|| {
                                     invariant("tangent encoding schema name is unavailable")
                                 })?,
                                 version,
@@ -304,7 +304,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
     ) -> NodeSceneSemanticResult<NodeSceneGeometryMeshInstance> {
         let instance = self
             .storage
-            .mesh_instances
+            .mesh_instances()
             .get(row)
             .ok_or_else(|| invariant("mesh-instance row is absent"))?;
         Ok(NodeSceneGeometryMeshInstance {
@@ -336,16 +336,16 @@ pub(in crate::canonical_scene::store) struct NodeSceneGeometryCursor<'scene> {
 
 impl<'scene> NodeSceneGeometryCursor<'scene> {
     pub(in crate::canonical_scene::store) fn logical_mesh_count(&self) -> usize {
-        self.tables.storage.logical_meshes.len()
+        self.tables.storage.logical_meshes().len()
     }
     pub(in crate::canonical_scene::store) fn primitive_count(&self) -> usize {
-        self.tables.storage.primitives.len()
+        self.tables.storage.primitives().len()
     }
     pub(in crate::canonical_scene::store) fn attribute_count(&self) -> usize {
-        self.tables.storage.attributes.len()
+        self.tables.storage.attributes().len()
     }
     pub(in crate::canonical_scene::store) fn mesh_instance_count(&self) -> usize {
-        self.tables.storage.mesh_instances.len()
+        self.tables.storage.mesh_instances().len()
     }
     pub(in crate::canonical_scene::store) fn next_logical_mesh(
         &mut self,

@@ -161,8 +161,8 @@ impl<'s> AttributeRef<'s> {
                     row as u32,
                 ),
             ),
-            attribute: &storage.attributes[row],
-            names: &storage.names,
+            attribute: &storage.attributes()[row],
+            names: storage.names(),
         }
     }
 
@@ -388,14 +388,14 @@ impl<'s> LogicalMeshRef<'s> {
     }
 
     fn read(self) -> &'s StoredLogicalMesh {
-        &tables(self.scene).logical_meshes[self.index]
+        &tables(self.scene).logical_meshes()[self.index]
     }
     pub fn id(self) -> LogicalMeshId {
         LogicalMeshId::new(self.scene.generation(), self.index as u32)
     }
     pub fn name(self) -> Option<&'s str> {
         self.read().name.map(|name| {
-            name.get(&tables(self.scene).names)
+            name.get(tables(self.scene).names())
                 .expect("validated logical mesh name exists")
         })
     }
@@ -479,7 +479,7 @@ impl<'s> PrimitiveRef<'s> {
     }
 
     fn read(self) -> &'s StoredPrimitive {
-        &tables(self.scene).primitives[self.row]
+        &tables(self.scene).primitives()[self.row]
     }
     pub fn id(self) -> PrimitiveId {
         PrimitiveId::new(
@@ -574,7 +574,7 @@ impl<'s> MeshInstanceRef<'s> {
     }
 
     fn read(self) -> &'s StoredMeshInstance {
-        &tables(self.scene).mesh_instances[self.index]
+        &tables(self.scene).mesh_instances()[self.index]
     }
     pub fn id(self) -> MeshInstanceId {
         MeshInstanceId::new(self.scene.generation(), self.index as u32)
@@ -615,20 +615,23 @@ impl fmt::Debug for MeshInstanceRef<'_> {
 impl ValidatedScene {
     /// Returns the actual topology kinds without traversing the Scene's primitives.
     pub fn topologies(&self) -> crate::PrimitiveTopologies {
-        self.as_node_scene().read_geometry().primitives.topologies()
+        self.as_node_scene()
+            .read_geometry()
+            .primitives()
+            .topologies()
     }
 
     pub fn mesh_count(&self) -> usize {
-        self.as_node_scene().read_geometry().logical_meshes.len()
+        self.as_node_scene().read_geometry().logical_meshes().len()
     }
     pub fn primitive_count(&self) -> usize {
-        self.as_node_scene().read_geometry().primitives.len()
+        self.as_node_scene().read_geometry().primitives().len()
     }
     pub fn attribute_count(&self) -> usize {
-        self.as_node_scene().read_geometry().attributes.len()
+        self.as_node_scene().read_geometry().attributes().len()
     }
     pub fn mesh_instance_count(&self) -> usize {
-        self.as_node_scene().read_geometry().mesh_instances.len()
+        self.as_node_scene().read_geometry().mesh_instances().len()
     }
     pub fn meshes(
         &self,

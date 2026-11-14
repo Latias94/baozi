@@ -656,15 +656,15 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
     let parts = successful_parts(terminal);
 
     assert_eq!(
-        parts.scene.read_geometry().primitives.len(),
+        parts.scene.read_geometry().primitives().len(),
         PRIMITIVE_COUNT
     );
     assert_eq!(
-        parts.scene.read_geometry().attributes.len(),
+        parts.scene.read_geometry().attributes().len(),
         PRIMITIVE_COUNT
     );
     assert_eq!(
-        parts.scene.read_geometry().attributes.iter().map(|attribute| {
+        parts.scene.read_geometry().attributes().iter().map(|attribute| {
             match attribute.payload.as_ref() {
                 crate::canonical_scene::store::typed_storage::StoredAttributePayload::DenseF32(values) => values.len(),
                 _ => panic!("fixture Position retains its F32 field"),
@@ -676,7 +676,7 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
         parts
             .scene
             .read_geometry()
-            .primitives
+            .primitives()
             .iter()
             .map(|primitive| primitive.indices().unwrap().len())
             .sum::<usize>(),
@@ -821,8 +821,16 @@ fn published_primitive_id_order_matches_logical_enumeration_across_shared_edits(
             .has_same_authored_bits(AuthoredTransform::identity_trs())
     );
     assert!(std::ptr::eq(
-        source.as_node_scene().read_geometry(),
-        destination.as_node_scene().read_geometry(),
+        source.as_node_scene().read_geometry().directory.as_ref(),
+        destination
+            .as_node_scene()
+            .read_geometry()
+            .directory
+            .as_ref(),
+    ));
+    assert!(std::ptr::eq(
+        source.as_node_scene().read_geometry().fields.as_ref(),
+        destination.as_node_scene().read_geometry().fields.as_ref(),
     ));
 
     let expected_order = [11.0, 12.0, 21.0, 22.0, 31.0, 32.0];
@@ -970,7 +978,7 @@ fn present_empty_scene_publishes_all_domains() {
 
     assert_eq!(semantic.node_count(), 0);
     assert_eq!(semantic.root_count(), 0);
-    assert!(parts.scene.read_geometry().primitives.is_empty());
+    assert!(parts.scene.read_geometry().primitives().is_empty());
     let profile = parts.scene.tables.profile.state.as_ref();
 
     assert!(profile.metadata_entries.is_empty());

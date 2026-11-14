@@ -10,8 +10,7 @@ use crate::canonical_scene::store::typed_storage::geometry::build::{
     GeometryConstruction, GeometryConstructionRejection,
 };
 use baozi_operation::__retained_store_integration::authority::{
-    SharedRetainedStorage as RetainedStorage, StoreOutputExecution, StoreOutputStorageBuildControl,
-    StoreOutputStorageBuildError,
+    StoreOutputExecution, StoreOutputStorageBuildControl, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
@@ -47,10 +46,7 @@ pub(super) fn retain_geometry<O, PP, U, D, E: Copy>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     construction: GeometryConstruction<'_, E>,
     canonical_index_by_local: &[u32],
-) -> Result<
-    RetainedStorage<GeometryStorage>,
-    StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>,
->
+) -> Result<GeometryStorage, StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,

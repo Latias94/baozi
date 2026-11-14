@@ -2,7 +2,9 @@ use super::*;
 use crate::attribute::AttributeDomain;
 use crate::canonical_scene::store::production::input::deformation::MorphTargetIdentity;
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
-use crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    GeometryFixtureData, GeometryFixtures,
+};
 use crate::canonical_scene::store::typed_storage::{
     StoredAttribute, StoredAttributePayload, StoredAttributeSemantic, StoredLogicalMesh,
     StoredLogicalMeshIndex, StoredMeshInstance, StoredNode, StoredTangentConventions,
@@ -68,6 +70,10 @@ impl Fixture {
 }
 
 fn fixture() -> Fixture {
+    fixture_with_geometry(|_| {})
+}
+
+fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixture {
     let nodes = NodeStorage {
         nodes: vec![
             StoredNode {
@@ -317,6 +323,7 @@ fn fixture() -> Fixture {
             morph_weights: Some(TableRange::new(4, 0)),
         },
     ];
+    change(&mut geometry);
     Fixture {
         storage,
         nodes,
@@ -346,8 +353,8 @@ fn empty_storage() -> DeformationStorage {
     }
 }
 
-fn empty_geometry() -> GeometryStorage {
-    GeometryStorage {
+fn empty_geometry() -> GeometryFixtureData {
+    GeometryFixtureData {
         logical_meshes: Vec::new(),
         primitives: Vec::new().into(),
         attributes: Vec::new(),
@@ -550,8 +557,9 @@ fn skin_relations_check_actual_nonsynthetic_nodes_with_skin_local_coordinates() 
 
 #[test]
 fn actual_geometry_widths_and_instance_widths_produce_typed_errors() {
-    let mut mismatch = fixture();
-    mismatch.geometry.mesh_instances.pop();
+    let mismatch = fixture_with_geometry(|geometry| {
+        geometry.mesh_instances.pop();
+    });
     assert!(matches!(
         semantic(&mismatch),
         DeformationAuthoringSemanticError::GeometryTableCardinality {
@@ -570,8 +578,7 @@ fn actual_geometry_widths_and_instance_widths_produce_typed_errors() {
             actual: 1,
         }
     ));
-    let mut mismatch = fixture();
-    mismatch.geometry.primitives[0].vertex_count = 4;
+    let mismatch = fixture_with_geometry(|geometry| geometry.primitives[0].vertex_count = 4);
     assert!(matches!(
         semantic(&mismatch),
         DeformationAuthoringSemanticError::InfluenceOffsetCountMismatch {
@@ -623,8 +630,9 @@ fn actual_geometry_widths_and_instance_widths_produce_typed_errors() {
 
 #[test]
 fn each_delta_requires_its_base_semantic_even_for_an_empty_sparse_stream() {
-    let mut missing = fixture();
-    missing.geometry.attributes[1].semantic = StoredAttributeSemantic::Texcoord(0);
+    let missing = fixture_with_geometry(|geometry| {
+        geometry.attributes[1].semantic = StoredAttributeSemantic::Texcoord(0)
+    });
     assert!(matches!(
         semantic(&missing),
         DeformationAuthoringSemanticError::MorphBaseAttributeMissing {
@@ -634,8 +642,9 @@ fn each_delta_requires_its_base_semantic_even_for_an_empty_sparse_stream() {
             semantic: MorphDeltaSemantic::Normal,
         }
     ));
-    let mut missing = fixture();
-    missing.geometry.attributes[2].semantic = StoredAttributeSemantic::Texcoord(0);
+    let missing = fixture_with_geometry(|geometry| {
+        geometry.attributes[2].semantic = StoredAttributeSemantic::Texcoord(0)
+    });
     assert!(matches!(missing.storage.morph_deltas[2].payload,
         StoredMorphDeltaPayload::Sparse { indices, values, .. }
             if indices.is_empty() && values.is_empty()));
@@ -868,7 +877,7 @@ fn scratch_shortages_and_private_bad_ranges_are_distinct_from_source_errors() {
 #[test]
 fn empty_actual_domain_has_zero_sizing_initialization_relations_and_allocations() {
     let storage = empty_storage();
-    let geometry = empty_geometry();
+    let geometry = GeometryFixtures::new().finish(empty_geometry()).data;
     let nodes = fixture().nodes;
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
@@ -942,9 +951,9 @@ fn empty_vertex_groups_and_morph_groups_need_no_uniqueness_or_palette_slots() {
 fn implicit_defaults_need_no_physical_deformation_actions_on_nonempty_geometry() {
     let mut fixture = fixture();
     fixture.storage = empty_storage();
-    assert!(!fixture.geometry.logical_meshes.is_empty());
-    assert!(!fixture.geometry.primitives.is_empty());
-    assert!(!fixture.geometry.mesh_instances.is_empty());
+    assert!(!fixture.geometry.logical_meshes().is_empty());
+    assert!(!fixture.geometry.primitives().is_empty());
+    assert!(!fixture.geometry.mesh_instances().is_empty());
     let mut control = Control::default();
     let requirements = fixture
         .storage

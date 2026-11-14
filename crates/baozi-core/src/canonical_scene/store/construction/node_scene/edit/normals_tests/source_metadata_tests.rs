@@ -177,7 +177,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
         .unwrap()
         .metadata_owner();
     assert_eq!(
-        input.as_node_scene().read_geometry().names.as_slice(),
+        input.as_node_scene().read_geometry().names(),
         b"test:metadata-basistest:metadata-sign"
     );
 
@@ -197,12 +197,12 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json_after_source_
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
     let output = publish_selected_edit(&input, &edits);
-    let output_geometry = output.output().geometry.as_ref();
-    assert!(output_geometry.names.is_empty());
-    assert_eq!(output_geometry.attributes.len(), 2);
+    let output_geometry = &output.output().geometry;
+    assert!(output_geometry.names().is_empty());
+    assert_eq!(output_geometry.attributes().len(), 2);
     assert!(
         output_geometry
-            .attributes
+            .attributes()
             .iter()
             .all(|attribute| attribute.tangent_conventions.is_none())
     );
@@ -277,10 +277,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
     let output = publish_selected_edit(&input, &edits);
-    assert_eq!(
-        output.output().geometry.as_ref().primitives[0].corner_count,
-        6
-    );
+    assert_eq!(output.output().geometry.primitives()[0].corner_count, 6);
     assert_valid_profile(output.output(), plan);
     assert!(std::ptr::eq(
         input.as_node_scene().tables.profile.metadata.as_ref(),

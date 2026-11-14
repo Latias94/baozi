@@ -226,17 +226,17 @@ impl DeformationStorage {
         for (table, expected, actual_count) in [
             (
                 "logical morphs",
-                geometry.logical_meshes.len(),
+                geometry.logical_meshes().len(),
                 self.logical_morphs.len(),
             ),
             (
                 "primitive deformation",
-                geometry.primitives.len(),
+                geometry.primitives().len(),
                 self.primitives.len(),
             ),
             (
                 "mesh instance deformation",
-                geometry.mesh_instances.len(),
+                geometry.mesh_instances().len(),
                 self.mesh_instances.len(),
             ),
         ] {
@@ -327,8 +327,8 @@ impl DeformationStorage {
         for (mesh_index, logical) in self.logical_morphs.iter().enumerate() {
             let (definitions, primitives, marker) = relation_action!(control, || {
                 let definitions = actual(logical.definitions.get(&self.morph_definitions))?;
-                let mesh = actual(geometry.logical_meshes.get(mesh_index))?;
-                let primitives = actual(mesh.primitives.checked(geometry.primitives.len()))?;
+                let mesh = actual(geometry.logical_meshes().get(mesh_index))?;
+                let primitives = actual(mesh.primitives.checked(geometry.primitives().len()))?;
                 actual(self.primitives.get(primitives.clone()))?;
                 Ok((
                     definitions,
@@ -372,7 +372,7 @@ impl DeformationStorage {
                     control,
                     || {
                         let primitive = actual(self.primitives.get(primitive_index))?;
-                        let source = actual(geometry.primitives.get(primitive_index))?;
+                        let source = actual(geometry.primitives().get(primitive_index))?;
                         let targets = actual(primitive.morph_targets.get(&self.morph_targets))?;
                         if targets.len() != definitions.len() {
                             return Err(DeformationAuthoringSemanticError::PrimitiveMorphTargetCountMismatch {
@@ -382,7 +382,7 @@ impl DeformationStorage {
                         }
                         .into());
                         }
-                        let attributes = actual(source.attributes.get(&geometry.attributes))?;
+                        let attributes = actual(source.attributes.get(geometry.attributes()))?;
                         // Geometry relations run first. Sorted built-ins have a bounded prefix:
                         // Position, plus Vertex/Corner Normal and Tangent, independent of UV/customs.
                         let mut base_fields = [false; 3];
@@ -527,7 +527,7 @@ impl DeformationStorage {
     ) -> Result<Result<bool, DeformationRelationError>, C::Error> {
         for (index, instance) in self.mesh_instances.iter().enumerate() {
             relation_action!(control, || {
-                let source = actual(geometry.mesh_instances.get(index))?;
+                let source = actual(geometry.mesh_instances().get(index))?;
                 let logical_index = actual(usize::try_from(source.logical_mesh.0).ok())?;
                 let logical = actual(self.logical_morphs.get(logical_index))?;
                 if let Some(skin_index) = instance.skin {

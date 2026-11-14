@@ -13,8 +13,8 @@ use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditProgram};
 use super::profile::retain_edited_profile;
 use super::transaction::{SceneEditLimitUnit, SceneEditRejection};
 use crate::SceneValidationLimits;
-use crate::canonical_scene::store::typed_storage::SceneTables;
 use crate::canonical_scene::store::typed_storage::profile::relations::profile_relation_work;
+use crate::canonical_scene::store::typed_storage::{GeometryStorage, SceneTables};
 use crate::canonical_scene::store::validation::validate_scene_relations;
 
 /// Closes the destination owned by the actual source-bound edit program.
@@ -127,7 +127,11 @@ where
                 execution.try_share_storage(&pending.input.tables.nodes)?
             };
             let geometry = if conversion.is_identity() {
-                execution.try_share_storage(&pending.input.tables.geometry)?
+                GeometryStorage {
+                    directory: execution
+                        .try_share_storage(&pending.input.tables.geometry.directory)?,
+                    fields: execution.try_share_storage(&pending.input.tables.geometry.fields)?,
+                }
             } else {
                 geometry.retain(execution)?
             };

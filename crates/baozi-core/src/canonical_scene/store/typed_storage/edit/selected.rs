@@ -25,8 +25,8 @@ use crate::geometry::TopologyKind;
 use crate::identity::PrimitiveId;
 
 use super::super::{
-    StoredAttributeSemantic as Semantic, StoredPrimitiveView, StoredTangentBasis,
-    StoredTangentConventions, StoredTangentEncoding, TextRange,
+    GeometryDirectory, GeometryFields, StoredAttributeSemantic as Semantic, StoredPrimitiveView,
+    StoredTangentBasis, StoredTangentConventions, StoredTangentEncoding, TextRange,
 };
 use super::{
     EditResult, GeometryStorage, StoredAttribute, StoredAttributePayload as Payload,
@@ -115,7 +115,8 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     source: &'a GeometryStorage,
     edits: &'a [SceneGeometryReplacement<'a>],
     mappings: &'a [LocalMapping],
-    capacities: [CapacityPlan; 5],
+    capacities: [CapacityPlan; 2],
+    directory_capacities: Option<[CapacityPlan; 3]>,
     work: u64,
 }
 
@@ -134,7 +135,7 @@ impl<'a> GeometrySelectionPlan<'a> {
             let row = control
                 .run_unit(|| {
                     let mesh = source
-                        .logical_meshes
+                        .logical_meshes()
                         .get(edit.target.logical_mesh().index() as usize)?;
                     ((edit.target.local() as usize) < mesh.primitives.len())
                         .then(|| mesh.primitives.start() + edit.target.local() as usize)
@@ -174,26 +175,33 @@ impl<'a> GeometrySelectionPlan<'a> {
                     .ok_or_else(overflow)?;
             }
         }
-        let (counts, work) = plan_output(source, edits, mappings, control)?;
+        let (counts, rebuild_directory, work) = plan_output(source, edits, mappings, control)?;
         u32::try_from(counts[2]).map_err(|_| overflow())?;
+        let directory_capacities = rebuild_directory
+            .then(|| {
+                Ok::<_, TypedStorageBuildError<C::Error>>([
+                    capacity::<StoredLogicalMesh, C::Error>(counts[0])?,
+                    capacity::<StoredMeshInstance, C::Error>(counts[3])?,
+                    capacity::<u8, C::Error>(counts[4])?,
+                ])
+            })
+            .transpose()?;
         let capacities = [
-            capacity::<StoredLogicalMesh, C::Error>(counts[0])?,
             capacity::<StoredPrimitive, C::Error>(counts[1])?,
             capacity::<StoredAttribute, C::Error>(counts[2])?,
-            capacity::<StoredMeshInstance, C::Error>(counts[3])?,
-            capacity::<u8, C::Error>(counts[4])?,
         ];
         Ok(Self {
             source,
             edits,
             mappings,
             capacities,
+            directory_capacities,
             work,
         })
     }
 
     #[cfg(test)]
-    pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 5] {
+    pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 2] {
         self.capacities
     }
     /// Actual new directory, payload-planning and changed-field write actions.
@@ -203,10 +211,11 @@ impl<'a> GeometrySelectionPlan<'a> {
     }
 
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
-        self.capacities[4].desired_capacity()
+        self.directory_capacities
+            .map_or(0, |plans| plans[2].desired_capacity())
     }
     pub(in crate::canonical_scene::store) fn output_attribute_count(self) -> u32 {
-        self.capacities[2].desired_capacity() as u32
+        self.capacities[1].desired_capacity() as u32
     }
     pub(in crate::canonical_scene::store) const fn source_geometry(self) -> &'a GeometryStorage {
         self.source
@@ -233,27 +242,58 @@ impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-    ) -> Result<SharedRetainedStorage<GeometryStorage>, StoreRuntimeError<D>>
+    ) -> Result<GeometryStorage, StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        execution
-            .try_retain_storage_prepared::<_, _, std::convert::Infallible, 5>(
+        let mut directory = None;
+        let fields = execution
+            .try_retain_storage_prepared::<_, _, std::convert::Infallible, 2>(
                 self.capacities,
                 0,
                 0,
                 |execution| {
-                    execution.charge_semantic_bytes(self.name_bytes() as u64)?;
-                    Writer::new(self.capacities, execution)
-                        .and_then(|writer| writer.build(self))
-                        .map_err(map_build)
+                    if let Some(capacities) = self.directory_capacities {
+                        let mut fields = None;
+                        let retained = execution
+                            .try_retain_storage_prepared::<_, _, std::convert::Infallible, 3>(
+                                capacities,
+                                0,
+                                0,
+                                |execution| {
+                                    execution.charge_semantic_bytes(self.name_bytes() as u64)?;
+                                    Writer::new(self, execution)
+                                        .and_then(|writer| writer.build(self))
+                                        .map_err(map_build)
+                                },
+                                |built, _| {
+                                    fields = Some(built.fields);
+                                    built.directory.ok_or(
+                                        StoreRuntimeError::ConstructionInvariantUnverified.into(),
+                                    )
+                                },
+                            )
+                            .map_err(StoreOutputStorageBuildError::into_runtime)?;
+                        directory = Some(retained);
+                        fields.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)
+                    } else {
+                        directory = Some(execution.try_share_storage(&self.source.directory)?);
+                        Writer::new(self, execution)
+                            .and_then(|writer| writer.build(self))
+                            .map(|built| built.fields)
+                            .map_err(map_build)
+                    }
                 },
                 |prepared, _| Ok(prepared),
             )
-            .map_err(StoreOutputStorageBuildError::into_runtime)
+            .map_err(StoreOutputStorageBuildError::into_runtime)?;
+        Ok(GeometryStorage {
+            directory: directory.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
+            fields,
+        })
     }
 
     pub(in crate::canonical_scene::store) fn output_attribute(self, source: u32) -> Option<u32> {
@@ -311,7 +351,7 @@ fn validate_local<C: TypedStorageBuildControl>(
     control: &mut C,
 ) -> EditResult<(), C::Error> {
     let p = source
-        .primitives
+        .primitives()
         .get(row)
         .ok_or(TypedStorageBuildError::Invariant)?;
     if let Some(origins) = edit.origins {
@@ -473,27 +513,22 @@ fn plan_output<C: TypedStorageBuildControl>(
     edits: &[SceneGeometryReplacement<'_>],
     mappings: &mut [LocalMapping],
     control: &mut C,
-) -> EditResult<([usize; 5], u64), C::Error> {
-    let mut counts = [
-        source.logical_meshes.len(),
-        source.primitives.len(),
-        0,
-        source.mesh_instances.len(),
-        0,
-    ];
+) -> EditResult<([usize; 5], bool, u64), C::Error> {
+    let mut counts = [0, source.primitives().len(), 0, 0, 0];
+    let mut rebuild_directory = false;
     let mut payload_work = 0_u64;
     let mut selected = 0;
-    for (row, primitive) in source.primitives.iter().enumerate() {
+    for (row, primitive) in source.primitives().iter().enumerate() {
         let edit = edits.get(selected).filter(|_| {
             mappings
                 .get(selected)
                 .is_some_and(|mapping| mapping.row == row)
         });
         let range = control
-            .run_unit(|| primitive.attributes.checked(source.attributes.len()))
+            .run_unit(|| primitive.attributes.checked(source.attributes().len()))
             .map_err(TypedStorageBuildError::Control)?
             .ok_or(TypedStorageBuildError::Invariant)?;
-        let attributes = &source.attributes[range.clone()];
+        let attributes = &source.attributes()[range.clone()];
         let mut mapping = edit.map(|_| {
             let mut mapping = mappings[selected];
             mapping.source_start = range.start;
@@ -504,7 +539,18 @@ fn plan_output<C: TypedStorageBuildControl>(
         if let (Some(edit), Some(mapping)) = (edit, &mut mapping) {
             for (local, attribute) in attributes.iter().enumerate() {
                 control
-                    .run_unit(|| record_dependency(attribute, range.start + local, edit, mapping))
+                    .run_unit(|| {
+                        record_dependency(attribute, range.start + local, edit, mapping)?;
+                        let removed = attribute.semantic == Semantic::Normal
+                            && edit.normals.is_some()
+                            || attribute.semantic == Semantic::Tangent
+                                && (edit.tangents.is_some() || edit.remove_tangents);
+                        rebuild_directory |= removed
+                            && attribute_names(attribute)
+                                .into_iter()
+                                .any(|name| name.is_some());
+                        Ok::<_, TypedStorageBuildError<C::Error>>(())
+                    })
                     .map_err(TypedStorageBuildError::Control)??;
             }
         }
@@ -513,11 +559,6 @@ fn plan_output<C: TypedStorageBuildControl>(
             control
                 .run_unit(|| -> EditResult<(), C::Error> {
                     counts[2] = counts[2].checked_add(1).ok_or_else(overflow)?;
-                    if let AttributeOutput::Source(attribute) = output {
-                        for name in attribute_names(attribute).into_iter().flatten() {
-                            plan_name(source, name, &mut counts[4])?;
-                        }
-                    }
                     Ok(())
                 })
                 .map_err(TypedStorageBuildError::Control)??;
@@ -569,21 +610,48 @@ fn plan_output<C: TypedStorageBuildControl>(
     if selected != edits.len() {
         return Err(TypedStorageBuildError::Invariant);
     }
-    for mesh in &source.logical_meshes {
-        control
-            .run_unit(|| -> EditResult<(), C::Error> {
-                if let Some(name) = mesh.name {
-                    plan_name(source, name, &mut counts[4])?;
+    if rebuild_directory {
+        counts[0] = source.logical_meshes().len();
+        counts[3] = source.mesh_instances().len();
+        let mut selected = 0;
+        for (row, primitive) in source.primitives().iter().enumerate() {
+            let edit = edits
+                .get(selected)
+                .filter(|_| mappings[selected].row == row);
+            let attributes = primitive
+                .attributes
+                .get(source.attributes())
+                .ok_or(TypedStorageBuildError::Invariant)?;
+            for output in AttributeOutputs::new(attributes, edit) {
+                if let AttributeOutput::Source(attribute) = output {
+                    control
+                        .run_unit(|| {
+                            for name in attribute_names(attribute).into_iter().flatten() {
+                                plan_name(source, name, &mut counts[4])?;
+                            }
+                            Ok::<_, TypedStorageBuildError<C::Error>>(())
+                        })
+                        .map_err(TypedStorageBuildError::Control)??;
                 }
-                Ok(())
-            })
-            .map_err(TypedStorageBuildError::Control)??;
+            }
+            selected += usize::from(edit.is_some());
+        }
+        for mesh in source.logical_meshes() {
+            control
+                .run_unit(|| -> EditResult<(), C::Error> {
+                    if let Some(name) = mesh.name {
+                        plan_name(source, name, &mut counts[4])?;
+                    }
+                    Ok(())
+                })
+                .map_err(TypedStorageBuildError::Control)??;
+        }
     }
     let work = counts.into_iter().try_fold(payload_work, |work, count| {
         work.checked_add(u64::try_from(count).map_err(|_| overflow())?)
             .ok_or_else(overflow)
     })?;
-    Ok((counts, work))
+    Ok((counts, rebuild_directory, work))
 }
 
 fn record_dependency<E>(
@@ -646,7 +714,7 @@ fn attribute_names(attribute: &StoredAttribute) -> [Option<TextRange>; 3] {
 fn plan_name<E>(source: &GeometryStorage, name: TextRange, bytes: &mut usize) -> EditResult<(), E> {
     let name = name
         .0
-        .get(&source.names)
+        .get(source.names())
         .ok_or(TypedStorageBuildError::Invariant)?;
     *bytes = bytes.checked_add(name.len()).ok_or_else(overflow)?;
     Ok(())
