@@ -504,18 +504,15 @@ impl<
             reservation.release_storage(value);
             return Err(StoreRuntimeError::from(cause).into());
         }
+        if let Err(cause) = reservation.raw.retain_for_output() {
+            reservation.release_storage(value);
+            return Err(StoreRuntimeError::Ledger(cause).into());
+        }
+        let attribution = reservation.raw.take_storage_owner();
         let physical = reservation.physical.take().expect("admitted typed backing");
-        let storage = match physical.try_bind_shared(value) {
-            Ok(storage) => storage,
-            Err(cause) => {
-                return Err(map_writer_error(&RetainedWriterError::Physical(cause)).into());
-            }
-        };
-        reservation
-            .raw
-            .retain_for_output()
-            .map_err(StoreRuntimeError::Ledger)?;
-        Ok(storage.with_attribution(reservation.raw.take_storage_owner()))
+        physical
+            .try_bind_shared(value, Some(attribution))
+            .map_err(|cause| map_writer_error(&RetainedWriterError::Physical(cause)).into())
     }
 }
 

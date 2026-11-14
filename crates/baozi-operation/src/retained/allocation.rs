@@ -8,6 +8,7 @@ use super::final_owner::{
 };
 #[cfg(test)]
 use super::take_injected_final_owner_allocation_failure;
+use crate::ledger::RetainedStorageAttribution;
 use std::fmt;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
@@ -86,6 +87,7 @@ pub(super) type RetainedLease = AdmissionLease<PhysicalStorageAccount>;
 pub(super) struct RetainedFinalOwnerInner<T> {
     pub(super) value: Option<T>,
     lease: RetainedLeaseGuard,
+    attribution: Option<RetainedStorageAttribution>,
     #[cfg(test)]
     share_calls: AtomicUsize,
 }
@@ -95,6 +97,7 @@ impl<T> RetainedFinalOwnerInner<T> {
         Self {
             value: None,
             lease: RetainedLeaseGuard::unarmed(),
+            attribution: None,
             #[cfg(test)]
             share_calls: AtomicUsize::new(0),
         }
@@ -117,6 +120,7 @@ impl<T> RetainedFinalOwnerInner<T> {
         };
         drop(value);
         self.lease.release_after_storage_drop();
+        drop(self.attribution.take());
     }
 }
 
@@ -171,9 +175,11 @@ impl<T> UnarmedRetainedFinalOwner<T> {
         mut self,
         value: T,
         lease: RetainedLease,
+        attribution: Option<RetainedStorageAttribution>,
     ) -> FinalOwnerAllocation<RetainedFinalOwnerInner<T>> {
         self.unique.lease.arm(lease);
         self.unique.value = Some(value);
+        self.unique.attribution = attribution;
         FinalOwnerAllocation::from_shared(self.unique.shareable())
     }
 }

@@ -53,7 +53,7 @@ fn retain<T: Send + Sync + 'static>(
         .checked_add(1)
         .ok_or(RetainedAllocationError::AccountingOverflow)?;
     let admission = account.try_admit_retained(AdmissionCharge::new(bytes, allocations))?;
-    RetainedStorageLease::from_admission(admission).try_bind_shared(value)
+    RetainedStorageLease::from_admission(admission).try_bind_shared(value, None)
 }
 
 fn share<T>(source: &SharedRetainedStorage<T>) -> SharedRetainedStorage<T> {

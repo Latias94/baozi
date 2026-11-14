@@ -29,7 +29,6 @@ use std::mem::size_of;
 #[must_use = "retained storage must keep its payload and physical lease together"]
 pub struct RetainedStorage<T> {
     inner: RetainedFinalOwnerInner<RetainedPayload<T>>,
-    attribution: Option<RetainedStorageAttribution>,
 }
 
 /// A typed table whose immutable allocation can be shared across Scene generations.
@@ -39,9 +38,8 @@ pub struct RetainedStorage<T> {
 /// Like [`RetainedStorage`], this hidden integration type supports known host-owned payloads and
 /// ordinary destruction, with no quarantine contract for arbitrary user-defined destructors.
 pub struct SharedRetainedStorage<T> {
-    // Drop the allocation before releasing this owner's logical attribution.
+    // The one attribution lives in the allocation and follows its final alias.
     allocation: RetainedAllocation<T>,
-    attribution: Option<RetainedStorageAttribution>,
 }
 
 impl<T> SharedRetainedStorage<T> {
@@ -57,11 +55,6 @@ impl<T> SharedRetainedStorage<T> {
             .map_err(map_retained_final_owner_error)
     }
 
-    pub(crate) fn with_attribution(mut self, attribution: RetainedStorageAttribution) -> Self {
-        self.attribution = Some(attribution);
-        self
-    }
-
     pub(crate) fn belongs_to(&self, account: &PhysicalStorageAccount) -> bool {
         self.allocation.belongs_to(account)
     }
@@ -71,17 +64,7 @@ impl<T> SharedRetainedStorage<T> {
     }
 
     pub(in crate::retained) fn from_allocation(allocation: RetainedAllocation<T>) -> Self {
-        Self {
-            allocation,
-            attribution: None,
-        }
-    }
-
-    pub fn prepare_retained_output(&mut self) -> Result<(), RetainedStorageAttributionError> {
-        if let Some(attribution) = &mut self.attribution {
-            attribution.retain_for_output()?;
-        }
-        Ok(())
+        Self { allocation }
     }
 }
 
@@ -101,6 +84,7 @@ impl RetainedStorageLease {
     pub(crate) fn try_bind_shared<T>(
         mut self,
         value: T,
+        attribution: Option<RetainedStorageAttribution>,
     ) -> Result<SharedRetainedStorage<T>, RetainedAllocationError>
     where
         T: Send + Sync + 'static,
@@ -123,10 +107,10 @@ impl RetainedStorageLease {
                 charge: self.charge,
             },
             lease,
+            attribution,
         );
         Ok(SharedRetainedStorage {
             allocation: RetainedAllocation { inner },
-            attribution: None,
         })
     }
 
@@ -187,22 +171,19 @@ impl RetainedStorageLease {
             value,
             charge: self.charge,
         });
-        RetainedStorage {
-            inner,
-            attribution: None,
-        }
+        RetainedStorage { inner }
     }
 }
 
 impl<T> RetainedStorage<T> {
     pub(crate) fn with_attribution(mut self, attribution: RetainedStorageAttribution) -> Self {
-        self.attribution = Some(attribution);
+        self.inner.attribution = Some(attribution);
         self
     }
 
     /// Freezes the actual owner's operation attribution without ending its physical lease.
     pub fn prepare_retained_output(&mut self) -> Result<(), RetainedStorageAttributionError> {
-        if let Some(attribution) = &mut self.attribution {
+        if let Some(attribution) = &mut self.inner.attribution {
             attribution.retain_for_output()?;
         }
         Ok(())

@@ -1,7 +1,7 @@
 use super::*;
 use crate::concrete_store::tests::{
-    TestDimension, TestOwner, TestProgress, TestUnit, direct_operation, test_account, test_factory,
-    test_final_progress,
+    TestDimension, TestOperation, TestOwner, TestProgress, TestUnit, direct_limits,
+    direct_operation, execution_policy, test_account, test_factory, test_final_progress,
 };
 use crate::{
     CancellationSignal, CancellationToken, CapacityPlan, OperationControl, PhysicalStorageAccount,
@@ -14,6 +14,127 @@ use std::sync::{
 };
 
 type Execution<'a> = StoreOutputExecution<'a, TestOwner, TestProgress, TestUnit, TestDimension>;
+
+#[test]
+fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
+    fn live(operation: &mut TestOperation, dimension: usize) -> u64 {
+        operation
+            .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|context| {
+                Ok(context.dimension_state(dimension)?.live_bytes())
+            })
+            .unwrap()
+    }
+
+    fn build(
+        execution: &mut Execution<'_>,
+    ) -> Result<SharedRetainedStorage<Vec<u8>>, StoreRuntimeError<TestDimension>> {
+        let capacity = CapacityPlan::for_type::<u8>(0, 0, 128).unwrap();
+        execution
+            .try_retain_storage::<_, Infallible, 1>([capacity], 1, 0, |control| {
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(capacity.allocator_additional())
+                    .map_err(|_| StoreRuntimeError::AllocationFailed)?;
+                let actual = capacity.finish(bytes.len(), bytes.capacity()).unwrap();
+                control.run_unit(|| bytes.push(7))?;
+                Ok((bytes, actual, 1))
+            })
+            .map_err(StoreOutputStorageBuildError::into_runtime)
+    }
+
+    for release_alias_before_retry in [false, true] {
+        let factory = test_factory();
+        let (mut source, keys) =
+            direct_operation(OperationControl::default(), test_account(&factory), 8);
+        let output = source
+            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                Ok((execution.origin(), build(execution)?))
+            })
+            .unwrap();
+        let published = source
+            .finish_output(Some(output), None, test_final_progress(), || Ok(()))
+            .unwrap();
+        let (source_storage, (), lineage) = published.output.unwrap();
+        drop(published.snapshot);
+        let mut operation = TestOperation::try_new_derived(
+            OperationControl::default(),
+            direct_limits(8),
+            &lineage,
+            execution_policy(keys),
+        )
+        .unwrap();
+        let storage = operation
+            .with_output_execution_from(&lineage, build)
+            .unwrap();
+        let bytes = live(&mut operation, keys.retained_dimension);
+        assert!(bytes > 128);
+        operation
+            .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|context| {
+                context.tighten_dimension_policy(
+                    keys.retained_dimension,
+                    crate::DimensionPolicy::reservable_bytes(0, 0, bytes),
+                )
+            })
+            .unwrap();
+        let alias = operation
+            .with_output_execution_from::<_, StoreRuntimeError<TestDimension>>(
+                &lineage,
+                |execution| execution.try_share_storage(&storage),
+            )
+            .unwrap();
+        assert!(std::ptr::eq(storage.as_ref(), alias.as_ref()));
+        drop(storage);
+        assert_eq!(alias.as_ref().as_slice(), &[7]);
+        assert_eq!(
+            live(&mut operation, keys.retained_dimension),
+            bytes,
+            "a live alias must retain the allocation's operation budget"
+        );
+        if release_alias_before_retry {
+            drop(alias);
+            assert_eq!(live(&mut operation, keys.retained_dimension), 0);
+            let replacement = operation
+                .with_output_execution_from(&lineage, build)
+                .unwrap();
+            assert_eq!(replacement.as_ref().as_slice(), &[7]);
+            drop(replacement);
+            assert_eq!(live(&mut operation, keys.retained_dimension), 0);
+        } else {
+            let result = operation.with_output_execution_from(&lineage, build);
+            let error = result
+                .err()
+                .expect("a live alias exhausts the output budget");
+            assert!(
+                matches!(error, StoreRuntimeError::Ledger(
+                crate::LedgerCause::LimitExceeded {
+                    dimension: TestDimension::RetainedBytes,
+                    class: crate::CounterClass::Live,
+                    value,
+                    limit,
+                }
+            ) if value == bytes * 2 && limit == bytes),
+                "{error:?}"
+            );
+            assert_eq!(alias.as_ref().as_slice(), &[7]);
+            drop(alias);
+        }
+        let finished = operation
+            .finish_without_output(None, test_final_progress())
+            .unwrap();
+        assert_eq!(finished.snapshot.as_ref().current_live_bytes(), 0);
+        assert_eq!(finished.snapshot.as_ref().active_reservations(), 0);
+        if release_alias_before_retry {
+            assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+        } else {
+            assert!(
+                matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
+                if cause.class() == StorePreparationFailureClass::Ledger)
+            );
+        }
+        drop((finished, source_storage, lineage));
+        assert_eq!(factory.snapshot().live_accounts(), 0);
+    }
+}
 
 fn run_factory_case(
     work_limit: u64,

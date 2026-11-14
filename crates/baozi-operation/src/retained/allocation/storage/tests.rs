@@ -50,12 +50,11 @@ fn shared_typed_table_keeps_one_charge_and_one_backing_in_both_drop_orders() {
             .try_admit_retained(AdmissionCharge::new(bytes, 2))
             .unwrap();
         let lease = RetainedStorageLease::from_admission(admission);
-        let mut source = lease
-            .try_bind_shared(try_bytes(capacity))
-            .unwrap()
-            .with_attribution(reservation.take_storage_owner());
+        reservation.retain_for_output().unwrap();
+        let source = lease
+            .try_bind_shared(try_bytes(capacity), Some(reservation.take_storage_owner()))
+            .unwrap();
         drop(reservation);
-        source.prepare_retained_output().unwrap();
         let lineage = crate::retained::StoreOutputLineage::from_committed(
             account.share(),
             crate::retained::try_next_retained_set_id().unwrap(),
@@ -110,12 +109,11 @@ fn empty_typed_table_charges_only_its_actual_shared_header() {
     let admission = account
         .try_admit_retained(AdmissionCharge::new(bytes, 1))
         .unwrap();
-    let mut storage = RetainedStorageLease::from_admission(admission)
-        .try_bind_shared(Vec::<u8>::new())
-        .unwrap()
-        .with_attribution(reservation.take_storage_owner());
+    reservation.retain_for_output().unwrap();
+    let storage = RetainedStorageLease::from_admission(admission)
+        .try_bind_shared(Vec::<u8>::new(), Some(reservation.take_storage_owner()))
+        .unwrap();
     drop(reservation);
-    storage.prepare_retained_output().unwrap();
     assert!(storage.as_ref().is_empty());
     assert_eq!(account.snapshot().live_retained_bytes(), bytes);
     assert_eq!(account.snapshot().live_retained_allocations(), 1);
@@ -160,7 +158,7 @@ fn shared_header_allocation_failure_drops_payload_before_refund_or_counter_panic
             account.release_retained_charge(AdmissionCharge::new(0, 1));
         }
         crate::retained::fail_next_final_owner_allocation();
-        let result = catch_unwind(AssertUnwindSafe(|| lease.try_bind_shared(payload)));
+        let result = catch_unwind(AssertUnwindSafe(|| lease.try_bind_shared(payload, None)));
         if counter_release_failure {
             assert!(result.is_err());
             let counters = account
