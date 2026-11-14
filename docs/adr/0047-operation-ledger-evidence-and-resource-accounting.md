@@ -455,16 +455,17 @@ its open-envelope counter are removed. Parent directory admission precedes child
 preparation; it excludes separately charged child backings. Exact work/byte boundaries describe
 this real representation, without synthetic charges for removed pools or copies. The earlier
 label-translation deletion did not itself change the action vocabulary.
-Fresh construction and Space geometry final validation charge actual material/instance relations,
+Fresh construction's geometry final validation charges actual material/instance relations,
 and animation charges target/width/uniqueness relations plus their scratch initialization.
 Appearance charges actual texture targets, material binding
 ranges, each owned binding and final coverage; local scalar/text/image checks belong to actual
 writes. It retains no resolved-slice scratch, full central scan or inherited appearance counts.
 Profile charges actual source/resource rows, supplied direct origins and metadata. Local values
-qualify at writes, and final relations check retained resource/source/owner references. Actual
+qualify at writes against the completed actual owner layout. Selected new metadata owners retain
+their actual destination closure; Fresh and exact shared Space Profile owners have no repeated scan. Actual
 normalization scratch has one physical lifetime. There is no semantic DAG, all-owner coverage,
 profile depth state, count mirror, scalar/grammar replay or inherited work rebind. Geometry layout
-and animation scalar/name replay are also absent. Real construction, correspondence and publication
+and animation scalar/name replay are also absent. Real construction and publication
 actions remain. Node graph compilation retains its
 actual linear algorithm and map; local names/targets qualify at writes, and final placement closes
 actual declarations. Deformation keeps globally omitted defaults implicit and checks authored local payloads
@@ -488,16 +489,18 @@ their real sizing, scratch initialization and charged actions; no consumed work 
 them. Geometry/Normal/Tangent checks, morph/base dependencies, source precision, metadata and
 provenance remain with their writers and target checks. Planning, construction and remaining closure
 retain the cumulative Core work ceiling. The original Operation ledger still admits every remaining
-action, including evidence copying and completion. Handle sharing adds no numerical action. Space retains correspondence and full
-relation closure; fresh construction retains full closure. No global validation switch, caller skip flag, inherited
+action, including evidence copying and completion. Handle sharing adds no numerical action.
+Space retains complete source preflight and actual checked writes under the same source-bound
+constructor; repeated six-domain output recomputation and Fresh relation replay are removed.
+Fresh construction retains genuine deferred-target closure. No global validation switch, caller skip flag, inherited
 proof or transported count plan replaces these obligations. Bounded control, generation admission,
 actual shared capacity limits and physical leases retain their existing boundaries.
 
 The v14 edit contract additionally removes encoded evidence root words, generic record validation,
 finite publication startup and protected terminal-record construction. Actual account/allocation
 sharing and concrete evidence copying keep their real work units. A successful exact work budget
-covers all actual actions without a hidden terminal-record reserve. Changed construction, source
-correspondence, relation sizing, initialization and final relations remain cumulative on the
+covers all actual actions without a hidden terminal-record reserve. Changed construction and any
+remaining relation sizing, initialization and actual relations remain cumulative on the
 original ledger. Structural output count remains at most one per consuming completion.
 
 ## Consequences

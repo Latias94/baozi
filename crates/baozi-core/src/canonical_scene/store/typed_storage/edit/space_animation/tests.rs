@@ -1,9 +1,11 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
-use crate::animation::AnimationExtrapolation;
-use crate::canonical_scene::store::typed_storage::animation::StoredMeshInstanceIndex;
+use crate::animation::{AnimationExtrapolation, AnimationTimeDomain};
 use crate::canonical_scene::store::typed_storage::animation::build::animation_canonical_bytes;
+use crate::canonical_scene::store::typed_storage::animation::{
+    StoredAnimationClip, StoredMeshInstanceIndex,
+};
 use crate::canonical_scene::store::typed_storage::{StoredNodeIndex, TextRange};
 use crate::{Axis, FrontFaceWinding, Handedness, SceneSpace, TargetSpace};
 
@@ -13,7 +15,6 @@ struct Control {
     attempted: u64,
     string_completed: u64,
     reject_before: Option<u64>,
-    omit_before: Option<u64>,
     panic_before: Option<u64>,
 }
 
@@ -44,18 +45,6 @@ impl TypedStorageBuildControl for Control {
 
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         self.execute(true, action)
-    }
-}
-
-impl TypedStorageValidationControl for Control {
-    type Error = u64;
-
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        if self.omit_before == Some(self.completed) {
-            self.attempted += 1;
-            return Ok(None);
-        }
-        self.execute(false, action).map(Some)
     }
 }
 
@@ -331,7 +320,6 @@ fn mixed_curves_have_hand_expected_values_derivatives_and_unchanged_time_and_row
     assert_eq!(preflight.completed, 95); // 7 channels + 40 values + 24 input + 24 output.
     assert!(plan.changes_storage());
     assert_eq!(plan.work(), 118); // 5 clips + 7 channels + 12 times + 40 + 24 + 24 + 6 bytes.
-    assert_eq!(plan.correspondence_work(), 118);
     assert_eq!(plan.name_bytes(), 6);
     assert_eq!(
         plan.capacities().unwrap().map(|p| p.desired_capacity()),
@@ -466,12 +454,6 @@ fn mixed_curves_have_hand_expected_values_derivatives_and_unchanged_time_and_row
         assert_eq!(source.in_tangents, actual.in_tangents);
         assert_eq!(source.out_tangents, actual.out_tangents);
     }
-    let mut compared = Control::default();
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut compared),
-        Ok(true)
-    );
-    assert_eq!(compared.completed, 118);
 }
 
 #[test]
@@ -509,10 +491,6 @@ fn reflection_maps_quaternion_values_and_arbitrary_vec4_derivatives_without_hemi
     assert_eq!(actual.values[7], -0.5);
     assert_eq!(actual.in_tangents[3], -5.0);
     assert_eq!(actual.out_tangents[3], 17.0);
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut Control::default()),
-        Ok(true)
-    );
 }
 
 #[test]
@@ -534,10 +512,6 @@ fn unchanged_storage_depends_on_actual_bits_and_identity_or_winding_only_preserv
         assert_eq!(bits(&actual.in_tangents), bits(&source.in_tangents));
         assert_eq!(bits(&actual.out_tangents), bits(&source.out_tangents));
         assert_eq!(time_bits(&actual.times), time_bits(&source.times));
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut Control::default()),
-            Ok(true)
-        );
     }
     for target in [
         StoredAnimationTarget::NodeScale(StoredNodeIndex(1)),
@@ -675,10 +649,6 @@ fn rotation_samples_are_unit_while_finite_extreme_derivatives_remain_unscaled() 
     assert_eq!(actual.in_tangents[3], 2.0);
     assert_eq!(actual.out_tangents[0], -f32::MAX);
     assert_eq!(actual.out_tangents[3], -3.0);
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut Control::default()),
-        Ok(true)
-    );
 
     source.values[7] = -2.0;
     let before = bits(&source.values);
@@ -697,7 +667,7 @@ fn rotation_samples_are_unit_while_finite_extreme_derivatives_remain_unscaled() 
 }
 
 #[test]
-fn preflight_and_correspondence_allocate_nothing_and_shape_queries_are_fixed_size() {
+fn preflight_allocates_nothing_and_shape_queries_are_fixed_size() {
     let source = mixed();
     let conversion = mixed_conversion();
     let mut planned = None;
@@ -711,7 +681,6 @@ fn preflight_and_correspondence_allocate_nothing_and_shape_queries_are_fixed_siz
     let plan = planned.unwrap();
     let allocations = allocation_counter::measure(|| {
         assert_eq!(plan.work(), 118);
-        assert_eq!(plan.correspondence_work(), 118);
         assert_eq!(plan.name_bytes(), 6);
         assert_eq!(
             plan.capacities().unwrap().map(|p| p.desired_capacity()),
@@ -729,18 +698,6 @@ fn preflight_and_correspondence_allocate_nothing_and_shape_queries_are_fixed_siz
         );
     });
     assert_eq!(allocations.count_total, 0);
-    let actual = plan.materialize(&mut Control::default()).unwrap().0;
-    let mut control = Control::default();
-    let allocations = allocation_counter::measure(|| {
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Ok(true)
-        );
-    });
-    assert_eq!(allocations.count_total, 0);
-    assert_eq!(allocations.bytes_total, 0);
-    assert_eq!(control.completed, 118);
-
     let weights = vec![-0.0; 4_096];
     let source = one_channel(
         StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(0)),
@@ -769,7 +726,7 @@ fn preflight_and_correspondence_allocate_nothing_and_shape_queries_are_fixed_siz
 }
 
 #[test]
-fn late_preflight_and_correspondence_interruptions_preserve_the_completed_prefix() {
+fn late_preflight_interruptions_preserve_the_completed_prefix() {
     let source = mixed();
     let conversion = mixed_conversion();
     let mut control = Control {
@@ -782,26 +739,6 @@ fn late_preflight_and_correspondence_interruptions_preserve_the_completed_prefix
     ));
     assert_eq!(control.completed, 90);
     assert_eq!(control.attempted, 91);
-    let plan = AnimationSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-    let actual = plan.materialize(&mut Control::default()).unwrap().0;
-    let mut control = Control {
-        reject_before: Some(104),
-        ..Control::default()
-    };
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut control),
-        Err(104)
-    );
-    assert_eq!(control.completed, 104);
-    let mut control = Control {
-        omit_before: Some(104),
-        ..Control::default()
-    };
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut control),
-        Ok(false)
-    );
-    assert_eq!(control.completed, 104);
 }
 
 #[test]
@@ -845,44 +782,6 @@ fn failed_materialization_releases_partial_output_and_preserves_the_source() {
 }
 
 #[test]
-fn correspondence_rejects_a_valid_rotation_with_the_wrong_quaternion_representative() {
-    let source = mixed();
-    let plan =
-        AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut Control::default()).unwrap();
-    let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-    // Both representatives are unit and describe the same orientation; source bits still matter.
-    actual.values[34] = 1.0;
-    let tuple = &actual.values[31..35];
-    assert!(Quat::from_xyzw(tuple[0], tuple[1], tuple[2], tuple[3]).is_unit());
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut Control::default()),
-        Ok(false)
-    );
-}
-
-#[test]
-fn correspondence_retains_unchanged_morph_signed_zero_and_the_exact_source_binding() {
-    let source = mixed();
-    let plan =
-        AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut Control::default()).unwrap();
-    let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-    actual.values[20] = 0.0;
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut Control::default()),
-        Ok(false)
-    );
-    let mut foreign = mixed();
-    foreign.values[0] = 19.0;
-    let other =
-        AnimationSpacePlan::try_new(&foreign, mixed_conversion(), &mut Control::default()).unwrap();
-    let actual = other.materialize(&mut Control::default()).unwrap().0;
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut Control::default()),
-        Ok(false)
-    );
-}
-
-#[test]
 fn numeric_preflight_reports_late_derivative_failure_after_an_earlier_changed_value() {
     let source = one_channel(
         StoredAnimationTarget::NodeTranslation(StoredNodeIndex(1)),
@@ -911,7 +810,6 @@ fn empty_and_channel_free_owners_preserve_presence_without_inventing_payload_wor
     let plan = AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut control).unwrap();
     assert_eq!(control.completed, 0);
     assert_eq!(plan.work(), 0);
-    assert_eq!(plan.correspondence_work(), 0);
     assert_eq!(plan.name_bytes(), 0);
     assert!(!plan.changes_storage());
     assert_eq!(
@@ -920,10 +818,9 @@ fn empty_and_channel_free_owners_preserve_presence_without_inventing_payload_wor
     );
     let allocations = allocation_counter::measure(|| {
         let actual = plan.materialize(&mut control).unwrap().0;
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Ok(true)
-        );
+        assert!(actual.clips.is_empty());
+        assert!(actual.channels.is_empty());
+        assert!(actual.values.is_empty());
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(control.completed, 0);
@@ -947,8 +844,4 @@ fn empty_and_channel_free_owners_preserve_presence_without_inventing_payload_wor
     assert_eq!(control.string_completed, 5);
     assert_eq!(actual.clips[0].duration.to_bits(), (-0.0_f64).to_bits());
     assert_eq!(actual.names, b"empty");
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut Control::default()),
-        Ok(true)
-    );
 }

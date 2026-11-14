@@ -14,7 +14,6 @@ use super::profile::retain_edited_profile;
 use super::transaction::{SceneEditLimitUnit, SceneEditRejection};
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, SceneTables};
-use crate::canonical_scene::store::validation::validate_scene_relations;
 
 /// Closes the destination owned by the actual source-bound edit program.
 pub(super) fn construct_scene_edit<O, PP, U, D>(
@@ -59,22 +58,13 @@ where
                 return Err(SceneEditRejection::construction_invariant());
             }
         }
-        NodeSceneEditProgram::ConvertSpace(plan) => {
+        NodeSceneEditProgram::ConvertSpace(_) => {
+            // The closed source-bound writers own numeric values and preserved references.
             let work = execution
                 .consumed_work()?
                 .checked_sub(work_started)
-                .and_then(|work| work.checked_add(plan.correspondence_work()))
-                .ok_or(super::SceneEditCompileError::SizeOverflow)?;
-            require_work::<D>(work, limits)?;
-            if !plan.validate_correspondence(&tables, execution)? {
-                return Err(SceneEditRejection::construction_invariant());
-            }
-            let construction_work = execution
-                .consumed_work()?
-                .checked_sub(work_started)
                 .ok_or_else(SceneEditRejection::construction_invariant)?;
-            validate_scene_relations(execution, &tables, limits, construction_work)
-                .map_err(super::transaction::map_relation_failure)?;
+            require_work::<D>(work, limits)?;
         }
     }
     Ok(NodeSceneCandidate::from_tables(tables))

@@ -2,15 +2,12 @@
 //!
 //! All domain plans use the same conversion and source root. Preflight retains only
 //! borrowed plans and fixed costs; the existing Scene transaction owns admission,
-//! materialization, central validation, and publication.
-
-use baozi_operation::StorePlanError;
+//! checked materialization and publication.
 
 use crate::space_conversion::SpaceConversion;
 
 use super::super::SceneTables;
 use super::super::build::TypedStorageBuildControl;
-use super::super::validation::TypedStorageValidationControl;
 use super::space_animation::{AnimationSpacePlan, AnimationSpacePlanError};
 use super::space_appearance::{AppearanceSpacePlan, AppearanceSpacePlanError};
 use super::space_deformation::{DeformationSpacePlan, DeformationSpacePlanError};
@@ -26,7 +23,6 @@ pub(in crate::canonical_scene::store) enum SceneSpacePlanError<E> {
     Animation(AnimationSpacePlanError<E>),
     Spatial(SpatialSpacePlanError<E>),
     Appearance(AppearanceSpacePlanError<E>),
-    Plan(StorePlanError),
 }
 
 #[derive(Clone, Copy)]
@@ -39,7 +35,6 @@ pub(in crate::canonical_scene::store) struct SceneSpacePlan<'a> {
     animation: AnimationSpacePlan<'a>,
     spatial: SpatialSpacePlan<'a>,
     appearance: AppearanceSpacePlan<'a>,
-    correspondence: u64,
 }
 
 impl<'a> SceneSpacePlan<'a> {
@@ -61,15 +56,6 @@ impl<'a> SceneSpacePlan<'a> {
             .map_err(SceneSpacePlanError::Spatial)?;
         let appearance = AppearanceSpacePlan::try_new(&source.appearance, conversion, control)
             .map_err(SceneSpacePlanError::Appearance)?;
-        let overflow = || SceneSpacePlanError::Plan(StorePlanError::SizeOverflow);
-        let correspondence = nodes
-            .correspondence_work()
-            .checked_add(geometry.correspondence_work())
-            .and_then(|work| work.checked_add(deformation.correspondence_work()))
-            .and_then(|work| work.checked_add(animation.correspondence_work()))
-            .and_then(|work| work.checked_add(spatial.correspondence_work()))
-            .and_then(|work| work.checked_add(appearance.correspondence_work()))
-            .ok_or_else(overflow)?;
         Ok(Self {
             source,
             conversion,
@@ -79,7 +65,6 @@ impl<'a> SceneSpacePlan<'a> {
             animation,
             spatial,
             appearance,
-            correspondence,
         })
     }
 
@@ -113,37 +98,5 @@ impl<'a> SceneSpacePlan<'a> {
 
     pub(in crate::canonical_scene::store) const fn appearance(self) -> AppearanceSpacePlan<'a> {
         self.appearance
-    }
-
-    pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
-        self.correspondence
-    }
-
-    /// Includes unchanged shared domains: valid storage alone cannot prove a conversion.
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: TypedStorageValidationControl,
-    >(
-        self,
-        actual: &SceneTables,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        Ok(self
-            .nodes
-            .validate_correspondence(actual.nodes.as_ref(), control)?
-            && self
-                .geometry
-                .validate_correspondence(&actual.geometry, control)?
-            && self
-                .deformation
-                .validate_correspondence(actual.deformation.as_ref(), control)?
-            && self
-                .animation
-                .validate_correspondence(actual.animation.as_ref(), control)?
-            && self
-                .spatial
-                .validate_correspondence(actual.spatial.as_ref(), control)?
-            && self
-                .appearance
-                .validate_correspondence(&actual.appearance, control)?)
     }
 }

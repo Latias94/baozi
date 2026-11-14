@@ -4,8 +4,8 @@
 //! angular, aspect, and photometric values retain their source bits. The source row order and all
 //! node placements remain unchanged.
 //!
-//! Preflight, materialization, and correspondence each charge one inline SceneSpace action, one
-//! action per camera/light. The enclosing retained
+//! Preflight and materialization each charge one inline SceneSpace action and one action per
+//! camera/light. The enclosing retained
 //! lane admits the existing two capacities; this module owns no lease.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
@@ -21,7 +21,6 @@ use super::super::build::{
 };
 use super::super::spatial::SpatialStorage;
 use super::super::spatial::build::SpatialStorageShape;
-use super::super::validation::TypedStorageValidationControl;
 
 #[cfg(test)]
 mod tests;
@@ -115,10 +114,6 @@ impl<'a> SpatialSpacePlan<'a> {
         self.work
     }
 
-    pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
-        self.work
-    }
-
     /// Local buffers drop before an error or unwind returns to the enclosing retained lane.
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
@@ -173,46 +168,6 @@ impl<'a> SpatialSpacePlan<'a> {
             bytes,
             allocations,
         ))
-    }
-
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: TypedStorageValidationControl,
-    >(
-        self,
-        actual: &SpatialStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        if SpatialStorageShape::for_storage(actual).ok() != Some(self.shape) {
-            return Ok(false);
-        }
-        if control.run_unit(|| {
-            same_space(
-                &converted_space(&self.source.space, self.conversion),
-                &actual.space,
-            )
-        })? != Some(true)
-        {
-            return Ok(false);
-        }
-        for (&source, &actual) in self.source.cameras.iter().zip(&actual.cameras) {
-            if control.run_unit(|| {
-                convert_camera(source, self.conversion)
-                    .is_ok_and(|expected| same_camera(expected, actual))
-            })? != Some(true)
-            {
-                return Ok(false);
-            }
-        }
-        for (&source, &actual) in self.source.lights.iter().zip(&actual.lights) {
-            if control.run_unit(|| {
-                convert_light(source, self.conversion)
-                    .is_ok_and(|expected| same_light(expected, actual))
-            })? != Some(true)
-            {
-                return Ok(false);
-            }
-        }
-        Ok(true)
     }
 }
 
@@ -305,63 +260,4 @@ fn converted_space(source: &SceneSpace, conversion: SpaceConversion) -> SceneSpa
         front_face_winding: target.front_face_winding(),
         ..source.clone()
     }
-}
-
-fn same_space(source: &SceneSpace, actual: &SceneSpace) -> bool {
-    source == actual
-        && source.unit_scale_to_meters.map(f64::to_bits)
-            == actual.unit_scale_to_meters.map(f64::to_bits)
-}
-
-fn same_camera(source: CameraProjection, actual: CameraProjection) -> bool {
-    match (source, actual) {
-        (CameraProjection::Perspective(source), CameraProjection::Perspective(actual)) => {
-            source.axes() == actual.axes()
-                && source.vertical_fov_radians().to_bits()
-                    == actual.vertical_fov_radians().to_bits()
-                && same_optional_float(source.aspect_ratio(), actual.aspect_ratio())
-                && source.near().to_bits() == actual.near().to_bits()
-                && same_optional_float(source.far(), actual.far())
-        }
-        (CameraProjection::Orthographic(source), CameraProjection::Orthographic(actual)) => {
-            source.axes() == actual.axes()
-                && source.horizontal_magnification().to_bits()
-                    == actual.horizontal_magnification().to_bits()
-                && source.vertical_magnification().to_bits()
-                    == actual.vertical_magnification().to_bits()
-                && source.near().to_bits() == actual.near().to_bits()
-                && source.far().to_bits() == actual.far().to_bits()
-        }
-        _ => false,
-    }
-}
-
-fn same_light(source: LightDefinition, actual: LightDefinition) -> bool {
-    let source_kind = source.kind();
-    let actual_kind = actual.kind();
-    source.axes() == actual.axes()
-        && source_kind.category() == actual_kind.category()
-        && same_optional_float(source_kind.range(), actual_kind.range())
-        && same_optional_float(
-            source_kind.inner_cone_radians(),
-            actual_kind.inner_cone_radians(),
-        )
-        && same_optional_float(
-            source_kind.outer_cone_radians(),
-            actual_kind.outer_cone_radians(),
-        )
-        && same_emission(source, actual)
-}
-
-fn same_emission(source: LightDefinition, actual: LightDefinition) -> bool {
-    let source_tint = source.tint();
-    let actual_tint = actual.tint();
-    source_tint.x.to_bits() == actual_tint.x.to_bits()
-        && source_tint.y.to_bits() == actual_tint.y.to_bits()
-        && source_tint.z.to_bits() == actual_tint.z.to_bits()
-        && source.intensity().to_bits() == actual.intensity().to_bits()
-}
-
-fn same_optional_float(source: Option<f32>, actual: Option<f32>) -> bool {
-    source.map(f32::to_bits) == actual.map(f32::to_bits)
 }

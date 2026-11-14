@@ -37,7 +37,6 @@ use crate::canonical_scene::store::typed_storage::edit::space_deformation::{
 use crate::canonical_scene::store::typed_storage::edit::space_geometry::GeometrySpacePlanError;
 use crate::canonical_scene::store::typed_storage::edit::space_nodes::NodeSpacePlanError;
 use crate::canonical_scene::store::typed_storage::edit::space_spatial::SpatialSpacePlanError;
-use crate::canonical_scene::store::validation::SceneRelationFailure;
 use crate::identity::{PrimitiveId, SceneGenerationId};
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreOutputExecution, StoreOutputOrigin,
@@ -130,7 +129,6 @@ fn map_space<D>(error: SceneSpacePlanError<StoreRuntimeError<D>>) -> SceneEditRe
         SceneSpacePlanError::Animation(error) => map_animation_space(error),
         SceneSpacePlanError::Spatial(error) => map_spatial_space(error),
         SceneSpacePlanError::Appearance(error) => map_appearance_space(error),
-        SceneSpacePlanError::Plan(error) => StoreRuntimeError::Plan(error).into(),
     }
 }
 
@@ -249,27 +247,6 @@ fn map_animation_space<D>(
         .into(),
         AnimationSpacePlanError::Plan(error) => StoreRuntimeError::Plan(error).into(),
         AnimationSpacePlanError::Invariant => SceneEditRejection::construction_invariant(),
-    }
-}
-
-pub(super) fn map_relation_failure<D>(
-    failure: SceneRelationFailure<StoreRuntimeError<D>>,
-) -> SceneEditRejection<D> {
-    match failure {
-        SceneRelationFailure::Runtime(cause) => cause.into(),
-        SceneRelationFailure::Work { actual, maximum } => SceneEditRejection::Limit {
-            resource: "Scene work",
-            unit: SceneEditLimitUnit::WorkActions,
-            actual,
-            maximum,
-        },
-        SceneRelationFailure::Scratch { actual, maximum } => SceneEditRejection::Limit {
-            resource: "relation scratch",
-            unit: SceneEditLimitUnit::Bytes,
-            actual,
-            maximum,
-        },
-        _ => SceneEditRejection::construction_invariant(),
     }
 }
 
@@ -566,15 +543,6 @@ mod tests {
         }
     }
 
-    impl crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl
-        for Control
-    {
-        type Error = StoreRuntimeError<TestDimension>;
-        fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-            TypedStorageBuildControl::run_unit(self, action).map(Some)
-        }
-    }
-
     #[test]
     fn resolved_request_keeps_the_exact_same_generation_source_borrow() {
         let factory = test_factory();
@@ -614,19 +582,14 @@ mod tests {
         assert!(storage.matches_source(&first_scene.as_node_scene().tables));
         assert!(!storage.matches_source(&second_scene.as_node_scene().tables));
         control.0 = 0;
-        assert!(
-            storage
-                .spatial()
-                .validate_correspondence(
-                    first_scene.as_node_scene().tables.spatial.as_ref(),
-                    &mut control,
-                )
-                .unwrap()
-        );
+        let actual = storage.spatial().materialize(&mut control).unwrap().0;
         assert_eq!(
             control.0, 3,
-            "one bounded space action and one action per actual definition"
+            "one space write and one write per actual definition"
         );
+        assert_eq!(actual.cameras.len(), 1);
+        assert_eq!(actual.lights.len(), 1);
+        assert_eq!(actual.space, crate::SceneSpace::STANDARD_TARGET);
         drop(first_scene);
         drop(second_scene);
         drop(first.report);
@@ -706,16 +669,17 @@ mod tests {
             &mut Control::default(),
         )
         .unwrap();
-        assert!(
-            !plan
-                .spatial()
-                .validate_correspondence(
-                    scene.as_node_scene().tables.spatial.as_ref(),
-                    &mut Control::default(),
-                )
-                .unwrap(),
-            "valid input data does not prove scaled output"
-        );
+        let actual = plan
+            .spatial()
+            .materialize(&mut Control::default())
+            .unwrap()
+            .0;
+        let crate::CameraProjection::Perspective(camera) = actual.cameras[0] else {
+            panic!("the perspective row must retain its authored projection");
+        };
+        assert_eq!(camera.near(), 10.0);
+        assert_eq!(camera.far(), Some(10_000.0));
+        assert_eq!(actual.lights[0].kind().range(), Some(5_000.0));
         let winding = TargetSpace::try_new(
             Handedness::Right,
             Axis::PositiveY,
@@ -734,15 +698,19 @@ mod tests {
             &mut Control::default(),
         )
         .unwrap();
-        assert!(
-            !plan
-                .spatial()
-                .validate_correspondence(
-                    scene.as_node_scene().tables.spatial.as_ref(),
-                    &mut Control::default(),
-                )
-                .unwrap(),
-            "valid storage without the target declaration is not a converted Scene"
+        let actual = plan
+            .spatial()
+            .materialize(&mut Control::default())
+            .unwrap()
+            .0;
+        assert_eq!(actual.space.front_face_winding, FrontFaceWinding::Clockwise);
+        assert_eq!(
+            actual.cameras,
+            scene.as_node_scene().tables.spatial.as_ref().cameras
+        );
+        assert_eq!(
+            actual.lights,
+            scene.as_node_scene().tables.spatial.as_ref().lights
         );
         drop(scene);
         drop(source.report);

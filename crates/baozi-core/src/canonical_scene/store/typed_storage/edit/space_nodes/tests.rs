@@ -7,7 +7,6 @@ use crate::{Axis, FrontFaceWinding, Handedness, Mat4, Quat, SceneSpace, TargetSp
 struct Control {
     work: u64,
     stop: Option<u64>,
-    omit: Option<u64>,
 }
 
 impl Control {
@@ -28,16 +27,6 @@ impl TypedStorageBuildControl for Control {
     }
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, u64> {
         self.run(action)
-    }
-}
-
-impl TypedStorageValidationControl for Control {
-    type Error = u64;
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, u64> {
-        if self.omit == Some(self.work) {
-            return Ok(None);
-        }
-        self.run(action).map(Some)
     }
 }
 
@@ -112,6 +101,10 @@ fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
     let actual = plan.materialize(&mut build).unwrap().0;
     assert_eq!(build.work, plan.work());
     assert_eq!(actual.children, source.children);
+    assert_eq!(actual.nodes[1].camera, Some(0));
+    assert_eq!(actual.nodes[2].light, Some(1));
+    assert_eq!(actual.nodes[1].children, TableRange::new(1, 1));
+    assert_eq!(actual.nodes[2].children, TableRange::new(2, 0));
     assert_eq!(actual.names, b"parentchild");
     let authored_matrix = actual.nodes[1].transform.authored().unwrap();
     assert!(authored_matrix.authored_trs().is_none());
@@ -133,59 +126,6 @@ fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
     assert_eq!(trs.translation(), Vec3::new(-100.0, -200.0, 300.0));
     assert_eq!(trs.rotation(), Quat::IDENTITY);
     assert_eq!(trs.scale(), Vec3::new(-2.0, 0.0, 4.0));
-    let mut validation = Control::default();
-    assert!(
-        plan.validate_correspondence(&actual, &mut validation)
-            .unwrap()
-    );
-    assert_eq!(validation.work, plan.correspondence_work());
-}
-
-#[test]
-fn correspondence_rejects_changed_structure_or_authored_bits_and_requires_each_action() {
-    let source = nodes();
-    let plan = NodeSpacePlan::try_new(&source, conversion(), &mut Control::default()).unwrap();
-    let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-    actual.nodes[1].camera = None;
-    assert!(
-        !plan
-            .validate_correspondence(&actual, &mut Control::default())
-            .unwrap()
-    );
-    actual.nodes[1].camera = Some(0);
-    actual.names[0] = b'P';
-    assert!(
-        !plan
-            .validate_correspondence(&actual, &mut Control::default())
-            .unwrap()
-    );
-    actual.names[0] = b'p';
-    let expected = actual.nodes[2].transform.authored().unwrap();
-    actual.nodes[2].transform = StoredTransform::from_authored(
-        AuthoredTransform::try_matrix(expected.local_matrix()).unwrap(),
-    );
-    assert!(
-        !plan
-            .validate_correspondence(&actual, &mut Control::default())
-            .unwrap()
-    );
-    let trs = expected.authored_trs().unwrap();
-    let mut scale = trs.scale();
-    scale.y = -0.0;
-    actual.nodes[2].transform = StoredTransform::from_authored(
-        AuthoredTransform::try_trs(trs.translation(), trs.rotation(), scale).unwrap(),
-    );
-    assert!(
-        !plan
-            .validate_correspondence(&actual, &mut Control::default())
-            .unwrap()
-    );
-    let actual = plan.materialize(&mut Control::default()).unwrap().0;
-    let mut omitted = Control {
-        omit: Some(plan.correspondence_work() - 1),
-        ..Control::default()
-    };
-    assert!(!plan.validate_correspondence(&actual, &mut omitted).unwrap());
 }
 
 #[test]

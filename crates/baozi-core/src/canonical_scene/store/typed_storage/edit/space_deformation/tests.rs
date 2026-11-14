@@ -23,7 +23,6 @@ struct Control {
     completed: u64,
     strings: u64,
     stop: Option<u64>,
-    omit: Option<u64>,
     panic: Option<u64>,
 }
 
@@ -52,17 +51,6 @@ impl TypedStorageBuildControl for Control {
 
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         self.execute(true, action)
-    }
-}
-
-impl TypedStorageValidationControl for Control {
-    type Error = Interrupted;
-
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        if self.omit == Some(self.completed) {
-            return Ok(None);
-        }
-        self.execute(false, action).map(Some)
     }
 }
 
@@ -340,7 +328,6 @@ fn reflection_units_and_axis_exchange_preserve_all_seventeen_buffers_and_exact_w
     assert_eq!(preflight.strings, 0);
     assert!(plan.changes_storage());
     assert_eq!(plan.work(), 72);
-    assert_eq!(plan.correspondence_work(), 72);
     assert_eq!(plan.name_bytes(), 6);
     assert_eq!(
         plan.capacities().unwrap().map(|p| p.desired_capacity()),
@@ -445,13 +432,6 @@ fn reflection_units_and_axis_exchange_preserve_all_seventeen_buffers_and_exact_w
         Some(TableRange::new(4, 0))
     );
     assert!(output.mesh_instances[3].morph_weights.is_none());
-    let mut validation = Control::default();
-    assert!(
-        plan.validate_correspondence(&output, &mut validation)
-            .unwrap()
-    );
-    assert_eq!(validation.completed, 72);
-    assert_eq!(validation.strings, 0);
     assert_eq!(
         DeformationStorageShape::for_storage(&output).unwrap(),
         DeformationStorageShape::for_storage(&source).unwrap(),
@@ -470,10 +450,6 @@ fn a_singular_inline_correction_is_converted_without_decomposition_or_inversion(
     let matrix = output.skins[0].matrix_spaces.correction().unwrap().matrix();
     assert!(matrix.is_finite() && matrix.is_affine());
     assert_matrix_bits(matrix, singular_expected());
-    assert!(
-        plan.validate_correspondence(&output, &mut Control::default())
-            .unwrap()
-    );
 }
 
 #[test]
@@ -504,15 +480,10 @@ fn identity_and_winding_only_are_bit_exact_and_planning_allocates_no_cache() {
         assert_eq!(allocations.bytes_total, 0);
         let plan = plan.unwrap();
         assert!(!plan.changes_storage());
-        assert!(
-            plan.validate_correspondence(&source, &mut Control::default())
-                .unwrap()
-        );
         let output = plan.materialize(&mut Control::default()).unwrap().0;
-        assert!(
-            plan.validate_correspondence(&output, &mut Control::default())
-                .unwrap()
-        );
+        assert_float_bits(&output.morph_values, &source.morph_values);
+        assert_float_bits(&output.morph_weights, &source.morph_weights);
+        assert_eq!(output.joints, source.joints);
         assert_matrix_bits(output.inverse_bind_matrices[0], singular());
     }
 }
@@ -571,10 +542,8 @@ fn normal_and_three_lane_tangent_ignore_units_and_keep_authored_magnitudes() {
             )
             .unwrap();
             assert!(!plan.changes_storage());
-            assert!(
-                plan.validate_correspondence(&source, &mut Control::default())
-                    .unwrap()
-            );
+            let output = plan.materialize(&mut Control::default()).unwrap().0;
+            assert_float_bits(&output.morph_values, &[f32::MAX, f32::from_bits(1), -0.0]);
         }
         let plan =
             DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
@@ -607,10 +576,6 @@ fn change_detection_includes_signed_zero_but_not_empty_or_unaffected_payloads() 
         output.morph_deltas[0].payload,
         StoredMorphDeltaPayload::Sparse { .. }
     ));
-    assert!(
-        plan.validate_correspondence(&output, &mut Control::default())
-            .unwrap()
-    );
 }
 
 #[test]
@@ -725,157 +690,10 @@ fn shape_and_compact_value_coverage_use_the_production_factory_and_checked_range
 }
 
 #[test]
-fn correspondence_rejects_changed_bits_descriptors_preserved_pools_and_foreign_source() {
-    type Mutation = fn(&mut DeformationStorage);
-    let cases: &[(&str, Mutation)] = &[
-        ("skin name presence", |s| s.skins[0].name = None),
-        ("skin joints range", |s| {
-            s.skins[0].joints = TableRange::new(1, 1)
-        }),
-        ("skin bind range", |s| {
-            s.skins[0].inverse_bind_matrices = TableRange::new(1, 1)
-        }),
-        ("skeleton root", |s| s.skins[0].skeleton_root = None),
-        ("correction presence", |s| {
-            s.skins[0].matrix_spaces = SkinMatrixSpaces::canonical()
-        }),
-        ("correction spaces", |s| {
-            let matrix = s.skins[0].matrix_spaces.correction().unwrap().matrix();
-            s.skins[0].matrix_spaces = SkinMatrixSpaces::canonical().with_correction(
-                SkinMatrixCorrection::new(
-                    SkinMatrixSpace::Scene,
-                    SkinMatrixSpace::MeshInstanceLocal,
-                    matrix,
-                )
-                .unwrap(),
-            );
-        }),
-        ("correction signed zero", |s| {
-            let mut matrix = s.skins[0].matrix_spaces.correction().unwrap().matrix();
-            matrix.cols[3][2] = 0.0;
-            s.skins[0].matrix_spaces = correction(matrix);
-        }),
-        ("logical definitions", |s| {
-            s.logical_morphs[0].definitions = TableRange::new(0, 1)
-        }),
-        ("logical weights", |s| {
-            s.logical_morphs[0].default_weights = TableRange::new(1, 2)
-        }),
-        ("definition mesh", |s| {
-            s.morph_definitions[0].logical_mesh = StoredLogicalMeshIndex(1)
-        }),
-        ("definition ordinal", |s| {
-            s.morph_definitions[0].target_ordinal = 1
-        }),
-        ("stable identity", |s| {
-            s.morph_definitions[0].stable_identity = MorphTargetIdentity::new(0)
-        }),
-        ("definition empty name", |s| {
-            s.morph_definitions[0].name = None
-        }),
-        ("influence presence", |s| s.primitives[1].influences = None),
-        ("influence offsets range", |s| {
-            s.primitives[0].influences.as_mut().unwrap().vertex_offsets = TableRange::new(1, 4)
-        }),
-        ("influence columns range", |s| {
-            s.primitives[0].influences.as_mut().unwrap().influences = TableRange::new(1, 2)
-        }),
-        ("primitive target range", |s| {
-            s.primitives[0].morph_targets = TableRange::new(1, 1)
-        }),
-        ("target primitive", |s| s.morph_targets[0].primitive = 1),
-        ("target ordinal", |s| s.morph_targets[0].target_ordinal = 1),
-        ("target delta range", |s| {
-            s.morph_targets[0].deltas = TableRange::new(1, 2)
-        }),
-        ("delta target", |s| {
-            s.morph_deltas[0].target = StoredMorphTargetIndex(1)
-        }),
-        ("delta semantic", |s| {
-            s.morph_deltas[0].semantic = MorphDeltaSemantic::Normal
-        }),
-        ("delta dense range", |s| {
-            s.morph_deltas[0].payload = StoredMorphDeltaPayload::Dense(TableRange::new(3, 9))
-        }),
-        ("delta representation", |s| {
-            s.morph_deltas[1].payload = StoredMorphDeltaPayload::Dense(TableRange::new(9, 3))
-        }),
-        ("sparse logical count", |s| {
-            if let StoredMorphDeltaPayload::Sparse { logical_count, .. } =
-                &mut s.morph_deltas[1].payload
-            {
-                *logical_count = 4;
-            }
-        }),
-        ("sparse range", |s| {
-            if let StoredMorphDeltaPayload::Sparse { indices, .. } = &mut s.morph_deltas[1].payload
-            {
-                *indices = TableRange::new(1, 0);
-            }
-        }),
-        ("empty sparse presence", |s| {
-            s.morph_deltas[3].payload = StoredMorphDeltaPayload::Dense(TableRange::new(21, 0))
-        }),
-        ("instance skin", |s| {
-            s.mesh_instances[0].skin = Some(StoredSkinIndex(1))
-        }),
-        ("override presence", |s| {
-            s.mesh_instances[2].morph_weights = None
-        }),
-        ("override range", |s| {
-            s.mesh_instances[0].morph_weights = Some(TableRange::new(0, 2))
-        }),
-        ("joint reference", |s| s.joints[0] = StoredNodeIndex(1)),
-        ("bind value", |s| {
-            s.inverse_bind_matrices[0].cols[3][0] += 1.0
-        }),
-        ("bind signed zero", |s| {
-            s.inverse_bind_matrices[0].cols[0][3] = -0.0
-        }),
-        ("name byte", |s| s.names[0] = b'S'),
-        ("offset", |s| s.influence_vertex_offsets[1] = 1),
-        ("palette index", |s| s.influence_joints[0] = 1),
-        ("influence signed zero", |s| s.influence_weights[1] = 0.0),
-        ("source tie order", |s| s.influence_source_orders[0] = 0),
-        ("default weight bit", |s| s.morph_weights[0] = 0.0),
-        ("override weight bit", |s| s.morph_weights[3] = 0.0),
-        ("morph component", |s| s.morph_values[0] += 1.0),
-        ("explicit normal zero", |s| s.morph_values[10] = 0.0),
-        ("sparse vertex index", |s| s.morph_sparse_indices[0] = 0),
-        ("pool length", |s| {
-            s.morph_values.pop();
-        }),
-    ];
-    let source = fixture();
-    let plan =
-        DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    for &(name, mutate) in cases {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-        mutate(&mut actual);
-        assert!(
-            !plan
-                .validate_correspondence(&actual, &mut Control::default())
-                .unwrap(),
-            "{name}"
-        );
-    }
-    let mut foreign = fixture();
-    foreign.morph_weights[2] = 2.5;
-    let foreign_plan =
-        DeformationSpacePlan::try_new(&foreign, reflected(), &mut Control::default()).unwrap();
-    let actual = foreign_plan.materialize(&mut Control::default()).unwrap().0;
-    assert!(
-        !plan
-            .validate_correspondence(&actual, &mut Control::default())
-            .unwrap()
-    );
-}
-
-#[test]
-fn every_preflight_and_correspondence_action_is_interruptible_and_cannot_be_omitted() {
+fn every_preflight_action_is_interruptible() {
     let source = fixture();
     let mut planning = Control::default();
-    let plan = DeformationSpacePlan::try_new(&source, reflected(), &mut planning).unwrap();
+    DeformationSpacePlan::try_new(&source, reflected(), &mut planning).unwrap();
     for before in 0..planning.completed {
         let mut control = Control {
             stop: Some(before),
@@ -885,24 +703,6 @@ fn every_preflight_and_correspondence_action_is_interruptible_and_cannot_be_omit
             DeformationSpacePlan::try_new(&source, reflected(), &mut control),
             Err(DeformationSpacePlanError::Control(Interrupted(value))) if value == before
         ));
-        assert_eq!(control.completed, before);
-    }
-    let actual = plan.materialize(&mut Control::default()).unwrap().0;
-    for before in 0..plan.correspondence_work() {
-        let mut control = Control {
-            stop: Some(before),
-            ..Control::default()
-        };
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Err(Interrupted(before))
-        );
-        assert_eq!(control.completed, before);
-        let mut control = Control {
-            omit: Some(before),
-            ..Control::default()
-        };
-        assert!(!plan.validate_correspondence(&actual, &mut control).unwrap());
         assert_eq!(control.completed, before);
     }
 }
@@ -940,14 +740,9 @@ fn materialization_releases_all_partial_buffers_at_every_cancellation_and_unwind
         assert_eq!(allocations.count_current, 0);
         assert_eq!(allocations.bytes_current, 0);
     }
-    let original = fixture();
-    let identity =
-        DeformationSpacePlan::try_new(&original, units(1.0), &mut Control::default()).unwrap();
-    assert!(
-        identity
-            .validate_correspondence(&source, &mut Control::default())
-            .unwrap()
-    );
+    assert_matrix_bits(source.inverse_bind_matrices[0], singular());
+    assert_float_bits(&source.morph_values[..3], &[1.0, 2.0, 3.0]);
+    assert_eq!(source.names, b"skin\xCE\xBC");
 }
 
 #[test]
@@ -1015,18 +810,12 @@ fn converted_values_are_qualified_inside_real_writes_and_numeric_failures_releas
         assert_eq!(allocations.count_current, 0, "{name}");
         assert_eq!(allocations.bytes_current, 0, "{name}");
     }
-    let identity =
-        DeformationSpacePlan::try_new(&source, units(1.0), &mut Control::default()).unwrap();
-    let original = fixture();
-    assert!(
-        identity
-            .validate_correspondence(&original, &mut Control::default())
-            .unwrap()
-    );
+    assert_matrix_bits(source.inverse_bind_matrices[0], singular());
+    assert_float_bits(&source.morph_values[..3], &[1.0, 2.0, 3.0]);
 }
 
 #[test]
-fn successful_build_owns_exactly_the_seventeen_nonempty_buffers_and_comparison_allocates_nothing() {
+fn successful_build_owns_exactly_the_seventeen_nonempty_buffers() {
     let source = fixture();
     let plan =
         DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
@@ -1037,15 +826,6 @@ fn successful_build_owns_exactly_the_seventeen_nonempty_buffers_and_comparison_a
     assert_eq!(allocations.count_total, 17);
     assert_eq!(allocations.count_current, 0);
     assert_eq!(allocations.bytes_current, 0);
-    let actual = plan.materialize(&mut Control::default()).unwrap().0;
-    let allocations = allocation_counter::measure(|| {
-        assert!(
-            plan.validate_correspondence(&actual, &mut Control::default())
-                .unwrap()
-        );
-    });
-    assert_eq!(allocations.count_total, 0);
-    assert_eq!(allocations.bytes_total, 0);
 }
 
 #[test]
@@ -1061,12 +841,12 @@ fn empty_storage_needs_no_work_or_allocations_and_can_be_shared() {
     let plan = DeformationSpacePlan::try_new(&source, reflected(), &mut control).unwrap();
     assert_eq!(control.completed, 0);
     assert_eq!(plan.work(), 0);
-    assert_eq!(plan.correspondence_work(), 0);
     assert_eq!(plan.name_bytes(), 0);
     assert!(!plan.changes_storage());
     let allocations = allocation_counter::measure(|| {
         let output = plan.materialize(&mut control).unwrap().0;
-        assert!(plan.validate_correspondence(&output, &mut control).unwrap());
+        assert!(output.skins.is_empty());
+        assert!(output.morph_values.is_empty());
         drop(output);
     });
     assert_eq!(control.completed, 0);

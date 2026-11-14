@@ -105,7 +105,7 @@ append a permanent derivation history to every affected owner.
 Selection preserves the source reference while copying or projecting a retained
 attribute declaration. Generated Normal/Tangent descriptors have no direct
 origin, and deleting a descriptor removes its attachment. Space conversion
-preserves the reference and compares it in its existing correspondence check.
+preserves the reference in its actual source-bound descriptor writer.
 The remaining flat-origin owner domains do not change under a geometry selection,
 so origin-only edits do not scan or rewrite those rows. Attribute entity metadata
 still follows actual owner remapping and may require a profile-state rewrite.
@@ -114,8 +114,8 @@ the destination. An entirely shared profile introduces no new source/resource,
 origin or metadata reference to validate. Actual consumed construction work still
 passes its total limit check. Fresh Profile construction checks references against
 the complete actual domain layout and the same source inventory. Space shares
-the exact Profile owners and preserves their addresses through actual domain
-correspondence. Neither route repeats those writer checks at final relation
+the exact Profile owners; its private domain writers preserve their addresses.
+Neither route repeats those writer checks at final relation
 closure; new Selected metadata owners still close against the actual destination.
 The remaining domain relations and real Validate boundary stay in place. There
 is no generic validation inheritance mode.

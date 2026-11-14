@@ -20,6 +20,7 @@ the two rounds, in microseconds.
 | Common Scene editing | Canonical profile rows were sorted again after an order-preserving owner remap | Named-mesh GLB256 prepare: 339.271 / 336.3955 → 258.8125 / 267.208 | Ordinary matched supplementary workload; 23.715 / 20.567% repeated reduction beyond both IQRs, with zero repeated regressions across eight observed paths |
 | Common sparse normal scaling | A full-domain magnitude reduction did a binary lookup for every logical vertex, repeatedly observing the same implicit default | Public normal operation, 100003 logical / two explicit Position rows: 399.271 / 423.396 → 24.5205 / 23.708 | Matched fresh public caller, same complete imported/prepared snapshots and exact output bits; 14319 → 33 actual actions, unchanged 960-byte staging peak; not an ordinary Assimp comparison |
 | Common Attribute origin ownership | Inserting a generated attribute changed flat owner addresses and rebuilt every direct-origin row | Named-mesh GLB256 prepare: 254.458 / 261.000 → 198.3545 / 200.1875 | Ordinary matched supplementary workload; 22.05 / 23.30% repeated reduction, unchanged complete snapshots; contemporary Assimp: 43.604 / 44.854 |
+| Common Scene-space construction | Private checked writers were followed by a second complete conversion/comparison using the same helpers, then Fresh relation replay over unchanged references | Complete public Grid128 Space conversion: 5705.750 / 5732.6875 → 2698.896 / 2683.6875 | Matched fresh public caller; five of six first-conversion paths improve repeatedly, eighteen complete input/output snapshot pairs match and operation peaks stay equal; not an Assimp Space ratio or original-task replacement |
 | glTF declaration reader | A generic structural tree was retained and replayed to build typed declarations despite having no remaining production consumer | Shared1024 import: 3506.792 / 3556.437 → 3380.083 / 3398.604 | Ordinary matched format-local experiment; six repeated gains across scaling/permuted paths, with no repeated regression |
 
 The source and qualification details are in the
@@ -31,8 +32,19 @@ The [edited-profile order cut](2026-11-14-edited-profile-order.md) records the
 subsequent common edit repair.
 The [sparse F64 magnitude query](2026-11-14-sparse-f64-magnitude.md) now removes
 the logical sparse traversal while retaining the identical full-domain maximum.
-All seven remove real work; none justifies removing finite checks, source-domain
+The [checked Space writer cut](2026-11-15-space-checked-writes.md) removes
+redundant output recomputation after a private same-source constructor while
+preserving complete source preflight and actual writer predicates.
+All eight remove real work; none justifies removing finite checks, source-domain
 semantics or cancellation as a group.
+
+The latest [Space-cut complete qualification](2026-11-15-space-checked-writes.md)
+passes 2895 workspace tests, strict checks, public/package consumers, actual
+archives, both original 110-path rounds and five RSS cases. Its ordinary small
+OBJ Prepare is 42.8545 / 42.771 us versus Assimp 5.2505 / 5.1255 us; STL1 Import
+is 76.1665 / 84.333 us versus 15.042 / 16.8545 us. Both rounds retain the same
+sixteen historical 3x breaches and have 47 paths above 1.2x. Those values remain
+unresolved rather than being replaced by the separate Space gains.
 
 ## Causes located without an effective production repair
 
@@ -280,6 +292,11 @@ Assimp5.313/5.416us; STL1 Import remains81.6045/92.875us versus
   it. A parallel table keyed by mutable flattened addresses can turn a local
   field insertion into a full rewrite. Keep independent source inventories and
   real metadata remapping rather than introducing persistent ID machinery.
+- A functional invariant does not prescribe a second runtime algorithm. When
+  one private constructor owns immutable input and every output write, qualify
+  new values at those writes and test the result independently. Do not recompute
+  the same conversion over every output merely to endorse the writer, or retain
+  a full Fresh reference scan when its address columns never changed.
 - Distinguish repeated source qualification from checks on newly computed
   values. Exact-product arithmetic, degeneracy errors and rounded-output
   qualification cannot be removed merely because the input Scene is valid.

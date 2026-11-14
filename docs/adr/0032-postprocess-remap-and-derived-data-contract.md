@@ -69,9 +69,10 @@ on return. A candidate cannot complete through a foreign operation.
 Selected construction qualifies source coordinates, origin domains, shape, precision and generated
 field conventions at its closed writer boundary. Attribute source references follow the actual
 declarations; unchanged source inventories and other origin domains share. Rewritten metadata
-owners close against the actual destination. Space conversion retains explicit source/result
-correspondence and full destination relation closure. Fresh construction also retains its full
-relation closure. No retained Scene proof, encoded evidence record, detached publication permit,
+owners close against the actual destination. Space conversion binds one immutable source to its
+complete preflight and private checked writers. Those writers preserve reference columns and
+qualify new values without repeating the conversion over the output or replaying Fresh relations.
+Fresh construction retains genuine deferred-target closure. No retained Scene proof, encoded evidence record, detached publication permit,
 bind/attach assembly or fallback publication product participates in this route.
 
 Before completion, preparation releases generated values, mappings, temporary descriptors, validation
@@ -238,9 +239,9 @@ and other origin domains introduce no new references. Actual rewritten metadata 
 against output, including shifted attributes; entirely shared profile state has no relation
 traversal. It creates no operation/options history or all-owner coverage requirement.
 The direct operation checks source and operation bindings. This constructor does not accept a
-global validation switch, caller skip flag, inherited proof or transported count plan. Space keeps
-its separate correspondence contract and full relation closure; fresh construction keeps full
-relation closure. The catalog includes actual selection, core construction/relations, account/table
+global validation switch, caller skip flag, inherited proof or transported count plan. Space's
+source-bound checked writers own its new values and preserved references; Fresh keeps its actual
+deferred relation closure. The catalog includes actual selection, core construction/relations, account/table
 sharing and typed evidence copying. Conservative control debt is separate from this
 budget. Earlier action vocabularies have no supported numeric conversion or compatibility alias.
 `NormalOptions` contains only
@@ -410,16 +411,17 @@ Primitive, Attribute, Skin, MorphDelta, AnimationChannel, Camera, Light, Materia
 owners retain their own attachments together with the input Scene's attachments as operation
 parents. An appearance owner is selected only when its own converted value changes bits; copying
 an unchanged row into a rebuilt table does not change that row's provenance. Metadata descriptors
-and immutable payloads retain their owners and values. Central validation compares the actual
-replacement tables with the exact borrowed source plan, including preserved values, and validates
-all published conversion facts.
+and immutable payloads retain their owners and values. The private source-bound constructor owns
+all actual writes and derives publication facts from that same conversion and destination. It
+accepts no external destination factory or converted-value callback.
 
 One closed `SceneSpacePlan` constructs node, geometry, deformation, animation, spatial, and
 appearance plans against the same immutable `SceneTables` and conversion. Its private fields
 prevent replacement of an individual domain plan; binding it to another Scene root fails by
 pointer identity before profile planning even when both Scenes have the same generation.
-Preflight covers every numeric payload before retained output admission. Its fixed correspondence
-and rebuilt-name costs are reused by execution and validation rather than reconstructed later.
+Preflight covers every numeric payload before retained output admission. Actual writers keep
+their capacity/work admission and rebuilt-name costs. There is no post-write second conversion
+or retained comparison-work quote.
 Inverse binds and skin corrections use matrix conjugation, morph deltas follow their semantic
 linear map, and animation values and cubic derivatives follow their target map under ADR 0008.
 Quaternion signs, zero/nonunit derivatives, names, f64 times/rates, source order, sparse presence,
@@ -428,16 +430,16 @@ influence rows, and morph weights are preserved.
 Unchanged deformation and animation bits share their complete retained owners. Profile selection
 exhausts each relevant skin/morph/channel payload, including unchanged curve streams, without
 stopping after the first difference. Lineage and state construction each admit their own complete
-selection pass. Winding-only and declaration-only edits bypass these selection scans while still
-checking actual shared-domain correspondence.
+selection pass. Winding-only and declaration-only edits bypass these selection scans while
+preserving unchanged owners through the same closed constructor.
 
 Camera/light intrinsic reference axes compose as `B' = Q B`, including reflections. Camera
 clipping distances and orthographic half-extents, and finite light ranges, scale with units.
 Node counts, hierarchy, attachments, and logical references remain unchanged, including through
 repeated conversions. FOV/aspect, cone angles, canonical tint, and photometric intensity retain
 their bits. Rounded camera planes must still satisfy their strict ordering. The same source-bound
-spatial plan preflights and checks actual correspondence; no separate declaration-only validator
-can approve an unconverted definition.
+spatial plan preflights and writes each checked converted definition. In particular its actual
+camera writer reconstructs the projection after final rounding; finite values alone are insufficient.
 
 Supplemental material thickness and signed Displacement binding strength are Scene-unit lengths.
 For positive unit ratio `s`, each becomes `f32(f64(value) * s)` through the checked length map.
@@ -451,12 +453,11 @@ normal-map strengths remain dimensionless. The canonical binding model admits on
 Appearance preflight visits every binding and material, including unchanged values, before any
 retained replacement. Changed bits require a new `AppearanceRows` owner with the same five row
 counts; unchanged bits share that owner. Both paths share the exact `AppearancePayloads` owner for
-the two byte pools. Correspondence first checks payload-owner pointer identity, then compares every
-row with its expected converted or preserved value. Byte equality in a newly copied payload owner
-does not satisfy the plan. Row construction and correspondence each admit one action per row in
+the two byte pools. The constructor directly shares that payload owner and the writer copies
+unchanged reference columns while checking new converted lengths. Row construction admits one action per row in
 the five tables, with no image/text copy or byte scan. The appearance contribution to rebuilt
 name-byte admission is zero. This does not remove the pools from the candidate's canonical-byte
-footprint or bypass central semantic validation. Fixed-size Material/TextureBinding provenance
+footprint or bypass actual writer predicates. Fixed-size Material/TextureBinding provenance
 selection fits its existing profile-row action and adds no payload traversal or selection cache.
 
 The remaining capability boundary concerns unknown spatial semantics. Custom attributes reject
@@ -617,7 +618,7 @@ These are integration obligations, not results claimed by this document update.
 
 - Preparation scratch and rejected partial buffers are destroyed before consuming completion.
 - Selected source domains, sparse defaults, scalar bits, dependency widths and generated conventions
-  qualify at the writer; Space retains its exact source/result correspondence.
+  qualify at the writer; Space retains exact source binding and checked conversion at actual writes.
 - Bounded work and cancellation cover preparation, evidence copying and actual relation validation.
   Requested rejection cannot overwrite a first trusted runtime cause.
 - Final control rejection, generation exhaustion, foreign candidate or local completion failure exposes

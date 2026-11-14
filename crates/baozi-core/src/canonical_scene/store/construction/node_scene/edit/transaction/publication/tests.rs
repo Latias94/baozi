@@ -464,7 +464,7 @@ fn dropping_a_candidate_or_accepted_completion_releases_only_the_derived_branch(
 }
 
 #[test]
-fn direct_edit_keeps_the_cumulative_construction_and_relation_work_limit() {
+fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
     let factory = test_factory();
     let original =
         try_build_single_trs_scene(test_account(&factory, 1024), SceneGenerationId::reserve)
@@ -483,6 +483,7 @@ fn direct_edit_keeps_the_cumulative_construction_and_relation_work_limit() {
         .dimension(policy.work_dimension)
         .unwrap()
         .consumed();
+    let maximum = total - 1;
     drop(completed);
     let (mut operation, _, evidence_dimension) =
         direct_scene_edit_operation(&input, OperationControl::default());
@@ -492,22 +493,33 @@ fn direct_edit_keeps_the_cumulative_construction_and_relation_work_limit() {
     let cause = match build_direct_scene_edit(
         SceneEditTransaction::space(
             resolved,
-            SceneValidationLimits::default().with_max_work(total - 1),
+            SceneValidationLimits::default().with_max_work(maximum),
         ),
         &mut operation,
         evidence_dimension,
     ) {
-        Ok(_) => panic!("construction and final relations must share one cumulative limit"),
+        Ok(_) => panic!("preflight and actual writes must share one cumulative limit"),
         Err(cause) => cause,
     };
-    assert!(matches!(cause, SceneEditRejection::Limit {
-        resource: "Scene work", unit: super::super::SceneEditLimitUnit::WorkActions, actual, maximum,
-    } if actual > maximum && maximum == total - 1));
-    drop(
-        operation
-            .finish_without_output(Some(cause.stable_code()), final_progress())
-            .unwrap(),
+    assert!(matches!(
+        cause,
+        SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+            baozi_operation::LedgerCause::LimitExceeded { value, limit, .. }
+        )) if value > limit && limit == maximum
+    ));
+    let completed = operation
+        .finish_without_output(Some(cause.stable_code()), final_progress())
+        .unwrap();
+    assert!(
+        completed
+            .snapshot
+            .as_ref()
+            .dimension(policy.work_dimension)
+            .unwrap()
+            .consumed()
+            <= maximum
     );
+    drop(completed);
     drop(input);
     drop(original.report);
     assert_eq!(factory.snapshot().live_accounts(), 0);

@@ -1,6 +1,6 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crate::math::{Color, Vec3};
+use crate::math::Color;
 use crate::scene_space::{Axis, FrontFaceWinding, Handedness, UvOrigin};
 use crate::{LocalAxes, TargetSpace};
 
@@ -12,7 +12,6 @@ struct Control {
     attempted: u64,
     strings: u64,
     stop: Option<u64>,
-    omit: Option<u64>,
     panic_before: Option<u64>,
     panic_after: Option<u64>,
 }
@@ -48,18 +47,6 @@ impl TypedStorageBuildControl for Control {
 
     fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         self.execute(true, action)
-    }
-}
-
-impl TypedStorageValidationControl for Control {
-    type Error = u64;
-
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        if self.omit == Some(self.completed) {
-            self.attempted += 1;
-            return Ok(None);
-        }
-        self.execute(false, action).map(Some)
     }
 }
 
@@ -232,15 +219,18 @@ fn reflection_permutation_and_units_convert_complete_definitions_in_source_order
     assert_eq!(actual.lights[4].kind().range(), None);
     for (&source, &actual) in source.lights.iter().zip(&actual.lights) {
         assert_eq!(source.kind().category(), actual.kind().category());
-        assert!(same_optional_float(
-            source.kind().inner_cone_radians(),
-            actual.kind().inner_cone_radians()
-        ));
-        assert!(same_optional_float(
-            source.kind().outer_cone_radians(),
-            actual.kind().outer_cone_radians()
-        ));
-        assert!(same_emission(source, actual));
+        assert_eq!(
+            source.kind().inner_cone_radians().map(f32::to_bits),
+            actual.kind().inner_cone_radians().map(f32::to_bits)
+        );
+        assert_eq!(
+            source.kind().outer_cone_radians().map(f32::to_bits),
+            actual.kind().outer_cone_radians().map(f32::to_bits)
+        );
+        assert_eq!(source.tint().x.to_bits(), actual.tint().x.to_bits());
+        assert_eq!(source.tint().y.to_bits(), actual.tint().y.to_bits());
+        assert_eq!(source.tint().z.to_bits(), actual.tint().z.to_bits());
+        assert_eq!(source.intensity().to_bits(), actual.intensity().to_bits());
     }
     assert_eq!(actual.space.handedness, Handedness::Left);
     assert_eq!(actual.space.up_axis, Axis::PositiveZ);
@@ -254,10 +244,6 @@ fn reflection_permutation_and_units_convert_complete_definitions_in_source_order
         FrontFaceWinding::CounterClockwise
     );
     assert_eq!(actual.space.uv_origin, source.space.uv_origin);
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut Control::default()),
-        Ok(true)
-    );
 }
 
 #[test]
@@ -283,16 +269,13 @@ fn all_48_intrinsic_frames_round_trip_reflections_without_rebuilding_a_missing_a
                 let camera =
                     CameraProjection::perspective(frame, 1.0, None, 0.125, Some(64.0)).unwrap();
                 let converted = convert_camera(camera, conversion).unwrap();
-                assert!(same_camera(
-                    camera,
-                    convert_camera(converted, inverse).unwrap()
-                ));
+                assert_eq!(camera, convert_camera(converted, inverse).unwrap());
                 let light = light(LightKind::spot(Some(8.0), 0.25, 0.5).unwrap(), frame, 3.0);
                 let converted = convert_light(light, conversion).unwrap();
-                assert!(same_light(
-                    light,
-                    convert_light(converted, inverse).unwrap()
-                ));
+                let restored = convert_light(converted, inverse).unwrap();
+                assert_eq!(light, restored);
+                assert_eq!(light.tint().y.to_bits(), restored.tint().y.to_bits());
+                assert_eq!(light.intensity().to_bits(), restored.intensity().to_bits());
                 count += 1;
             }
         }
@@ -494,7 +477,12 @@ fn light_range_failures_are_numeric_and_do_not_scale_photometric_intensity_or_co
         let owner = just_light(source);
         let plan = SpatialSpacePlan::try_new(&owner, units(0.5), &mut Control::default()).unwrap();
         let actual = plan.materialize(&mut Control::default()).unwrap().0;
-        assert!(same_light(source, actual.lights[0]));
+        let actual = actual.lights[0];
+        assert_eq!(source, actual);
+        assert_eq!(source.tint().x.to_bits(), actual.tint().x.to_bits());
+        assert_eq!(source.tint().y.to_bits(), actual.tint().y.to_bits());
+        assert_eq!(source.tint().z.to_bits(), actual.tint().z.to_bits());
+        assert_eq!(source.intensity().to_bits(), actual.intensity().to_bits());
     }
 }
 
@@ -518,30 +506,18 @@ fn preflight_counts_two_capacities_inline_space_and_every_row_without_allocating
         [3, 5]
     );
     assert_eq!(plan.work(), 9);
-    assert_eq!(plan.correspondence_work(), 9);
     let mut control = Control::default();
     let actual = plan.materialize(&mut control).unwrap().0;
     assert_eq!(control.completed, 9);
     assert_eq!(control.strings, 0);
-    let mut control = Control::default();
-    let allocations = allocation_counter::measure(|| {
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Ok(true)
-        );
-    });
-    assert_eq!(allocations.count_total, 0);
-    assert_eq!(allocations.bytes_total, 0);
-    assert_eq!(control.completed, 9);
-    assert_eq!(control.attempted, 9);
+    assert_eq!(actual.cameras.len(), 3);
+    assert_eq!(actual.lights.len(), 5);
 }
 
 #[test]
-fn every_preflight_and_correspondence_action_preserves_control_failures() {
+fn every_preflight_action_preserves_control_failures() {
     let source = fixture();
     let conversion = reflected();
-    let plan = SpatialSpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
-    let actual = plan.materialize(&mut Control::default()).unwrap().0;
     for stop in 0..9 {
         let mut control = Control {
             stop: Some(stop),
@@ -556,26 +532,6 @@ fn every_preflight_and_correspondence_action_preserves_control_failures() {
         assert_eq!(control.completed, stop);
         assert_eq!(control.attempted, stop + 1);
         assert_eq!(allocations.count_total, 0);
-        let mut control = Control {
-            stop: Some(stop),
-            ..Control::default()
-        };
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Err(stop)
-        );
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
-        let mut control = Control {
-            omit: Some(stop),
-            ..Control::default()
-        };
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Ok(false)
-        );
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
     }
 }
 
@@ -617,21 +573,25 @@ fn every_materialization_action_releases_both_buffers_on_interruption_and_unwind
             assert_eq!(allocations.bytes_current, 0);
         }
     }
-    assert!(same_space(&source.space, &original_space));
-    assert!(
-        source
-            .cameras
-            .iter()
-            .zip(original_cameras)
-            .all(|(&a, b)| same_camera(a, b))
+    assert_eq!(source.space, original_space);
+    assert_eq!(source.cameras, original_cameras);
+    assert_eq!(source.lights, original_lights);
+    assert_eq!(
+        source.lights[4]
+            .kind()
+            .inner_cone_radians()
+            .map(f32::to_bits),
+        original_lights[4]
+            .kind()
+            .inner_cone_radians()
+            .map(f32::to_bits)
     );
-    assert!(
-        source
-            .lights
-            .iter()
-            .zip(original_lights)
-            .all(|(&a, b)| same_light(a, b))
-    );
+    for (actual, original) in source.lights.iter().zip(&original_lights) {
+        assert_eq!(actual.tint().x.to_bits(), original.tint().x.to_bits());
+        assert_eq!(actual.tint().y.to_bits(), original.tint().y.to_bits());
+        assert_eq!(actual.tint().z.to_bits(), original.tint().z.to_bits());
+        assert_eq!(actual.intensity().to_bits(), original.intensity().to_bits());
+    }
 }
 
 #[test]
@@ -649,268 +609,6 @@ fn a_materialized_owner_also_releases_both_buffers_on_later_host_unwind() {
     });
     assert_eq!(allocations.count_current, 0);
     assert_eq!(allocations.bytes_current, 0);
-}
-
-fn change_perspective(camera: CameraProjection, fault: usize) -> CameraProjection {
-    let CameraProjection::Perspective(source) = camera else {
-        panic!("perspective fixture")
-    };
-    CameraProjection::perspective(
-        if fault == 0 {
-            LocalAxes::STANDARD
-        } else {
-            source.axes()
-        },
-        if fault == 1 {
-            f32::from_bits(source.vertical_fov_radians().to_bits() + 1)
-        } else {
-            source.vertical_fov_radians()
-        },
-        if fault == 2 {
-            None
-        } else if fault == 3 {
-            Some(2.0)
-        } else {
-            source.aspect_ratio()
-        },
-        if fault == 4 {
-            source.near() * 2.0
-        } else {
-            source.near()
-        },
-        if fault == 5 {
-            None
-        } else if fault == 6 {
-            Some(512.0)
-        } else {
-            source.far()
-        },
-    )
-    .unwrap()
-}
-
-fn change_orthographic(camera: CameraProjection, fault: usize) -> CameraProjection {
-    let CameraProjection::Orthographic(source) = camera else {
-        panic!("orthographic fixture")
-    };
-    CameraProjection::orthographic(
-        if fault == 0 {
-            LocalAxes::STANDARD
-        } else {
-            source.axes()
-        },
-        source.horizontal_magnification() + if fault == 1 { 1.0 } else { 0.0 },
-        source.vertical_magnification() + if fault == 2 { 1.0 } else { 0.0 },
-        if fault == 3 { 1.0 } else { source.near() },
-        source.far() + if fault == 4 { 1.0 } else { 0.0 },
-    )
-    .unwrap()
-}
-
-#[test]
-fn correspondence_rejects_projection_variants_all_parameters_presence_and_row_order() {
-    let source = fixture();
-    let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    for fault in 0..7 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-        actual.cameras[0] = change_perspective(actual.cameras[0], fault);
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut Control::default()),
-            Ok(false)
-        );
-    }
-    for fault in 0..5 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-        actual.cameras[2] = change_orthographic(actual.cameras[2], fault);
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut Control::default()),
-            Ok(false)
-        );
-    }
-    for fault in 0..4 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-        match fault {
-            0 => actual.cameras.swap(0, 1),
-            1 => actual.cameras[0] = actual.cameras[2],
-            2 => {
-                actual.cameras[1] = CameraProjection::perspective(
-                    reflected_unusual_axes(),
-                    0.75,
-                    Some(1.0),
-                    0.5,
-                    None,
-                )
-                .unwrap()
-            }
-            _ => {
-                actual.cameras[1] = CameraProjection::perspective(
-                    reflected_unusual_axes(),
-                    0.75,
-                    None,
-                    0.5,
-                    Some(256.0),
-                )
-                .unwrap()
-            }
-        }
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut Control::default()),
-            Ok(false)
-        );
-    }
-}
-
-#[test]
-fn correspondence_rejects_light_kind_axes_ranges_cones_emission_bits_and_order() {
-    let source = fixture();
-    let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    for fault in 0..12 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-        let spot = actual.lights[3];
-        match fault {
-            0 => {
-                actual.lights[3] = LightDefinition::new(
-                    LightKind::point(spot.kind().range()).unwrap(),
-                    spot.axes(),
-                    spot.emission(),
-                )
-            }
-            1 => {
-                actual.lights[3] =
-                    LightDefinition::new(spot.kind(), LocalAxes::STANDARD, spot.emission())
-            }
-            2 => {
-                actual.lights[3] = LightDefinition::new(
-                    LightKind::spot(None, 0.25, 0.75).unwrap(),
-                    spot.axes(),
-                    spot.emission(),
-                )
-            }
-            3 => {
-                actual.lights[3] = LightDefinition::new(
-                    LightKind::spot(Some(128.0), 0.25, 0.75).unwrap(),
-                    spot.axes(),
-                    spot.emission(),
-                )
-            }
-            4 => {
-                actual.lights[3] = LightDefinition::new(
-                    LightKind::spot(Some(64.0), 0.125, 0.75).unwrap(),
-                    spot.axes(),
-                    spot.emission(),
-                )
-            }
-            5 => {
-                actual.lights[3] = LightDefinition::new(
-                    LightKind::spot(Some(64.0), 0.25, 1.0).unwrap(),
-                    spot.axes(),
-                    spot.emission(),
-                )
-            }
-            6 => {
-                actual.lights[3] = spot.with_emission_parts_for_test(
-                    Vec3 {
-                        x: f32::from_bits(spot.tint().x.to_bits() + 1),
-                        ..spot.tint()
-                    },
-                    spot.intensity(),
-                )
-            }
-            7 => {
-                actual.lights[3] = spot.with_emission_parts_for_test(
-                    Vec3 {
-                        y: -0.0,
-                        ..spot.tint()
-                    },
-                    spot.intensity(),
-                )
-            }
-            8 => {
-                actual.lights[3] = spot.with_emission_parts_for_test(
-                    spot.tint(),
-                    f32::from_bits(spot.intensity().to_bits() + 1),
-                )
-            }
-            9 => {
-                actual.lights[4] =
-                    actual.lights[4].with_emission_parts_for_test(actual.lights[4].tint(), -0.0)
-            }
-            10 => {
-                actual.lights[3] = spot.with_emission_parts_for_test(
-                    Vec3 {
-                        z: f32::from_bits(spot.tint().z.to_bits() + 1),
-                        ..spot.tint()
-                    },
-                    spot.intensity(),
-                )
-            }
-            _ => actual.lights.swap(1, 2),
-        }
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut Control::default()),
-            Ok(false),
-            "fault {fault}"
-        );
-    }
-}
-
-#[test]
-fn correspondence_checks_all_space_facts_and_uv_origin() {
-    let source = fixture();
-    let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    for fault in 0..7 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-        match fault {
-            0 => actual.space.handedness = Handedness::Right,
-            1 => actual.space.up_axis = Axis::NegativeZ,
-            2 => actual.space.front_axis = Axis::NegativeY,
-            3 => actual.space.unit_scale_to_meters = Some(1.0),
-            4 => actual.space.front_face_winding = FrontFaceWinding::Clockwise,
-            5 => actual.space.uv_origin = UvOrigin::LowerLeft,
-            _ => actual.space.unit_scale_to_meters = None,
-        }
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut Control::default()),
-            Ok(false)
-        );
-    }
-}
-
-#[test]
-fn correspondence_rejects_changed_shape_and_same_shape_foreign_source_values() {
-    let source = fixture();
-    let plan = SpatialSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    for fault in 0..4 {
-        let mut actual = plan.materialize(&mut Control::default()).unwrap().0;
-        match fault {
-            0 => {
-                actual.cameras.pop();
-            }
-            1 => {
-                actual.lights.pop();
-            }
-            2 => {
-                actual.cameras.push(source.cameras[0]);
-            }
-            _ => {
-                actual.lights.push(source.lights[0]);
-            }
-        }
-        let mut control = Control::default();
-        assert_eq!(
-            plan.validate_correspondence(&actual, &mut control),
-            Ok(false)
-        );
-        assert_eq!(control.attempted, 0);
-    }
-    let mut foreign = fixture();
-    foreign.lights[1] = light(LightKind::point(Some(16.0)).unwrap(), unusual_axes(), 7.0);
-    let other = SpatialSpacePlan::try_new(&foreign, reflected(), &mut Control::default()).unwrap();
-    let actual = other.materialize(&mut Control::default()).unwrap().0;
-    assert_eq!(
-        plan.validate_correspondence(&actual, &mut Control::default()),
-        Ok(false)
-    );
 }
 
 #[test]
@@ -933,7 +631,6 @@ fn declaration_only_and_empty_owners_keep_exact_work_and_preserve_uv_origin() {
     let plan = SpatialSpacePlan::try_new(&source, conversion, &mut control).unwrap();
     assert_eq!(control.completed, 1);
     assert_eq!(plan.work(), 1);
-    assert_eq!(plan.correspondence_work(), 1);
     assert_eq!(
         plan.capacities()
             .map(|capacity| capacity.desired_capacity()),
@@ -944,11 +641,15 @@ fn declaration_only_and_empty_owners_keep_exact_work_and_preserve_uv_origin() {
         let actual = plan.materialize(&mut control).unwrap().0;
         assert_eq!(control.completed, 1);
         assert_eq!(control.strings, 0);
-        assert_eq!(actual.space.uv_origin, UvOrigin::LowerLeft);
         assert_eq!(
-            plan.validate_correspondence(&actual, &mut Control::default()),
-            Ok(true)
+            actual.space,
+            SceneSpace {
+                uv_origin: UvOrigin::LowerLeft,
+                ..SceneSpace::STANDARD_TARGET
+            }
         );
+        assert!(actual.cameras.is_empty());
+        assert!(actual.lights.is_empty());
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);

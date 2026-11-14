@@ -37,7 +37,7 @@ pub enum PostProcessOperation {
 pub enum PostProcessRunDisposition {
     /// The operation required no canonical write and preserved the caller's Scene.
     Unchanged,
-    /// A centrally validated replacement and its operation evidence were published together.
+    /// A checked replacement and its operation evidence were published together.
     Changed,
 }
 

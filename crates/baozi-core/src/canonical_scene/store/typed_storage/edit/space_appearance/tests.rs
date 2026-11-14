@@ -11,6 +11,7 @@ use crate::canonical_scene::store::typed_storage::appearance::{
     AppearancePayloads, StoredImage, StoredImageIndex, StoredSampler, StoredSamplerIndex,
     StoredTexture, StoredTextureIndex,
 };
+use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{TableRange, TextRange};
 use crate::image::{MipmapFilter, SamplerState, TexelFilter, TextureAddressMode};
 use crate::math::{Color, Vec2, Vec3};
@@ -31,7 +32,6 @@ struct Control {
     attempted: u64,
     strings: u64,
     stop: Option<u64>,
-    omit: Option<u64>,
     panic_before: Option<u64>,
     panic_after: Option<u64>,
 }
@@ -73,10 +73,6 @@ impl TypedStorageValidationControl for Control {
     type Error = u64;
 
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, Self::Error> {
-        if self.omit == Some(self.completed) {
-            self.attempted += 1;
-            return Ok(None);
-        }
         self.execute(false, action).map(Some)
     }
 }
@@ -339,14 +335,6 @@ fn reflected_conversion_scales_only_thickness_and_displacement_with_exact_row_wo
         actual.bindings[4].strength.get().to_bits(),
         (-0.0_f32).to_bits()
     );
-    let mut correspondence = Control::default();
-    assert!(
-        validate_rows_correspondence(&source, &actual, conversion, &mut correspondence).unwrap()
-    );
-    assert_eq!(
-        (correspondence.completed, correspondence.strings),
-        (FIXTURE_ROW_WORK, 0)
-    );
     assert_eq!(
         appearance_relation_work(&actual),
         Some(FIXTURE_RELATION_WORK)
@@ -390,10 +378,6 @@ fn height_strength_keeps_its_bits_while_displacement_and_thickness_scale() {
             .thickness()
             .to_bits(),
         f32::from_bits(2).to_bits()
-    );
-    assert!(
-        validate_rows_correspondence(&source, &actual, conversion, &mut Control::default())
-            .unwrap()
     );
     assert!(
         actual
@@ -515,7 +499,7 @@ fn optional_thickness_conversion_preserves_presence_and_all_dimensionless_bits()
 }
 
 #[test]
-fn correspondence_rejects_new_lobe_presence_and_authored_strength_bits() {
+fn change_detection_distinguishes_lobe_presence_and_authored_strength_bits() {
     let empty = MaterialFactors::empty();
     let present = empty
         .with_emission(EmissionFactors::try_new(Vec3::ZERO, Some(0.0)).unwrap())
@@ -635,260 +619,6 @@ fn every_preflight_action_remains_interruptible_after_the_first_changed_row() {
     assert!(preflight_rows(&source, units(0.5), &mut control).unwrap());
     assert_eq!(control.completed, FIXTURE_PREFLIGHT_WORK);
     assert_eq!(control.attempted, FIXTURE_PREFLIGHT_WORK);
-}
-
-#[test]
-fn correspondence_rejects_all_table_shapes_ranges_sampler_state_and_texture_references() {
-    let source = fixture();
-    let capacities = shape(&source).rows_capacities().unwrap();
-    for table in 0..5 {
-        for extra in [false, true] {
-            let mut actual =
-                materialize_rows(&source, units(0.5), capacities, &mut Control::default())
-                    .unwrap()
-                    .0;
-            match table {
-                0 if extra => actual.images.push(source.images[0]),
-                0 => {
-                    actual.images.pop();
-                }
-                1 if extra => actual.samplers.push(source.samplers[0]),
-                1 => {
-                    actual.samplers.pop();
-                }
-                2 if extra => actual.textures.push(source.textures[0]),
-                2 => {
-                    actual.textures.pop();
-                }
-                3 if extra => actual.bindings.push(source.bindings[0]),
-                3 => {
-                    actual.bindings.pop();
-                }
-                4 if extra => actual.materials.push(source.materials[0]),
-                4 => {
-                    actual.materials.pop();
-                }
-                _ => unreachable!(),
-            }
-            let mut control = Control::default();
-            assert!(
-                !validate_rows_correspondence(&source, &actual, units(0.5), &mut control).unwrap()
-            );
-            assert_eq!(control.attempted, 0);
-        }
-    }
-    for fault in 0..10 {
-        let mut actual = materialize_rows(&source, units(0.5), capacities, &mut Control::default())
-            .unwrap()
-            .0;
-        match fault {
-            0 => actual.images[0].payload = TableRange::new(1, 3),
-            1 => actual.images[0].payload = TableRange::new(0, 2),
-            2 => actual.images[0].media_type = None,
-            3 => actual.images[0].media_type = Some(TextRange(TableRange::new(1, 9))),
-            4 => actual.images[0].media_type = Some(TextRange(TableRange::new(0, 8))),
-            5 => actual.images.swap(0, 1),
-            6 => actual.samplers[0] = source.samplers[1],
-            7 => actual.textures[0].image = StoredImageIndex(0),
-            8 => actual.textures[0].sampler = StoredSamplerIndex(1),
-            9 => actual.textures.swap(0, 1),
-            _ => unreachable!(),
-        }
-        assert!(
-            !validate_rows_correspondence(&source, &actual, units(0.5), &mut Control::default())
-                .unwrap()
-        );
-    }
-}
-
-#[test]
-fn correspondence_rejects_binding_behavior_uv_ranges_and_signed_zero_changes() {
-    let source = fixture();
-    let capacities = shape(&source).rows_capacities().unwrap();
-    for fault in 0..17 {
-        let mut actual = materialize_rows(&source, units(0.5), capacities, &mut Control::default())
-            .unwrap()
-            .0;
-        let binding = &mut actual.bindings[0];
-        match fault {
-            0 => binding.texture = StoredTextureIndex(1),
-            1 => binding.role = TextureRole::Normal,
-            2 => binding.uv_set = 0,
-            3 => binding.channels = TextureChannelSwizzle::RGB,
-            4 => binding.color = ColorInterpretation::LinearColor,
-            5..=9 => {
-                let mut offset = binding.transform.offset();
-                let mut rotation = binding.transform.rotation_radians();
-                let mut scale = binding.transform.scale();
-                match fault {
-                    5 => offset.x = 0.0,
-                    6 => offset.y = 0.5,
-                    7 => rotation = 0.0,
-                    8 => scale.x = 2.0,
-                    9 => scale.y = -3.0,
-                    _ => unreachable!(),
-                }
-                binding.transform = TextureTransform::try_new(offset, rotation, scale).unwrap();
-            }
-            10 => binding.strength = TextureStrength::try_new(1.5).unwrap(),
-            11 => binding.blend = TextureBlendOperation::Add,
-            12 => binding.source_key = None,
-            13 => binding.source_key = Some(TextRange(TableRange::new(10, 11))),
-            14 => binding.source_key = Some(TextRange(TableRange::new(9, 10))),
-            15 => binding.source_key = Some(TextRange(TableRange::new(9, 0))),
-            16 => actual.bindings[4].strength = TextureStrength::try_new(0.0).unwrap(),
-            _ => unreachable!(),
-        }
-        assert!(
-            !validate_rows_correspondence(&source, &actual, units(0.5), &mut Control::default())
-                .unwrap()
-        );
-    }
-}
-
-#[test]
-fn correspondence_rejects_material_identity_presence_and_each_factor_groups_bits() {
-    let source = fixture();
-    let capacities = shape(&source).rows_capacities().unwrap();
-    for fault in 0..20 {
-        let mut actual = materialize_rows(&source, units(0.5), capacities, &mut Control::default())
-            .unwrap()
-            .0;
-        let material = &mut actual.materials[0];
-        let factors = material.factors;
-        let mut emissive = factors.emission().factor();
-        let mut metallic = factors.pbr_metallic_roughness();
-        let mut specular = factors.pbr_specular_glossiness();
-        let mut legacy = factors.legacy();
-        let mut clearcoat = factors.clearcoat().unwrap();
-        let mut sheen = factors.sheen().unwrap();
-        match fault {
-            0 => material.bindings = TableRange::new(1, 4),
-            1 => material.bindings = TableRange::new(0, 3),
-            2 => material.shading = ShadingModel::Unlit,
-            3 => material.alpha = AlphaMode::Blend,
-            4 => material.alpha = AlphaMode::mask(0.0).unwrap(),
-            5 => material.double_sided = false,
-            6 => material.name = None,
-            7 => material.name = Some(TextRange(TableRange::new(20, 0))),
-            8 => material.name = Some(TextRange(TableRange::new(21, 7))),
-            9 => emissive.x = 0.0,
-            10 => metallic = None,
-            11 => specular = None,
-            12 => legacy = None,
-            13 => {
-                let value = metallic.unwrap();
-                let mut color = value.base_color();
-                color.r = 0.0;
-                metallic = Some(
-                    PbrMetallicRoughnessFactors::try_new(
-                        color,
-                        value.metallic(),
-                        value.roughness(),
-                    )
-                    .unwrap(),
-                );
-            }
-            14 => {
-                let value = specular.unwrap();
-                let mut specular_color = value.specular();
-                specular_color.x = 0.0;
-                specular = Some(
-                    PbrSpecularGlossinessFactors::try_new(
-                        value.diffuse(),
-                        specular_color,
-                        value.glossiness(),
-                    )
-                    .unwrap(),
-                );
-            }
-            15 => {
-                let value = legacy.unwrap();
-                legacy = Some(
-                    LegacyMaterialFactors::try_new(
-                        value.ambient(),
-                        value.diffuse(),
-                        value.specular(),
-                        value.emissive(),
-                        0.0,
-                        value.opacity(),
-                    )
-                    .unwrap(),
-                );
-            }
-            16 => {
-                clearcoat = ClearcoatFactors::try_new(0.0, clearcoat.roughness()).unwrap();
-            }
-            17 => {
-                let mut color = sheen.color();
-                color.x = 0.0;
-                sheen = SheenFactors::try_new(color, sheen.roughness()).unwrap();
-            }
-            18 => {
-                actual.materials[1].name = None;
-            }
-            19 => {
-                actual.materials[1].factors = MaterialFactors::empty();
-            }
-            _ => unreachable!(),
-        }
-        if fault < 18 {
-            actual.materials[0].factors = factors
-                .with_emission(
-                    EmissionFactors::try_new(emissive, factors.emission().strength()).unwrap(),
-                )
-                .with_pbr_metallic_roughness(metallic)
-                .with_pbr_specular_glossiness(specular)
-                .with_legacy(legacy)
-                .with_clearcoat(Some(clearcoat))
-                .with_sheen(Some(sheen));
-        }
-        assert!(
-            !validate_rows_correspondence(&source, &actual, units(0.5), &mut Control::default())
-                .unwrap()
-        );
-    }
-}
-
-#[test]
-fn every_correspondence_action_propagates_interruption_and_rejects_omitted_work() {
-    let source = fixture();
-    let capacities = shape(&source).rows_capacities().unwrap();
-    let actual = materialize_rows(&source, units(0.5), capacities, &mut Control::default())
-        .unwrap()
-        .0;
-    for stop in 0..FIXTURE_ROW_WORK {
-        let mut control = Control {
-            stop: Some(stop),
-            ..Control::default()
-        };
-        assert_eq!(
-            validate_rows_correspondence(&source, &actual, units(0.5), &mut control),
-            Err(stop)
-        );
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
-        let mut control = Control {
-            omit: Some(stop),
-            ..Control::default()
-        };
-        assert_eq!(
-            validate_rows_correspondence(&source, &actual, units(0.5), &mut control),
-            Ok(false)
-        );
-        assert_eq!(control.completed, stop);
-        assert_eq!(control.attempted, stop + 1);
-    }
-    let mut control = Control {
-        stop: Some(FIXTURE_ROW_WORK),
-        ..Control::default()
-    };
-    assert_eq!(
-        validate_rows_correspondence(&source, &actual, units(0.5), &mut control),
-        Ok(true)
-    );
-    assert_eq!(control.completed, FIXTURE_ROW_WORK);
-    assert_eq!(control.attempted, FIXTURE_ROW_WORK);
 }
 
 #[test]

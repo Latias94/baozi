@@ -2,8 +2,8 @@
 //!
 //! Only material thickness and displacement binding strength are lengths. A positive
 //! unit ratio scales both, independently of handedness; all other fields retain their exact bits.
-//! Preflight checks every binding and material. Materialization and correspondence each charge one
-//! action per row in the five tables, without walking image bytes or text. The enclosing retained
+//! Preflight checks every binding and material. Materialization charges one action per row in
+//! the five tables, without walking image bytes or text. The enclosing retained
 //! lane admits the row owner and its five capacities; payload ownership remains shared unchanged.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
@@ -20,7 +20,6 @@ use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
     backing_totals, finish,
 };
-use super::super::validation::TypedStorageValidationControl;
 
 #[cfg(test)]
 mod tests;
@@ -89,10 +88,6 @@ impl<'a> AppearanceSpacePlan<'a> {
         0
     }
 
-    pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
-        self.work
-    }
-
     /// Local buffers drop on failure or unwind before returning to the enclosing retained lane.
     /// The result contains rows only; the source's immutable payload owner must be shared.
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
@@ -106,26 +101,6 @@ impl<'a> AppearanceSpacePlan<'a> {
             self.source.rows.as_ref(),
             self.conversion,
             capacities,
-            control,
-        )
-    }
-
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: TypedStorageValidationControl,
-    >(
-        self,
-        actual: &AppearanceStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        // Equal bytes are insufficient: sharing this immutable owner is part of the recipe.
-        // Owner identity also proves the unchanged contents without an input-sized payload walk.
-        if !std::ptr::eq(self.source.payloads.as_ref(), actual.payloads.as_ref()) {
-            return Ok(false);
-        }
-        validate_rows_correspondence(
-            self.source.rows.as_ref(),
-            actual.rows.as_ref(),
-            self.conversion,
             control,
         )
     }
@@ -246,60 +221,6 @@ fn materialize_rows<C: TypedStorageBuildControl>(
         finish(&output.materials, capacities[4])?,
     ])?;
     Ok((output, bytes, allocations))
-}
-
-fn validate_rows_correspondence<C: TypedStorageValidationControl>(
-    source: &AppearanceRows,
-    actual: &AppearanceRows,
-    conversion: SpaceConversion,
-    control: &mut C,
-) -> Result<bool, C::Error> {
-    if source.images.len() != actual.images.len()
-        || source.samplers.len() != actual.samplers.len()
-        || source.textures.len() != actual.textures.len()
-        || source.bindings.len() != actual.bindings.len()
-        || source.materials.len() != actual.materials.len()
-    {
-        return Ok(false);
-    }
-    for (source, actual) in source.images.iter().zip(&actual.images) {
-        if control.run_unit(|| {
-            source.payload == actual.payload && source.media_type == actual.media_type
-        })? != Some(true)
-        {
-            return Ok(false);
-        }
-    }
-    for (source, actual) in source.samplers.iter().zip(&actual.samplers) {
-        if control.run_unit(|| source == actual)? != Some(true) {
-            return Ok(false);
-        }
-    }
-    for (source, actual) in source.textures.iter().zip(&actual.textures) {
-        if control.run_unit(|| source.image == actual.image && source.sampler == actual.sampler)?
-            != Some(true)
-        {
-            return Ok(false);
-        }
-    }
-    for (&source, &actual) in source.bindings.iter().zip(&actual.bindings) {
-        if control.run_unit(|| {
-            convert_binding(source, conversion).is_ok_and(|expected| same_binding(expected, actual))
-        })? != Some(true)
-        {
-            return Ok(false);
-        }
-    }
-    for (&source, &actual) in source.materials.iter().zip(&actual.materials) {
-        if control.run_unit(|| {
-            convert_material(source, conversion)
-                .is_ok_and(|expected| same_material(expected, actual))
-        })? != Some(true)
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 #[derive(Debug)]

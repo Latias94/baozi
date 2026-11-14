@@ -6,26 +6,23 @@
 //! may recompute one bounded TRS tuple, never a whole curve or morph-weight tuple.
 //! The host admits both tables and all five pools before `materialize`.
 //!
-//! The complete Scene plan retains this source binding through publication and checks
-//! correspondence for rebuilt and shared owners.
+//! The complete Scene plan retains this source binding through checked materialization and
+//! publication; unchanged scalar bits share the original owner.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::SceneAnimationSamplePart;
-use crate::animation::{AnimationInterpolation, AnimationTimeDomain};
+use crate::animation::AnimationInterpolation;
 use crate::math::Quat;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::TableRange;
 use super::super::animation::build::{animation_capacities, animation_work};
-use super::super::animation::{
-    AnimationStorage, StoredAnimationChannel, StoredAnimationClip, StoredAnimationTarget,
-};
+use super::super::animation::{AnimationStorage, StoredAnimationChannel, StoredAnimationTarget};
 use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
     backing_totals, finish, push,
 };
-use super::super::validation::TypedStorageValidationControl;
 
 #[cfg(test)]
 mod tests;
@@ -111,10 +108,6 @@ impl<'a> AnimationSpacePlan<'a> {
 
     /// One action per initialized row/scalar and one string action per name byte.
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
-        self.work
-    }
-
-    pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
         self.work
     }
 
@@ -214,65 +207,6 @@ impl<'a> AnimationSpacePlan<'a> {
             finish(&actual.names, names)?,
         ])?;
         Ok((actual, bytes, allocations))
-    }
-
-    /// Proves every row field, range/presence, and scalar/byte against this exact
-    /// source. Duration, rate, and key times use bit equality; no time bounds apply.
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: TypedStorageValidationControl,
-    >(
-        self,
-        actual: &AnimationStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        if lengths(self.source) != lengths(actual) {
-            return Ok(false);
-        }
-        for (source, actual) in self.source.clips.iter().zip(&actual.clips) {
-            if control.run_unit(|| same_clip(*source, *actual))? != Some(true) {
-                return Ok(false);
-            }
-        }
-        for (&source, &actual) in self.source.times.iter().zip(&actual.times) {
-            if control.run_unit(|| source.to_bits() == actual.to_bits())? != Some(true) {
-                return Ok(false);
-            }
-        }
-        let mut source_cursors = [0; 4];
-        let mut actual_cursors = [0; 4];
-        for (&source, &row) in self.source.channels.iter().zip(&actual.channels) {
-            let Some(Some((source_streams, actual_streams))) = control.run_unit(|| {
-                same_channel(source, row).then_some(())?;
-                Some((
-                    channel_streams(self.source, source, &mut source_cursors)?,
-                    channel_streams(actual, row, &mut actual_cursors)?,
-                ))
-            })?
-            else {
-                return Ok(false);
-            };
-            for ((part, source_values), (_, actual_values)) in source_streams
-                .parts()
-                .into_iter()
-                .zip(actual_streams.parts())
-            {
-                for (scalar, &value) in actual_values.iter().enumerate() {
-                    if control.run_unit(|| {
-                        convert_scalar(self.conversion, source.target, part, source_values, scalar)
-                            .is_ok_and(|expected| expected.to_bits() == value.to_bits())
-                    })? != Some(true)
-                    {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        for (&source, &actual) in self.source.names.iter().zip(&actual.names) {
-            if control.run_unit(|| source == actual)? != Some(true) {
-                return Ok(false);
-            }
-        }
-        Ok(complete(self.source, source_cursors) && complete(actual, actual_cursors))
     }
 }
 
@@ -403,39 +337,4 @@ fn convert_scalar(
             }
         }
     }
-}
-
-fn same_clip(source: StoredAnimationClip, actual: StoredAnimationClip) -> bool {
-    source.source_index == actual.source_index
-        && source.name == actual.name
-        && source.duration.to_bits() == actual.duration.to_bits()
-        && same_time_domain(source.time_domain, actual.time_domain)
-        && source.channels == actual.channels
-}
-
-fn same_time_domain(source: AnimationTimeDomain, actual: AnimationTimeDomain) -> bool {
-    match (source, actual) {
-        (AnimationTimeDomain::Seconds, AnimationTimeDomain::Seconds) => true,
-        (
-            AnimationTimeDomain::Frames { rate: source },
-            AnimationTimeDomain::Frames { rate: actual },
-        ) => source.to_bits() == actual.to_bits(),
-        (
-            AnimationTimeDomain::Ticks { rate: source },
-            AnimationTimeDomain::Ticks { rate: actual },
-        ) => source.map(f64::to_bits) == actual.map(f64::to_bits),
-        _ => false,
-    }
-}
-
-fn same_channel(source: StoredAnimationChannel, actual: StoredAnimationChannel) -> bool {
-    source.source_index == actual.source_index
-        && source.target == actual.target
-        && source.interpolation == actual.interpolation
-        && source.pre_extrapolation == actual.pre_extrapolation
-        && source.post_extrapolation == actual.post_extrapolation
-        && source.times == actual.times
-        && source.values == actual.values
-        && source.in_tangents == actual.in_tangents
-        && source.out_tangents == actual.out_tangents
 }

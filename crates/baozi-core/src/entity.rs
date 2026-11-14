@@ -168,6 +168,7 @@ impl AuthoredTransform {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn has_same_authored_bits(self, other: Self) -> bool {
         match (self.representation, other.representation) {
             (
@@ -192,12 +193,14 @@ impl AuthoredTransform {
     }
 }
 
+#[cfg(test)]
 fn vec3_has_same_bits(left: Vec3, right: Vec3) -> bool {
     left.x.to_bits() == right.x.to_bits()
         && left.y.to_bits() == right.y.to_bits()
         && left.z.to_bits() == right.z.to_bits()
 }
 
+#[cfg(test)]
 fn quat_has_same_bits(left: Quat, right: Quat) -> bool {
     left.x.to_bits() == right.x.to_bits()
         && left.y.to_bits() == right.y.to_bits()
@@ -675,12 +678,6 @@ impl LightDefinition {
     }
     pub(crate) const fn emission(self) -> LightEmission {
         self.emission
-    }
-
-    #[cfg(test)]
-    pub(crate) const fn with_emission_parts_for_test(mut self, tint: Vec3, intensity: f32) -> Self {
-        self.emission = LightEmission { tint, intensity };
-        self
     }
 }
 

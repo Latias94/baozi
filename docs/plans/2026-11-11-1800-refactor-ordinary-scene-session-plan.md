@@ -2907,3 +2907,43 @@ requires runtime recalculation by the same conversion helpers: keep all checks
 that uniquely own new numerical predicates, source qualification or external
 values, rather than preserving a second full traversal by assumption. No new
 Space timing benefit or implementation is claimed at this checkpoint.
+
+### Let Space actual writes own their conversion (2026-11-15)
+
+The follow-up audit finds no external destination/value callback between the
+private source-bound Space writer and publication. The complete
+[checked-write cut](../reviews/2026-11-15-space-checked-writes.md) therefore
+removes six-domain post-write same-helper recomputation/comparison and its work
+quotes/helpers, followed by the redundant Fresh relation replay and edit-only
+adapter. Keep complete source preflight and share/rebuild decisions, all actual
+writer predicates, preserved reference columns, exact binding, cumulative limits,
+physical lifetime and failure-original behavior. Fresh deferred references remain
+independent. Delete comparison-only forged-output/count tests; preserve actual
+literal conversions, rounding, precision, sparse/winding and lifecycle cases.
+
+Initial Core/Postprocess1066 tests have one new fixture assertion failure:
+negative-zero spot-cone input was already canonicalized by its original
+constructor. Compare unchanged source bits against the captured original value;
+do not change production. Corrected1066 tests/six skips, strict affected lint,
+Scene9, assets145/one skip, all fuzz-target checks and fmt pass. Independent
+adversarial review has zero new P1/P2. Action contract is v30.
+
+Eighteen complete public-caller input/output snapshots match. Two reversed
+six-case first-conversion rounds establish five repeated gains/zero regressions:
+Grid1285705.750/5732.6875→2698.896/2683.6875us, STL1024
+193.6665/206.229→131.0005/129.6255us. Actual work drops and operation peaks
+stay equal; these are not RSS. Twenty-four original Import/Prepare/Pipeline
+controls have zero repeated gains/regressions and all oracles pass. This does
+not repair original small first-use Import/Prepare.
+
+Final frozen-source qualification completes at 2026-11-15 02:39 +08:00:
+workspace2895PASS/six skips,29 docs, strict workspace/assets lint, stable1.100
+library lint, all fuzz binaries/workflows, all fmts, twelve feature consumers,
+eight independent-format consumers, eight glTF conformance tests/one skip and
+ten actual archives/446 exact Rust members. Both original110-path rounds pass
+all oracles; each has47 paths above1.2x and the same sixteen above3x. The report
+exports all220 rows and five actual same-method process-RSS medians. Current
+OBJ1 Prepare42.8545/42.771us versus5.2505/5.1255us and STL1 Import
+76.1665/84.333us versus15.042/16.8545us remain unresolved. No subsequent
+preflight treatment is automatically selected from the Space result. The
+overall goal remains active.

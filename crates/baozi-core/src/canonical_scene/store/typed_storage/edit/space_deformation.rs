@@ -4,9 +4,8 @@
 //! capacities through the existing retained-storage lane before materialization. Local buffers drop
 //! on failure or unwind before control returns to that lane; this module owns no independent lease.
 //!
-//! The complete Scene plan includes this domain in numeric preflight and correspondence.
-//! Unchanged converted bits share the original owner. Rebuilt values qualify at their actual writes;
-//! the caller derives fresh actual relation requirements after reconstruction.
+//! Numeric preflight covers the complete source. Unchanged converted bits share the original
+//! owner; rebuilt values qualify at their actual writes and preserve all reference columns.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
@@ -21,7 +20,6 @@ use super::super::build::{
 };
 use super::super::deformation::build::DeformationStorageShape;
 use super::super::deformation::{DeformationStorage, StoredMorphDeltaPayload, StoredSkin};
-use super::super::validation::TypedStorageValidationControl;
 
 #[cfg(test)]
 mod tests;
@@ -182,11 +180,6 @@ impl<'a> DeformationSpacePlan<'a> {
         self.work
     }
 
-    /// Correspondence uses the same per-row/element actions as materialization, without allocation.
-    pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
-        self.work
-    }
-
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
         self.shape.name_bytes()
     }
@@ -286,115 +279,6 @@ impl<'a> DeformationSpacePlan<'a> {
         let (bytes, allocations) = backing_totals(backing)?;
         Ok((output, bytes, allocations))
     }
-
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: TypedStorageValidationControl,
-    >(
-        self,
-        actual: &DeformationStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        if DeformationStorageShape::for_storage(actual).ok() != Some(self.shape) {
-            return Ok(false);
-        }
-        macro_rules! compare {
-            ($field:ident, $same:expr) => {
-                if !compare_elements(&self.source.$field, &actual.$field, control, $same)? {
-                    return Ok(false);
-                }
-            };
-        }
-        compare!(skins, |source, actual| {
-            convert_skin(self.conversion, *source)
-                .is_ok_and(|expected| same_skin(expected, *actual))
-        });
-        compare!(logical_morphs, |source, actual| {
-            source.definitions == actual.definitions
-                && source.default_weights == actual.default_weights
-        });
-        compare!(morph_definitions, |source, actual| {
-            source.logical_mesh == actual.logical_mesh
-                && source.target_ordinal == actual.target_ordinal
-                && source.stable_identity == actual.stable_identity
-                && source.name == actual.name
-        });
-        compare!(primitives, |source, actual| {
-            source.morph_targets == actual.morph_targets
-                && match (source.influences, actual.influences) {
-                    (None, None) => true,
-                    (Some(source), Some(actual)) => {
-                        source.vertex_offsets == actual.vertex_offsets
-                            && source.influences == actual.influences
-                    }
-                    _ => false,
-                }
-        });
-        compare!(morph_targets, |source, actual| {
-            source.primitive == actual.primitive
-                && source.target_ordinal == actual.target_ordinal
-                && source.deltas == actual.deltas
-        });
-        for (source, actual_delta) in self.source.morph_deltas.iter().zip(&actual.morph_deltas) {
-            if control.run_unit(|| {
-                source.target == actual_delta.target
-                    && source.semantic == actual_delta.semantic
-                    && same_morph_payload(source.payload, actual_delta.payload)
-            })? != Some(true)
-            {
-                return Ok(false);
-            }
-            // The descriptor action above checked identical ranges. Preflight proved that all
-            // source value ranges are compact and complete, including the empty streams.
-            let range = morph_values(source.payload);
-            let Some(source_values) = range.get(&self.source.morph_values) else {
-                return Ok(false);
-            };
-            let Some(actual_values) = range.get(&actual.morph_values) else {
-                return Ok(false);
-            };
-            for (source_tuple, actual_tuple) in source_values
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .zip(actual_values.as_chunks::<3>().0)
-            {
-                for (component, &actual) in actual_tuple.iter().enumerate() {
-                    if control.run_unit(|| {
-                        convert_morph_component(
-                            self.conversion,
-                            source.semantic,
-                            source_tuple,
-                            component,
-                        )
-                        .is_ok_and(|expected| expected.to_bits() == actual.to_bits())
-                    })? != Some(true)
-                    {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        compare!(mesh_instances, |source, actual| {
-            source.skin == actual.skin && source.morph_weights == actual.morph_weights
-        });
-        compare!(joints, |source, actual| source == actual);
-        compare!(inverse_bind_matrices, |source, actual| {
-            convert_affine_matrix(self.conversion, *source)
-                .is_ok_and(|expected| same_matrix(expected, *actual))
-        });
-        compare!(names, |source, actual| source == actual);
-        compare!(influence_vertex_offsets, |source, actual| source == actual);
-        compare!(influence_joints, |source, actual| source == actual);
-        compare!(influence_weights, |source, actual| {
-            source.to_bits() == actual.to_bits()
-        });
-        compare!(influence_source_orders, |source, actual| source == actual);
-        compare!(morph_weights, |source, actual| {
-            source.to_bits() == actual.to_bits()
-        });
-        compare!(morph_sparse_indices, |source, actual| source == actual);
-        Ok(true)
-    }
 }
 
 enum SkinConversionError {
@@ -488,23 +372,6 @@ fn push_converted<T, C: TypedStorageBuildControl>(
         .map_err(TypedStorageBuildError::Control)?
 }
 
-fn compare_elements<T, C: TypedStorageValidationControl>(
-    source: &[T],
-    actual: &[T],
-    control: &mut C,
-    mut same: impl FnMut(&T, &T) -> bool,
-) -> Result<bool, C::Error> {
-    if source.len() != actual.len() {
-        return Ok(false);
-    }
-    for (source, actual) in source.iter().zip(actual) {
-        if control.run_unit(|| same(source, actual))? != Some(true) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 fn same_matrix(source: Mat4, actual: Mat4) -> bool {
     source
         .cols
@@ -545,29 +412,4 @@ fn same_skin(source: StoredSkin, actual: StoredSkin) -> bool {
         && source.inverse_bind_matrices == actual.inverse_bind_matrices
         && source.skeleton_root == actual.skeleton_root
         && same_matrix_spaces(source.matrix_spaces, actual.matrix_spaces)
-}
-
-fn same_morph_payload(source: StoredMorphDeltaPayload, actual: StoredMorphDeltaPayload) -> bool {
-    match (source, actual) {
-        (StoredMorphDeltaPayload::Dense(source), StoredMorphDeltaPayload::Dense(actual)) => {
-            source == actual
-        }
-        (
-            StoredMorphDeltaPayload::Sparse {
-                logical_count: source_count,
-                indices: source_indices,
-                values: source_values,
-            },
-            StoredMorphDeltaPayload::Sparse {
-                logical_count: actual_count,
-                indices: actual_indices,
-                values: actual_values,
-            },
-        ) => {
-            source_count == actual_count
-                && source_indices == actual_indices
-                && source_values == actual_values
-        }
-        _ => false,
-    }
 }

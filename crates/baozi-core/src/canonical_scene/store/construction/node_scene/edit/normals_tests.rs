@@ -859,7 +859,6 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
         &mut Control::default(),
     )
     .unwrap();
-    let geometry = space.geometry();
 
     let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
         input.as_node_scene(),
@@ -885,11 +884,23 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     ));
     assert_metadata(profile, false, 1, 5);
     assert_valid_profile(output.output(), plan);
-    assert!(
-        geometry
-            .validate_correspondence(&output.output().geometry, &mut Control::default())
-            .unwrap()
+    let geometry = &output.output().geometry;
+    assert_eq!(
+        geometry.primitives()[0].indices(),
+        Some(&[0, 2, 1, 0, 3, 2][..])
     );
+    assert_eq!(geometry.primitives()[1].indices(), Some(&[0, 2, 1][..]));
+    for (source, actual) in input
+        .as_node_scene()
+        .read_geometry()
+        .attributes()
+        .iter()
+        .zip(geometry.attributes())
+    {
+        assert_eq!(source.semantic, actual.semantic);
+        assert_eq!(source.domain, actual.domain);
+        assert_eq!(source.source_origin, actual.source_origin);
+    }
     drop(output);
     drop(input);
     drop(source_report);
@@ -966,7 +977,7 @@ fn declaration_only_conversion_shares_node_geometry_and_metadata_owners() {
 }
 
 #[test]
-fn space_conversion_preserves_deformation_and_curve_correspondence() {
+fn space_conversion_preserves_actual_deformation_and_curve_values() {
     use crate::canonical_scene::store::construction::node_scene::tests::build_gltf_capability_scene_for_probe;
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
@@ -1022,9 +1033,17 @@ fn space_conversion_preserves_deformation_and_curve_correspondence() {
         input.as_node_scene().read_animation()
     ));
     assert_valid_profile(output.output(), plan);
-    let mut control = Control::default();
-    assert!(space.validate_correspondence(tables, &mut control).unwrap());
-    assert_eq!(control.0, space.correspondence_work());
+    let deformation = tables.deformation.as_ref();
+    assert_eq!(deformation.inverse_bind_matrices[1].cols[3][1], -2.0);
+    assert_eq!(
+        &deformation.morph_values[..9],
+        &[0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0]
+    );
+    assert_eq!(deformation.morph_sparse_indices, [1, 2]);
+    assert_eq!(
+        &tables.animation.as_ref().values[..6],
+        &[0.0, 0.0, 0.0, 2.0, 0.0, 0.0]
+    );
     assert!(std::ptr::eq(
         tables.appearance.rows.as_ref(),
         input.as_node_scene().tables.appearance.rows.as_ref()
@@ -1103,9 +1122,6 @@ fn winding_and_declaration_edits_share_populated_deformation_and_animation_witho
             input.as_node_scene().read_nodes()
         ));
         assert_valid_profile(tables, plan);
-        let mut control = Control::default();
-        assert!(space.validate_correspondence(tables, &mut control).unwrap());
-        assert_eq!(control.0, space.correspondence_work());
         drop(output);
         drop(input);
         drop(source_report);
@@ -1381,9 +1397,6 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
             .has_same_authored_bits(expected)
     );
     assert_valid_profile(output.output(), plan);
-    let mut control = Control::default();
-    assert!(space.validate_correspondence(tables, &mut control).unwrap());
-    assert_eq!(control.0, space.correspondence_work());
     let validation_facts = ProfileValidationFacts::from(plan);
     drop(input);
     drop(source_report);

@@ -23,7 +23,6 @@ use super::super::build::{
 };
 use super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
-use super::super::validation::TypedStorageValidationControl;
 use super::super::{
     GeometryFields, GeometryStorage, StoredAttribute, StoredAttributePayload,
     StoredAttributeSemantic, StoredPrimitive,
@@ -52,7 +51,6 @@ pub(in crate::canonical_scene::store) struct GeometrySpacePlan<'a> {
     source: &'a GeometryStorage,
     conversion: SpaceConversion,
     capacities: [CapacityPlan; 2],
-    correspondence_work: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -69,10 +67,9 @@ impl<'a> GeometrySpacePlan<'a> {
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, GeometrySpacePlanError<C::Error>> {
-        let mut payload_work = 0_u64;
         for (index, primitive) in source.primitives().iter().enumerate() {
-            let work = control
-                .run_unit(|| -> Result<_, GeometrySpacePlanError<C::Error>> {
+            control
+                .run_unit(|| -> Result<(), GeometrySpacePlanError<C::Error>> {
                     if conversion.reverse_winding()
                         && primitive.corner_count != 0
                         && matches!(
@@ -94,39 +91,22 @@ impl<'a> GeometrySpacePlan<'a> {
                     {
                         return Err(GeometrySpacePlanError::Invariant);
                     }
-                    let indices = primitive.indices().map_or_else(
-                        || {
-                            if needs_implicit_indices(primitive, conversion) {
-                                primitive.corner_count as usize
-                            } else {
-                                0
-                            }
-                        },
-                        <[u32]>::len,
-                    );
-                    indices
-                        .checked_add(primitive.polygon_face_sizes().map_or(0, <[u32]>::len))
-                        .ok_or(GeometrySpacePlanError::Invariant)
+                    Ok(())
                 })
                 .map_err(GeometrySpacePlanError::Control)??;
-            add_work(&mut payload_work, work).map_err(GeometrySpacePlanError::Plan)?;
         }
         for (index, attribute) in source.attributes().iter().enumerate() {
-            let (spatial, work) = control
+            let spatial = control
                 .run_unit(|| -> Result<_, GeometrySpacePlanError<C::Error>> {
                     if conversion.changes_coordinates()
                         && matches!(attribute.semantic, StoredAttributeSemantic::Custom(_))
                     {
                         return Err(GeometrySpacePlanError::CustomAttribute { attribute: index });
                     }
-                    let work =
-                        attribute_work(attribute).ok_or(GeometrySpacePlanError::Invariant)?;
-                    let spatial =
-                        spatial_tuple(attribute).ok_or(GeometrySpacePlanError::Invariant)?;
-                    Ok((spatial, work))
+                    attribute_work(attribute).ok_or(GeometrySpacePlanError::Invariant)?;
+                    spatial_tuple(attribute).ok_or(GeometrySpacePlanError::Invariant)
                 })
                 .map_err(GeometrySpacePlanError::Control)??;
-            payload_work = payload_work.checked_add(work).ok_or_else(plan_overflow)?;
             let Some(spatial) = spatial else { continue };
             macro_rules! check_float {
                 ($values:expr, $default:expr, $scalar:ty) => {
@@ -167,27 +147,11 @@ impl<'a> GeometrySpacePlan<'a> {
             capacity::<StoredAttribute>(source.attributes().len())
                 .map_err(GeometrySpacePlanError::Plan)?,
         ];
-        let correspondence_work = sum_counts([
-            source.logical_meshes().len(),
-            source.primitives().len(),
-            source.primitives().len(),
-            source.attributes().len(),
-            source.mesh_instances().len(),
-            source.names().len(),
-        ])
-        .map_err(GeometrySpacePlanError::Plan)?
-        .checked_add(payload_work)
-        .ok_or_else(plan_overflow)?;
         Ok(Self {
             source,
             conversion,
             capacities,
-            correspondence_work,
         })
-    }
-
-    pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
-        self.correspondence_work
     }
 
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
@@ -534,281 +498,6 @@ impl<'a> GeometrySpacePlan<'a> {
             })
             .map_err(StoreOutputStorageBuildError::into_runtime)
     }
-
-    /// Compare complete field slices and source-primitive streams, independently of allocation order.
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: TypedStorageValidationControl,
-    >(
-        self,
-        actual: &GeometryStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        if self.source.logical_meshes().len() != actual.logical_meshes().len()
-            || self.source.primitives().len() != actual.primitives().len()
-            || self.source.attributes().len() != actual.attributes().len()
-            || self.source.mesh_instances().len() != actual.mesh_instances().len()
-            || self.source.names().len() != actual.names().len()
-        {
-            return Ok(false);
-        }
-        for primitive in self.source.primitives() {
-            let Some(Some((attributes, flip))) =
-                control.run_unit(|| owner(self.source, primitive, self.conversion))?
-            else {
-                return Ok(false);
-            };
-            for index in attributes {
-                let attribute = &self.source.attributes()[index];
-                let row = &actual.attributes()[index];
-                if control.run_unit(|| {
-                    row.semantic == attribute.semantic
-                        && row.tangent_conventions == attribute.tangent_conventions
-                        && row.source_origin == attribute.source_origin
-                        && row.domain == attribute.domain
-                        && row.lanes == attribute.lanes
-                        && row.element_count == attribute.element_count
-                })? != Some(true)
-                {
-                    return Ok(false);
-                }
-                if !self.compare_payload(attribute, row.payload.as_ref(), flip, control)? {
-                    return Ok(false);
-                }
-            }
-        }
-        for (source, row) in self.source.primitives().iter().zip(actual.primitives()) {
-            let expected_indices = source.indices().map(<[u32]>::len).or_else(|| {
-                needs_implicit_indices(source, self.conversion)
-                    .then_some(source.corner_count as usize)
-            });
-            if control.run_unit(|| {
-                source.topology == row.topology
-                    && source.vertex_count == row.vertex_count
-                    && source.corner_count == row.corner_count
-                    && source.face_count == row.face_count
-                    && source.material == row.material
-                    && source.attributes == row.attributes
-                    && source.polygon_face_sizes().map(<[u32]>::len)
-                        == row.polygon_face_sizes().map(<[u32]>::len)
-                    && expected_indices == row.indices().map(<[u32]>::len)
-                    && row.topology_payload().is_some()
-                        == (source.topology_payload().is_some() || expected_indices.is_some())
-            })? != Some(true)
-            {
-                return Ok(false);
-            }
-            if let (Some(source), Some(target)) =
-                (source.polygon_face_sizes(), row.polygon_face_sizes())
-            {
-                for (&source, &target) in source.iter().zip(target) {
-                    if control.run_unit(|| source == target)? != Some(true) {
-                        return Ok(false);
-                    }
-                }
-            }
-            if let Some(values) = row.indices() {
-                let source_indices = source.indices();
-                for (corner, &value) in values.iter().enumerate() {
-                    if control.run_unit(|| {
-                        let Some(origin) =
-                            corner_ordinal(corner, flip_triangles(source, self.conversion))
-                        else {
-                            return false;
-                        };
-                        source_indices.map_or_else(
-                            || u32::try_from(origin).ok(),
-                            |indices| indices.get(origin).copied(),
-                        ) == Some(value)
-                    })? != Some(true)
-                    {
-                        return Ok(false);
-                    }
-                }
-            }
-        }
-        for (source, row) in self
-            .source
-            .logical_meshes()
-            .iter()
-            .zip(actual.logical_meshes())
-        {
-            if control
-                .run_unit(|| source.primitives == row.primitives && source.name == row.name)?
-                != Some(true)
-            {
-                return Ok(false);
-            }
-        }
-        for (source, row) in self
-            .source
-            .mesh_instances()
-            .iter()
-            .zip(actual.mesh_instances())
-        {
-            if control.run_unit(|| {
-                source.owner_node == row.owner_node && source.logical_mesh == row.logical_mesh
-            })? != Some(true)
-            {
-                return Ok(false);
-            }
-        }
-        for (&source, &byte) in self.source.names().iter().zip(actual.names()) {
-            if control.run_unit(|| source == byte)? != Some(true) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    fn compare_payload<C: TypedStorageValidationControl>(
-        self,
-        attribute: &StoredAttribute,
-        actual_payload: &StoredAttributePayload,
-        flip: bool,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        let lanes = attribute.lanes;
-        let remap = flip && attribute.domain == AttributeDomain::Corner;
-        let Some(spatial) = spatial_tuple(attribute) else {
-            return Ok(false);
-        };
-        let map = TupleMap {
-            indices: None,
-            lanes,
-            remap,
-        };
-        macro_rules! compare {
-            ($source:expr, $actual:expr, $map:expr) => {
-                if !compare_tuples($source, $actual, $map, control)? {
-                    return Ok(false);
-                }
-            };
-        }
-        macro_rules! sparse {
-            ($si:expr, $sv:expr, $sd:expr, $ai:expr, $av:expr, $ad:expr) => {{
-                if !compare_sparse_indices($si, $ai, remap, control)? {
-                    return Ok(false);
-                }
-                compare!(
-                    $sv,
-                    $av,
-                    TupleMap {
-                        indices: Some($si),
-                        ..map
-                    }
-                );
-                compare!(
-                    $sd,
-                    $ad,
-                    TupleMap {
-                        indices: None,
-                        lanes,
-                        remap: false
-                    }
-                );
-            }};
-        }
-        macro_rules! compare_float {
-            ($source:expr, $actual:expr, $map:expr) => {
-                if !compare_float_tuples($source, $actual, $map, spatial, self.conversion, control)?
-                {
-                    return Ok(false);
-                }
-            };
-        }
-        macro_rules! sparse_float {
-            ($si:expr, $sv:expr, $sd:expr, $ai:expr, $av:expr, $ad:expr) => {{
-                if !compare_sparse_indices($si, $ai, remap, control)? {
-                    return Ok(false);
-                }
-                compare_float!(
-                    $sv,
-                    $av,
-                    TupleMap {
-                        indices: Some($si),
-                        ..map
-                    }
-                );
-                compare_float!(
-                    $sd,
-                    $ad,
-                    TupleMap {
-                        indices: None,
-                        lanes,
-                        remap: false
-                    }
-                );
-            }};
-        }
-        match (attribute.payload.as_ref(), actual_payload) {
-            (
-                StoredAttributePayload::DenseF32(source),
-                StoredAttributePayload::DenseF32(target),
-            ) => compare_float!(source, target, map),
-            (
-                StoredAttributePayload::DenseF64(source),
-                StoredAttributePayload::DenseF64(target),
-            ) => compare_float!(source, target, map),
-            (
-                StoredAttributePayload::DenseU32(source),
-                StoredAttributePayload::DenseU32(target),
-            ) => compare!(source, target, map),
-            (
-                StoredAttributePayload::DenseI32(source),
-                StoredAttributePayload::DenseI32(target),
-            ) => compare!(source, target, map),
-            (
-                StoredAttributePayload::SparseF32 {
-                    indices: si,
-                    values: sv,
-                    default: sd,
-                },
-                StoredAttributePayload::SparseF32 {
-                    indices: ai,
-                    values: av,
-                    default: ad,
-                },
-            ) => sparse_float!(si, sv, sd, ai, av, ad),
-            (
-                StoredAttributePayload::SparseF64 {
-                    indices: si,
-                    values: sv,
-                    default: sd,
-                },
-                StoredAttributePayload::SparseF64 {
-                    indices: ai,
-                    values: av,
-                    default: ad,
-                },
-            ) => sparse_float!(si, sv, sd, ai, av, ad),
-            (
-                StoredAttributePayload::SparseU32 {
-                    indices: si,
-                    values: sv,
-                    default: sd,
-                },
-                StoredAttributePayload::SparseU32 {
-                    indices: ai,
-                    values: av,
-                    default: ad,
-                },
-            ) => sparse!(si, sv, sd, ai, av, ad),
-            (
-                StoredAttributePayload::SparseI32 {
-                    indices: si,
-                    values: sv,
-                    default: sd,
-                },
-                StoredAttributePayload::SparseI32 {
-                    indices: ai,
-                    values: av,
-                    default: ad,
-                },
-            ) => sparse!(si, sv, sd, ai, av, ad),
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
 }
 
 fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRuntimeError<D> {
@@ -823,28 +512,8 @@ fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRun
 fn capacity<T>(count: usize) -> Result<CapacityPlan, StorePlanError> {
     CapacityPlan::for_type::<T>(0, 0, count).map_err(StorePlanError::Capacity)
 }
-fn plan_overflow<E>() -> GeometrySpacePlanError<E> {
-    GeometrySpacePlanError::Plan(StorePlanError::SizeOverflow)
-}
-fn sum_counts<const N: usize>(counts: [usize; N]) -> Result<u64, StorePlanError> {
-    counts.into_iter().try_fold(0_u64, |sum, count| {
-        sum.checked_add(u64::try_from(count).map_err(|_| StorePlanError::SizeOverflow)?)
-            .ok_or(StorePlanError::SizeOverflow)
-    })
-}
-fn add_work(work: &mut u64, count: usize) -> Result<(), StorePlanError> {
-    *work = work
-        .checked_add(u64::try_from(count).map_err(|_| StorePlanError::SizeOverflow)?)
-        .ok_or(StorePlanError::SizeOverflow)?;
-    Ok(())
-}
 fn flip_triangles(primitive: &StoredPrimitive, conversion: SpaceConversion) -> bool {
     conversion.reverse_winding() && primitive.topology == TopologyKind::TriangleList
-}
-fn needs_implicit_indices(primitive: &StoredPrimitive, conversion: SpaceConversion) -> bool {
-    flip_triangles(primitive, conversion)
-        && primitive.indices().is_none()
-        && primitive.corner_count != 0
 }
 fn owner(
     source: &GeometryStorage,
@@ -981,8 +650,6 @@ fn payload_capacities(
 
 /// Width dispatch stays private to this conversion; storage and Scene have one scalar family.
 trait SpatialFloat: FiniteScalar {
-    type Bits: Eq;
-    fn bits(self) -> Self::Bits;
     fn convert(
         conversion: SpaceConversion,
         spatial: SpatialTuple,
@@ -991,10 +658,6 @@ trait SpatialFloat: FiniteScalar {
 }
 
 impl SpatialFloat for f32 {
-    type Bits = u32;
-    fn bits(self) -> Self::Bits {
-        self.to_bits()
-    }
     fn convert(
         conversion: SpaceConversion,
         spatial: SpatialTuple,
@@ -1019,10 +682,6 @@ impl SpatialFloat for f32 {
 }
 
 impl SpatialFloat for f64 {
-    type Bits = u64;
-    fn bits(self) -> Self::Bits {
-        self.to_bits()
-    }
     fn convert(
         conversion: SpaceConversion,
         spatial: SpatialTuple,
@@ -1182,81 +841,6 @@ fn copy_sparse_indices<C: TypedStorageBuildControl>(
             .map_err(TypedStorageBuildError::Control)??;
     }
     Ok(())
-}
-fn compare_sparse_indices<C: TypedStorageValidationControl>(
-    source: &[u32],
-    actual: &[u32],
-    remap: bool,
-    control: &mut C,
-) -> Result<bool, C::Error> {
-    if source.len() != actual.len() {
-        return Ok(false);
-    }
-    for (ordinal, &actual) in actual.iter().enumerate() {
-        if control.run_unit(|| {
-            sparse_ordinal(source, ordinal, remap)
-                .and_then(|ordinal| corner_ordinal(source[ordinal] as usize, remap))
-                .and_then(|value| u32::try_from(value).ok())
-                == Some(actual)
-        })? != Some(true)
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-fn compare_tuples<T: Copy + Eq, C: TypedStorageValidationControl>(
-    source: &[T],
-    actual: &[T],
-    map: TupleMap<'_>,
-    control: &mut C,
-) -> Result<bool, C::Error> {
-    let lanes = usize::from(map.lanes);
-    if lanes == 0 || source.len() != actual.len() || !actual.len().is_multiple_of(lanes) {
-        return Ok(false);
-    }
-    for (ordinal, tuple) in actual.chunks_exact(lanes).enumerate() {
-        if control.run_unit(|| map.get(source, ordinal) == Some(tuple))? != Some(true) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-fn compare_float_tuples<T: SpatialFloat, C: TypedStorageValidationControl>(
-    source: &[T],
-    actual: &[T],
-    map: TupleMap<'_>,
-    spatial: Option<SpatialTuple>,
-    conversion: SpaceConversion,
-    control: &mut C,
-) -> Result<bool, C::Error> {
-    let lanes = usize::from(map.lanes);
-    if lanes == 0 || source.len() != actual.len() || !actual.len().is_multiple_of(lanes) {
-        return Ok(false);
-    }
-    for (ordinal, tuple) in actual.chunks_exact(lanes).enumerate() {
-        if control.run_unit(|| {
-            let Some(expected) = map.get(source, ordinal) else {
-                return false;
-            };
-            match spatial {
-                Some(spatial) => T::convert(conversion, spatial, expected).is_ok_and(|expected| {
-                    expected[..lanes]
-                        .iter()
-                        .map(|value| value.bits())
-                        .eq(tuple.iter().map(|value| value.bits()))
-                }),
-                None => expected
-                    .iter()
-                    .map(|value| value.bits())
-                    .eq(tuple.iter().map(|value| value.bits())),
-            }
-        })? != Some(true)
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 #[cfg(test)]

@@ -2,8 +2,8 @@ use super::*;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryFixture, GeometryFixtureData, GeometryFixtures, derived, finish_output,
 };
-use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
+use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
     StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance, StoredNodeIndex,
     StoredPrimitiveView, TableRange, TextRange,
@@ -15,7 +15,6 @@ use crate::space_conversion::TargetSpace;
 struct Control {
     completed: u64,
     reject_before: Option<u64>,
-    omit_before: Option<u64>,
 }
 impl Control {
     fn step<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, u64> {
@@ -39,9 +38,6 @@ impl TypedStorageBuildControl for Control {
 impl TypedStorageValidationControl for Control {
     type Error = u64;
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<Option<R>, u64> {
-        if self.omit_before == Some(self.completed) {
-            return Ok(None);
-        }
         self.step(action).map(Some)
     }
 }
@@ -404,106 +400,13 @@ fn dense_f32_attribute(attribute: &StoredAttribute) -> &[f32] {
     };
     values
 }
-fn assert_relations(storage: &GeometryStorage) -> u64 {
+fn assert_relations(storage: &GeometryStorage) {
     let mut control = Control::default();
     assert_eq!(
         storage.validate_relations(&mut control, &relation_nodes(3), &relation_appearance(0)),
         Ok(Ok(true))
     );
-    control.completed
 }
-fn assert_correspondence(plan: GeometrySpacePlan<'_>, output: &GeometryStorage) {
-    let mut compared = Control::default();
-    assert_eq!(
-        plan.validate_correspondence(output, &mut compared),
-        Ok(true)
-    );
-    assert_eq!(compared.completed, plan.correspondence_work());
-    assert_eq!(
-        assert_relations(output),
-        geometry_relation_work(output).unwrap()
-    );
-}
-fn copied_payload(source: &StoredAttributePayload) -> StoredAttributePayload {
-    match source {
-        StoredAttributePayload::DenseF32(v) => {
-            StoredAttributePayload::DenseF32(FiniteScalarPool::fixture(v))
-        }
-        StoredAttributePayload::DenseF64(v) => {
-            StoredAttributePayload::DenseF64(FiniteScalarPool::fixture(v))
-        }
-        StoredAttributePayload::DenseU32(v) => StoredAttributePayload::DenseU32(v.clone()),
-        StoredAttributePayload::DenseI32(v) => StoredAttributePayload::DenseI32(v.clone()),
-        StoredAttributePayload::SparseF32 {
-            indices,
-            values,
-            default,
-        } => StoredAttributePayload::SparseF32 {
-            indices: indices.clone(),
-            values: FiniteScalarPool::fixture(values),
-            default: FiniteScalarPool::fixture(default),
-        },
-        StoredAttributePayload::SparseF64 {
-            indices,
-            values,
-            default,
-        } => StoredAttributePayload::SparseF64 {
-            indices: indices.clone(),
-            values: FiniteScalarPool::fixture(values),
-            default: FiniteScalarPool::fixture(default),
-        },
-        StoredAttributePayload::SparseU32 {
-            indices,
-            values,
-            default,
-        } => StoredAttributePayload::SparseU32 {
-            indices: indices.clone(),
-            values: values.clone(),
-            default: default.clone(),
-        },
-        StoredAttributePayload::SparseI32 {
-            indices,
-            values,
-            default,
-        } => StoredAttributePayload::SparseI32 {
-            indices: indices.clone(),
-            values: values.clone(),
-            default: default.clone(),
-        },
-    }
-}
-fn copy_fixture(
-    source: &GeometryStorage,
-    change: impl FnOnce(&mut GeometryFixtures, &mut GeometryFixtureData),
-) -> GeometryFixture {
-    fixture(|fixtures| {
-        let mut storage = empty();
-        storage.logical_meshes = source.logical_meshes().to_vec();
-        storage.mesh_instances = source.mesh_instances().to_vec();
-        storage.names = source.names().to_vec();
-        for source in source.attributes() {
-            storage.attributes.push(StoredAttribute {
-                source_origin: None,
-                semantic: source.semantic,
-                tangent_conventions: source.tangent_conventions,
-                domain: source.domain,
-                lanes: source.lanes,
-                element_count: source.element_count,
-                payload: fixtures.field(copied_payload(source.payload.as_ref())),
-            });
-        }
-        for source in source.primitives() {
-            storage.primitives.push(fixtures.primitive(
-                source.view(),
-                source.indices(),
-                source.polygon_face_sizes(),
-            ));
-        }
-        change(fixtures, &mut storage);
-        storage
-    })
-}
-
 #[test]
 fn space_conversion_checks_remapped_indices_at_the_actual_write_boundary() {
     for vertex_count in [0, 3] {
@@ -623,10 +526,7 @@ fn default_only_integer_attributes_keep_exact_values_and_empty_explicit_fields()
         source.attributes()[1].payload.as_ref(),
         output.attributes()[1].payload.as_ref()
     ));
-    assert_correspondence(
-        GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap(),
-        &output,
-    );
+    assert_relations(&output);
 }
 
 #[test]
@@ -694,10 +594,7 @@ fn precision_contract_space_conversion_transports_f64_builtins_without_narrowing
                 .eq(expected.iter().map(|value| value.to_bits()))
         );
     }
-    assert_correspondence(
-        GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-        &output,
-    );
+    assert_relations(&output);
 }
 
 #[test]
@@ -815,10 +712,7 @@ fn precision_contract_sparse_f64_conversion_remaps_explicit_values_and_transform
             .map(|value| value.to_bits())
             .eq([0.0_f64, 1.0, f64::from_bits(1)].map(f64::to_bits))
     );
-    assert_correspondence(
-        GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-        &output,
-    );
+    assert_relations(&output);
 }
 
 #[test]
@@ -869,25 +763,6 @@ fn geometry_conversion_retains_each_tangent_declaration_and_its_schema_ranges() 
     for (source, actual) in source.attributes().iter().zip(output.attributes()) {
         assert_eq!(source.tangent_conventions, actual.tangent_conventions);
     }
-    let plan =
-        GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap();
-    assert_correspondence(plan, &output);
-    let changed = copy_fixture(&output, |_, storage| {
-        storage
-            .attributes
-            .iter_mut()
-            .find(|a| a.semantic == StoredAttributeSemantic::Tangent)
-            .unwrap()
-            .tangent_conventions
-            .as_mut()
-            .unwrap()
-            .basis = StoredTangentBasis::Unknown;
-    });
-    assert_relations(&changed);
-    assert_eq!(
-        plan.validate_correspondence(&changed, &mut Control::default()),
-        Ok(false)
-    );
 }
 
 #[test]
@@ -897,10 +772,7 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
         assert_relations(&source);
         let output = converted(&source, reflected());
         let actual = &output;
-        assert_correspondence(
-            GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-            actual,
-        );
+        assert_relations(actual);
         assert_eq!(
             actual.primitives()[0].vertex_count,
             if indexed { 4 } else { 6 }
@@ -1089,10 +961,7 @@ fn mixed_primitives_keep_topology_and_attribute_payloads_independent_and_preserv
         panic!()
     };
     assert_eq!(values, &[7, 13, 11]);
-    assert_correspondence(
-        GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap(),
-        actual,
-    );
+    assert_relations(actual);
 }
 
 #[test]
@@ -1108,10 +977,7 @@ fn reflection_with_opposite_target_winding_changes_tangent_w_without_corner_reor
     ));
     assert_eq!(bits(dense_f32(&output, 5)), bits(dense_f32(&source, 5)));
     assert_eq!(&dense_f32(&output, 3)[..4], &[-2.0, 3.0, 5.0, -1.0]);
-    assert_correspondence(
-        GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap(),
-        &output,
-    );
+    assert_relations(&output);
 }
 
 #[test]
@@ -1180,10 +1046,7 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
     assert_eq!(indices, &[1, 4, 5]);
     assert_eq!(values, &[i32::MIN, i32::MAX, -7]);
     assert_eq!(default, &[-7]);
-    assert_correspondence(
-        GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap(),
-        actual,
-    );
+    assert_relations(actual);
 }
 
 #[test]
@@ -1227,10 +1090,7 @@ fn no_flip_shares_strip_fan_polygon_and_linear_topologies_with_their_payloads() 
             source.attributes()[1].payload.as_ref(),
             actual.attributes()[1].payload.as_ref()
         ));
-        assert_correspondence(
-            GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap(),
-            actual,
-        );
+        assert_relations(actual);
     }
 }
 
@@ -1248,10 +1108,7 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
         );
         let source = topology_fixture(topology, true);
         let output = converted(&source, reflected());
-        assert_correspondence(
-            GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-            &output,
-        );
+        assert_relations(&output);
     }
     for topology in [
         TopologyKind::Points,
@@ -1342,7 +1199,7 @@ fn planning_rejects_custom_spatial_semantics_and_actual_dense_or_sparse_numeric_
 }
 
 #[test]
-fn planning_and_central_comparison_allocate_nothing_and_finish_at_exact_work() {
+fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     let source = triangles(false);
     let mut planned = None;
     let mut preflight = Control::default();
@@ -1361,17 +1218,6 @@ fn planning_and_central_comparison_allocate_nothing_and_finish_at_exact_work() {
         plan.capacities[1].desired_capacity(),
         source.attributes().len()
     );
-    let output = converted(&source, reflected());
-    let mut compared = Control::default();
-    let allocations = allocation_counter::measure(|| {
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut compared),
-            Ok(true)
-        );
-    });
-    assert_eq!(allocations.count_total, 0);
-    assert_eq!(allocations.bytes_total, 0);
-    assert_eq!(compared.completed, plan.correspondence_work());
     for stop in [0, preflight.completed / 2, preflight.completed - 1] {
         let mut control = Control {
             reject_before: Some(stop),
@@ -1379,29 +1225,6 @@ fn planning_and_central_comparison_allocate_nothing_and_finish_at_exact_work() {
         };
         assert!(
             matches!(GeometrySpacePlan::try_new(&source, reflected(), &mut control), Err(GeometrySpacePlanError::Control(actual)) if actual == stop)
-        );
-        assert_eq!(control.completed, stop);
-    }
-    for stop in [
-        0,
-        plan.correspondence_work() / 2,
-        plan.correspondence_work() - 1,
-    ] {
-        let mut control = Control {
-            reject_before: Some(stop),
-            ..Control::default()
-        };
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut control),
-            Err(stop)
-        );
-        let mut control = Control {
-            omit_before: Some(stop),
-            ..Control::default()
-        };
-        assert_eq!(
-            plan.validate_correspondence(&output, &mut control),
-            Ok(false)
         );
         assert_eq!(control.completed, stop);
     }
@@ -1424,16 +1247,10 @@ fn transformed_field_factories_preserve_exact_work_and_interrupted_prefixes() {
         let capacities = payload_capacities(attribute.payload.as_ref()).unwrap();
         let expected = attribute_work(attribute).unwrap();
         let mut control = Control::default();
-        let (payload, _, _) = plan
+        let (_payload, _, _) = plan
             .copy_payload(attribute, remap, spatial, capacities, &mut control)
             .unwrap();
         assert_eq!(control.completed, expected);
-        let mut compared = Control::default();
-        assert_eq!(
-            plan.compare_payload(attribute, &payload, true, &mut compared),
-            Ok(true)
-        );
-        assert_eq!(compared.completed, expected);
         for stop in [0, expected / 2, expected - 1] {
             let mut control = Control {
                 reject_before: Some(stop),
@@ -1446,80 +1263,6 @@ fn transformed_field_factories_preserve_exact_work_and_interrupted_prefixes() {
             assert_eq!(control.completed, stop);
         }
     }
-}
-
-#[test]
-fn central_correspondence_rejects_changed_bits_field_shapes_owner_rows_and_foreign_source_results()
-{
-    let source = triangles(true);
-    let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    let output = converted(&source, reflected());
-    for fault in 0..10 {
-        let changed = copy_fixture(&output, |fixtures, target| match fault {
-            0 | 7 => {
-                let mut positions = dense_f32_attribute(&target.attributes[0]).to_vec();
-                if fault == 0 {
-                    positions[0] = -positions[0];
-                } else {
-                    positions.pop();
-                }
-                target.attributes[0].payload = fixtures.field(StoredAttributePayload::DenseF32(
-                    FiniteScalarPool::fixture(&positions),
-                ));
-            }
-            1 => target.primitives[0].vertex_count += 1,
-            2 => target.primitives[0].face_count += 1,
-            3 => {
-                target.primitives[0].attributes = TableRange::new(1, source.attributes().len() - 1)
-            }
-            4 => target.mesh_instances[0].owner_node = StoredNodeIndex(2),
-            5 => target.logical_meshes[0].primitives = TableRange::new(0, 0),
-            6 => target.names[0] ^= 1,
-            8 => {
-                let StoredAttributePayload::SparseF32 {
-                    indices,
-                    values,
-                    default,
-                } = target.attributes[4].payload.as_ref()
-                else {
-                    panic!()
-                };
-                let mut changed = default.to_vec();
-                changed[3] = -changed[3];
-                target.attributes[4].payload = fixtures.field(StoredAttributePayload::SparseF32 {
-                    indices: indices.clone(),
-                    values: FiniteScalarPool::fixture(values),
-                    default: FiniteScalarPool::fixture(&changed),
-                });
-            }
-            _ => {
-                let mut indices = target.primitives[0].indices().unwrap().to_vec();
-                indices[0] = 1;
-                target.primitives[0] =
-                    fixtures.primitive(target.primitives[0].view(), Some(&indices), None);
-            }
-        });
-        assert_eq!(
-            plan.validate_correspondence(&changed, &mut Control::default()),
-            Ok(false),
-            "fault {fault}"
-        );
-    }
-    let foreign = fixture(|fixtures| {
-        let mut target = triangle_data(fixtures, true);
-        let mut positions = dense_f32_attribute(&target.attributes[0]).to_vec();
-        positions[0] = 23.0;
-        target.attributes[0].payload = fixtures.field(StoredAttributePayload::DenseF32(
-            FiniteScalarPool::fixture(&positions),
-        ));
-        target
-    });
-    let foreign_output = converted(&foreign, reflected());
-    assert_relations(&foreign_output);
-    assert_eq!(
-        plan.validate_correspondence(&foreign_output, &mut Control::default()),
-        Ok(false)
-    );
 }
 
 #[test]
@@ -1562,19 +1305,19 @@ fn sparse_vertex_positions_scale_explicit_values_and_default_without_remapping_v
     assert_eq!(&**values, &[-10.0, 14.0, 22.0]);
     assert_eq!(&**default, &[-4.0, 6.0, 10.0]);
     assert_eq!(output.primitives()[0].indices(), Some(&[0, 2, 1][..]));
-    assert_correspondence(
-        GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-        &output,
-    );
+    assert_relations(&output);
 }
 
 #[test]
 fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work() {
     let source = fixture(|_| empty());
     let output = converted(&source, reflected());
-    let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    assert_eq!(plan.correspondence_work(), 0);
-    assert_correspondence(plan, &output);
+    assert!(output.primitives().is_empty());
+    assert!(output.attributes().is_empty());
+    assert!(output.logical_meshes().is_empty());
+    assert!(output.mesh_instances().is_empty());
+    assert!(output.names().is_empty());
+    assert_relations(&output);
     let source = fixture(|fixtures| {
         let mut source = empty();
         attribute(
@@ -1612,10 +1355,7 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
     assert!(indices.is_empty());
     assert!(values.is_empty());
     assert_eq!(&**default, &[-4.0, 6.0, 10.0]);
-    assert_correspondence(
-        GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap(),
-        &output,
-    );
+    assert_relations(&output);
 }
 
 #[test]
@@ -1649,10 +1389,7 @@ fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_
         source.primitives()[0].topology_payload().unwrap().as_ref(),
         actual.primitives()[0].topology_payload().unwrap().as_ref()
     ));
-    assert_correspondence(
-        GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap(),
-        actual,
-    );
+    assert_relations(actual);
     drop(source);
     assert_eq!(
         actual.logical_meshes()[0].name.unwrap().get(actual.names()),

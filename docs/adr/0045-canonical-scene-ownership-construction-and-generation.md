@@ -224,8 +224,9 @@ inventories and other flat-origin domains share unchanged. Metadata owners still
 attribute addresses; if they require a profile-state rewrite, its actual metadata references close
 against the output before the constructor returns the existing candidate.
 Selected does not replay relations over those preserved columns or shared domains, or allocate
-and initialize their relation scratch. Space retains explicit
-source/result correspondence and the remaining actual destination relations. Fresh Profile
+and initialize their relation scratch. Space binds all six private checked writers to the exact
+immutable source; they preserve reference columns and qualify actual new values without a second
+full output conversion/comparison or Fresh relation replay. Fresh Profile
 construction qualifies references against complete final tables; Space shares its exact owners.
 Those routes do not repeat Profile writer checks at the final relation boundary.
 No global validation switch, caller skip flag, inherited proof or transported count plan selects
@@ -242,8 +243,8 @@ starting a canonical operation.
 Selected evidence owns admitted typed target rows, Corner origins and Face offsets, with checked
 ranges from the same source mapping. Counts include only nonempty real buffers. Space facts remain
 inline and contribute zero retained evidence members. Selected source projection/precision checks
-belong to its closed writer; Space keeps explicit source/result correspondence. Both use actual
-destination relations. No retained proof, encoded root, assembly, fallback or detached permit
+belong to its closed writer; Space's complete preflight and actual writers own its conversion.
+Only newly introduced destination references need closure. No retained proof, encoded root, assembly, fallback or detached permit
 authorizes completion. ADR 0032 owns operation-specific remaps, invalidation and reports; ADR 0044
 owns lineage and storage-first final release.
 
@@ -387,9 +388,10 @@ selected reconstruction and bounded spatial tuple writes qualify the final-width
 their existing admitted action before initializing the contiguous F32/F64 pool. Only immutable
 slices escape that pool; neither a mutable slice nor an unchecked Vec conversion is available.
 The geometry writer also owns source ranges, coverage, attribute shape/schema, topology,
-sparse index order and primitive index bounds. Fresh and Space geometry relation validation closes
+sparse index order and primitive index bounds. Fresh geometry relation validation closes
 material and instance mesh/node targets against actual destination owners. Selected preserves those
-columns at its writer and shares their immutable targets. Other domains likewise qualify local
+columns at its writer and shares their immutable targets. Space also preserves those columns,
+while checked writers qualify actual converted tuples and remapped indices. Other domains likewise qualify local
 values at their actual writers. Generated unit normals, tangent signs, exact
 bit correspondence and spatial overflow/underflow remain separate obligations.
 
@@ -427,9 +429,9 @@ prepass, then writes the two real row/payload owners. Image lengths, material fa
 semantics and names qualify at those writes. Final appearance relations check only texture
 targets, complete material binding ownership and material-local role authority against the actual
 destination. Source identity, encoded bytes, digest ownership and all present closed material
-values remain unchanged. Fresh construction and Space use that final relation closure; Selected
-shares both unchanged appearance owners. Space also retains its numeric preflight and exact
-source/result correspondence. No full appearance scalar, text or private-layout scan remains.
+values remain unchanged. Fresh construction uses that final relation closure; Selected shares
+both unchanged appearance owners. Space preserves references while writing converted lengths
+under its complete numeric preflight. No post-write full scalar or layout comparison remains.
 
 One source-bound geometry construction measures descriptor lengths and checked capacity totals,
 then consumes that same input to write actual tables. It owns no primitive/attribute descriptor
@@ -475,11 +477,11 @@ A normally
 returned rejection completes its actual
 attempt while retaining original primitive/corner or attribute/scalar/element coordinates. Work and
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
-their historical counts. Fresh and Space geometry, appearance and animation final relation work is
+their historical counts. Fresh geometry, appearance and animation final relation work is
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v29` contract describes the concrete
+`typed-scene-preparation-actions/v30` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 Generated Smooth normals may use V Vertex rows instead of C Corner rows when their actual
 vertex accumulators establish full vertex coverage and smoothing groups are absent or uniformly
@@ -514,10 +516,12 @@ the same deformation and geometry owners rather than constructing cross-domain d
 Semantic cursors borrow actual immutable owners and derive bounds from those same table lengths.
 They keep checked range/UTF-8 reads and traversal exhaustion, without numeric/grammar replay or
 private pool-layout re-proving.
-Fresh and Space animation relation validation allocates only per-target duplicate marks when
+Fresh animation relation validation allocates only per-target duplicate marks when
 channels exist. Its work and mark capacity come from the actual destination tables, without
 inheriting a source animation schedule. Selected shares the unchanged animation owner and preserves
-its target domains without repeating this validation or allocating these marks. A failed relation
+its target domains without repeating this validation or allocating these marks. Space's actual
+writer preserves target/clip ranges and writes checked converted samples, without rebuilding
+duplicate marks for unchanged targets. A failed Fresh relation
 retains original clip-local channel and producer target coordinates from the still-borrowed input
 on the error path. These failures occur after all tables exist and retain `DraftBuilt`; a local
 write failure does not. The real Validate
@@ -576,7 +580,7 @@ rebuild profile state. Deleted or shifted entity metadata still requires a state
 The fresh writer checks real source-to-resource links, supplied origin owner/source references
 and entity/source metadata owners against the complete actual destination-domain layout, while
 the node map still belongs to construction. Space shares those three exact Profile owners and
-its existing correspondence preserves their addresses. A final replay of those same checks and
+its private writers preserve their addresses. A final replay of those same checks and
 its source/origin/metadata work quote are removed. Selected closes actual rewritten metadata owners;
 its unchanged source/resource inventory and flat-origin domains introduce no new references. An
 entirely shared profile has no relation traversal. A remaining relation failure after complete tables retains DraftBuilt; a malformed
@@ -646,7 +650,7 @@ Negative:
 | --- | --- | --- |
 | Description, work, and execution drift | Critical | derive all three from one opaque sealed description and contain mismatches |
 | Parser obtains publication authority | Critical | expose outer submission of typed authoring values; keep the candidate and consuming completion private |
-| Validation becomes optional | Critical | make publication consume the central validation result structurally |
+| Necessary qualification becomes optional | Critical | keep candidates private to Fresh checked construction/actual relations or source-bound checked edits |
 | Generation is burned on ordinary rejection | High | reserve only after validation and preserve zero-publication failure paths |
 | Public inspection leaks raw storage | High | expose bounded semantic methods and typed views, never retained blocks |
 | Shared storage outlives its final owner incorrectly | Critical | delegate allocation lifetime and lineage to ADR 0044 |
@@ -656,7 +660,7 @@ Negative:
 | Metric | Target | Measurement |
 | --- | --- | --- |
 | Production Scene rails | exactly one canonical construction/publication path | workspace source and package-surface review |
-| Validation bypass | zero public path from authoring input to `ValidatedScene` without central validation | construction and negative API tests |
+| Qualification bypass | zero public path from arbitrary authoring input to `ValidatedScene` without checked construction and genuine deferred relations | construction and negative API tests |
 | Candidate acceptance | missing or duplicate submission, latched failure, post-submission parser failure, and poison publish zero Scenes | import contract tests |
 | Candidate pairing | a candidate from another numerical operation publishes zero Scenes | core construction and handoff tests |
 | Failure generation use | ordinary pre-publication failures commit zero generations | generation and terminal evidence tests |
@@ -727,8 +731,8 @@ last map consumer, profile, finishes. Spatial definitions write before nodes; no
 camera/light targets qualify with original producer-local coordinates at their writes. Actual
 placement relations count every declaration, allowing multiple placements and rejecting orphans.
 Closed `AuthoredTransform` values remain closed in `StoredTransform`; reads do not reconstruct or
-revalidate their Matrix/TRS payloads. Space still qualifies actual converted results and exact
-source/destination correspondence.
+revalidate their Matrix/TRS payloads. Space qualifies actual converted Matrix/TRS results at its
+source-bound writer without recalculating the same transformation over the finished tables.
 
 Deformation measurements bind original input, actual geometry and the original node map. Empty
 logical/primitive/instance slices independently omit their tables. A globally empty batch retains
@@ -744,7 +748,7 @@ remainder includes construction, sizing, scratch initialization and all relation
 ledger still admits each effect and retains non-refundable attempts and real completed prefixes.
 Changed edits monotonically tighten that ledger's original work row to their supplied additional
 allowance before planning. They measure completed work from that row: Selected includes its actual
-writer and new profile closure; Space includes full correspondence and destination closure.
+writer and new profile closure; Space includes complete source preflight and actual checked writes.
 Planning, construction and remaining closure retain the original cumulative Core work ceiling.
 The original Operation ledger still admits every action, including evidence copying and completion;
 no second ledger, restored looser ceiling or inherited source validation schedule exists. Removed

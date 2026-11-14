@@ -8,7 +8,6 @@ use super::super::build::{
     TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_totals, finish,
 };
 use super::super::node::build::NodeStorageShape;
-use super::super::validation::TypedStorageValidationControl;
 use super::super::{NodeStorage, StoredNode, StoredTransform};
 
 #[cfg(test)]
@@ -80,10 +79,6 @@ impl<'a> NodeSpacePlan<'a> {
         self.work
     }
 
-    pub(in crate::canonical_scene::store) const fn correspondence_work(self) -> u64 {
-        self.work
-    }
-
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
         self.shape.name_bytes()
     }
@@ -151,55 +146,5 @@ impl<'a> NodeSpacePlan<'a> {
             bytes,
             allocations,
         ))
-    }
-
-    pub(in crate::canonical_scene::store) fn validate_correspondence<
-        C: TypedStorageValidationControl,
-    >(
-        self,
-        actual: &NodeStorage,
-        control: &mut C,
-    ) -> Result<bool, C::Error> {
-        if actual.nodes.len() != self.source.nodes.len()
-            || actual.children.len() != self.source.children.len()
-            || actual.names.len() != self.source.names.len()
-        {
-            return Ok(false);
-        }
-        for (index, (source, actual)) in self.source.nodes.iter().zip(&actual.nodes).enumerate() {
-            if control.run_unit(|| {
-                if source.children != actual.children
-                    || source.name != actual.name
-                    || source.camera != actual.camera
-                    || source.light != actual.light
-                {
-                    return false;
-                }
-                if index == 0 {
-                    return matches!(source.transform, StoredTransform::Synthetic)
-                        && matches!(actual.transform, StoredTransform::Synthetic);
-                }
-                source
-                    .transform
-                    .authored()
-                    .and_then(|source| self.conversion.authored_transform(source).ok())
-                    .zip(actual.transform.authored())
-                    .is_some_and(|(expected, actual)| expected.has_same_authored_bits(actual))
-            })? != Some(true)
-            {
-                return Ok(false);
-            }
-        }
-        for (&source, &actual) in self.source.children.iter().zip(&actual.children) {
-            if control.run_unit(|| source == actual)? != Some(true) {
-                return Ok(false);
-            }
-        }
-        for (&source, &actual) in self.source.names.iter().zip(&actual.names) {
-            if control.run_unit(|| source == actual)? != Some(true) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
     }
 }
