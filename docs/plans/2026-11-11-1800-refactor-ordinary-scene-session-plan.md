@@ -66,6 +66,15 @@ Its affected paired comparison also has zero repeated gains or regressions. Curr
 rounds retain four repeated timing breaches; same-method RSS cases pass. Common small-model
 first use and format-local Grid128 remain the next attribution questions; the parent goal stays open.
 
+The subsequent [OBJ native Corner-source replacement](../reviews/2026-11-15-obj-direct-corner-sources.md)
+at `f793f56` removes optional-channel compaction and reordering whose only consumer expanded it
+again. Two paired rounds establish 8.03% / 9.76% Grid Import gains and Pipeline gains, with zero
+repeated regressions across 24 paths. Complete Grid Import reaches 1.3280 / 1.3243 times Assimp;
+Pipeline reaches 1.2020 / 1.2154. The explicit tradeoff is a 0.531250-MiB Grid process-peak increase
+to 24.500000 MiB versus Assimp's 36.281250 MiB. Integrated checks and actual archives pass. Four
+small-model timing breaches repeat; the new format-local cause does not close the shared first-use
+or changed-preparation questions, and the active goal remains unfinished.
+
 Earlier implemented-source evidence is the [glTF active-reader qualification](../reviews/2026-11-13-gltf-active-reader.md),
 following the complete [direct numerical source cut](../reviews/2026-11-13-direct-numeric-sources.md).
 It passes 2,871 workspace tests, 29 docs, consumer/fuzz checks, the stated both-compiler lint scopes,
