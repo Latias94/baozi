@@ -95,3 +95,12 @@ admission before allocation, bounded cancellation, source facts, precision, orig
 behavior and first trusted error ownership. Private old loop counts, duplicated source certificates
 and deleted intermediate layouts are not reasons to rebuild a compatibility protocol. Likewise,
 their removal is not by itself a performance result.
+
+The subsequent [action-policy comparison](2026-11-15-action-policy-boundaries.md) tests a narrower
+ordinary interface that excludes mid-action policy changes, then transfers admitted singleton work
+without generic completion projection. Full candidate qualification passes, but two reversed
+24-path rounds find zero repeated gains/regressions. The complete candidate is removed, including
+the interface restriction and its new internal completion precondition. No performance fix is
+retained. Fresh STL/Prepare reviews identify one executable shared material revalidation candidate;
+they establish no new major elapsed cause. This also rules out promoting another static action
+check count as the explanation for the current small-model gap.
