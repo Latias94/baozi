@@ -1,6 +1,15 @@
 # Separate demonstrated performance causes from removable design debt
 
-The latest qualified runtime is `017e95a3`, recorded in the
+The latest [primitive-name repair](2026-11-15-primitive-name-ownership.md) removes a
+newly reproduced within-primitive coupling. One fixed Normal edit with8192 unrelated custom
+fields copied all131072 name bytes; independent immutable text ownership removes that work
+and changes subsequent complete calls1199/1198→544.5/571.833us. All384 before/after
+operations preserve literal fields, numerical owners and generation/report facts. Actual
+named Tangent removal still compacts; descriptors still rebuild. Current full110 and RSS
+qualification passes every oracle but retains the same four small-model timing failures.
+This is a measured common representation repair, not a solved first-use cause.
+
+The preceding qualified runtime is `017e95a3`, recorded in the
 [complete work-equivalence report](2026-11-15-work-equivalence-and-snapshot-export.md).
 The complete source-depth, independent-consumer, archive, control, budget and precision
 checks pass, but the parent performance goal is unfinished. Both original 110-path rounds

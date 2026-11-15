@@ -95,6 +95,13 @@ The inline typed-storage factory uses the original output executor's preparation
 sticky causes, caught-panic ineligibility and actual-capacity reconciliation. Binding a valid
 inline owner introduces no header allocation or later fallible admission.
 
+Primitive-local custom and namespaced tangent text has its own immutable retained backing.
+Nonempty text admits its actual shared header and Vec capacity before writing; an empty text
+domain needs no allocation. Reconstructing attribute descriptors shares unchanged name storage,
+without retaining the retired primitive. Actual removal of named declarations writes compacted
+text with rebased ranges. Coordinate conversion shares the original text because it changes no
+name. The last real alias releases that backing, independently of descriptor and numeric owners.
+
 Complete immutable attribute and topology payloads retain `SharedRetainedStorage<T>` when source
 and prepared descriptors need the same backing. Import/report evidence also uses its real inline
 `RetainedStorage<T>` owners. An inline header belongs to its containing owner, while attribution

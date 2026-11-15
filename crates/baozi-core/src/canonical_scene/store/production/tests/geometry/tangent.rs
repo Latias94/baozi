@@ -198,7 +198,7 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
         assert_eq!(construction.name_bytes(), bytes);
         assert_eq!(
             construction.canonical_bytes(),
-            expected_geometry_bytes([1, 1, 2, 0], [0, 21, 0, 0], bytes, 0)
+            expected_geometry_bytes([1, 1, 2, 0], [0, 21, 0, 0], bytes, 0, 1)
         );
         let mut operation = fixture_operation();
         let retained = operation

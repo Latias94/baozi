@@ -472,7 +472,7 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v31`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v33`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning a storage handle introduces no numerical micro-actions.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
@@ -488,7 +488,12 @@ reconstruction charges; it introduces no synthetic replacement work. Actual plan
 writes, metadata closure and evidence copying remain admitted. This is an action-vocabulary change,
 not a performance result.
 Actual named-field deletion still plans, admits and writes its compacted directory; other
-selected edits remove those static planning/copy/text actions and their semantic-byte charges.
+primitive-local edits share unchanged custom/tangent name backing without a new byte charge.
+Fresh nonempty names have an independently admitted immutable owner, so keeping a descriptor
+does not retain its old primitive or refund text while an alias still uses it. Work vocabulary
+v33 removes only the name bytes that are no longer copied; descriptor visits, actual new names,
+numeric output and publication retain their real actions and control frontiers. Unchanged
+mesh/instance/text directories also contribute no planning/copy/text actions or semantic-byte charges.
 The direct uniform route now admits V arithmetic/provenance states and V output rows instead of
 the C-row Normal staging, F-row face cache and C+V order storage. Its fused face cost includes the
 three accumulations and provenance accesses. Actual vertex-finalization and necessary Corner

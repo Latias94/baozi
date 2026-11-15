@@ -29,7 +29,24 @@ budget and ownership requirements intact. Historical product-priority updates
 below do not turn an unachieved gate into a pass. The latest qualified source below still has
 four repeated small-model timing failures against that gate.
 
-**Latest complete qualification, 2026-11-15:** The
+**Latest complete qualification and ownership repair, 2026-11-15:** The
+[primitive-name replacement](../reviews/2026-11-15-primitive-name-ownership.md) follows a
+new public reproduction that holds one triangle and Normal output fixed while growing
+custom attributes inside that primitive. The old path copies all unrelated text:
+23M+30 actions and 1,705,028 B peak at M8192. Independent immutable name ownership removes
+131,072 copied-byte actions, retaining actual named Tangent compaction and source/storage
+failure order. All 384 before/after operations preserve literal fields, payload addresses,
+generation and reports. Subsequent M8192 calls fall 1199/1198 to544.5/571.833 us;
+actions become7M+30 and peak1,573,948 B. Descriptors still rebuild and remain O(M).
+This is a common representation repair, with real fresh-name owner cost, not a tiny-model fix.
+Current qualification passes2,889 workspace tests/six skips,29docs, strict checks,
+independent consumers and10archives/440 exact Rust members. Two ordinary24-path pairs
+have no repeated gains/regressions; both complete110 rounds pass every oracle with43/45
+above1.2x and the same four above3x. All five RSS cases pass. Current OBJ1 memory Prepare
+is38.5/35.5005us versus5.458/4.896; STL1 Import90.729/91.146 versus17.8335/18.4585.
+The original active goal remains unfinished.
+
+**Preceding complete qualification, 2026-11-15:** The
 [work-equivalence and snapshot-export investigation](../reviews/2026-11-15-work-equivalence-and-snapshot-export.md)
 qualifies current runtime `017e95a3`: 2,888 workspace tests/six skips, 29 docs,
 strict checks, independent consumers and ten actual archives/440 exact Rust members.

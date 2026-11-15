@@ -5,6 +5,7 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     self, GeometryFixture, GeometryFixtureData, GeometryFixtures,
 };
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
+use crate::canonical_scene::store::typed_storage::indices::GeometryU32Pool;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{StoredLogicalMesh, StoredPrimitiveView};
@@ -630,7 +631,7 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
 
 #[test]
 fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
-    for corrupted_vertex_count in [None, Some(3), Some(0)] {
+    for receiving_vertex_count in [None, Some(3), Some(0)] {
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
         let attributes = source_attributes(&mut fixtures, TopologyKind::TriangleStrip);
@@ -641,10 +642,6 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
             attributes,
             Vec::new(),
         );
-        if let Some(count) = corrupted_vertex_count {
-            // Only the shape row is corrupted; the real source topology owner remains sealed.
-            data.primitives[0].vertex_count = count;
-        }
         let source = fixtures.finish(data);
         let mut edits = requests(1);
         edits[0].origins = Some(SceneTriangleOrigins {
@@ -661,14 +658,26 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
         .unwrap();
 
         let source_facts = fixtures::geometry_facts(&source);
-        let mut operation = fixtures::fixture_operation();
-        let output = operation.with_output_execution(|execution| plan.retain(execution));
-        if corrupted_vertex_count.is_some() {
-            assert!(matches!(
-                output,
-                Err(StoreRuntimeError::ConstructionInvariantUnverified)
-            ));
+        if let Some(count) = receiving_vertex_count {
+            let capacity = capacity::<u32, u64>(6).unwrap();
+            let mut values = GeometryU32Pool::allocate::<u64>(capacity).unwrap();
+            let indices = source.primitives()[0].indices().unwrap();
+            let output = values.append_indices(
+                capacity,
+                count,
+                edits[0]
+                    .origins
+                    .unwrap()
+                    .triangles
+                    .iter()
+                    .flatten()
+                    .map(|&corner| Ok(indices[corner as usize])),
+                &mut Control::default(),
+            );
+            assert!(matches!(output, Err(TypedStorageBuildError::Invariant)));
         } else {
+            let mut operation = fixtures::fixture_operation();
+            let output = operation.with_output_execution(|execution| plan.retain(execution));
             let output = fixtures::finish_geometry_edit(operation, source.data, output.unwrap());
             assert_eq!(
                 output.primitives()[0].indices(),
@@ -676,10 +685,7 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
             );
             check_relations(&output);
         }
-        assert_eq!(
-            source_facts.primitives()[0].vertex_count,
-            corrupted_vertex_count.unwrap_or(4)
-        );
+        assert_eq!(source_facts.primitives()[0].vertex_count, 4);
         assert_eq!(
             source_facts.primitives()[0].indices(),
             Some(&[3, 0, 2, 1][..])
@@ -1359,4 +1365,97 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     };
     assert_eq!(&normals[..], &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
     drop(second);
+}
+
+#[test]
+fn removing_or_replacing_namespaced_tangents_compacts_surviving_names() {
+    for replace in [false, true] {
+        let mut fixtures = GeometryFixtures::new();
+        let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
+        let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
+        let basis = b"vendor:basis";
+        let encoding = b"vendor:encoding";
+        let custom = b"keep:name";
+        let names = [basis.as_slice(), encoding.as_slice(), custom.as_slice()].concat();
+        let version = std::num::NonZeroU32::new(1).unwrap();
+        attributes.push(StoredAttribute {
+            source_origin: None,
+            semantic: Semantic::Tangent,
+            tangent_conventions: Some(StoredTangentConventions {
+                basis: StoredTangentBasis::Namespaced {
+                    name: TextRange(TableRange::new(0, basis.len())),
+                    version,
+                },
+                encoding: StoredTangentEncoding::Namespaced {
+                    name: TextRange(TableRange::new(basis.len(), encoding.len())),
+                    version,
+                },
+            }),
+            domain: AttributeDomain::Corner,
+            lanes: 4,
+            element_count: 3,
+            payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
+                &[1.0, 0.0, 0.0, 1.0].repeat(3),
+            ))),
+        });
+        attributes.push(StoredAttribute {
+            source_origin: None,
+            semantic: Semantic::Custom(TextRange(TableRange::new(
+                basis.len() + encoding.len(),
+                custom.len(),
+            ))),
+            tangent_conventions: None,
+            domain: AttributeDomain::Vertex,
+            lanes: 1,
+            element_count: 3,
+            payload: fixtures.field(Payload::DenseU32(vec![7, 11, 13])),
+        });
+        data.primitives[0] =
+            fixtures.primitive(data.primitives[0].view(), None, None, attributes, names);
+        let source = fixtures.finish(data);
+        let mut edits = requests(1);
+        edits[0].remove_tangents = !replace;
+        edits[0].tangents = replace.then_some(VectorValues::F64(&[[0.0, 1.0, 0.0, 1.0]; 3]));
+        let mut mappings = Vec::with_capacity(1);
+        let plan = GeometrySelectionPlan::try_new(
+            &source,
+            &edits,
+            SceneGeometryPlanScratch::for_test(&mut mappings),
+            &mut Control::default(),
+        )
+        .unwrap();
+        let custom_local = if replace { 2 } else { 1 };
+        assert_eq!(plan.mapping(0).name_bytes, custom.len());
+        assert_eq!(plan.output_attribute(0, 1), replace.then_some(1));
+        assert_eq!(plan.output_attribute(0, 2), Some(custom_local));
+        let planned_work = plan.work();
+        let facts = fixtures::geometry_facts(&source);
+        let (changes, work) = retain(plan);
+        let output = fixtures::apply_geometry_changes(source.data, changes);
+        assert_eq!(work, planned_work);
+        let primitive = &output.primitives()[0];
+        assert_eq!(primitive.names(), custom);
+        assert!(primitive.names_owner().is_some());
+        assert_ne!(
+            primitive.names().as_ptr() as usize,
+            facts.primitives()[0].fields_backing[1],
+        );
+        let attribute = &primitive.attributes()[custom_local as usize];
+        let Semantic::Custom(name) = attribute.semantic else {
+            panic!("surviving custom semantic changed");
+        };
+        assert_eq!(name.0.start(), 0);
+        assert_eq!(name.get(primitive.names()), Some("keep:name"));
+        assert!(std::ptr::eq(
+            attribute.payload.as_ref(),
+            facts.primitives()[0].attributes()[2].payload.as_ref(),
+        ));
+        check_relations(&output);
+        drop(facts);
+        let Payload::DenseU32(values) = attribute.payload.as_ref() else {
+            panic!("surviving custom payload changed");
+        };
+        assert_eq!(values, &[7, 11, 13]);
+        assert_eq!(name.get(primitive.names()), Some("keep:name"));
+    }
 }

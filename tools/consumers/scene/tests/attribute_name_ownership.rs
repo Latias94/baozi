@@ -1,0 +1,133 @@
+#![cfg(all(feature = "format-gltf", feature = "postprocess"))]
+
+use baozi::{
+    AssetPath, AttributeData, AttributeDomain, AttributeSemanticRef, ImportOperationControl,
+    ImportRequest, Importer, OptionCompileLimits, ValidatedScene,
+    postprocess::{
+        ExistingNormals, NormalOptions, PostProcessControl, PostProcessRunDisposition,
+        TangentPolicy, generate_normals,
+    },
+};
+
+fn model(names: &[String]) -> Vec<u8> {
+    let custom = names
+        .iter()
+        .map(|name| format!(",\"{name}\":1"))
+        .collect::<String>();
+    let document = format!(
+        "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"mesh\":0}}],\"buffers\":[{{\"byteLength\":48}}],\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}},{{\"buffer\":0,\"byteOffset\":36,\"byteLength\":12}}],\"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}},{{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"SCALAR\"}}],\"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0{custom}}}}}]}}]}}"
+    );
+    let mut json = document.into_bytes();
+    while json.len() % 4 != 0 {
+        json.push(b' ');
+    }
+    let payload = [
+        0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.125, -0.25, 0.5,
+    ];
+    let mut bytes = Vec::new();
+    for word in [0x4654_6c67, 2, (12 + 8 + json.len() + 8 + 48) as u32] {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    bytes.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&0x4e4f_534a_u32.to_le_bytes());
+    bytes.extend(json);
+    bytes.extend_from_slice(&48_u32.to_le_bytes());
+    bytes.extend_from_slice(&0x004e_4942_u32.to_le_bytes());
+    for value in payload {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+fn custom_fields(scene: &ValidatedScene) -> Vec<(String, usize, usize)> {
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    primitive
+        .attributes()
+        .filter_map(|attribute| {
+            let AttributeSemanticRef::Custom(name) = attribute.semantic() else {
+                return None;
+            };
+            let AttributeData::DenseF32 { lanes: 1, values } = attribute.data() else {
+                panic!("custom scalar must retain its source width");
+            };
+            assert_eq!(values, &[0.125, -0.25, 0.5]);
+            Some((
+                name.to_owned(),
+                name.as_ptr() as usize,
+                values.as_ptr() as usize,
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn normal_edits_share_unchanged_custom_names_and_do_not_charge_their_length_again() {
+    let importer = Importer::new().unwrap();
+    let request = importer
+        .plan(&ImportRequest::new(), OptionCompileLimits::default())
+        .unwrap();
+    let mut observations = Vec::new();
+    for padding in [0, 40] {
+        let names = (0..4)
+            .map(|index| format!("_field_{index}_{}", "x".repeat(padding)))
+            .collect::<Vec<_>>();
+        let input = model(&names);
+        let imported = request
+            .read_bytes(
+                AssetPath::new("custom-names.glb").unwrap(),
+                &input,
+                ImportOperationControl::default(),
+            )
+            .unwrap();
+        let (mut scene, evidence) = imported.into_parts();
+        let original = custom_fields(&scene);
+        assert_eq!(original.len(), names.len());
+        for (field, name) in original.iter().zip(&names) {
+            assert_eq!(field.0, format!("gltf:{name}"));
+        }
+        drop(evidence);
+        let mut runs = Vec::new();
+        for existing in [ExistingNormals::Preserve, ExistingNormals::Replace] {
+            let before = scene.generation();
+            let target = scene
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .id();
+            let report = generate_normals(
+                &mut scene,
+                target,
+                NormalOptions {
+                    existing,
+                    ..Default::default()
+                },
+                TangentPolicy::Preserve,
+                PostProcessControl::default(),
+            )
+            .unwrap();
+            assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+            assert!(report.matches_scene(&scene));
+            assert_ne!(scene.generation(), before);
+            assert_eq!(custom_fields(&scene), original);
+            let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+            let normal = primitive.normals(AttributeDomain::Corner).unwrap();
+            let AttributeData::DenseF32 { lanes: 3, values } = normal.data() else {
+                panic!("generated Normal must remain F32");
+            };
+            assert_eq!(values, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+            let resources = report.resources();
+            runs.push((
+                resources.attempted_work_actions(),
+                resources.consumed_work_actions(),
+                resources.peak_live_bytes(),
+            ));
+            drop(report);
+            assert_eq!(custom_fields(&scene), original);
+        }
+        observations.push(runs);
+    }
+    assert_eq!(observations[0], observations[1]);
+}

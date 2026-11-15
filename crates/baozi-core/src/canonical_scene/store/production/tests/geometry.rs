@@ -132,6 +132,7 @@ fn expected_geometry_bytes(
     scalars: [usize; 4],
     name_bytes: usize,
     topology_owners: usize,
+    name_owners: usize,
 ) -> u64 {
     use crate::canonical_scene::store::typed_storage::indices::StoredTopologyPayload;
     use crate::canonical_scene::store::typed_storage::{
@@ -162,6 +163,7 @@ fn expected_geometry_bytes(
         + primitive_headers
         + field_headers
         + topology_headers
+        + name_owners * std::mem::size_of::<Vec<u8>>()
         + rows
         + scalars
         + name_bytes) as u64
@@ -551,7 +553,7 @@ fn sparse_shape_order_and_defaults_are_rejected_before_publication() {
 
 #[test]
 fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
-    let bytes = expected_geometry_bytes([0; 4], [0; 4], 0, 0);
+    let bytes = expected_geometry_bytes([0; 4], [0; 4], 0, 0, 0);
     let mut control = MeasureControl::default();
     let construction = GeometryConstruction::measure(
         GeometryAuthoringBatch::empty(),
@@ -853,7 +855,7 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
     assert_eq!(construction.semantic_cell_count(), 0);
     assert_eq!(
         construction.canonical_bytes(),
-        expected_geometry_bytes([1, 1, 1, 0], [0; 4], 0, 0)
+        expected_geometry_bytes([1, 1, 1, 0], [0; 4], 0, 0, 0)
     );
     let mut operation = fixture_operation();
     let (storage, completed) = operation
@@ -909,7 +911,7 @@ fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
     let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let construction = measure(input);
     let work = construction.construction_work();
-    let bytes = expected_geometry_bytes([1, 1, 2, 0], [18, 0, 3, 0], "模型".len(), 1);
+    let bytes = expected_geometry_bytes([1, 1, 2, 0], [18, 0, 3, 0], "模型".len(), 1, 0);
     assert_eq!(construction.canonical_bytes(), bytes);
     assert_eq!(construction.entity_count(), 4);
     assert_eq!(

@@ -215,20 +215,15 @@ impl<'a> GeometrySpacePlan<'a> {
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let capacities = [
-            capacity::<StoredAttribute>(primitive.attributes().len())
-                .map_err(StoreRuntimeError::Plan)?,
-            capacity::<u8>(primitive.names().len()).map_err(StoreRuntimeError::Plan)?,
-        ];
+        let capacity = capacity::<StoredAttribute>(primitive.attributes().len())
+            .map_err(StoreRuntimeError::Plan)?;
         execution
-            .try_retain_storage_prepared::<_, _, Infallible, 2>(
-                capacities,
+            .try_retain_storage_prepared::<_, _, Infallible, 1>(
+                [capacity],
                 0,
                 0,
                 |execution| {
-                    execution.charge_semantic_bytes(primitive.names().len() as u64)?;
-                    let mut attributes = allocate(capacities[0]).map_err(map_build)?;
-                    let mut names = allocate(capacities[1]).map_err(map_build)?;
+                    let mut attributes = allocate(capacity).map_err(map_build)?;
                     let flip = flip_triangles(primitive, self.conversion);
                     for (local, attribute) in primitive.attributes().iter().enumerate() {
                         let known_change = match first_changed {
@@ -239,7 +234,7 @@ impl<'a> GeometrySpacePlan<'a> {
                             self.retain_payload(attribute, flip, known_change, execution)?;
                         push(
                             &mut attributes,
-                            capacities[0],
+                            capacity,
                             StoredAttribute {
                                 semantic: attribute.semantic,
                                 tangent_conventions: attribute.tangent_conventions,
@@ -253,10 +248,10 @@ impl<'a> GeometrySpacePlan<'a> {
                         )
                         .map_err(map_build)?;
                     }
-                    for &byte in primitive.names() {
-                        room(&names, capacities[1], 1).map_err(map_build)?;
-                        execution.run_string_unit(|| names.push(byte))?;
-                    }
+                    let names = primitive
+                        .names_owner()
+                        .map(|owner| execution.try_share_storage(owner))
+                        .transpose()?;
                     let topology = if flip && primitive.corner_count != 0 {
                         Some(self.retain_topology(primitive, execution)?)
                     } else {
@@ -265,11 +260,7 @@ impl<'a> GeometrySpacePlan<'a> {
                             .map(|payload| execution.try_share_storage(payload))
                             .transpose()?
                     };
-                    let bytes = backing_bytes([
-                        finish(&attributes, capacities[0]).map_err(map_build)?,
-                        finish(&names, capacities[1]).map_err(map_build)?,
-                    ])
-                    .map_err(map_build)?;
+                    let bytes = finish(&attributes, capacity).map_err(map_build)?;
                     let output = execution
                         .run_unit(|| {
                             StoredPrimitive::new(primitive.view(), topology, attributes, names)

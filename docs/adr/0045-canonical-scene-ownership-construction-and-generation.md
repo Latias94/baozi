@@ -550,8 +550,13 @@ their historical counts. Fresh geometry, appearance and animation final relation
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v31` contract describes the concrete
+`typed-scene-preparation-actions/v33` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
+Primitive-local name bytes belong to a separate immutable owner. An edit that preserves every
+name shares that owner and keeps its actual ranges; it does not write or charge those bytes again.
+Removing a named declaration still plans, admits and writes the surviving compact name domain.
+Fresh construction retains its source attribute/name/numeric error order while separately admitting
+the descriptor and name capacities. Physical shared headers do not become semantic string bytes.
 Generated Smooth normals may use V Vertex rows instead of C Corner rows when their actual
 vertex accumulators establish full vertex coverage and smoothing groups are absent or uniformly
 nonzero. Generated

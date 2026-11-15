@@ -144,7 +144,7 @@ impl GeometryFacts {
     }
 }
 
-/// Raw descriptors may be deliberately corrupt; snapshots must not qualify them again.
+/// Assertion facts preserve descriptor values without rebuilding their physical owner.
 pub(in crate::canonical_scene::store) struct PrimitiveFacts {
     row: StoredPrimitiveView,
     topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
@@ -458,6 +458,29 @@ impl GeometryFixtures {
         names: Vec<u8>,
     ) -> StoredPrimitive {
         let topology = self.topology(row.vertex_count, indices, polygon_sizes);
+        let names = if names.is_empty() {
+            None
+        } else {
+            let plan = capacity::<u8>(names.len() as u64).unwrap();
+            Some(
+                self.operation
+                    .with_output_execution(|execution| {
+                        execution.try_retain_storage::<_, Infallible, 1>(
+                            [plan],
+                            names.len() as u64,
+                            0,
+                            |control| {
+                                let mut retained =
+                                    allocate::<_, StoreRuntimeError<Dimension>>(plan).unwrap();
+                                append(&mut retained, plan, &names, control).unwrap();
+                                let bytes = finish::<_, Infallible>(&retained, plan).unwrap();
+                                Ok((retained, bytes))
+                            },
+                        )
+                    })
+                    .unwrap(),
+            )
+        };
         StoredPrimitive::new::<Infallible>(row, topology, attributes, names).unwrap()
     }
 
@@ -516,29 +539,24 @@ impl GeometryFixtures {
                         >(row_plan)
                         .unwrap();
                         for source in data.primitives {
-                            let plans = [
+                            let plan =
                                 capacity::<StoredAttribute>(source.attributes().len() as u64)
-                                    .unwrap(),
-                                capacity::<u8>(source.names().len() as u64).unwrap(),
-                            ];
+                                    .unwrap();
                             let primitive = execution
-                                .try_retain_storage_prepared::<_, _, Infallible, 2>(
-                                    plans,
+                                .try_retain_storage_prepared::<_, _, Infallible, 1>(
+                                    [plan],
                                     0,
                                     0,
                                     |execution| {
                                         let mut attributes =
-                                            allocate::<_, StoreRuntimeError<Dimension>>(plans[0])
-                                                .unwrap();
-                                        let mut names =
-                                            allocate::<_, StoreRuntimeError<Dimension>>(plans[1])
+                                            allocate::<_, StoreRuntimeError<Dimension>>(plan)
                                                 .unwrap();
                                         for attribute in source.attributes() {
                                             let payload =
                                                 execution.try_share_storage(&attribute.payload)?;
                                             push(
                                                 &mut attributes,
-                                                plans[0],
+                                                plan,
                                                 StoredAttribute {
                                                     semantic: attribute.semantic,
                                                     tangent_conventions: attribute
@@ -553,23 +571,23 @@ impl GeometryFixtures {
                                             )
                                             .unwrap();
                                         }
-                                        append(&mut names, plans[1], source.names(), execution)
-                                            .unwrap();
+                                        let names = source
+                                            .names_owner()
+                                            .map(|owner| execution.try_share_storage(owner))
+                                            .transpose()?;
                                         let topology = source
                                             .topology_payload()
                                             .map(|owner| execution.try_share_storage(owner))
                                             .transpose()?;
-                                        let bytes = backing_bytes::<Infallible, 2>([
-                                            finish::<_, Infallible>(&attributes, plans[0]).unwrap(),
-                                            finish::<_, Infallible>(&names, plans[1]).unwrap(),
-                                        ])
-                                        .unwrap();
-                                        let primitive = StoredPrimitive::fixture(
+                                        let bytes =
+                                            finish::<_, Infallible>(&attributes, plan).unwrap();
+                                        let primitive = StoredPrimitive::new::<Infallible>(
                                             source.view(),
                                             topology,
                                             attributes,
                                             names,
-                                        );
+                                        )
+                                        .unwrap();
                                         Ok((primitive, bytes))
                                     },
                                     |prepared, _| Ok(prepared),

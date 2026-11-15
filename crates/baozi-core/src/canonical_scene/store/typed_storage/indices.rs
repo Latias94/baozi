@@ -43,7 +43,7 @@ pub(in crate::canonical_scene::store) struct StoredPrimitive {
     row: StoredPrimitiveView,
     topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
     attributes: Vec<StoredAttribute>,
-    names: Vec<u8>,
+    names: Option<SharedRetainedStorage<Vec<u8>>>,
 }
 
 /// Both optional topology streams belong to this primitive, independently of all attributes.
@@ -59,7 +59,7 @@ impl StoredPrimitive {
         row: StoredPrimitiveView,
         topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
         attributes: Vec<StoredAttribute>,
-        names: Vec<u8>,
+        names: Option<SharedRetainedStorage<Vec<u8>>>,
     ) -> BuildResult<Self, E> {
         if topology
             .as_ref()
@@ -80,23 +80,16 @@ impl StoredPrimitive {
         &self.attributes
     }
 
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) fn fixture(
-        row: StoredPrimitiveView,
-        topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
-        attributes: Vec<StoredAttribute>,
-        names: Vec<u8>,
-    ) -> Self {
-        Self {
-            row,
-            topology,
-            attributes,
-            names,
-        }
+    pub(in crate::canonical_scene::store) fn names(&self) -> &[u8] {
+        self.names
+            .as_ref()
+            .map_or(&[], |names| names.as_ref().as_slice())
     }
 
-    pub(in crate::canonical_scene::store) fn names(&self) -> &[u8] {
-        &self.names
+    pub(in crate::canonical_scene::store) fn names_owner(
+        &self,
+    ) -> Option<&SharedRetainedStorage<Vec<u8>>> {
+        self.names.as_ref()
     }
 
     pub(in crate::canonical_scene::store) const fn view(&self) -> StoredPrimitiveView {
@@ -125,7 +118,7 @@ impl std::fmt::Debug for StoredPrimitive {
         f.debug_struct("StoredPrimitive")
             .field("row", &self.row)
             .field("attributes", &self.attributes)
-            .field("names", &self.names)
+            .field("names", &self.names())
             .field(
                 "topology",
                 &self.topology.as_ref().map(|payload| payload.as_ref()),
@@ -149,7 +142,7 @@ impl From<StoredPrimitiveView> for StoredPrimitive {
             row,
             topology: None,
             attributes: Vec::new(),
-            names: Vec::new(),
+            names: None,
         }
     }
 }
@@ -432,7 +425,7 @@ mod tests {
         let mut fixtures = GeometryFixtures::new();
         let topology = fixtures.topology(3, Some(&[2, 0, 1]), None);
         assert!(matches!(
-            StoredPrimitive::new::<()>(row, topology, Vec::new(), Vec::new()),
+            StoredPrimitive::new::<()>(row, topology, Vec::new(), None),
             Err(TypedStorageBuildError::Invariant)
         ));
         let topology = fixtures.topology(3, Some(&[2, 0, 1]), None);
@@ -443,7 +436,7 @@ mod tests {
             },
             topology,
             Vec::new(),
-            Vec::new(),
+            None,
         )
         .unwrap();
         let primitive = fixtures.finish_value(primitive);

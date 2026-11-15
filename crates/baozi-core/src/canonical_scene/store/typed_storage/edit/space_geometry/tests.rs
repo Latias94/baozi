@@ -432,19 +432,21 @@ fn assert_relations(storage: &GeometryStorage) {
 #[test]
 fn space_conversion_checks_remapped_indices_at_the_actual_write_boundary() {
     for vertex_count in [0, 3] {
-        let source = fixture(|fixtures| {
-            let mut source = triangle_data(fixtures, true);
-            source.primitives[0].vertex_count = vertex_count;
-            source
-        });
-        let plan =
-            GeometrySpacePlan::try_new(&source, winding_only(), &mut Control::default()).unwrap();
-        let mut operation = fixture_operation();
-        let result = operation.with_output_execution(|execution| plan.retain(execution));
-        assert!(matches!(
-            result,
-            Err(StoreRuntimeError::ConstructionInvariantUnverified)
-        ));
+        let source = triangles(true);
+        let indices = source.primitives()[0].indices().unwrap();
+        let capacity = capacity::<u32>(indices.len()).unwrap();
+        let mut values = GeometryU32Pool::allocate::<u64>(capacity).unwrap();
+        let result = values.append_indices(
+            capacity,
+            vertex_count,
+            (0..indices.len()).map(|corner| {
+                let origin = corner_ordinal(corner, true).unwrap();
+                Ok(indices[origin])
+            }),
+            &mut Control::default(),
+        );
+        assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
+        assert_eq!(source.primitives()[0].vertex_count, 4);
         assert_eq!(
             source.primitives()[0].indices(),
             Some(&[0, 1, 2, 2, 1, 3][..])

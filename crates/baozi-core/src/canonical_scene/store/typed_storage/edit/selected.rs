@@ -613,7 +613,12 @@ fn plan_local<C: TypedStorageBuildControl>(
             .checked_add(u64::try_from(count).map_err(|_| overflow())?)
             .ok_or_else(overflow)?;
     }
-    [mapping.output_count, mapping.name_bytes, 1]
+    let copied_name_bytes = if mapping.name_bytes == source.names().len() {
+        0
+    } else {
+        mapping.name_bytes
+    };
+    [mapping.output_count, copied_name_bytes, 1]
         .into_iter()
         .try_fold(payload_work, |work, count| {
             work.checked_add(u64::try_from(count).map_err(|_| overflow())?)

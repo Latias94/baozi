@@ -6,7 +6,19 @@ first-use execution cost, and required work whose implementation remains more
 expensive than Assimp. Source-level redundancy alone does not establish a timing
 improvement.
 
-The latest [complete work-equivalence qualification](2026-11-15-work-equivalence-and-snapshot-export.md)
+The latest [primitive-name ownership repair](2026-11-15-primitive-name-ownership.md)
+establishes a separate within-primitive scaling cause. With one triangle and36 new Normal
+bytes,8192 unrelated custom fields make edits copy131072 unchanged name bytes. Sharing
+their actual immutable owner removes those actions: subsequent public calls change
+1199/1198→544.5/571.833us, work23M+30→7M+30, peak1705028→1573948B. All384 complete
+before/after operations preserve fields, pointers and generation/report facts. Actual
+named Tangent removal still compacts. Fresh named imports have an additional admitted
+owner; no empty owner or new execution framework is added. Descriptors still rebuild.
+Current full110 qualification retains the same four small-model failures and all five
+RSS cases pass; two original24-path pairs show no repeated gain/regression. This does not
+explain or repair first-use latency. Historical observations below retain their identities.
+
+The preceding [complete work-equivalence qualification](2026-11-15-work-equivalence-and-snapshot-export.md)
 belongs to `017e95a3`. Both original 110-path rounds pass every oracle, retaining four
 repeated small-model timing failures; all five RSS cases pass. OBJ1 memory Prepare is
 37.6045/36.791 us versus 5.375/5.3125, and STL1 memory Import 76.958/84.0205 us

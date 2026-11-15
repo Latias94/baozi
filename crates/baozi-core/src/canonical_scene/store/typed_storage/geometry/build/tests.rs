@@ -183,6 +183,10 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
     assert_ne!(first.attributes().as_ptr(), second.attributes().as_ptr());
     assert_ne!(first.names().as_ptr(), second.names().as_ptr());
     for primitive in [first, second] {
+        assert_eq!(
+            primitive.names_owner().unwrap().as_ref().as_ptr(),
+            primitive.names().as_ptr(),
+        );
         let StoredAttributeSemantic::Custom(name) = primitive.attributes()[1].semantic else {
             panic!("custom semantic changed representation");
         };
@@ -582,6 +586,7 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
         );
         assert!(primitive.attributes().is_empty());
         assert!(primitive.names().is_empty());
+        assert!(primitive.names_owner().is_none());
         assert_eq!(geometry.attribute_count(), 0);
 
         drop(geometry);

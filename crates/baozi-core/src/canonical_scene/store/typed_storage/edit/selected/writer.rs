@@ -15,22 +15,92 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let mapping = plan.mapping(index);
+    let source = &plan.source.primitives()[mapping.row];
+    let edit = &plan.edits[index];
+    let share_names = mapping.name_bytes == source.names().len();
     let capacities = [
         capacity::<StoredAttribute, StoreRuntimeError<D>>(mapping.output_count)
             .map_err(map_build)?,
-        capacity::<u8, StoreRuntimeError<D>>(mapping.name_bytes).map_err(map_build)?,
+        capacity::<u8, StoreRuntimeError<D>>(if share_names { 0 } else { mapping.name_bytes })
+            .map_err(map_build)?,
     ];
     execution
-        .try_retain_storage_prepared::<_, _, std::convert::Infallible, 2>(
-            capacities,
+        .try_retain_storage_prepared::<_, _, std::convert::Infallible, 1>(
+            [capacities[0]],
             0,
             0,
             |execution| {
-                execution.charge_semantic_bytes(mapping.name_bytes as u64)?;
-                Writer::new(capacities, execution)
-                    .and_then(|writer| {
-                        writer.build(&plan.source.primitives()[mapping.row], &plan.edits[index])
-                    })
+                let mut attributes = super::super::allocate(capacities[0]).map_err(map_build)?;
+                let names = if share_names || mapping.name_bytes == 0 {
+                    let mut names = Vec::new();
+                    Writer::new(
+                        &mut attributes,
+                        if share_names { None } else { Some(&mut names) },
+                        capacities,
+                        execution,
+                    )
+                    .write_attributes(source, edit)
+                    .map_err(map_build)?;
+                    if share_names {
+                        source
+                            .names_owner()
+                            .map(|owner| execution.try_share_storage(owner))
+                            .transpose()?
+                    } else {
+                        finish(&names, capacities[1]).map_err(map_build)?;
+                        None
+                    }
+                } else {
+                    Some(
+                        execution
+                            .try_retain_storage_prepared::<_, _, std::convert::Infallible, 1>(
+                                [capacities[1]],
+                                0,
+                                0,
+                                |execution| {
+                                    execution.charge_semantic_bytes(mapping.name_bytes as u64)?;
+                                    let mut names =
+                                        super::super::allocate(capacities[1]).map_err(map_build)?;
+                                    Writer::new(
+                                        &mut attributes,
+                                        Some(&mut names),
+                                        capacities,
+                                        execution,
+                                    )
+                                    .write_attributes(source, edit)
+                                    .map_err(map_build)?;
+                                    let bytes = finish(&names, capacities[1]).map_err(map_build)?;
+                                    Ok((names, bytes))
+                                },
+                                |prepared, _| Ok(prepared),
+                            )
+                            .map_err(StoreOutputStorageBuildError::into_runtime)?,
+                    )
+                };
+                let bytes = finish(&attributes, capacities[0]).map_err(map_build)?;
+                let mut row = source.view();
+                let topology = if let Some(origins) = edit.origins {
+                    let count = origins
+                        .triangles
+                        .len()
+                        .checked_mul(3)
+                        .ok_or_else(|| map_build(overflow()))?;
+                    row.topology = TopologyKind::TriangleList;
+                    row.corner_count = u32::try_from(count).map_err(|_| map_build(overflow()))?;
+                    row.face_count = u32::try_from(origins.triangles.len())
+                        .map_err(|_| map_build(overflow()))?;
+                    Some(retain_topology(source, origins, execution)?)
+                } else {
+                    source
+                        .topology_payload()
+                        .map(|payload| execution.try_share_storage(payload))
+                        .transpose()?
+                };
+                execution
+                    .run_unit(|| {
+                        StoredPrimitive::new(row, topology, attributes, names)
+                            .map(|primitive| (primitive, bytes))
+                    })?
                     .map_err(map_build)
             },
             |built, _| Ok(built),
@@ -45,8 +115,8 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    attributes: Vec<StoredAttribute>,
-    names: Vec<u8>,
+    attributes: &'borrow mut Vec<StoredAttribute>,
+    names: Option<&'borrow mut Vec<u8>>,
     capacities: [CapacityPlan; 2],
     execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
 }
@@ -59,57 +129,28 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     fn new(
+        attributes: &'borrow mut Vec<StoredAttribute>,
+        names: Option<&'borrow mut Vec<u8>>,
         capacities: [CapacityPlan; 2],
         execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
-    ) -> EditResult<Self, StoreRuntimeError<D>> {
-        Ok(Self {
-            attributes: super::super::allocate(capacities[0])?,
-            names: super::super::allocate(capacities[1])?,
+    ) -> Self {
+        Self {
+            attributes,
+            names,
             capacities,
             execution,
-        })
+        }
     }
 
-    fn build(
+    fn write_attributes(
         mut self,
         source: &StoredPrimitive,
         edit: &SceneGeometryReplacement<'_>,
-    ) -> EditResult<(StoredPrimitive, u64), StoreRuntimeError<D>> {
+    ) -> EditResult<(), StoreRuntimeError<D>> {
         for attribute in AttributeOutputs::new(source.attributes(), edit) {
             self.attribute(source, attribute, edit)?;
         }
-        let bytes = backing_bytes([
-            finish(&self.attributes, self.capacities[0])?,
-            finish(&self.names, self.capacities[1])?,
-        ])?;
-        let mut row = source.view();
-        let topology = if let Some(origins) = edit.origins {
-            let count = origins
-                .triangles
-                .len()
-                .checked_mul(3)
-                .ok_or_else(overflow)?;
-            row.topology = TopologyKind::TriangleList;
-            row.corner_count = u32::try_from(count).map_err(|_| overflow())?;
-            row.face_count = u32::try_from(origins.triangles.len()).map_err(|_| overflow())?;
-            Some(
-                retain_topology(source, origins, self.execution)
-                    .map_err(TypedStorageBuildError::Control)?,
-            )
-        } else {
-            source
-                .topology_payload()
-                .map(|payload| self.execution.try_share_storage(payload))
-                .transpose()
-                .map_err(TypedStorageBuildError::Control)?
-        };
-        self.execution
-            .run_unit(|| {
-                StoredPrimitive::new(row, topology, self.attributes, self.names)
-                    .map(|primitive| (primitive, bytes))
-            })
-            .map_err(StoreRuntimeError::from)
-            .map_err(TypedStorageBuildError::Control)?
+        Ok(())
     }
 
     fn attribute(
@@ -185,7 +226,7 @@ where
             },
         };
         push_value(
-            &mut self.attributes,
+            self.attributes,
             self.capacities[0],
             attribute,
             self.execution,
@@ -197,20 +238,23 @@ where
         source: &StoredPrimitive,
         name: TextRange,
     ) -> EditResult<TextRange, StoreRuntimeError<D>> {
+        let Some(names) = self.names.as_mut() else {
+            return Ok(name);
+        };
         let bytes = name
             .0
             .get(source.names())
             .ok_or(TypedStorageBuildError::Invariant)?;
-        let start = self.names.len();
+        let start = names.len();
         for &byte in bytes {
             self.execution
                 .run_string_unit(|| {
-                    if self.names.len() >= self.capacities[1].desired_capacity()
-                        || self.names.len() == self.names.capacity()
+                    if names.len() >= self.capacities[1].desired_capacity()
+                        || names.len() == names.capacity()
                     {
                         return Err(TypedStorageBuildError::Invariant);
                     }
-                    self.names.push(byte);
+                    names.push(byte);
                     Ok(())
                 })
                 .map_err(StoreRuntimeError::from)

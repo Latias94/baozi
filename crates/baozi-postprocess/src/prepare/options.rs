@@ -3,7 +3,7 @@ use baozi_core::FrontFaceWinding;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PostProcessBudgets {
-    /// Maximum attempted/consumed semantic actions under `typed-scene-preparation-actions/v32`.
+    /// Maximum attempted/consumed semantic actions under `typed-scene-preparation-actions/v33`.
     /// Compound actions have fixed bounds; control-cost credits are not work charges.
     pub max_work_actions: u64,
     pub storage_bytes: u64,
