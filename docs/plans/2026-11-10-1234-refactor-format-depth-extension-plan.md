@@ -43,6 +43,12 @@ Geometry-summary/string/replacement-view candidates. The separate
 [fixed-profile crate localization](../reviews/2026-11-15-profile-crate-localization.md) reproduces
 four Import gains through the Import/formats compiler exposure, with no release/CI adoption;
 generic monomorphization and ThinLTO prevent interpreting that as independent module pricing.
+The subsequent [thread-context contrast](../reviews/2026-11-15-first-thread-state.md) and
+[endpoint VM observation](../reviews/2026-11-15-first-use-vm.md) leave that source unchanged.
+They locate process-wide first-use state and predominantly external resident growth: OBJ Prepare
+adds 400 KiB external versus Assimp's 16 KiB, with zero net internal growth in both. Give the
+file-backed execution working set priority over another stack or temporary-allocation rewrite;
+individual page identities and per-function time remain unproven. No product warming is adopted.
 
 **Earlier invocation-local storage qualification, 2026-11-15:** The
 [completed resource-contract replacement](../reviews/2026-11-15-invocation-local-storage.md)

@@ -110,6 +110,33 @@ distinguish a touched versus untouched page in a fresh two-page anonymous mappin
 with no application page identity or further collector in this report. It does not revive
 the failed signal-based page trap or provide permission to infer instruction-page counts.
 
+A subsequent read-only alias test maps the first two pages of its own executable and
+queries the same bits before/after one read. It returns 3/1 before and 3/1 after: the
+selected page is already referenced through the live executable. This fails the new-reference
+verification gate for that test, without proving the API cannot distinguish any file page.
+No application page collector follows this unverified primitive, and no reference/fault
+identity is inferred from it. Keep both feasibility results and stop without a page-walker
+or signal-tracer retry.
+
+## A bounded linked-sharing read selects no source cut
+
+A separate reader inspects exactly three current function families and six linked bodies,
+checking the ordinary `5951a16c` binary and eighteen directly read source inputs. Four fresh
+Scene-construction bodies have 15,852–16,408-byte next-symbol spans and repeated geometry
+measurement machinery. They share the same Scene head/tail, geometry-limit and capacity
+helpers. All four use the same Import owner/progress/dimension vocabulary; the source error
+type remains meaningful. These are not four unused-accounting-type specializations.
+
+Only one constructor is selected per target Import. Changed OBJ Prepare executes none of
+those fresh-construction bodies inside its clock. Profile measurement and complete relation
+validation each have one standalone linked instance in this bounded read. Exact
+constructor-to-format address assignment and any uninspected inlined copies remain unknown.
+Static cross-format duplication could affect layout, but it identifies no second executed
+copy or interchangeable pure kernel to remove from the target interval. The reader selects
+zero concrete cuts; no broad executor erasure or source-hint experiment is reopened.
+The detailed six-body address inventory stays in the machine-local
+`current-linked-sharing-after-vm.md` report.
+
 ## What changes next
 
 Give the file-backed execution working set priority over another empty-domain, owner-layout,

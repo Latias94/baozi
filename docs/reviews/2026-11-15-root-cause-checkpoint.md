@@ -30,6 +30,14 @@ pass. These are kernel net categories,
 not allocation totals or per-fault timing, but they give file-backed execution working set
 priority before another temporary allocation or stack rewrite. A separate allocator-option
 contrast stops at its actual-zone gate without a verified treatment or performance conclusion.
+A later mincore primitive passes an anonymous-page distinction but does not verify a new
+file-mapping reference in its selected alias test. No application page collector or page/fault
+attribution follows that incomplete gate.
+A bounded three-family/six-body linked review also selects zero source-sharing cuts: fresh
+construction's four instances share the same Import vocabulary and keep meaningful source
+error types; only one executes per target Import, and none executes inside changed Prepare.
+Existing numerical/profile helpers already share their bodies. Static duplication alone does
+not identify the 400-KiB executed footprint or justify another executor/type-erasure rewrite.
 
 ## Evidence from responsibility cuts
 
