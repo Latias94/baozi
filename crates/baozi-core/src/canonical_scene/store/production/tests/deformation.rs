@@ -183,7 +183,7 @@ fn relation_error(
     geometry: &GeometryStorage,
 ) -> DeformationAuthoringSemanticError {
     let requirements = storage
-        .relation_requirements(&mut RelationControl::default(), u64::MAX)
+        .relation_requirements(&mut RelationControl::default())
         .unwrap()
         .unwrap();
     let mut palette = vec![None; requirements.palette_maxima];
@@ -288,10 +288,10 @@ fn skin_footprint_counts_used_matrices_and_inline_correction_exactly_once() {
             16 + if spaces.correction().is_some() { 16 } else { 0 } + 1 + name.len() as u64,
         );
         assert_eq!(construction.scratch_bytes(), 0);
-        let construction_work = construction.construction_work();
+        let writer_work = construction.work().unwrap();
         let mut writer = WriteControl::default();
         let (storage, backing_bytes) = construction.build(&mut writer).unwrap();
-        assert_eq!(construction_work, control.work + writer.completed);
+        assert_eq!(writer.completed, writer_work);
         assert_eq!(writer.strings, name.len() as u64);
         assert_eq!(storage.joints, [StoredNodeIndex(1)]);
         assert_eq!(storage.names, name.as_bytes());
@@ -648,55 +648,32 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
     assert_eq!(construction.scratch_bytes(), 0);
     assert_eq!(baseline.reserves, 0);
     assert_eq!(baseline.resizes, 0);
-    let declared_work = construction.construction_work();
+    let writer_work = construction.work().unwrap();
     let mut writer = WriteControl::default();
     let (storage, _) = construction.build(&mut writer).unwrap();
-    assert_eq!(declared_work, baseline.work + writer.completed);
+    assert_eq!(writer.completed, writer_work);
     assert_eq!(storage.morph_targets.len(), 3);
     assert_eq!(storage.morph_deltas.len(), 9);
 
     let mut sizing = RelationControl::default();
-    let requirements = storage
-        .relation_requirements(&mut sizing, u64::MAX)
-        .unwrap()
-        .unwrap();
+    let requirements = storage.relation_requirements(&mut sizing).unwrap().unwrap();
     assert_eq!(requirements.palette_maxima, 0);
     assert_eq!(requirements.uniqueness_marks, 3);
-    assert_eq!(requirements.sizing_work, sizing.completed);
+    assert_eq!(sizing.completed, 1 + 1);
     let mut palette = vec![None; requirements.palette_maxima];
     let mut marks = vec![0; requirements.uniqueness_marks];
     let mut scratch = DeformationRelationScratch::new(&mut palette, &mut marks);
     let mut relations = RelationControl::default();
     assert!(initialize(&mut scratch, &mut relations).unwrap());
     let initialization = relations.completed;
-    assert_eq!(
-        requirements.initialization_work_units(),
-        Some(initialization)
-    );
+    assert_eq!(initialization, 3);
     assert!(
         storage
             .validate_relations(&mut relations, &nodes(), &geometry, &mut scratch)
             .unwrap()
             .unwrap()
     );
-    assert_eq!(
-        requirements.relation_work(),
-        relations.completed - initialization
-    );
-    let mut short_sizing = RelationControl::default();
-    let shortfall = storage
-        .relation_requirements(&mut short_sizing, requirements.sizing_work - 1)
-        .unwrap()
-        .unwrap_err()
-        .into_authoring()
-        .unwrap();
-    assert!(matches!(
-        shortfall,
-        DeformationAuthoringSemanticError::LimitExceeded {
-            limit: DeformationAuthoringLimit::Work, actual, maximum,
-        } if actual == requirements.sizing_work && maximum == requirements.sizing_work - 1
-    ));
-    assert_eq!(short_sizing.completed, requirements.sizing_work - 1);
+    assert_eq!(relations.completed - initialization, 1 + 3 + 1 + 3 + 9);
 
     for allowed_work in 0..baseline.work {
         let mut control = TestControl {
@@ -773,7 +750,7 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
             ..RelationControl::default()
         };
         assert!(matches!(
-            storage.relation_requirements(&mut control, u64::MAX),
+            storage.relation_requirements(&mut control),
             Err(Interrupted(at)) if at == prefix
         ));
         assert_eq!(control.completed, prefix);
@@ -793,27 +770,6 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
                 .unwrap();
         assert!(!completed);
         assert_eq!(control.completed, prefix);
-    }
-    for maximum in [declared_work, declared_work - 1] {
-        let result = DeformationConstruction::measure(
-            input,
-            &geometry,
-            &[1],
-            limits.with_max_work(maximum),
-            &mut TestControl::default(),
-        );
-        if maximum == declared_work {
-            assert!(result.is_ok());
-        } else {
-            assert!(matches!(
-                result,
-                Err(DeformationAuthoringFailure::Semantic(
-                    DeformationAuthoringSemanticError::LimitExceeded {
-                        limit: DeformationAuthoringLimit::Work, actual, maximum: reported,
-                    }
-                )) if actual == declared_work && reported == maximum
-            ));
-        }
     }
     assert!(matches!(
         DeformationConstruction::measure(

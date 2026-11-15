@@ -616,8 +616,12 @@ fn dropping_a_candidate_or_completion_preserves_the_actual_source_owner() {
 
 #[test]
 fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
+    use crate::canonical_scene::store::construction::TestDimension;
+    use baozi_operation::{CounterClass, LedgerCause};
+
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
+    let generation = input.generation();
     let (mut probe, _, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let candidate = build_space(&mut probe);
     drop(candidate);
@@ -625,28 +629,65 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
         .finish_without_output(Some(0x5343_1201), final_progress())
         .unwrap();
     let total = completed.resources.consumed_work();
-    let maximum = total - 1;
+    assert!(total > 0);
     drop(completed);
-    let (mut operation, _, _) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
-    let cause = match operation.build_space(
-        TargetSpace::STANDARD,
-        Some(TargetSpace::STANDARD),
-        SceneValidationLimits::default().with_max_work(maximum),
-    ) {
-        Ok(_) => panic!("preflight and actual writes must share one cumulative limit"),
-        Err(cause) => cause,
-    };
-    assert!(matches!(
-        cause,
-        SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
-            baozi_operation::LedgerCause::LimitExceeded { value, limit, .. }
-        )) if value > limit && limit == maximum
-    ));
-    let completed = operation
-        .finish_without_output(Some(cause.stable_code()), final_progress())
-        .unwrap();
-    assert!(completed.resources.consumed_work() <= maximum);
-    drop(completed);
+    assert_original_source(&input, generation);
+
+    for prefix in [0, 3] {
+        for maximum in [0, total, total - 1] {
+            let (mut operation, _, _) =
+                direct_scene_edit_operation(&mut input, OperationControl::default());
+            operation
+                .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
+                    for _ in 0..prefix {
+                        execution.begin_action(1)?;
+                        execution.complete_action()?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let result = operation.build_space(
+                TargetSpace::STANDARD,
+                Some(TargetSpace::STANDARD),
+                SceneValidationLimits::default().with_max_work(maximum),
+            );
+            let failure_code = if maximum == total {
+                drop(result.expect("the exact actual Core work allowance must accept the edit"));
+                0x5343_1201
+            } else {
+                let cause = match result {
+                    Ok(_) => panic!("preflight and actual writes must share one cumulative limit"),
+                    Err(cause) => cause,
+                };
+                assert!(
+                    matches!(
+                        &cause,
+                        SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+                            LedgerCause::LimitExceeded {
+                                class: CounterClass::Attempted,
+                                dimension: TestDimension::Work,
+                                value,
+                                limit,
+                            }
+                        )) if value > limit && *limit == prefix + maximum
+                    ),
+                    "{cause:?}"
+                );
+                cause.stable_code()
+            };
+            let completed = operation
+                .finish_without_output(Some(failure_code), final_progress())
+                .unwrap();
+            assert!(completed.evidence.is_none());
+            assert!(completed.resources.consumed_work() <= prefix + maximum);
+            if maximum == total {
+                assert_eq!(completed.resources.consumed_work(), prefix + total);
+            } else if maximum == 0 {
+                assert_eq!(completed.resources.consumed_work(), prefix);
+            }
+            drop(completed);
+            assert_original_source(&input, generation);
+        }
+    }
     drop(input);
 }

@@ -389,11 +389,7 @@ fn relations_borrow_actual_owners_and_charge_only_clip_and_channel_actions() {
     });
     assert_eq!(allocation.count_total, 0);
     assert_eq!(allocation.bytes_total, 0);
-    assert_eq!(relation_work(4, 6), Some(10));
     assert_eq!(control.completed, 10);
-    assert_eq!(relation_work(0, 0), Some(0));
-    #[cfg(target_pointer_width = "64")]
-    assert_eq!(relation_work(usize::MAX, 1), None);
 }
 
 #[test]

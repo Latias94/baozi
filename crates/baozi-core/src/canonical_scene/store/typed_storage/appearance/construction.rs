@@ -47,11 +47,7 @@ impl<'input> AppearanceConstruction<'input> {
         // Transform and strength occupy six inline numeric cells per binding.
         let mut semantic_cells = mul(rows[3], 6)?;
         let mut shape = check_shape(rows, payloads, semantic_cells, limits)?;
-        let mut meter = DescriptorMeter {
-            control,
-            maximum: limits.max_work(),
-            work: 0,
-        };
+        let mut meter = DescriptorMeter { control, work: 0 };
         for (image_index, &image) in input.images().iter().enumerate() {
             let (image_bytes, text_bytes) = meter.unit(|| {
                 let (bytes, media) = resolve_image_payload(image_index, image, resource_snapshots)?;
@@ -133,13 +129,6 @@ impl<'input> AppearanceConstruction<'input> {
             .expect("appearance measurement checks initialized footprint arithmetic")
     }
 
-    /// Measurement descriptors, actual row writes, and actual payload writes.
-    /// Final destination relations are computed separately from actual rows.
-    pub(in crate::canonical_scene::store) fn construction_work(&self) -> u64 {
-        construction_work(self.shape)
-            .expect("appearance measurement checks construction work arithmetic")
-    }
-
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
         0
     }
@@ -167,7 +156,6 @@ impl<'input> AppearanceConstruction<'input> {
 
 struct DescriptorMeter<'control, C> {
     control: &'control mut C,
-    maximum: u64,
     work: u64,
 }
 
@@ -177,7 +165,6 @@ impl<C: CanonicalAuthoringControl> DescriptorMeter<'_, C> {
         action: impl Fn() -> Result<T, AppearanceAuthoringSemanticError> + Copy,
     ) -> Result<T, AppearanceAuthoringFailure<C::Error>> {
         let next = add(self.work, 1)?;
-        require_limit(AppearanceAuthoringLimit::Work, next, self.maximum)?;
         let result = self
             .control
             .run_copy_unit(SceneValidationWork::Traversal, action)
@@ -231,21 +218,7 @@ fn check_shape(
         shape.canonical_bytes().map_err(plan_error)?,
         limits.max_canonical_bytes(),
     )?;
-    require_limit(
-        AppearanceAuthoringLimit::Work,
-        construction_work(shape).map_err(plan_error)?,
-        limits.max_work(),
-    )?;
     Ok(shape)
-}
-
-fn construction_work(shape: AppearanceStoragePlan) -> Result<u64, StorePlanError> {
-    let payload_work = shape.payload_work()?;
-    shape
-        .descriptor_work()
-        .checked_add(shape.rows_work()?)
-        .and_then(|work| work.checked_add(payload_work))
-        .ok_or(StorePlanError::SizeOverflow)
 }
 
 fn validate_resource_snapshot_table(

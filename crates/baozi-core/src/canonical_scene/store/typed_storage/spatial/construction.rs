@@ -44,11 +44,6 @@ impl<'input> SpatialConstruction<'input> {
             storage.canonical_bytes().map_err(plan_error)?,
             limits.max_canonical_bytes(),
         )?;
-        require_limit(
-            SpatialAuthoringLimit::Work,
-            construction_work(storage).map_err(plan_error)?,
-            limits.max_work(),
-        )?;
         // SceneSpace and camera/light optional fields affect logical cell cardinalities.
         // Actual public-space validity belongs to the receiving writer.
         let mut semantic_cells = 7 + u64::from(input.scene_space().unit_scale_to_meters.is_some());
@@ -151,12 +146,6 @@ impl<'input> SpatialConstruction<'input> {
             .expect("spatial measurement checks footprint arithmetic")
     }
 
-    /// One optional-field descriptor per definition, then space and definition writes.
-    pub(in crate::canonical_scene::store) fn construction_work(&self) -> u64 {
-        construction_work(self.shape.storage)
-            .expect("spatial measurement checks construction work arithmetic")
-    }
-
     #[cfg(test)]
     pub(in crate::canonical_scene::store) fn measurement_work(&self) -> u64 {
         self.entity_count()
@@ -173,13 +162,6 @@ impl<'input> SpatialConstruction<'input> {
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
         0
     }
-}
-
-fn construction_work(shape: SpatialStorageShape) -> Result<u64, StorePlanError> {
-    shape
-        .work()?
-        .checked_add(u64::from(shape.camera_count()) + u64::from(shape.light_count()))
-        .ok_or(StorePlanError::SizeOverflow)
 }
 
 fn collection_count(

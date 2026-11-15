@@ -86,7 +86,6 @@ fn multiple_placements_visit_only_authored_nodes_and_each_declaration_once() {
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(control.work, 3 + 1 + 1);
-    assert_eq!(spatial_relation_work(&nodes, &spatial), Some(5));
     assert_eq!(cameras, [2]);
     assert_eq!(lights, [2]);
 }
@@ -96,7 +95,6 @@ fn empty_authored_tables_need_no_synthetic_or_fabricated_action() {
     let nodes = nodes(&[]);
     let spatial = spatial(0, 0);
     let mut control = Control::default();
-    assert_eq!(spatial_relation_work(&nodes, &spatial), Some(0));
     assert_eq!(
         validate_placement_relations(&nodes, &spatial, &mut [], &mut [], &mut control),
         Ok(Ok(true))

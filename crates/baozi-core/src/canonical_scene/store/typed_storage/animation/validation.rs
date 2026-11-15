@@ -17,16 +17,6 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-/// Exact successful relation actions, excluding separately admitted mark initialization.
-pub(in crate::canonical_scene::store) fn relation_work(
-    clip_count: usize,
-    channel_count: usize,
-) -> Option<u64> {
-    u64::try_from(clip_count)
-        .ok()?
-        .checked_add(u64::try_from(channel_count).ok()?)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct AnimationValidationScratchRequirements {
     pub(in crate::canonical_scene::store) target_marks: usize,

@@ -5,17 +5,6 @@ use crate::canonical_scene::store::typed_storage::validation::TypedStorageValida
 
 use super::{SpatialRelationError, SpatialStorage};
 
-/// Authored node visits and declaration closure; counter initialization is separate.
-pub(in crate::canonical_scene::store) fn spatial_relation_work(
-    nodes: &NodeStorage,
-    spatial: &SpatialStorage,
-) -> Option<u64> {
-    u64::try_from(nodes.nodes.len().checked_sub(1)?)
-        .ok()?
-        .checked_add(u64::try_from(spatial.cameras.len()).ok()?)?
-        .checked_add(u64::try_from(spatial.lights.len()).ok()?)
-}
-
 /// The caller admits/initializes counter scratch on the original metered control first.
 /// False denotes a missing action or impossible private storage/scratch state.
 /// Multiple placements are legal; only a declaration without any placement is semantic failure.

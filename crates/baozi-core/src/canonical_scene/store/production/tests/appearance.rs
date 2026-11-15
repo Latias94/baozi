@@ -30,7 +30,6 @@ use crate::canonical_scene::store::typed_storage::appearance::construction::Appe
 use crate::canonical_scene::store::typed_storage::appearance::error::{
     AppearanceAuthoringFailure, AppearanceAuthoringLimit, AppearanceAuthoringSemanticError,
 };
-use crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work;
 use crate::canonical_scene::store::typed_storage::appearance::{
     AppearancePayloads, AppearanceRows, AppearanceStorage, StoredBinding, StoredImage,
     StoredMaterial, StoredTexture,
@@ -314,8 +313,6 @@ fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
         assert_eq!(construction.reference_count(), 10);
         // Y + X + 6B + present factor cells + authored Mask cutoff.
         assert_eq!(construction.semantic_cell_count(), 6 + 24 + 18 + 9 + 1);
-        // Measurement D, row writer R, payload writer D + Y + X.
-        assert_eq!(construction.construction_work(), 8 + 11 + 8 + 6 + 24);
         assert_eq!(control.work, 8);
         assert_eq!(construction.scratch_bytes(), 0);
         assert_eq!(control.reserves, 0);
@@ -349,8 +346,8 @@ fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
         assert_eq!(payload_control.completed, 8 + 6 + 24);
         assert_eq!(payload_control.strings, 24);
         assert_eq!(
-            control.work + rows_control.completed + payload_control.completed,
-            construction.construction_work()
+            rows_control.completed + payload_control.completed,
+            construction.storage_plan().work().unwrap()
         );
         assert_eq!(row_bytes + payload_bytes, allocation.bytes_current as u64);
         let plan = AppearanceStoragePlan::for_storage(&rows, &payloads).unwrap();
@@ -364,7 +361,6 @@ fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
             rows.validate_relations(&mut relations),
             Ok(Ok(true))
         ));
-        assert_eq!(appearance_relation_work(&rows), Some(2 + 3 + 3 + 1));
         assert_eq!(relations.completed, 2 + 3 + 3 + 1);
     });
 }
@@ -455,19 +451,17 @@ fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
         )
         .unwrap();
         let bytes = baseline.canonical_bytes();
-        let work = baseline.construction_work();
         let exact = SceneValidationLimits::default()
             .with_max_entities(11)
             .with_max_edges(10)
             .with_max_references(10)
             .with_max_payload_cells(58)
             .with_max_canonical_bytes(bytes)
-            .with_max_work(work)
             .with_max_scratch_bytes(0);
         let construction =
             AppearanceConstruction::measure(input, snapshots, exact, &mut TestControl::default())
                 .unwrap();
-        assert_eq!(construction.construction_work(), 57);
+        assert_eq!(construction.storage_plan().work().unwrap(), 49);
         for (limit, limits) in [
             (
                 AppearanceAuthoringLimit::Entities,
@@ -485,10 +479,6 @@ fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
             (
                 AppearanceAuthoringLimit::CanonicalBytes,
                 exact.with_max_canonical_bytes(bytes - 1),
-            ),
-            (
-                AppearanceAuthoringLimit::Work,
-                exact.with_max_work(work - 1),
             ),
         ] {
             let mut control = TestControl::default();
@@ -605,7 +595,7 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
 }
 
 #[test]
-fn empty_appearance_has_zero_construction_work_and_one_actual_relation_action() {
+fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
     let bytes =
         (std::mem::size_of::<AppearanceRows>() + std::mem::size_of::<AppearancePayloads>()) as u64;
     let limits = SceneValidationLimits::default()
@@ -627,7 +617,7 @@ fn empty_appearance_has_zero_construction_work_and_one_actual_relation_action() 
         .unwrap();
         assert_eq!(construction.canonical_bytes(), bytes);
         assert_eq!(construction.semantic_cell_count(), 0);
-        assert_eq!(construction.construction_work(), 0);
+        assert_eq!(construction.storage_plan().work().unwrap(), 0);
         assert_eq!(construction.scratch_bytes(), 0);
         let (rows, _) = construction
             .build_rows(&mut WriteControl::default())
@@ -639,7 +629,6 @@ fn empty_appearance_has_zero_construction_work_and_one_actual_relation_action() 
         assert!(rows.bindings.is_empty() && rows.materials.is_empty());
         assert!(payloads.image_bytes.is_empty() && payloads.text.is_empty());
         let mut relations = RelationControl::default();
-        assert_eq!(appearance_relation_work(&rows), Some(1));
         assert!(matches!(
             rows.validate_relations(&mut relations),
             Ok(Ok(true))
@@ -690,25 +679,20 @@ fn initial_cancellation_and_known_shape_denial_precede_image_resolution() {
     ));
     assert_eq!(cancelled.work, 0);
     assert_eq!(cancelled.reserves, 0);
-    for limits in [
-        SceneValidationLimits::default().with_max_entities(0),
-        SceneValidationLimits::default().with_max_work(0),
-    ] {
-        let mut control = TestControl::default();
-        assert!(matches!(
-            AppearanceConstruction::measure(
-                input,
-                ResourceSnapshotAuthoringTable::empty(),
-                limits,
-                &mut control,
-            ),
-            Err(AppearanceAuthoringFailure::Semantic(
-                AppearanceAuthoringSemanticError::LimitExceeded { .. }
-            ))
-        ));
-        assert_eq!(control.work, 0);
-        assert_eq!(control.reserves, 0);
-    }
+    let mut control = TestControl::default();
+    assert!(matches!(
+        AppearanceConstruction::measure(
+            input,
+            ResourceSnapshotAuthoringTable::empty(),
+            SceneValidationLimits::default().with_max_entities(0),
+            &mut control,
+        ),
+        Err(AppearanceAuthoringFailure::Semantic(
+            AppearanceAuthoringSemanticError::LimitExceeded { .. }
+        ))
+    ));
+    assert_eq!(control.work, 0);
+    assert_eq!(control.reserves, 0);
 }
 
 #[test]
@@ -857,12 +841,12 @@ fn opaque_encoded_bytes_change_capacity_and_copy_work_without_a_measurement_scan
         let construction = AppearanceConstruction::measure(
             AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
             ResourceSnapshotAuthoringTable::empty(),
-            SceneValidationLimits::default().with_max_work(size as u64 + 3),
+            SceneValidationLimits::default(),
             &mut control,
         )
         .expect("opaque contents contribute copy work, not a semantic byte scan");
         assert_eq!(control.work, 1);
-        assert_eq!(construction.construction_work(), size as u64 + 3);
+        assert_eq!(construction.storage_plan().work().unwrap(), size as u64 + 2);
         assert_eq!(construction.semantic_cell_count(), size as u64);
         let mut rows_control = WriteControl::default();
         construction.build_rows(&mut rows_control).unwrap();
@@ -1013,7 +997,12 @@ fn each_actual_writer_action_releases_partial_buffers_on_error_and_unwind() {
 #[test]
 fn relations_have_exact_actual_work_and_distinguish_denial_from_absent_actions() {
     let (rows, _payloads) = with_input(write);
-    let work = appearance_relation_work(&rows).unwrap();
+    let mut baseline = RelationControl::default();
+    assert!(matches!(
+        rows.validate_relations(&mut baseline),
+        Ok(Ok(true))
+    ));
+    let work = baseline.completed;
     assert_eq!(work, 9);
     let allocation = allocation_counter::measure(|| {
         let mut exact = RelationControl {

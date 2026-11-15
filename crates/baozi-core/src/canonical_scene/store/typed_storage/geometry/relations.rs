@@ -10,15 +10,6 @@ use super::super::validation::TypedStorageValidationControl;
 use super::super::{GeometryStorage, NodeStorage};
 use super::error::GeometryAuthoringSemanticError;
 
-/// One action per primitive and instance; no source plan or scalar-pool accounting.
-pub(in crate::canonical_scene::store) fn geometry_relation_work(
-    storage: &GeometryStorage,
-) -> Option<u64> {
-    u64::try_from(storage.primitives().len())
-        .ok()?
-        .checked_add(u64::try_from(storage.mesh_instances().len()).ok()?)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) enum GeometryRelationError {
     Material {

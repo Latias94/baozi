@@ -56,7 +56,6 @@ pub(in crate::canonical_scene::store) struct AnimationConstruction<'input> {
     input: AnimationAuthoringBatch<'input>,
     lengths: [u64; 7],
     canonical_bytes: u64,
-    construction_work: u64,
     semantic_cells: u64,
 }
 
@@ -73,7 +72,6 @@ impl<'input> AnimationConstruction<'input> {
             input.channels().len(),
             "animation channels",
         )?);
-        // This lower bound also admits every descriptor visit before it occurs.
         check_limits(lengths, limits)?;
         let mut measured = 0_u64;
         for clip in input.clips() {
@@ -125,14 +123,13 @@ impl<'input> AnimationConstruction<'input> {
                 control.poll().map_err(AnimationAuthoringFailure::Control)?;
             }
         }
-        let (canonical_bytes, construction_work, semantic_cells) = check_limits(lengths, limits)?;
+        let (canonical_bytes, semantic_cells) = check_limits(lengths, limits)?;
         animation_capacities(lengths).map_err(|_| overflow("typed animation capacity shape"))?;
         control.poll().map_err(AnimationAuthoringFailure::Control)?;
         Ok(Self {
             input,
             lengths,
             canonical_bytes,
-            construction_work,
             semantic_cells,
         })
     }
@@ -174,10 +171,6 @@ impl<'input> AnimationConstruction<'input> {
 
     pub(in crate::canonical_scene::store) const fn canonical_bytes(&self) -> u64 {
         self.canonical_bytes
-    }
-
-    pub(in crate::canonical_scene::store) const fn construction_work(&self) -> u64 {
-        self.construction_work
     }
 
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
@@ -439,7 +432,7 @@ pub(in crate::canonical_scene::store) fn animation_canonical_bytes(
 fn check_limits(
     lengths: [u64; 7],
     limits: SceneValidationLimits,
-) -> Result<(u64, u64, u64), AnimationAuthoringSemanticError> {
+) -> Result<(u64, u64), AnimationAuthoringSemanticError> {
     let entities = checked_add(lengths[CLIPS], lengths[CHANNELS], "animation entities")?;
     let relations = lengths[CHANNELS]
         .checked_mul(2)
@@ -449,11 +442,6 @@ fn check_limits(
     })?;
     let bytes = animation_canonical_bytes(lengths)
         .map_err(|_| overflow("typed animation initialized footprint"))?;
-    let work = checked_add(
-        animation_work(lengths).map_err(|_| overflow("animation writer work"))?,
-        entities,
-        "animation construction work",
-    )?;
     for (limit, actual, maximum) in [
         (
             AnimationAuthoringLimit::Entities,
@@ -480,7 +468,6 @@ fn check_limits(
             bytes,
             limits.max_canonical_bytes(),
         ),
-        (AnimationAuthoringLimit::Work, work, limits.max_work()),
     ] {
         if actual > maximum {
             return Err(AnimationAuthoringSemanticError::LimitExceeded {
@@ -490,7 +477,7 @@ fn check_limits(
             });
         }
     }
-    Ok((bytes, work, cells))
+    Ok((bytes, cells))
 }
 
 fn validate_clip_header(

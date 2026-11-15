@@ -597,21 +597,6 @@ fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
             limit: GeometryAuthoringLimit::CanonicalBytes, actual, maximum,
         })) if actual == bytes && maximum + 1 == bytes
     ));
-    let mut denied = MeasureControl::default();
-    assert!(matches!(
-        GeometryConstruction::measure(
-            GeometryAuthoringBatch::empty(),
-            SceneValidationLimits::default().with_max_work(0),
-            &mut denied,
-        ),
-        Err(GeometryAuthoringFailure::Semantic(
-            GeometryAuthoringSemanticError::LimitExceeded {
-                limit: GeometryAuthoringLimit::Work,
-                ..
-            }
-        ))
-    ));
-    assert_eq!(denied.completed, 0);
 }
 
 #[test]
@@ -902,7 +887,7 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
 }
 
 #[test]
-fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
+fn capacity_limits_cover_names_and_complete_projection() {
     let positions = [0.0_f32; 9];
     let normals = [1.0_f32; 303];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1)).with_name("模型")];
@@ -930,7 +915,6 @@ fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
     ];
     let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let construction = measure(input);
-    let work = construction.construction_work();
     let bytes = expected_geometry_bytes([1, 1, 2, 0], [18, 0, 3, 0], "模型".len(), 1, 0);
     assert_eq!(construction.canonical_bytes(), bytes);
     assert_eq!(construction.entity_count(), 4);
@@ -945,23 +929,13 @@ fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
         .with_max_references(3)
         .with_max_payload_cells(cells)
         .with_max_canonical_bytes(bytes)
-        .with_max_work(work)
         .with_max_scratch_bytes(0);
     let mut measured = MeasureControl::default();
     let construction = GeometryConstruction::measure(input, limits, &mut measured).unwrap();
     let mut operation = fixture_operation();
-    let (storage, written) = operation
-        .with_output_execution(|execution| {
-            let before = execution.consumed_work()?;
-            let storage = construction.retain(execution, &[])?;
-            Ok::<
-                _,
-                StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, Dimension>,
-            >((storage, execution.consumed_work()? - before))
-        })
+    let storage = operation
+        .with_output_execution(|execution| construction.retain(execution, &[]))
         .unwrap();
-    // Core's construction limit covers measurement and actual retained writes.
-    assert_eq!(measured.completed + written, work);
     let storage = finish_output(operation, storage);
     drop(storage);
     for (limit, expected) in [
@@ -982,7 +956,6 @@ fn work_limits_cover_actual_measure_writes_names_and_complete_projection() {
             limits.with_max_canonical_bytes(bytes - 1),
             GeometryAuthoringLimit::CanonicalBytes,
         ),
-        (limits.with_max_work(work - 1), GeometryAuthoringLimit::Work),
     ] {
         assert!(
             matches!(GeometryConstruction::measure(input, limit, &mut MeasureControl::default()),

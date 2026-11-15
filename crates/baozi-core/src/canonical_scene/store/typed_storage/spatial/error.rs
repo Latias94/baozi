@@ -11,7 +11,6 @@ pub(in crate::canonical_scene::store) enum SpatialAuthoringLimit {
     Entities,
     SemanticCells,
     CanonicalBytes,
-    Work,
 }
 
 #[derive(Debug, Error, Clone, Copy)]

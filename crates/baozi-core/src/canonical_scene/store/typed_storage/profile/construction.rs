@@ -25,7 +25,6 @@ pub(in crate::canonical_scene::store) struct ProfileConstruction<'input, 'nodes>
     relations: u64,
     cells: u64,
     bytes: u64,
-    work: u64,
 }
 
 impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
@@ -35,11 +34,7 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         limits: SceneValidationLimits,
         control: &mut C,
     ) -> Result<Self, ProfileAuthoringFailure<C::Error>> {
-        let mut meter = DescriptorMeter {
-            control,
-            limits,
-            work: 0,
-        };
+        let mut meter = DescriptorMeter { control, work: 0 };
         meter
             .control
             .poll()
@@ -149,13 +144,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
             storage_bytes(metadata_plan.capacities())?,
             storage_bytes(state.capacities())?,
         ])?;
-        let state_work = state.fresh_work().map_err(plan_error)?;
-        let work = sum([
-            meter.work,
-            source_plan.work().map_err(plan_error)?,
-            metadata_plan.work().map_err(plan_error)?,
-            state_work,
-        ])?;
         for (limit, actual, maximum) in [
             (
                 ProfileAuthoringLimit::Entities,
@@ -178,7 +166,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
                 bytes,
                 limits.max_canonical_bytes(),
             ),
-            (ProfileAuthoringLimit::Work, work, limits.max_work()),
         ] {
             require_limit(limit, actual, maximum)?;
         }
@@ -196,7 +183,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
             relations,
             cells,
             bytes,
-            work,
         })
     }
 
@@ -215,9 +201,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
     pub(in crate::canonical_scene::store) const fn canonical_bytes(&self) -> u64 {
         self.bytes
     }
-    pub(in crate::canonical_scene::store) const fn construction_work(&self) -> u64 {
-        self.work
-    }
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
         0
     }
@@ -235,7 +218,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
 
 struct DescriptorMeter<'a, C> {
     control: &'a mut C,
-    limits: SceneValidationLimits,
     work: u64,
 }
 
@@ -245,7 +227,6 @@ impl<C: CanonicalAuthoringControl> DescriptorMeter<'_, C> {
         action: impl Fn() -> Result<T, ProfileAuthoringSemanticError> + Copy,
     ) -> Result<T, ProfileAuthoringFailure<C::Error>> {
         let next = add(self.work, 1)?;
-        require_limit(ProfileAuthoringLimit::Work, next, self.limits.max_work())?;
         let result = self
             .control
             .run_copy_unit(SceneValidationWork::Traversal, action)

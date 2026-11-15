@@ -3,23 +3,18 @@ use std::fmt::Debug;
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
 };
-use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
-};
+use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 use super::super::geometry::map_storage_build;
 use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditProgram};
 use super::profile::retain_edited_profile;
-use super::transaction::{SceneEditLimitUnit, SceneEditRejection};
-use crate::SceneValidationLimits;
+use super::transaction::SceneEditRejection;
 use crate::canonical_scene::store::typed_storage::SceneTableChanges;
 
 /// Closes the destination owned by the actual source-bound edit program.
 pub(super) fn construct_scene_edit<O, PP, U, D>(
     execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
     pending: &BoundPendingNodeSceneEdit<'_>,
-    limits: SceneValidationLimits,
-    work_started: u64,
 ) -> Result<SceneTableChanges, SceneEditRejection<D>>
 where
     O: OperationOwner,
@@ -28,62 +23,25 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let changes = stage_changes(execution, pending)?;
-    match &pending.program {
-        NodeSceneEditProgram::SelectedGeometry(_) => {
-            let state = changes
-                .profile_state
-                .as_ref()
-                .map_or(pending.input.tables.profile.state.as_ref(), AsRef::as_ref);
-            let work = execution
-                .consumed_work()?
-                .checked_sub(work_started)
-                .ok_or_else(SceneEditRejection::construction_invariant)?
-                .checked_add(
-                    pending
-                        .profile
-                        .selected_relation_work(state)
-                        .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?,
-                )
-                .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-            require_work::<D>(work, limits)?;
-            let valid = pending
-                .profile
-                .validate_selected_relations(
-                    state,
-                    pending.input.tables.profile.sources.as_ref().sources.len(),
-                    execution,
-                )
-                .map_err(StoreRuntimeError::from)?
-                .map_err(|_| SceneEditRejection::construction_invariant())?;
-            if !valid {
-                return Err(SceneEditRejection::construction_invariant());
-            }
-        }
-        NodeSceneEditProgram::ConvertSpace(_) => {
-            // The closed source-bound writers own numeric values and preserved references.
-            let work = execution
-                .consumed_work()?
-                .checked_sub(work_started)
-                .ok_or_else(SceneEditRejection::construction_invariant)?;
-            require_work::<D>(work, limits)?;
+    if let NodeSceneEditProgram::SelectedGeometry(_) = &pending.program {
+        let state = changes
+            .profile_state
+            .as_ref()
+            .map_or(pending.input.tables.profile.state.as_ref(), AsRef::as_ref);
+        let valid = pending
+            .profile
+            .validate_selected_relations(
+                state,
+                pending.input.tables.profile.sources.as_ref().sources.len(),
+                execution,
+            )
+            .map_err(StoreRuntimeError::from)?
+            .map_err(|_| SceneEditRejection::construction_invariant())?;
+        if !valid {
+            return Err(SceneEditRejection::construction_invariant());
         }
     }
     Ok(changes)
-}
-
-fn require_work<D>(
-    actual: u64,
-    limits: SceneValidationLimits,
-) -> Result<(), SceneEditRejection<D>> {
-    if actual > limits.max_work() {
-        return Err(SceneEditRejection::Limit {
-            resource: "Scene work",
-            unit: SceneEditLimitUnit::WorkActions,
-            actual,
-            maximum: limits.max_work(),
-        });
-    }
-    Ok(())
 }
 
 fn stage_changes<O, PP, U, D>(

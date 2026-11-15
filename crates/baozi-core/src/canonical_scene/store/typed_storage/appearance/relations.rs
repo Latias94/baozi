@@ -6,17 +6,6 @@ use crate::canonical_scene::store::typed_storage::validation::TypedStorageValida
 use super::AppearanceRows;
 use super::error::AppearanceRelationError;
 
-/// Textures, material ranges, their owned bindings, and one final tail-coverage action.
-pub(in crate::canonical_scene::store) fn appearance_relation_work(
-    rows: &AppearanceRows,
-) -> Option<u64> {
-    u64::try_from(rows.textures.len())
-        .ok()?
-        .checked_add(u64::try_from(rows.materials.len()).ok()?)?
-        .checked_add(u64::try_from(rows.bindings.len()).ok()?)?
-        .checked_add(1)
-}
-
 impl AppearanceRows {
     pub(in crate::canonical_scene::store) fn validate_relations<
         C: TypedStorageValidationControl,

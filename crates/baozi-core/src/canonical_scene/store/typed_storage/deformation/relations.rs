@@ -11,7 +11,7 @@ use crate::canonical_scene::store::typed_storage::{
 };
 use crate::deform::MorphDeltaSemantic;
 
-use super::error::{DeformationAuthoringLimit, DeformationAuthoringSemanticError};
+use super::error::DeformationAuthoringSemanticError;
 use super::*;
 
 #[cfg(test)]
@@ -50,26 +50,11 @@ pub(in crate::canonical_scene::store) struct PaletteJointLocation {
     pub(in crate::canonical_scene::store) palette_joint: u32,
 }
 
-/// Ephemeral lengths and executed/remaining action totals, never a stored Scene schedule.
+/// Ephemeral lengths for the caller's actual algorithm scratch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct DeformationRelationRequirements {
     pub(in crate::canonical_scene::store) palette_maxima: usize,
     pub(in crate::canonical_scene::store) uniqueness_marks: usize,
-    pub(in crate::canonical_scene::store) sizing_work: u64,
-    relation_work: u64,
-}
-
-impl DeformationRelationRequirements {
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) fn initialization_work_units(self) -> Option<u64> {
-        u64::try_from(self.palette_maxima)
-            .ok()?
-            .checked_add(u64::try_from(self.uniqueness_marks).ok()?)
-    }
-
-    pub(in crate::canonical_scene::store) const fn relation_work(self) -> u64 {
-        self.relation_work
-    }
 }
 
 pub(in crate::canonical_scene::store) struct DeformationRelationScratch<'scratch> {
@@ -122,21 +107,17 @@ macro_rules! relation_action {
 }
 
 impl DeformationStorage {
-    /// Run only after real Validate entry. Each actual descriptor or CSR boundary-pair visit is
-    /// admitted against the same remaining Scene allowance before entering original control.
-    /// Ws = logical rows + primitive descriptors + CSR vertex groups.
+    /// Run only after real Validate entry. Original control admits every actual descriptor
+    /// and CSR boundary-pair visit used to size the algorithm scratch.
     pub(in crate::canonical_scene::store) fn relation_requirements<
         C: TypedStorageValidationControl,
     >(
         &self,
         control: &mut C,
-        remaining_work: u64,
     ) -> Result<Result<DeformationRelationRequirements, DeformationRelationError>, C::Error> {
-        let mut sizing_work = 0_u64;
         let mut uniqueness_marks = 0_usize;
-        let mut groups = 0_u64;
         for logical in &self.logical_morphs {
-            let width = match sizing_action(control, remaining_work, &mut sizing_work, || {
+            let width = match sizing_action(control, || {
                 Ok(actual(logical.definitions.get(&self.morph_definitions))?.len())
             })? {
                 Ok(width) => width,
@@ -145,7 +126,7 @@ impl DeformationStorage {
             uniqueness_marks = uniqueness_marks.max(width);
         }
         for primitive in &self.primitives {
-            let rows = match sizing_action(control, remaining_work, &mut sizing_work, || {
+            let rows = match sizing_action(control, || {
                 primitive
                     .influences
                     .map(|rows| -> Result<_, DeformationRelationError> {
@@ -162,43 +143,18 @@ impl DeformationStorage {
             };
             if let Some((offsets, influence_count)) = rows {
                 for pair in offsets.windows(2) {
-                    let width =
-                        match sizing_action(control, remaining_work, &mut sizing_work, || {
-                            let start = actual(usize::try_from(pair[0]).ok())?;
-                            let end = actual(usize::try_from(pair[1]).ok())?;
-                            actual(end.checked_sub(start).filter(|_| end <= influence_count))
-                        })? {
-                            Ok(width) => width,
-                            Err(error) => return Ok(Err(error)),
-                        };
-                    uniqueness_marks = uniqueness_marks.max(width);
-                    let Some(next) = groups.checked_add(1) else {
-                        return Ok(Err(DeformationRelationError::Invariant));
+                    let width = match sizing_action(control, || {
+                        let start = actual(usize::try_from(pair[0]).ok())?;
+                        let end = actual(usize::try_from(pair[1]).ok())?;
+                        actual(end.checked_sub(start).filter(|_| end <= influence_count))
+                    })? {
+                        Ok(width) => width,
+                        Err(error) => return Ok(Err(error)),
                     };
-                    groups = next;
+                    uniqueness_marks = uniqueness_marks.max(width);
                 }
             }
         }
-        // Every remaining loop is over these actual rows/pools, plus the groups just measured.
-        // Roots belong to their skin descriptor action; no matrix/scalar/name/index scan remains.
-        let relation_work = [
-            self.skins.len(),
-            self.joints.len(),
-            self.logical_morphs.len(),
-            self.morph_definitions.len(),
-            self.primitives.len(),
-            self.influence_joints.len(),
-            self.morph_targets.len(),
-            self.morph_deltas.len(),
-            self.mesh_instances.len(),
-        ]
-        .into_iter()
-        .try_fold(groups, |total, count| {
-            total.checked_add(u64::try_from(count).ok()?)
-        });
-        let Some(relation_work) = relation_work else {
-            return Ok(Err(DeformationRelationError::Invariant));
-        };
         Ok(Ok(DeformationRelationRequirements {
             palette_maxima: if self.influence_joints.is_empty() {
                 0
@@ -206,8 +162,6 @@ impl DeformationStorage {
                 self.logical_morphs.len()
             },
             uniqueness_marks,
-            sizing_work,
-            relation_work,
         }))
     }
 
@@ -573,29 +527,10 @@ impl DeformationStorage {
 
 fn sizing_action<C: TypedStorageValidationControl, R>(
     control: &mut C,
-    remaining_work: u64,
-    sizing_work: &mut u64,
     action: impl FnOnce() -> Result<R, DeformationRelationError>,
 ) -> Result<Result<R, DeformationRelationError>, C::Error> {
-    let Some(attempted) = sizing_work.checked_add(1) else {
-        return Ok(Err(DeformationAuthoringSemanticError::AccountingOverflow {
-            dimension: "deformation relation sizing work",
-        }
-        .into()));
-    };
-    if attempted > remaining_work {
-        return Ok(Err(DeformationAuthoringSemanticError::LimitExceeded {
-            limit: DeformationAuthoringLimit::Work,
-            actual: attempted,
-            maximum: remaining_work,
-        }
-        .into()));
-    }
     match control.run_unit(action)? {
-        Some(result) => {
-            *sizing_work = attempted;
-            Ok(result)
-        }
+        Some(result) => Ok(result),
         None => Ok(Err(DeformationRelationError::Invariant)),
     }
 }

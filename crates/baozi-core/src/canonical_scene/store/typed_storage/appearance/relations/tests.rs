@@ -151,7 +151,6 @@ fn failure(rows: &AppearanceRows, completed: u64) -> AppearanceAuthoringSemantic
 #[test]
 fn actual_relations_use_exact_work_without_allocations_or_payload_borrows() {
     let rows = fixture();
-    assert_eq!(appearance_relation_work(&rows), Some(RELATION_WORK));
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         assert!(rows.validate_relations(&mut control).unwrap().unwrap());
@@ -164,7 +163,6 @@ fn actual_relations_use_exact_work_without_allocations_or_payload_borrows() {
 #[test]
 fn empty_rows_still_require_the_final_coverage_action() {
     let rows = empty();
-    assert_eq!(appearance_relation_work(&rows), Some(1));
     let mut exact = Control {
         budget: Some(1),
         ..Control::default()
@@ -350,7 +348,6 @@ fn authority_resets_per_material_and_uv_sets_do_not_acquire_a_primitive_limit() 
         let mut control = Control::default();
         assert!(rows.validate_relations(&mut control).unwrap().unwrap());
         assert_eq!(control.completed, RELATION_WORK);
-        assert_eq!(appearance_relation_work(&rows), Some(RELATION_WORK));
     }
 }
 

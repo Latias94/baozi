@@ -342,7 +342,6 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
                         replacements: &edits,
                     },
                     Some(mappings.scratch()),
-                    SceneValidationLimits::default(),
                     execution,
                 )
             })
@@ -835,6 +834,8 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
     let original = source(false, false);
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
+    let original_bits = f64_bits(input.as_node_scene().read_geometry());
+    let directory = std::ptr::from_ref(input.as_node_scene().read_geometry().directory.as_ref());
 
     let targets: Vec<_> = input
         .meshes()
@@ -866,6 +867,12 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
     let mut execute = |maximum| {
         let (mut operation, policy, evidence_dimension) =
             direct_scene_edit_operation(&mut input, OperationControl::default());
+        operation
+            .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
+                execution.begin_action(1)?;
+                execution.complete_action()
+            })
+            .unwrap();
         let mut mappings = operation
             .with_action_execution(|_, execution| {
                 SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
@@ -879,6 +886,7 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
             })
             .unwrap();
         work_started.set(before);
+        assert!(before > 0);
         let result = operation
             .build_geometry(
                 &edits,
@@ -896,27 +904,39 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
             .consumed_work()
             .checked_sub(before)
             .unwrap();
+        assert!(work <= maximum);
+        assert!(completed.evidence.is_none());
         drop(completed);
 
         assert_eq!(input.generation(), generation);
+        let geometry = input.as_node_scene().read_geometry();
+        assert_eq!(std::ptr::from_ref(geometry.directory.as_ref()), directory);
+        assert_eq!(f64_bits(geometry), original_bits);
+        assert_eq!(
+            geometry.primitives()[0].topology,
+            TopologyKind::TriangleStrip
+        );
+        assert_eq!(geometry.primitives()[1].topology, TopologyKind::TriangleFan);
         result.map(|()| work)
     };
     let work = execute(u64::MAX).unwrap();
     assert!(work > 0);
     assert_eq!(execute(work).unwrap(), work);
-    let rejected = execute(work - 1).unwrap_err();
-    assert!(
-        matches!(rejected, SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
-            baozi_operation::LedgerCause::LimitExceeded {
-                class: baozi_operation::CounterClass::Attempted,
-                dimension: TestDimension::Work,
-                value,
-                limit,
-            }
-        )) if value == work_started.get() + work && limit == work_started.get() + work - 1),
-        "rejected={rejected:?}, work={work}, start={}",
-        work_started.get(),
-    );
+    for maximum in [0, work - 1] {
+        let rejected = execute(maximum).unwrap_err();
+        assert!(
+            matches!(rejected, SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+                baozi_operation::LedgerCause::LimitExceeded {
+                    class: baozi_operation::CounterClass::Attempted,
+                    dimension: TestDimension::Work,
+                    value,
+                    limit,
+                }
+            )) if value == work_started.get() + maximum + 1 && limit == work_started.get() + maximum),
+            "rejected={rejected:?}, maximum={maximum}, start={}",
+            work_started.get(),
+        );
+    }
     drop(input);
 }
 

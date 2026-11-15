@@ -89,7 +89,6 @@ mod tests {
         GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation,
         geometry_facts,
     };
-    use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
     use crate::canonical_scene::store::typed_storage::tests::{
         relation_appearance, relation_nodes,
     };
@@ -334,10 +333,6 @@ mod tests {
             output.validate_relations(&mut validation, &relation_nodes(2), &relation_appearance(1)),
             Ok(Ok(true))
         );
-        assert_eq!(
-            validation.completed,
-            geometry_relation_work(output).unwrap()
-        );
         assert_eq!(validation.completed, 3);
         assert_eq!(output.primitives()[0].topology, TopologyKind::TriangleList);
         assert_eq!(
@@ -560,10 +555,7 @@ mod tests {
                 ),
                 Ok(Ok(true))
             );
-            assert_eq!(
-                validation.completed,
-                geometry_relation_work(output).unwrap()
-            );
+            assert_eq!(validation.completed, 3);
             assert_eq!(
                 output.primitives()[0].attributes()[row].semantic,
                 source.primitives()[0].attributes()[row].semantic

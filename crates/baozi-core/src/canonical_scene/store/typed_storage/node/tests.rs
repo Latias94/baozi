@@ -213,13 +213,11 @@ fn ordered_forest_compiles_a_real_breadth_first_map_kept_alive_after_writes() {
     assert_eq!(construction.reference_count(), 5);
     assert_eq!(construction.edge_count(), 5);
     assert_eq!(construction.semantic_cell_count(), 32 + 30 + 10);
-    assert_eq!(construction.compilation_work(), control.work);
     assert_eq!(control.bytes.get(), construction.scratch_bytes());
     assert_eq!(control.live.get(), 1);
     let mut writer = Control::default();
     let (actual, bytes) = construction.build(&spatial(), &mut writer).unwrap();
     assert_eq!(writer.work, construction.build_work());
-    assert_eq!(construction.construction_work(), control.work + writer.work);
     assert_eq!(
         actual.roots().unwrap(),
         [StoredNodeIndex(1), StoredNodeIndex(2)]
@@ -269,7 +267,7 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
         )
         .unwrap();
         assert_eq!(construction.semantic_cell_count(), cells);
-        assert_eq!(construction.compilation_work(), 13);
+        assert_eq!(control.work, 13);
         assert_eq!(construction.build_work(), 3);
         work.push(control.work);
     }
@@ -295,8 +293,7 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
         .with_max_edges(3)
         .with_max_references(3)
         .with_max_payload_cells(14)
-        .with_max_canonical_bytes(construction.canonical_bytes())
-        .with_max_work(construction.construction_work());
+        .with_max_canonical_bytes(construction.canonical_bytes());
     drop(
         compile(
             Presence::Present(&roots),
@@ -317,10 +314,6 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
         (
             exact.with_max_canonical_bytes(construction.canonical_bytes() - 1),
             NodeAuthoringLimit::CanonicalBytes,
-        ),
-        (
-            exact.with_max_work(construction.construction_work() - 1),
-            NodeAuthoringLimit::Work,
         ),
     ] {
         assert!(
@@ -624,7 +617,7 @@ fn compiler_control_failures_and_every_write_boundary_release_real_buffers() {
         &mut measured,
     )
     .unwrap();
-    for stop in 0..construction.compilation_work() {
+    for stop in 0..measured.work {
         let mut control = Control {
             stop: Some(stop),
             ..Control::default()
@@ -707,11 +700,11 @@ fn reversed_deep_and_wide_forests_have_linear_work_and_periodic_polling() {
             assert_eq!(construction.canonical_order()[0], count - 1);
             assert_eq!(construction.canonical_index_by_local()[0], count as u32);
             assert!(control.polls > 2);
-            assert!(construction.compilation_work() <= 20 * count as u64);
+            assert!(control.work <= 20 * count as u64);
             if previous != 0 {
-                assert!(construction.compilation_work() <= 2 * previous + 2);
+                assert!(control.work <= 2 * previous + 2);
             }
-            previous = construction.compilation_work();
+            previous = control.work;
         }
     }
 }

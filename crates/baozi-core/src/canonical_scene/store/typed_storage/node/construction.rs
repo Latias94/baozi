@@ -30,7 +30,6 @@ pub(in crate::canonical_scene::store) struct NodeConstruction<'input, R> {
     source_root_count: u32,
     reference_count: u64,
     semantic_cells: u64,
-    compilation_work: u64,
     scratch_bytes: u64,
     canonical_order: Vec<usize>,
     canonical_index_by_local: Vec<u32>,
@@ -83,19 +82,11 @@ impl<'input, R> NodeConstruction<'input, R> {
             .expect("node compilation checks footprint arithmetic")
     }
 
-    pub(in crate::canonical_scene::store) const fn compilation_work(&self) -> u64 {
-        self.compilation_work
-    }
-
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) fn build_work(&self) -> u64 {
         self.shape
             .work()
-            .expect("node compilation checks writer work arithmetic")
-    }
-
-    /// Actual forest actions, node/child row writes, and name-byte writes once each.
-    pub(in crate::canonical_scene::store) fn construction_work(&self) -> u64 {
-        self.compilation_work() + self.build_work()
+            .expect("node footprint bounds writer work arithmetic")
     }
 
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
@@ -133,7 +124,6 @@ impl<R> fmt::Debug for NodeConstruction<'_, R> {
             .field("source_root_count", &self.source_root_count)
             .field("reference_count", &self.reference_count)
             .field("semantic_cells", &self.semantic_cells)
-            .field("compilation_work", &self.compilation_work)
             .field("scratch_bytes", &self.scratch_bytes)
             .field("canonical_order", &self.canonical_order)
             .field("canonical_index_by_local", &self.canonical_index_by_local)
@@ -176,7 +166,6 @@ type CompilationResult<T, C> =
 struct CompilationContext<'control, C: CanonicalAuthoringControl> {
     control: &'control mut C,
     limits: SceneValidationLimits,
-    work: u64,
     work_since_poll: u64,
     edges: u64,
     references: u64,
@@ -188,7 +177,6 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
         Self {
             control,
             limits,
-            work: 0,
             work_since_poll: 0,
             edges: 0,
             references: 0,
@@ -206,27 +194,15 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
         self.poll_now()
     }
 
-    fn ensure_work_capacity(&self, amount: u64) -> CompilationResult<u64, C> {
-        let final_work = self.work.checked_add(amount).ok_or(
-            NodeAuthoringSemanticError::AccountingOverflow {
-                dimension: "validation work",
-            },
-        )?;
-        enforce_limit::<C::Error>(NodeAuthoringLimit::Work, final_work, self.limits.max_work())?;
-        Ok(final_work)
-    }
-
     fn run_unit<R>(
         &mut self,
         kind: SceneValidationWork,
         action: impl FnMut() -> R,
     ) -> CompilationResult<R, C> {
-        let final_work = self.ensure_work_capacity(1)?;
         let outcome = self
             .control
             .run_unit(kind, action)
             .map_err(NodeAuthoringFailure::Control)?;
-        self.work = final_work;
         self.work_since_poll = self.work_since_poll.checked_add(1).ok_or(
             NodeAuthoringSemanticError::AccountingOverflow {
                 dimension: "validation work poll interval",
@@ -359,12 +335,11 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
         count: usize,
         value: T,
     ) -> CompilationResult<(), C> {
-        let remaining = count.checked_sub(values.len()).ok_or(
-            NodeAuthoringSemanticError::AccountingOverflow {
+        count
+            .checked_sub(values.len())
+            .ok_or(NodeAuthoringSemanticError::AccountingOverflow {
                 dimension: "scratch fill length",
-            },
-        )?;
-        self.ensure_work_capacity(usize_to_u64(remaining, "validation work")?)?;
+            })?;
         while values.len() < count {
             self.run_unit(SceneValidationWork::Traversal, || values.push(value))?;
         }
@@ -642,22 +617,6 @@ fn compile<'input, C: CanonicalAuthoringControl>(
             .map_err(|_| NodeAuthoringSemanticError::AccountingOverflow {
                 dimension: "initialized typed node footprint",
             })?;
-    let construction_work =
-        context
-            .work
-            .checked_add(shape.work().map_err(|_| {
-                NodeAuthoringSemanticError::AccountingOverflow {
-                    dimension: "node writer work",
-                }
-            })?)
-            .ok_or(NodeAuthoringSemanticError::AccountingOverflow {
-                dimension: "node construction work",
-            })?;
-    enforce_limit::<C::Error>(
-        NodeAuthoringLimit::Work,
-        construction_work,
-        limits.max_work(),
-    )?;
     enforce_limit::<C::Error>(
         NodeAuthoringLimit::CanonicalBytes,
         canonical_bytes,
@@ -685,7 +644,6 @@ fn compile<'input, C: CanonicalAuthoringControl>(
         source_root_count,
         reference_count: context.references,
         semantic_cells: context.semantic_cells,
-        compilation_work: context.work,
         scratch_bytes: retained_bytes,
         canonical_order,
         canonical_index_by_local,

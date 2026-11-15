@@ -120,7 +120,6 @@ struct BuiltGeometry {
 struct AttributeOwnerCounts {
     secondary_blocks: u64,
     names: u64,
-    measurement_work: u64,
 }
 
 #[derive(Default)]
@@ -139,7 +138,6 @@ pub(in crate::canonical_scene::store) struct GeometryConstruction<'input, E = In
     directory_name_bytes: u64,
     relations: u64,
     canonical_bytes: u64,
-    construction_work: u64,
     semantic_cells: u64,
 }
 
@@ -162,7 +160,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         control: &mut C,
     ) -> Result<Self, GeometryAuthoringFailure<C::Error>> {
         control.poll().map_err(GeometryAuthoringFailure::Control)?;
-        enforce_limit(GeometryAuthoringLimit::Work, 1, limits.max_work())?;
         let rows = control
             .run_copy_unit(SceneValidationWork::Traversal, || {
                 Ok::<_, GeometryAuthoringSemanticError>([
@@ -189,17 +186,9 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             ],
             "geometry relations",
         )?;
-        let mut payload_work = 0;
         let mut topology_count = 0;
         let mut attribute_owners = AttributeOwnerCounts::default();
-        check_limits(
-            lengths,
-            topology_count,
-            attribute_owners,
-            payload_work,
-            relations,
-            limits,
-        )?;
+        check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
         let mut measured = 1_u64;
         for mesh in input.logical_meshes() {
             let bytes = control
@@ -214,38 +203,18 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
             lengths[NAMES] = checked_add(lengths[NAMES], bytes, "geometry name bytes")?;
-            check_limits(
-                lengths,
-                topology_count,
-                attribute_owners,
-                payload_work,
-                relations,
-                limits,
-            )?;
+            check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
             measure_checkpoint(control, &mut measured)?;
         }
         let directory_name_bytes = lengths[NAMES];
         for primitive in input.primitives() {
-            let (indices, index_work, boundaries, material, topology_present) = control
+            let (indices, boundaries, material, topology_present) = control
                 .run_copy_unit(SceneValidationWork::Entity, || {
                     Ok::<_, GeometryAuthoringSemanticError>((
                         match primitive.indices() {
                             Presence::Absent => 0,
                             Presence::Present(values) => {
                                 u64::from(collection_count(values.len(), "primitive indices")?)
-                            }
-                        },
-                        match primitive.indices() {
-                            Presence::Absent => 0,
-                            Presence::Present(indices) => {
-                                let chunks = (indices.len() as u64)
-                                    .div_ceil(GeometryU32Pool::INDICES_PER_ACTION as u64);
-                                match indices {
-                                    GeometryIndicesAuthoring::Slice(_) => chunks,
-                                    GeometryIndicesAuthoring::Source { .. } => {
-                                        checked_mul(chunks, 2, "geometry index source actions")?
-                                    }
-                                }
                             }
                         },
                         match primitive.topology() {
@@ -269,20 +238,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 checked_add(topology_count, topology_present, "geometry topology owners")?;
             lengths[U32] =
                 checked_sum([lengths[U32], indices, boundaries], "geometry u32 scalars")?;
-            payload_work = checked_add(
-                payload_work,
-                checked_add(index_work, boundaries, "geometry primitive payload work")?,
-                "geometry primitive payload work",
-            )?;
             relations = checked_add(relations, material, "geometry relations")?;
-            check_limits(
-                lengths,
-                topology_count,
-                attribute_owners,
-                payload_work,
-                relations,
-                limits,
-            )?;
+            check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
             measure_checkpoint(control, &mut measured)?;
         }
         let mut block_owners = input.primitives().iter();
@@ -311,11 +268,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 block_owner_range = Some((start, start + u64::from(range.count())));
                 secondary_started = false;
                 owner_has_names = false;
-                attribute_owners.measurement_work = checked_add(
-                    attribute_owners.measurement_work,
-                    1,
-                    "geometry attribute owner work",
-                )?;
                 measure_checkpoint(control, &mut measured)?;
             }
             if block_owner_range
@@ -340,27 +292,13 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 *length = checked_add(*length, count, "geometry scalar pool")?;
             }
             lengths[NAMES] = checked_add(lengths[NAMES], name_bytes, "geometry name bytes")?;
-            payload_work = checked_add(payload_work, shape.payload_work, "geometry payload work")?;
             relations = checked_add(relations, source_origin, "geometry relations")?;
-            check_limits(
-                lengths,
-                topology_count,
-                attribute_owners,
-                payload_work,
-                relations,
-                limits,
-            )?;
+            check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
             measure_checkpoint(control, &mut measured)?;
         }
         geometry_capacities(lengths).map_err(|_| overflow("typed geometry capacity shape"))?;
-        let (canonical_bytes, construction_work, semantic_cells) = check_limits(
-            lengths,
-            topology_count,
-            attribute_owners,
-            payload_work,
-            relations,
-            limits,
-        )?;
+        let (canonical_bytes, semantic_cells) =
+            check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
         if !measured.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
             control.poll().map_err(GeometryAuthoringFailure::Control)?;
         }
@@ -371,7 +309,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             directory_name_bytes,
             relations,
             canonical_bytes,
-            construction_work,
             semantic_cells,
         })
     }
@@ -406,9 +343,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     }
     pub(in crate::canonical_scene::store) const fn canonical_bytes(&self) -> u64 {
         self.canonical_bytes
-    }
-    pub(in crate::canonical_scene::store) const fn construction_work(&self) -> u64 {
-        self.construction_work
     }
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
         0
@@ -1502,35 +1436,13 @@ fn geometry_capacities(lengths: [u64; 9]) -> Result<[CapacityPlan; 5], StorePlan
     ])
 }
 
-/// Writes plus the real owner/attribute/shape checks and complete projected-source traversal.
-fn geometry_work(lengths: [u64; 9], payload_work: u64) -> Result<u64, StorePlanError> {
-    lengths[..=NAMES]
-        .iter()
-        .copied()
-        .chain([
-            lengths[MESHES],
-            lengths[ATTRIBUTES]
-                .checked_mul(2)
-                .ok_or(StorePlanError::SizeOverflow)?,
-            lengths[PRIMITIVES]
-                .checked_mul(3)
-                .ok_or(StorePlanError::SizeOverflow)?,
-            payload_work,
-            2,
-        ])
-        .try_fold(0_u64, |sum, count| {
-            sum.checked_add(count).ok_or(StorePlanError::SizeOverflow)
-        })
-}
-
 fn check_limits(
     lengths: [u64; 9],
     topology_count: u64,
     attribute_owners: AttributeOwnerCounts,
-    payload_work: u64,
     relations: u64,
     limits: SceneValidationLimits,
-) -> Result<(u64, u64, u64), GeometryAuthoringSemanticError> {
+) -> Result<(u64, u64), GeometryAuthoringSemanticError> {
     let entities = checked_sum(
         [
             lengths[MESHES],
@@ -1623,21 +1535,6 @@ fn check_limits(
             )
         },
     )?;
-    let measurement_work = checked_sum(
-        [
-            1,
-            lengths[MESHES],
-            lengths[PRIMITIVES],
-            lengths[ATTRIBUTES],
-            attribute_owners.measurement_work,
-        ],
-        "geometry measure work",
-    )?;
-    let work = checked_add(
-        geometry_work(lengths, payload_work).map_err(|_| overflow("geometry writer work"))?,
-        measurement_work,
-        "geometry construction work",
-    )?;
     for (limit, actual, maximum) in [
         (
             GeometryAuthoringLimit::Entities,
@@ -1660,11 +1557,10 @@ fn check_limits(
             bytes,
             limits.max_canonical_bytes(),
         ),
-        (GeometryAuthoringLimit::Work, work, limits.max_work()),
     ] {
         enforce_limit(limit, actual, maximum)?;
     }
-    Ok((bytes, work, cells))
+    Ok((bytes, cells))
 }
 
 fn measure_checkpoint<C: CanonicalAuthoringControl>(

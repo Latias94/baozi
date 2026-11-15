@@ -15,7 +15,6 @@ pub(in crate::canonical_scene::store) enum NodeAuthoringLimit {
     SemanticCells,
     References,
     CanonicalBytes,
-    Work,
     ScratchBytes,
 }
 

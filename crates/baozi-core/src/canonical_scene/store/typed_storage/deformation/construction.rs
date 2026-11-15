@@ -26,7 +26,6 @@ pub(in crate::canonical_scene::store) struct DeformationConstruction<'input, 'ta
     pub(super) shape: DeformationStorageShape,
     semantic_cells: u64,
     relations: u64,
-    measured_work: u64,
 }
 
 impl fmt::Debug for DeformationConstruction<'_, '_> {
@@ -36,7 +35,6 @@ impl fmt::Debug for DeformationConstruction<'_, '_> {
             .field("shape", &self.shape)
             .field("semantic_cells", &self.semantic_cells)
             .field("relations", &self.relations)
-            .field("measured_work", &self.measured_work)
             .finish_non_exhaustive()
     }
 }
@@ -89,12 +87,8 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             correction_count: 0,
             roots_and_selections: 0,
         };
-        let mut meter = DescriptorMeter {
-            control,
-            maximum: limits.max_work(),
-            work: 0,
-        };
-        let mut shape = facts.check(limits, 0)?;
+        let mut meter = DescriptorMeter { control, work: 0 };
+        let mut shape = facts.check(limits)?;
         for &skin in input.skins() {
             let (joints, binds, names, correction, root) = meter.unit(|| {
                 Ok((
@@ -110,18 +104,18 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             facts.add_payload(2, names)?;
             facts.correction_count = add(facts.correction_count, correction)?;
             facts.roots_and_selections = add(facts.roots_and_selections, root)?;
-            shape = facts.check(limits, meter.work)?;
+            shape = facts.check(limits)?;
         }
         for &definition in input.morph_target_definitions() {
             let bytes = meter.unit(|| name_length(definition.name()))?;
             facts.add_payload(2, bytes)?;
-            shape = facts.check(limits, meter.work)?;
+            shape = facts.check(limits)?;
         }
         for &logical in input.logical_meshes() {
             let weights =
                 meter.unit(|| count(logical.default_weights().len(), "default morph weights"))?;
             facts.add_payload(7, weights)?;
-            shape = facts.check(limits, meter.work)?;
+            shape = facts.check(limits)?;
         }
         for &primitive in input.primitives() {
             let (offsets, influences, targets) = meter.unit(|| {
@@ -143,11 +137,11 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
                 facts.add_payload(column, influences)?;
             }
             facts.add_rows(4, targets)?;
-            shape = facts.check(limits, meter.work)?;
+            shape = facts.check(limits)?;
             for &target in primitive.morph_targets() {
                 let deltas = meter.unit(|| count(target.deltas().len(), "morph deltas"))?;
                 facts.add_rows(5, deltas)?;
-                shape = facts.check(limits, meter.work)?;
+                shape = facts.check(limits)?;
                 for &delta in target.deltas() {
                     let (values, indices) = meter.unit(|| match delta.payload() {
                         MorphDeltaPayloadAuthoring::Dense { values } => {
@@ -162,7 +156,7 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
                     })?;
                     facts.add_payload(8, values)?;
                     facts.add_payload(9, indices)?;
-                    shape = facts.check(limits, meter.work)?;
+                    shape = facts.check(limits)?;
                 }
             }
         }
@@ -180,7 +174,7 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             })?;
             facts.add_payload(7, weights)?;
             facts.roots_and_selections = add(facts.roots_and_selections, selection)?;
-            shape = facts.check(limits, meter.work)?;
+            shape = facts.check(limits)?;
         }
         meter
             .control
@@ -193,7 +187,6 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             shape,
             semantic_cells: facts.semantic_cells()?,
             relations: facts.relations()?,
-            measured_work: meter.work,
         })
     }
 
@@ -216,16 +209,6 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
         self.shape
             .canonical_bytes()
             .expect("measurement checks the initialized deformation footprint")
-    }
-
-    /// Actual completed descriptor actions plus the final writer's row/pool actions.
-    pub(in crate::canonical_scene::store) fn construction_work(&self) -> u64 {
-        self.measured_work
-            .checked_add(
-                self.work()
-                    .expect("measurement checks deformation writer work"),
-            )
-            .expect("measurement checks total deformation construction work")
     }
 
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
@@ -289,11 +272,7 @@ impl Measurement {
         .try_fold(0, add)
     }
 
-    fn check(
-        &self,
-        limits: SceneValidationLimits,
-        measured_work: u64,
-    ) -> Result<DeformationStorageShape, Semantic> {
+    fn check(&self, limits: SceneValidationLimits) -> Result<DeformationStorageShape, Semantic> {
         let shape =
             DeformationStorageShape::for_shape(self.rows, self.payloads).map_err(|_| overflow())?;
         let entities = [self.rows[0], self.rows[2], self.rows[4], self.rows[5]]
@@ -314,11 +293,6 @@ impl Measurement {
                 shape.canonical_bytes().map_err(|_| overflow())?,
                 limits.max_canonical_bytes(),
             ),
-            (
-                Limit::Work,
-                add(measured_work, shape.work().map_err(|_| overflow())?)?,
-                limits.max_work(),
-            ),
         ] {
             require_limit(limit, actual, maximum)?;
         }
@@ -328,7 +302,6 @@ impl Measurement {
 
 struct DescriptorMeter<'control, C> {
     control: &'control mut C,
-    maximum: u64,
     work: u64,
 }
 
@@ -338,7 +311,6 @@ impl<C: CanonicalAuthoringControl> DescriptorMeter<'_, C> {
         action: impl Fn() -> Result<T, Semantic> + Copy,
     ) -> Result<T, DeformationAuthoringFailure<C::Error>> {
         let next = add(self.work, 1)?;
-        require_limit(Limit::Work, next, self.maximum)?;
         let result = self
             .control
             .run_copy_unit(SceneValidationWork::Traversal, action)

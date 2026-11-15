@@ -4,9 +4,7 @@ use crate::canonical_scene::store::production::{
     SpatialConstruction, remaining_limits_after, spatial_metrics,
 };
 use crate::canonical_scene::store::typed_storage::node::build::NodeStorageBuildError;
-use crate::canonical_scene::store::typed_storage::spatial::relations::{
-    spatial_relation_work, validate_placement_relations,
-};
+use crate::canonical_scene::store::typed_storage::spatial::relations::validate_placement_relations;
 use crate::canonical_scene::store::typed_storage::spatial::{SpatialRelationError, SpatialStorage};
 use crate::entity::{
     AuthoredTransform, CameraProjection, LightDefinition, LightEmission, LightKind,
@@ -128,7 +126,6 @@ fn multiple_node_placements_are_preserved_for_each_actual_spatial_object() {
     );
     assert_eq!(camera_placements, [2]);
     assert_eq!(light_placements, [2]);
-    assert_eq!(spatial_relation_work(&actual, &spatial), Some(4));
     assert_eq!(control.work - before_relations, 2 + 4);
 }
 

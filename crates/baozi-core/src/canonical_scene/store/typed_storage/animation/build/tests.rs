@@ -348,7 +348,6 @@ fn build_owns_bits_names_domains_canonical_targets_and_key_major_payloads() {
                 [5, 6, 11, 36, 14, 14, 8]
             );
             assert_eq!(construction.work().unwrap(), 94);
-            assert_eq!(construction.construction_work(), 105);
             let canonical_bytes = construction.canonical_bytes();
             let mut control = Control::default();
             let storage = construction

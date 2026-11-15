@@ -420,7 +420,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let geometry_edges = geometry_construction.edge_count();
     let geometry_references = geometry_construction.reference_count();
     let geometry_semantic_cells = geometry_construction.semantic_cell_count();
-    let geometry_work = geometry_construction.construction_work();
     let geometry_canonical_bytes = geometry_construction.canonical_bytes();
     let geometry_scratch_bytes = geometry_construction.scratch_bytes();
     let mut geometry_operation = fixture_operation();
@@ -444,7 +443,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let deformation_edges = deformation_batch.edge_count();
     let deformation_references = deformation_batch.reference_count();
     let deformation_semantic_cells = deformation_batch.semantic_cell_count();
-    let deformation_work = deformation_batch.construction_work();
     let deformation_canonical_bytes = deformation_batch.canonical_bytes();
     let deformation_scratch_bytes = deformation_batch.scratch_bytes();
     let deformation = deformation_batch
@@ -527,15 +525,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         animation_batch.semantic_cell_count(),
         profile_batch.payload_cell_count(),
     ]);
-    let work = checked_total([
-        spatial_batch.construction_work(),
-        node_batch.construction_work(),
-        appearance_batch.construction_work(),
-        geometry_work,
-        deformation_work,
-        animation_batch.construction_work(),
-        profile_batch.construction_work(),
-    ]);
     let canonical_bytes = checked_total([
         spatial_batch.canonical_bytes(),
         node_batch.canonical_bytes(),
@@ -559,7 +548,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         .with_max_edges(edges)
         .with_max_references(references)
         .with_max_payload_cells(semantic_cells)
-        .with_max_work(work)
+        .with_max_work(1)
         .with_max_canonical_bytes(canonical_bytes)
         .with_max_scratch_bytes(scratch_bytes);
 
@@ -580,7 +569,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         profile_limits.max_payload_cells(),
         profile_batch.payload_cell_count()
     );
-    assert_eq!(profile_limits.max_work(), profile_batch.construction_work());
+    assert_eq!(profile_limits.max_work(), exact.max_work());
     assert_eq!(
         profile_limits.max_canonical_bytes(),
         profile_batch.canonical_bytes()
@@ -600,7 +589,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     assert_eq!(exhausted.max_edges(), 0);
     assert_eq!(exhausted.max_references(), 0);
     assert_eq!(exhausted.max_payload_cells(), 0);
-    assert_eq!(exhausted.max_work(), 0);
+    assert_eq!(exhausted.max_work(), exact.max_work());
     assert_eq!(exhausted.max_canonical_bytes(), 0);
     assert_eq!(exhausted.max_scratch_bytes(), 0);
 
@@ -624,11 +613,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
             SceneAuthoringAggregateLimit::SemanticCells,
             semantic_cells,
             exact.with_max_payload_cells(semantic_cells - 1),
-        ),
-        (
-            SceneAuthoringAggregateLimit::Work,
-            work,
-            exact.with_max_work(work - 1),
         ),
         (
             SceneAuthoringAggregateLimit::CanonicalBytes,

@@ -11,7 +11,6 @@ use crate::canonical_scene::store::production::{
     ImageAuthoring, ImageLocalId, MaterialAuthoring, MaterialBindingAuthoring, SamplerAuthoring,
     SamplerLocalId, TextureAuthoring, TextureLocalId,
 };
-use crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work;
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 use crate::space_conversion::{SpaceConversion, TargetSpace};
 use crate::{SamplerState, Vec3};
@@ -160,7 +159,6 @@ fn double_lengths() -> SpaceConversion {
 fn assert_appearance_relations(
     appearance: &crate::canonical_scene::store::typed_storage::appearance::AppearanceStorage,
 ) {
-    assert_eq!(appearance_relation_work(appearance.rows.as_ref()), Some(8));
     let mut relations = Control::default();
     assert!(
         appearance

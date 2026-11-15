@@ -382,7 +382,6 @@ where
                 input,
                 EditRequest::Selection { replacements },
                 Some(scratch),
-                limits,
                 semantic,
             )
         })?;
@@ -426,14 +425,8 @@ where
             if resolved.is_unchanged() {
                 return Ok(None);
             }
-            materialize_request(
-                input,
-                EditRequest::ConvertSpace(resolved),
-                None,
-                limits,
-                semantic,
-            )
-            .map(Some)
+            materialize_request(input, EditRequest::ConvertSpace(resolved), None, semantic)
+                .map(Some)
         })?;
         let Some(built) = built else {
             return Ok(None);
@@ -456,7 +449,6 @@ fn materialize_request<'build, O, PP, U, D>(
     input: &'build ValidatedScene,
     replacement: EditRequest<'build>,
     mut selection_scratch: Option<SceneGeometryPlanScratch<'build>>,
-    limits: SceneValidationLimits,
     semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
 ) -> Result<BuiltSceneEdit<'build>, SceneEditRejection<D>>
 where
@@ -465,7 +457,6 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let work_started = semantic.consumed_work()?;
     let (plan, pending) = match replacement {
         EditRequest::Selection { replacements } => selected::plan(
             input,
@@ -497,7 +488,7 @@ where
             (EditStoragePlan::ConvertSpace, pending)
         }
     };
-    let changes = super::graph::construct_scene_edit(semantic, &pending, limits, work_started)?;
+    let changes = super::graph::construct_scene_edit(semantic, &pending)?;
     let facts = plan
         .facts(input.as_node_scene(), replacement, &changes)
         .ok_or_else(SceneEditRejection::construction_invariant)?;

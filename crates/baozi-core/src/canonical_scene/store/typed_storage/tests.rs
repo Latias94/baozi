@@ -4,7 +4,7 @@ use super::appearance::{AppearanceRows, StoredMaterial};
 use super::build::TypedStorageBuildControl;
 use super::finite::FiniteScalarPool;
 use super::geometry::fixtures::{GeometryFixtureData, GeometryFixtures};
-use super::geometry::relations::{GeometryRelationError, geometry_relation_work};
+use super::geometry::relations::GeometryRelationError;
 use super::node::build::NodeStorageShape;
 use super::node::construction::NodeConstruction;
 use super::spatial::construction::SpatialConstruction;
@@ -268,7 +268,6 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     assert_eq!(control.completed, 2);
-    assert_eq!(geometry_relation_work(&storage), Some(2));
     let StoredAttributePayload::DenseF32(positions) = storage.primitives()[0]
         .attributes()
         .get(0)
@@ -455,7 +454,7 @@ fn every_geometry_relation_action_is_interruptible_before_observation() {
     let storage = geometry();
     let nodes = relation_nodes(2);
     let appearance = relation_appearance(0);
-    for completed in 0..geometry_relation_work(&storage).unwrap() as usize {
+    for completed in 0..storage.primitives().len() + storage.mesh_instances().len() {
         let mut control = Control {
             completed: 0,
             reject_before: Some(completed),

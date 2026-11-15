@@ -6,7 +6,6 @@ use crate::appearance::{
     TextureBlendOperation, TextureChannelSwizzle, TextureTransform, ThicknessFactors,
     TransmissionFactors,
 };
-use crate::canonical_scene::store::typed_storage::appearance::relations::appearance_relation_work;
 use crate::canonical_scene::store::typed_storage::appearance::{
     AppearancePayloads, StoredImage, StoredImageIndex, StoredSampler, StoredSamplerIndex,
     StoredTexture, StoredTextureIndex,
@@ -334,10 +333,6 @@ fn reflected_conversion_scales_only_thickness_and_displacement_with_exact_row_wo
     assert_eq!(
         actual.bindings[4].strength.get().to_bits(),
         (-0.0_f32).to_bits()
-    );
-    assert_eq!(
-        appearance_relation_work(&actual),
-        Some(FIXTURE_RELATION_WORK)
     );
     let mut relations = Control::default();
     let allocations = allocation_counter::measure(|| {

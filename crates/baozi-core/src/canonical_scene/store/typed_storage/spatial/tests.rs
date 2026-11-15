@@ -144,7 +144,6 @@ fn measured_definitions_have_no_placement_input_or_scratch_and_keep_exact_work()
     assert_eq!(construction.measurement_work(), 5);
     assert_eq!(measurement.work, 5);
     assert_eq!(construction.build_work(), 6);
-    assert_eq!(construction.construction_work(), 11);
     let shape = construction.storage_shape();
     assert_eq!(
         shape.capacities().map(|plan| plan.desired_capacity()),
@@ -226,7 +225,6 @@ fn empty_partial_space_preserves_f64_unit_extremes_and_one_actual_space_write() 
         assert_eq!(construction.measurement_work(), 0);
         assert_eq!(control.work, 0);
         assert_eq!(construction.build_work(), 1);
-        assert_eq!(construction.construction_work(), 1);
         let (actual, bytes) = construction.build(&mut control).unwrap();
         assert_eq!(
             actual.space.unit_scale_to_meters.map(f64::to_bits),
@@ -305,7 +303,6 @@ fn fixed_metrics_enforce_exact_and_one_short_limits_before_build() {
         .with_max_entities(construction.entity_count())
         .with_max_payload_cells(construction.semantic_cell_count())
         .with_max_canonical_bytes(construction.canonical_bytes())
-        .with_max_work(construction.construction_work())
         .with_max_scratch_bytes(0);
     SpatialConstruction::measure(input(&source), exact, &mut Control::default()).unwrap();
     for (limits, expected) in [
@@ -318,7 +315,6 @@ fn fixed_metrics_enforce_exact_and_one_short_limits_before_build() {
             exact.with_max_canonical_bytes(construction.canonical_bytes() - 1),
             SpatialAuthoringLimit::CanonicalBytes,
         ),
-        (exact.with_max_work(10), SpatialAuthoringLimit::Work),
     ] {
         assert!(
             matches!(SpatialConstruction::measure(input(&source), limits, &mut Control::default()),

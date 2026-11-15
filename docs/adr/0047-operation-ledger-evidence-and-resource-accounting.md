@@ -579,9 +579,13 @@ actions remain. Node graph compilation retains its
 actual linear algorithm and map; local names/targets qualify at writes, and final placement closes
 actual declarations. Deformation keeps globally omitted defaults implicit and checks authored local payloads
 once; actual requirements/uniqueness/palette relations use scoped scratch after Validate. The Scene
-work envelope cumulatively includes construction, sizing, initialization and relations, without a
-central count/work proof or a new ledger. Changed edits narrow the existing work row before
-planning; stricter original work/byte policies and terminal-cause precedence remain.
+allowance cumulatively includes construction, sizing, initialization and relations through the
+original ledger. Both fresh construction and changed edits narrow that actual work row before
+planning; stricter original work/byte policies and terminal-cause precedence remain. Remove the
+separate domain work totals, predicted remainder subtraction, relation work preflights and edit
+post-checks. Real factory admission/exhaustion and physical shape plans remain; they do not create
+another Core ceiling. Work denial retains the original typed Ledger detail, without a synthetic
+semantic Work category or a second counter.
 A narrowed invocation allowance also covers its subsequent real completion work and is never
 restored to a looser ceiling.
 

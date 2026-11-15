@@ -5,7 +5,7 @@ use super::super::*;
 use super::{MetadataDescriptorCursor, ProfileBuildResult, semantic_unit};
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
-    capacity, count_work, finish, push,
+    capacity, finish, push,
 };
 use baozi_operation::{CapacityPlan, StorePlanError};
 
@@ -29,24 +29,6 @@ impl ProfileStatePlan {
 
     pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 2] {
         self.capacities
-    }
-
-    pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
-        let [origins, entries] = self.capacities.map(|p| p.desired_capacity());
-        count_work(self.capacities)?
-            .checked_add(sort_work(origins)?)
-            .and_then(|work| work.checked_add(sort_work(entries).ok()?))
-            .ok_or(StorePlanError::SizeOverflow)
-    }
-
-    pub(in crate::canonical_scene::store) fn fresh_work(self) -> Result<u64, StorePlanError> {
-        self.work()?
-            .checked_add(
-                count_work(self.capacities)?
-                    .checked_mul(4)
-                    .ok_or(StorePlanError::SizeOverflow)?,
-            )
-            .ok_or(StorePlanError::SizeOverflow)
     }
 
     pub(in crate::canonical_scene::store) fn build_fresh<C: TypedStorageBuildControl>(
@@ -203,17 +185,6 @@ fn input_index<C: TypedStorageBuildControl>(
         }
     }
     Err(TypedStorageBuildError::Invariant)
-}
-
-fn sort_work(length: usize) -> Result<u64, StorePlanError> {
-    if length <= 1 {
-        return Ok(0);
-    }
-    let length = u64::try_from(length).map_err(|_| StorePlanError::SizeOverflow)?;
-    // One whole repair per build root, then one swap and repair per extraction.
-    (length / 2)
-        .checked_add(length - 1)
-        .ok_or(StorePlanError::SizeOverflow)
 }
 
 /// In-place heapsort keeps sparse normalization fallible, cancellable and allocation-free.

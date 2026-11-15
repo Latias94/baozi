@@ -302,14 +302,12 @@ fn animation_measurement_accepts_exact_limits_and_rejects_each_one_short() {
     assert_eq!(measured.edge_count(), 2);
     assert_eq!(measured.reference_count(), 2);
     assert_eq!(measured.semantic_cell_count(), 8);
-    let work = measured.construction_work();
     let canonical_bytes = measured.canonical_bytes();
     let exact = SceneValidationLimits::default()
         .with_max_entities(2)
         .with_max_edges(2)
         .with_max_references(2)
         .with_max_payload_cells(8)
-        .with_max_work(work)
         .with_max_canonical_bytes(canonical_bytes)
         .with_max_scratch_bytes(0);
     AnimationConstruction::measure(input, exact, &mut control)
@@ -331,11 +329,6 @@ fn animation_measurement_accepts_exact_limits_and_rejects_each_one_short() {
             AnimationAuthoringLimit::SemanticCells,
             8,
             exact.with_max_payload_cells(7),
-        ),
-        (
-            AnimationAuthoringLimit::Work,
-            work,
-            exact.with_max_work(work - 1),
         ),
         (
             AnimationAuthoringLimit::CanonicalBytes,

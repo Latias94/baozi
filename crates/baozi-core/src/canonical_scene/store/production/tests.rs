@@ -317,9 +317,7 @@ fn single_trs_compilation_and_writer_work_are_accounted_exactly() {
     .expect("single TRS node must compile");
 
     assert_eq!(control.work, 13);
-    assert_eq!(construction.compilation_work(), control.work);
     assert_eq!(construction.build_work(), 3);
-    assert_eq!(construction.construction_work(), 16);
     let spatial = empty_spatial(&mut control);
     let before_write = control.work;
     let (actual, _) = construction
@@ -785,7 +783,7 @@ fn depth_limits_include_the_synthetic_root() {
 }
 
 #[test]
-fn node_edge_semantic_reference_scratch_and_work_limits_are_typed() {
+fn node_edge_semantic_reference_and_scratch_limits_are_typed() {
     let empty_roots = [];
     let empty_nodes = [];
     let roots = [NodeLocalId::new(0)];
@@ -828,12 +826,6 @@ fn node_edge_semantic_reference_scratch_and_work_limits_are_typed() {
             nodes.as_slice(),
             SceneValidationLimits::default().with_max_scratch_bytes(0),
             NodeAuthoringLimit::ScratchBytes,
-        ),
-        (
-            Presence::Present(empty_roots.as_slice()),
-            empty_nodes.as_slice(),
-            SceneValidationLimits::default().with_max_work(0),
-            NodeAuthoringLimit::Work,
         ),
     ];
 

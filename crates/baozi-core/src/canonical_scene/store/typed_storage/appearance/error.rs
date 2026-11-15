@@ -13,7 +13,6 @@ pub(in crate::canonical_scene::store) enum AppearanceAuthoringLimit {
     References,
     SemanticCells,
     CanonicalBytes,
-    Work,
 }
 
 #[derive(Debug, Error, Clone, Copy)]

@@ -360,9 +360,6 @@ fn bounded_heap_repairs_sort_descriptors_with_exact_action_counts() {
                     .all(|&cost| cost > 0 && cost <= maximum_cost)
             );
         }
-        let plan = ProfileStatePlan::for_output(length as u64, length as u64).unwrap();
-        assert_eq!(plan.work().unwrap(), 2 * length as u64 + 2 * actions);
-        assert_eq!(plan.fresh_work().unwrap(), 10 * length as u64 + 2 * actions);
     }
 }
 

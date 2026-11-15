@@ -150,14 +150,6 @@ struct ProfileStateRewrite<'scene> {
 }
 
 impl<'scene> NodeSceneEditProfilePlan<'scene> {
-    pub(super) fn selected_relation_work(self, state: &ProfileState) -> Option<u64> {
-        if self.rewrite.is_none() {
-            Some(0)
-        } else {
-            u64::try_from(state.metadata_entries.len()).ok()
-        }
-    }
-
     pub(super) fn validate_selected_relations<C: TypedStorageValidationControl>(
         self,
         state: &ProfileState,

@@ -39,14 +39,6 @@ pub(in crate::canonical_scene::store) fn relation_scratch_capacities(
     ])
 }
 
-pub(in crate::canonical_scene::store) fn initialization_work(
-    capacities: &[CapacityPlan; 5],
-) -> Option<u64> {
-    capacities.iter().try_fold(0_u64, |sum, plan| {
-        sum.checked_add(u64::try_from(plan.desired_capacity()).ok()?)
-    })
-}
-
 pub(in crate::canonical_scene::store) fn envelope_bytes(
     capacities: &[CapacityPlan; 5],
 ) -> Option<u64> {

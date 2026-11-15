@@ -1145,74 +1145,6 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
     assert_failed_resources(&finished.resources, finished.terminal_cause);
 }
 
-fn declared_construction_work(
-    execution: &mut StoreOutputExecution<
-        '_,
-        SceneConstructionOwner,
-        SceneConstructionPhase,
-        SceneConstructionUnit,
-        Dimension,
-    >,
-    input: SceneAuthoringBatch<'_>,
-    tables: &SceneTables,
-) -> u64 {
-    use super::super::SceneEvidenceCounts;
-    use crate::canonical_scene::store::production::{
-        AppearanceConstruction, DeformationConstruction, NodeConstruction, ProfileOwnerCatalog,
-        ScopedAuthoringControl, SpatialConstruction,
-    };
-    use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
-    use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
-    use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
-
-    // Read the existing domain budgets; successful writers may retire reserved work unused.
-    // These measurements do not build another set of tables or replace materialization.
-    let limits = SceneValidationLimits::default();
-    let mut control = ScopedAuthoringControl::new(execution);
-    let nodes = NodeConstruction::compile(input.nodes(), limits, &mut control).unwrap();
-    let spatial = SpatialConstruction::measure(input.spatial(), limits, &mut control).unwrap();
-    let appearance = AppearanceConstruction::measure(
-        input.appearance(),
-        input.profile().resource_snapshots(),
-        limits,
-        &mut control,
-    )
-    .unwrap();
-    let geometry = GeometryConstruction::measure(input.geometry(), limits, &mut control).unwrap();
-    let deformation = DeformationConstruction::measure(
-        input.deformation(),
-        &tables.geometry,
-        nodes.canonical_index_by_local(),
-        limits,
-        &mut control,
-    )
-    .unwrap();
-    let animation =
-        AnimationConstruction::measure(input.animations(), limits, &mut control).unwrap();
-    let owners = SceneEvidenceCounts::from_tables(tables)
-        .and_then(SceneEvidenceCounts::profile_owner_layout)
-        .unwrap();
-    let profile = ProfileConstruction::measure(
-        input.profile(),
-        ProfileOwnerCatalog::new(nodes.canonical_index_by_local(), &tables.geometry, owners),
-        limits,
-        &mut control,
-    )
-    .unwrap();
-    [
-        nodes.construction_work(),
-        spatial.construction_work(),
-        appearance.construction_work(),
-        geometry.construction_work(),
-        deformation.construction_work(),
-        animation.construction_work(),
-        profile.construction_work(),
-    ]
-    .into_iter()
-    .try_fold(0_u64, u64::checked_add)
-    .unwrap()
-}
-
 fn actual_validation_work(
     execution: &mut StoreOutputExecution<
         '_,
@@ -1223,52 +1155,29 @@ fn actual_validation_work(
     >,
     tables: &SceneTables,
 ) -> Result<(u64, u64), SceneConstructionRejection<Dimension>> {
-    use super::super::scratch::{initialization_work, relation_scratch_capacities};
-    use crate::canonical_scene::store::typed_storage::{
-        animation::validation::relation_work as animation_relation_work,
-        appearance::relations::appearance_relation_work,
-        geometry::relations::geometry_relation_work, spatial::relations::spatial_relation_work,
-    };
+    use crate::canonical_scene::store::validation::validate_scene_relations;
 
     let before_sizing = execution.consumed_work()?;
-    let deformation = tables
+    tables
         .deformation
         .as_ref()
-        .relation_requirements(execution, u64::MAX)
+        .relation_requirements(execution)
         .map_err(StoreRuntimeError::from)?
         .expect("the actual skinned points must have valid sizing requirements");
-    assert!(deformation.sizing_work > 0);
-    assert_eq!(
-        execution.consumed_work()? - before_sizing,
-        deformation.sizing_work
-    );
-    let capacities = relation_scratch_capacities(tables, deformation).unwrap();
-    let initialization = initialization_work(&capacities).unwrap();
-    assert!(initialization > 0);
-    // Measure the validation portion from actual tables, independently of Core admission.
-    let relations = [
-        spatial_relation_work(tables.nodes.as_ref(), tables.spatial.as_ref()).unwrap(),
-        appearance_relation_work(tables.appearance.rows.as_ref()).unwrap(),
-        geometry_relation_work(&tables.geometry).unwrap(),
-        deformation.relation_work(),
-        animation_relation_work(
-            tables.animation.as_ref().clips.len(),
-            tables.animation.as_ref().channels.len(),
-        )
-        .unwrap(),
-    ]
-    .into_iter()
-    .sum::<u64>();
-    assert!(relations > 0);
-    Ok((
-        deformation.sizing_work,
-        deformation.sizing_work + initialization + relations,
-    ))
+    let sizing_work = execution.consumed_work()? - before_sizing;
+    assert!(sizing_work > 0);
+
+    let before_validation = execution.consumed_work()?;
+    validate_scene_relations(execution, tables, SceneValidationLimits::default())
+        .expect("the actual tables must pass sizing, initialization and relations");
+    let validation_work = execution.consumed_work()? - before_validation;
+    assert!(validation_work > sizing_work);
+    Ok((sizing_work, validation_work))
 }
 
 #[test]
 fn direct_core_work_limit_includes_construction_sizing_initialization_and_relations() {
-    use crate::{SceneValidationDomain, SceneValidationError, SceneValidationLimit};
+    use baozi_operation::{CounterClass, LedgerCause};
 
     with_skinned_points(1, |input| {
         let limits = SceneValidationLimits::default();
@@ -1283,11 +1192,10 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                         SceneConstructionPhase::Validation,
                         SceneConstructionUnit::WorkUnits,
                     )?;
+                let scene_work = execution.consumed_work()?;
                 let (sizing_work, validation_work) =
                     actual_validation_work(execution, &candidate.candidate.tables)?;
-                let construction_work =
-                    declared_construction_work(execution, input, &candidate.candidate.tables);
-                let scene_work = construction_work.checked_add(validation_work).unwrap();
+                let construction_work = scene_work.checked_sub(validation_work).unwrap();
                 Ok::<_, SceneConstructionRejection<Dimension>>((
                     construction_work,
                     sizing_work,
@@ -1299,67 +1207,80 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
 
         assert!(construction_work + sizing_work < scene_work - 1);
 
-        for short_by in [0, 1] {
-            let generations = AtomicU64::new(0);
-            // The operation helper leaves its work cap at u64::MAX; only Core can deny this.
-            let mut operation = operation(OperationControl::default());
-
-            let maximum = scene_work - short_by;
-            assert!(construction_work < maximum);
-            let construction =
-                SceneConstruction::try_new(input, limits.with_max_work(maximum)).unwrap();
-            let result = operation.with_output_execution(|execution| {
-                construction.materialize(
-                    execution,
-                    SceneCommonFunctions::core(),
-                    SceneConstructionPhase::Validation,
-                    SceneConstructionUnit::WorkUnits,
-                )
-            });
-            if short_by == 0 {
-                let completed = result
-                    .expect("the exact cumulative Core work limit must produce a candidate")
-                    .complete_direct_with_generation_source(operation, final_progress(), || {
-                        SceneGenerationId::reserve_from(&generations)
-                    })
-                    .unwrap();
-                assert!(completed.scene.is_some());
-                assert!(completed.control_cause.is_none());
-                assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
-                assert_eq!(generations.load(Ordering::Relaxed), 1);
-                drop(completed);
-            } else {
-                let rejection = result
-                    .err()
-                    .expect("one missing Core work unit must reject the built draft");
-                assert!(rejection.is_draft_built(), "{rejection:?}");
-                assert!(rejection.runtime_error().is_none());
-                assert!(matches!(
-                    rejection.scene_validation_error(),
-                    Some(SceneValidationError::LimitExceeded {
-                        domain: SceneValidationDomain::Scene,
-                        limit: SceneValidationLimit::Work,
-                        actual,
-                        maximum: rejected_maximum,
-                    }) if actual == scene_work && rejected_maximum == maximum
-                ));
-
-                let completed = operation
-                    .finish_output::<(), SceneGenerationId>(
-                        None,
-                        Some(rejection.stable_code()),
-                        final_progress(),
-                        || {
+        for prefix in [0, 3] {
+            for maximum in [0, scene_work - 1, scene_work] {
+                let generations = AtomicU64::new(0);
+                // The operation policy starts unlimited; Core narrows its original work row.
+                let mut operation = operation(OperationControl::default());
+                let construction =
+                    SceneConstruction::try_new(input, limits.with_max_work(maximum)).unwrap();
+                let mut consumed = 0;
+                let result = operation.with_output_execution(|execution| {
+                    for _ in 0..prefix {
+                        execution.run_unit(|| ()).map_err(StoreRuntimeError::from)?;
+                    }
+                    assert_eq!(execution.consumed_work()?, prefix);
+                    let result = construction.materialize(
+                        execution,
+                        SceneCommonFunctions::core(),
+                        SceneConstructionPhase::Validation,
+                        SceneConstructionUnit::WorkUnits,
+                    );
+                    consumed = execution.consumed_work()?;
+                    result
+                });
+                if maximum == scene_work {
+                    assert_eq!(consumed, prefix + scene_work);
+                    let completed = result
+                        .expect("the exact cumulative Core work limit must produce a candidate")
+                        .complete_direct_with_generation_source(operation, final_progress(), || {
                             SceneGenerationId::reserve_from(&generations)
-                                .map(|generation| generation.into_id())
-                                .map_err(|_| GENERATION_EXHAUSTED_CODE)
-                        },
-                    )
-                    .unwrap();
-                assert!(completed.output.is_none());
-                assert!(completed.control_cause.is_none());
-                assert_eq!(generations.load(Ordering::Relaxed), 0);
-                assert_failed_resources(&completed.resources, completed.terminal_cause);
+                        })
+                        .unwrap();
+                    assert!(completed.scene.is_some());
+                    assert!(completed.control_cause.is_none());
+                    assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+                    assert_eq!(completed.resources.consumed_work(), prefix + scene_work);
+                    assert_eq!(generations.load(Ordering::Relaxed), 1);
+                    drop(completed);
+                } else {
+                    let rejection = result
+                        .err()
+                        .expect("an exhausted Core work row must reject the actual action");
+                    assert_eq!(rejection.is_draft_built(), maximum != 0, "{rejection:?}");
+                    assert!(rejection.scene_validation_error().is_none());
+                    assert!(
+                        matches!(
+                            rejection.runtime_error(),
+                            Some(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                                class: CounterClass::Attempted,
+                                dimension: Dimension::Work,
+                                value,
+                                limit,
+                            })) if *value == prefix + maximum + 1 && *limit == prefix + maximum
+                        ),
+                        "{rejection:?}"
+                    );
+                    assert_eq!(consumed, prefix + maximum);
+
+                    let completed = operation
+                        .finish_output::<(), SceneGenerationId>(
+                            None,
+                            Some(rejection.stable_code()),
+                            final_progress(),
+                            || {
+                                SceneGenerationId::reserve_from(&generations)
+                                    .map(|generation| generation.into_id())
+                                    .map_err(|_| GENERATION_EXHAUSTED_CODE)
+                            },
+                        )
+                        .unwrap();
+                    assert!(completed.output.is_none());
+                    assert!(completed.control_cause.is_none());
+                    assert_eq!(completed.resources.consumed_work(), prefix + maximum);
+                    assert_eq!(generations.load(Ordering::Relaxed), 0);
+                    assert_failed_resources(&completed.resources, completed.terminal_cause);
+                }
             }
         }
     });
@@ -1486,14 +1407,14 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
 }
 
 #[test]
-fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() {
-    use crate::{SceneValidationDomain, SceneValidationError, SceneValidationLimit};
+fn direct_original_work_limit_interrupts_actual_deformation_sizing() {
+    use baozi_operation::{CounterClass, LedgerCause};
 
     let vertex_count = 4 * MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
     with_skinned_points(vertex_count, |input| {
         let limits = SceneValidationLimits::default();
         let mut baseline = operation(OperationControl::default());
-        let (construction_work, construction_consumed) = baseline
+        let construction_consumed = baseline
             .with_output_execution(|execution| {
                 let candidate = SceneConstruction::try_new(input, limits)
                     .unwrap()
@@ -1511,12 +1432,7 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
                 let (_, validation_work) =
                     actual_validation_work(execution, &candidate.candidate.tables)?;
                 let construction_consumed = scene_consumed.checked_sub(validation_work).unwrap();
-                let construction_work =
-                    declared_construction_work(execution, input, &candidate.candidate.tables);
-                Ok::<_, SceneConstructionRejection<Dimension>>((
-                    construction_work,
-                    construction_consumed,
-                ))
+                Ok::<_, SceneConstructionRejection<Dimension>>(construction_consumed)
             })
             .unwrap();
         drop(baseline);
@@ -1537,14 +1453,14 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
         let mut operation = operation(control);
 
         let generations = AtomicU64::new(0);
-        // Two units would admit the descriptor prefix if the known lower bound were ignored.
-        let maximum = construction_work + 2;
-        assert!(construction_work < maximum);
+        // The stricter original policy allows the two descriptors, then denies the first CSR group.
+        let maximum = construction_consumed + 2;
         let construction =
-            SceneConstruction::try_new(input, limits.with_max_work(maximum)).unwrap();
+            SceneConstruction::try_new(input, limits.with_max_work(maximum + 1)).unwrap();
         let mut consumed_at_rejection = None;
         let rejection = operation
             .with_output_execution(|execution| {
+                execution.tighten_remaining_work(maximum)?;
                 let result = construction.materialize(
                     execution,
                     SceneCommonFunctions::core(),
@@ -1555,20 +1471,23 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
                 result
             })
             .err()
-            .expect("known relation work must reject before any actual sizing action");
+            .expect("the original work limit must interrupt the actual CSR sizing pass");
         assert_eq!(validation_entries.load(Ordering::Relaxed), 1);
-        assert_eq!(consumed_at_rejection, Some(construction_consumed));
+        assert_eq!(consumed_at_rejection, Some(maximum));
         assert!(rejection.is_draft_built(), "{rejection:?}");
-        assert!(rejection.runtime_error().is_none());
-        assert!(matches!(
-            rejection.scene_validation_error(),
-            Some(SceneValidationError::LimitExceeded {
-                domain: SceneValidationDomain::Scene,
-                limit: SceneValidationLimit::Work,
-                actual,
-                maximum: rejected_maximum,
-            }) if actual > maximum && rejected_maximum == maximum
-        ));
+        assert!(rejection.scene_validation_error().is_none());
+        assert!(
+            matches!(
+                rejection.runtime_error(),
+                Some(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                    class: CounterClass::Attempted,
+                    dimension: Dimension::Work,
+                    value,
+                    limit,
+                })) if *value == maximum + 1 && *limit == maximum
+            ),
+            "{rejection:?}"
+        );
 
         let completed = operation
             .finish_output::<(), SceneGenerationId>(

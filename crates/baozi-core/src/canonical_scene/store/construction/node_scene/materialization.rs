@@ -292,6 +292,7 @@ impl<'input, E: Copy> NodeSceneConstruction<'input, E> {
         U: ProgressUnit,
         D: Copy + fmt::Debug + Send + Sync + 'static,
     {
+        execution.tighten_remaining_work(self.limits.max_work())?;
         let common_input = SceneCommonInput {
             spatial: self.input.spatial(),
             nodes: self.input.nodes(),
@@ -385,16 +386,6 @@ where
         },
         SceneRelationFailure::Spatial(cause) => {
             NodeSceneConstructionRejection::SpatialRelations(cause.into_authoring()).into()
-        }
-        SceneRelationFailure::Work { actual, maximum } => {
-            NodeSceneConstructionRejection::SceneRelations(
-                SceneAuthoringAggregateError::LimitExceeded {
-                    limit: SceneAuthoringAggregateLimit::Work,
-                    actual,
-                    maximum,
-                },
-            )
-            .into()
         }
         SceneRelationFailure::Scratch { actual, maximum } => {
             NodeSceneConstructionRejection::SceneRelations(

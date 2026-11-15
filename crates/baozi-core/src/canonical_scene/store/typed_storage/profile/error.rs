@@ -16,7 +16,6 @@ pub(in crate::canonical_scene::store) enum ProfileAuthoringLimit {
     MetadataKeyBytes,
     MetadataStringBytes,
     CanonicalBytes,
-    Work,
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]

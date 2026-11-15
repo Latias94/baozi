@@ -10,7 +10,6 @@ use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, geometry_facts,
 };
-use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
@@ -676,7 +675,7 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     );
     assert_eq!(
         validation.completed,
-        geometry_relation_work(output).unwrap()
+        (output.primitives().len() + output.mesh_instances().len()) as u64
     );
 }
 
@@ -747,7 +746,7 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             );
             assert_eq!(
                 validation.completed,
-                geometry_relation_work(output).unwrap()
+                (output.primitives().len() + output.mesh_instances().len()) as u64
             );
             assert_eq!(output.names(), source.names());
             assert_eq!(planned_primary_name_bytes, source_primary_name_bytes);
@@ -1310,7 +1309,7 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     );
     assert_eq!(
         validation.completed,
-        geometry_relation_work(output).unwrap()
+        (output.primitives().len() + output.mesh_instances().len()) as u64
     );
 }
 

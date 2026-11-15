@@ -51,7 +51,7 @@ impl Fixture {
         &self,
         control: &mut Control,
     ) -> Result<Result<bool, DeformationRelationError>, Interrupted> {
-        let requirements = match self.storage.relation_requirements(control, u64::MAX)? {
+        let requirements = match self.storage.relation_requirements(control)? {
             Ok(requirements) => requirements,
             Err(error) => return Ok(Err(error)),
         };
@@ -383,15 +383,12 @@ fn actual_relations_use_only_exact_algorithm_scratch_and_preserve_payload_bits()
     let mut sizing = Control::default();
     let requirements = fixture
         .storage
-        .relation_requirements(&mut sizing, 8)
+        .relation_requirements(&mut sizing)
         .unwrap()
         .unwrap();
     assert_eq!(requirements.palette_maxima, 2);
     assert_eq!(requirements.uniqueness_marks, 2); // Largest group, not the three-influence pool.
-    assert_eq!(requirements.sizing_work, 8); // 2 logical + 3 primitive + 3 CSR groups.
-    assert_eq!(sizing.completed, 8);
-    assert_eq!(requirements.initialization_work_units(), Some(4));
-    assert_eq!(requirements.relation_work(), 27);
+    assert_eq!(sizing.completed, 8); // 2 logical + 3 primitive + 3 CSR groups.
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         assert!(matches!(fixture.validate(&mut control), Ok(Ok(true))));
@@ -432,36 +429,6 @@ fn actual_relations_use_only_exact_algorithm_scratch_and_preserve_payload_bits()
             .is_empty()
     );
     assert!(fixture.storage.mesh_instances[1].morph_weights.is_none());
-}
-
-#[test]
-fn sizing_checks_the_same_remaining_work_before_each_actual_action() {
-    let fixture = fixture();
-    for remaining in 0..8 {
-        let mut control = Control::default();
-        assert!(matches!(
-            fixture.storage.relation_requirements(&mut control, remaining),
-            Ok(Err(DeformationRelationError::Semantic(
-                DeformationAuthoringSemanticError::LimitExceeded {
-                    limit: DeformationAuthoringLimit::Work,
-                    actual,
-                    maximum,
-                }
-            ))) if actual == remaining + 1 && maximum == remaining
-        ));
-        assert_eq!(control.completed, remaining);
-    }
-    let mut exact = Control::default();
-    assert_eq!(
-        fixture
-            .storage
-            .relation_requirements(&mut exact, 8)
-            .unwrap()
-            .unwrap()
-            .sizing_work,
-        8
-    );
-    assert_eq!(exact.completed, 8);
 }
 
 #[test]
@@ -806,20 +773,21 @@ fn no_influence_payload_needs_no_palette_slots_but_still_checks_instance_skins()
         fixture.storage.influence_joints.clear();
         fixture.storage.influence_weights.clear();
         fixture.storage.influence_source_orders.clear();
+        let mut sizing = Control::default();
         let requirements = fixture
             .storage
-            .relation_requirements(&mut Control::default(), 8)
+            .relation_requirements(&mut sizing)
             .unwrap()
             .unwrap();
         assert_eq!(requirements.palette_maxima, 0);
         assert_eq!(requirements.uniqueness_marks, 2);
-        assert_eq!(requirements.sizing_work, if present { 8 } else { 5 });
-        assert_eq!(requirements.initialization_work_units(), Some(2));
-        assert_eq!(requirements.relation_work(), if present { 24 } else { 21 });
-        assert!(matches!(
-            fixture.validate(&mut Control::default()),
-            Ok(Ok(true))
-        ));
+        assert_eq!(sizing.completed, if present { 8 } else { 5 });
+        let mut control = Control::default();
+        assert!(matches!(fixture.validate(&mut control), Ok(Ok(true))));
+        assert_eq!(
+            control.completed,
+            if present { 8 + 2 + 24 } else { 5 + 2 + 21 }
+        );
         fixture.storage.mesh_instances[1].skin = Some(StoredSkinIndex(1));
         assert!(matches!(
             semantic(&fixture),
@@ -868,7 +836,7 @@ fn scratch_shortages_and_private_bad_ranges_are_distinct_from_source_errors() {
     let mut control = Control::default();
     let error = invalid
         .storage
-        .relation_requirements(&mut control, 1)
+        .relation_requirements(&mut control)
         .unwrap()
         .unwrap_err();
     assert!(matches!(error, DeformationRelationError::Invariant));
@@ -899,14 +867,12 @@ fn empty_actual_domain_has_zero_sizing_initialization_relations_and_allocations(
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         let requirements = storage
-            .relation_requirements(&mut control, 0)
+            .relation_requirements(&mut control)
             .unwrap()
             .unwrap();
         assert_eq!(requirements.palette_maxima, 0);
         assert_eq!(requirements.uniqueness_marks, 0);
-        assert_eq!(requirements.sizing_work, 0);
-        assert_eq!(requirements.initialization_work_units(), Some(0));
-        assert_eq!(requirements.relation_work(), 0);
+        assert_eq!(control.completed, 0);
         let mut scratch = DeformationRelationScratch::new(&mut [], &mut []);
         assert!(scratch.initialize(&mut control).unwrap());
         assert!(matches!(
@@ -948,20 +914,18 @@ fn empty_vertex_groups_and_morph_groups_need_no_uniqueness_or_palette_slots() {
             instance.morph_weights = Some(TableRange::new(0, 0));
         }
     }
+    let mut sizing = Control::default();
     let requirements = fixture
         .storage
-        .relation_requirements(&mut Control::default(), 8)
+        .relation_requirements(&mut sizing)
         .unwrap()
         .unwrap();
     assert_eq!(requirements.palette_maxima, 0);
     assert_eq!(requirements.uniqueness_marks, 0);
-    assert_eq!(requirements.initialization_work_units(), Some(0));
-    assert_eq!(requirements.sizing_work, 8);
-    assert_eq!(requirements.relation_work(), 14);
-    assert!(matches!(
-        fixture.validate(&mut Control::default()),
-        Ok(Ok(true))
-    ));
+    assert_eq!(sizing.completed, 8);
+    let mut control = Control::default();
+    assert!(matches!(fixture.validate(&mut control), Ok(Ok(true))));
+    assert_eq!(control.completed, 8 + 14);
 }
 
 #[test]
@@ -974,14 +938,12 @@ fn implicit_defaults_need_no_physical_deformation_actions_on_nonempty_geometry()
     let mut control = Control::default();
     let requirements = fixture
         .storage
-        .relation_requirements(&mut control, 0)
+        .relation_requirements(&mut control)
         .unwrap()
         .unwrap();
     assert_eq!(requirements.palette_maxima, 0);
     assert_eq!(requirements.uniqueness_marks, 0);
-    assert_eq!(requirements.sizing_work, 0);
-    assert_eq!(requirements.initialization_work_units(), Some(0));
-    assert_eq!(requirements.relation_work(), 0);
+    assert_eq!(control.completed, 0);
     assert!(matches!(fixture.validate(&mut control), Ok(Ok(true))));
     assert_eq!(control.completed, 0);
 

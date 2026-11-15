@@ -61,7 +61,6 @@ fn descriptor_measurement_borrows_lengths_without_semantic_prepass_or_scratch() 
         assert_eq!(construction.semantic_cell_count(), 5);
         assert_eq!(construction.scratch_bytes(), 0);
         assert_eq!(construction.work().unwrap(), 11);
-        assert_eq!(construction.construction_work(), 13);
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(control.work, 2);
@@ -84,7 +83,7 @@ fn empty_owner_header_obeys_canonical_limit_before_any_descriptor_action() {
     assert_eq!(construction.canonical_bytes(), expected);
     assert_eq!(construction.entity_count(), 0);
     assert_eq!(construction.semantic_cell_count(), 0);
-    assert_eq!(construction.construction_work(), 0);
+    assert_eq!(construction.work().unwrap(), 0);
     assert_eq!(construction.scratch_bytes(), 0);
     assert!(matches!(
         AnimationConstruction::measure(AnimationAuthoringBatch::empty(), limits.with_max_canonical_bytes(expected - 1), &mut control),
@@ -97,7 +96,7 @@ fn empty_owner_header_obeys_canonical_limit_before_any_descriptor_action() {
 }
 
 #[test]
-fn f64_times_cubic_pools_and_real_construction_work_obey_exact_limits() {
+fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
     let times = [-3.5, -0.0, f64::from_bits(1.0_f64.to_bits() + 1)];
     let values = [0.0_f32, -0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
     let channels = [AnimationChannelAuthoring::new(
@@ -120,14 +119,12 @@ fn f64_times_cubic_pools_and_real_construction_work_obey_exact_limits() {
     .with_name("步行")];
     let input = AnimationAuthoringBatch::new(&clips, &channels);
     let bytes = expected_bytes([1, 1], [3, 9, 9, 9, 6]);
-    // Two descriptor actions, two row writes, thirty scalar writes, six name bytes.
     let limits = SceneValidationLimits::default()
         .with_max_entities(2)
         .with_max_edges(2)
         .with_max_references(2)
         .with_max_payload_cells(30)
         .with_max_canonical_bytes(bytes)
-        .with_max_work(40)
         .with_max_scratch_bytes(0);
     let mut control = TestControl::default();
     let construction = AnimationConstruction::measure(input, limits, &mut control).unwrap();
@@ -138,7 +135,7 @@ fn f64_times_cubic_pools_and_real_construction_work_obey_exact_limits() {
     assert_eq!(construction.reference_count(), 2);
     assert_eq!(construction.semantic_cell_count(), 30);
     assert_eq!(construction.canonical_bytes(), bytes);
-    assert_eq!(construction.construction_work(), 40);
+    assert_eq!(control.work, 2);
     assert_eq!(construction.work().unwrap(), 38);
     assert_eq!(
         construction
@@ -169,7 +166,6 @@ fn f64_times_cubic_pools_and_real_construction_work_obey_exact_limits() {
             AnimationAuthoringLimit::CanonicalBytes,
             bytes,
         ),
-        (limits.with_max_work(39), AnimationAuthoringLimit::Work, 40),
     ] {
         let mut control = TestControl::default();
         assert!(
@@ -212,7 +208,7 @@ fn inline_rates_and_optional_names_only_change_their_actual_bytes() {
                 expected_bytes([1, 0], [0, 0, 0, 0, bytes])
             );
             assert_eq!(construction.semantic_cell_count(), 0);
-            assert_eq!(construction.construction_work(), 2 + bytes as u64);
+            assert_eq!(construction.work().unwrap(), 1 + bytes as u64);
             assert_eq!(control.work, 1);
         }
     }

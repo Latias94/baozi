@@ -849,13 +849,15 @@ actual writes; destination relations retain real permutation marks and per-logic
 maxima, including original error locations. Every instance checks its selected skin. Missing morph
 base attributes, including empty sparse deltas, retain a typed public failure.
 
-Fresh construction reports Validate before metered actual-table sizing. The existing checked Scene
-remainder includes construction, sizing, scratch initialization and all relations. The same operation
-ledger still admits each effect and retains non-refundable attempts and real completed prefixes.
-Changed edits monotonically tighten that ledger's original work row to their supplied additional
-allowance before planning. They measure completed work from that row: Selected includes its actual
-writer and new profile closure; Space includes complete source preflight and actual checked writes.
-Planning, construction and remaining closure retain the original cumulative Core work ceiling.
+Fresh construction reports Validate before metered actual-table sizing. Fresh and changed edit
+entry monotonically tighten the original operation's work row to the supplied additional Core
+allowance before planning. That same row governs construction, sizing, scratch initialization and
+relations, retaining non-refundable attempts and real completed prefixes. Domain measurement no
+longer checks a second predicted work total or subtracts it from subsequent domain limits; relation
+sizing and edit completion retain no independent work-ceiling check. Real factory forecasts and
+exact exhaustion remain local to their actual builders. Selected includes its actual writer and new
+profile closure; Space includes complete source preflight and actual checked writes. Real work
+denial preserves the original typed Ledger cause rather than a removed domain Work category.
 The original Operation ledger still admits every action, including evidence copying and completion;
 no second ledger, restored looser ceiling or inherited source validation schedule exists. Removed
 relation loops lose their sizing, scratch initialization and charged actions together. Exact physical

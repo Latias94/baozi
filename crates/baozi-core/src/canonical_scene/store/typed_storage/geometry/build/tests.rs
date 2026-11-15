@@ -155,16 +155,13 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
-            let before = execution.consumed_work()?;
             let construction = GeometryConstruction::measure(
                 input,
                 SceneValidationLimits::default(),
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            let expected_work = construction.construction_work();
             let geometry = construction.retain(execution, &[])?;
-            assert_eq!(execution.consumed_work()? - before, expected_work);
             Ok::<_, StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, _>>(
                 geometry,
             )

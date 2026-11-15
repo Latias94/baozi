@@ -384,14 +384,10 @@ where
     )
     .map_err(NodeSceneConstructionRejection::ProfileAuthoring)?;
     let profile_facts = profile_metrics(&profile);
-    let remaining = remaining_limits_after(profile_facts, remaining)
+    remaining_limits_after(profile_facts, remaining)
         .map_err(NodeSceneConstructionRejection::Aggregate)?;
     let profile = retain_profile(execution, profile)?;
     drop(compiled);
-    let construction_work = limits
-        .max_work()
-        .checked_sub(remaining.max_work())
-        .ok_or_else(SceneConstructionRejection::construction_invariant)?;
     let tables = SceneTables {
         nodes,
         spatial,
@@ -409,7 +405,7 @@ where
     if faults.panic_relations {
         panic!("injected relation-validation panic");
     }
-    validate_scene_relations(execution, &tables, limits, construction_work)
+    validate_scene_relations(execution, &tables, limits)
         .map_err(|failure| SceneTailRejection(SceneTailFailure::Relations(failure)))?;
     Ok(SceneCandidate {
         candidate: NodeSceneCandidate::from_tables(tables),

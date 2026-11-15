@@ -4,7 +4,6 @@ use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     self, GeometryFixture, GeometryFixtureData, GeometryFixtures,
 };
-use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::indices::GeometryU32Pool;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
@@ -149,7 +148,7 @@ fn check_relations(output: &GeometryStorage) {
     );
     assert_eq!(
         validation.completed,
-        geometry_relation_work(output).unwrap()
+        (output.primitives().len() + output.mesh_instances().len()) as u64
     );
 }
 

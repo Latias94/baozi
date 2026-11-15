@@ -10,7 +10,6 @@ use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, geometry_facts,
 };
-use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
@@ -393,7 +392,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         );
         assert_eq!(
             validation.completed,
-            geometry_relation_work(output).unwrap()
+            (output.primitives().len() + output.mesh_instances().len()) as u64
         );
         assert_eq!(
             output.primitives()[0].field_backings(),

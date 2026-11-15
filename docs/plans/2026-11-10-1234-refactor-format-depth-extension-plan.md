@@ -29,6 +29,20 @@ budget and ownership requirements intact. Historical product-priority updates
 below do not turn an unachieved gate into a pass. The latest qualified source below has
 three repeated small-model timing failures against that gate.
 
+**Later bounded shared simplification, 2026-11-16:** The
+[single Core work ceiling](../reviews/2026-11-16-single-core-work-ceiling.md) applies the existing
+actual-row tightening at fresh entry as well as edits, then deletes independent domain Work
+predictions, cumulative work subtraction, relation-work preflights and edit post-checks. Real
+factory forecasts/exhaustion, shape/capacity/source/semantic checks and public selection metrics
+remain. Budget denial retains its original typed Ledger detail. Workspace2,881/six skips,29docs,
+strict checks, Assets145/one skip, Scene10, fuzz16/bins and937 frozen inputs pass. Zero/exact/
+one-short and nonzero-prefix runtime tests pass. Two reversed32-path comparisons establish zero
+repeated gains or regressions. Current paired memory OBJ1 Prepare35.5210/35.6670us versus
+5.3545/5.0410; STL1 Import81.4380/74.8335 versus14.9790/16.1045; GLB32 Import320.4375/306.6460
+versus163.4380/163.2085. Keep the responsibility reduction without a principal latency claim.
+This is not a new full110/RSS/archive campaign; the complete source below remains its authority.
+The bounded unit is complete and the parent goal remains active.
+
 **Latest complete qualification, 2026-11-16:** The
 [host-local work migration](../reviews/2026-11-16-host-local-work-admission.md) removes the
 independent global producer/frame/pending protocol across all four actual hosts, unused raw
