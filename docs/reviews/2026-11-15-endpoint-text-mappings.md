@@ -97,14 +97,50 @@ run. Likewise, pages overlapping OBJ, PLY or ASCII-STL functions also contain sh
 and small binary-STL functions. A neighboring large symbol alone is not evidence that binary
 STL executes the ASCII path.
 
-The code-level next step is bounded review of actual absent-domain construction and detector
-responsibilities against Assimp. Keep real semantic rejection, capacity admission, source
-facts, Validate/DraftBuilt and cancellation. A removable responsibility needs its own ordinary
-comparison; page overlap does not authorize another linker-order, inline, cold, type-erasure
-or owner-layout sweep. The four repeated small timing breaches remain open.
+## Follow-up source reviews
+
+Two further independent bounded reviews finish without selecting an implementation cut.
+They compare the actual current source with the pinned Assimp checkout, and introduce no
+product changes or new execution.
+
+For this exact 134-byte binary STL, OBJ's detector reaches UTF-8 classification and rejects
+the definite invalid sequence at offset 94. It never reaches line, float or index parsing.
+STL reads the four facet-count bytes and accepts the exact `84 + 50 * 1 == 134` length
+relation before its text fallback. Assimp normally selects a unique extension handler
+without invoking all format probes. Adopting that shortcut would change Baozi's
+registration-independent ambiguity contract; the mapped OBJ body does not establish
+a removable full-text parse under the existing contract.
+
+The empty-domain review uses the already captured source-coverage export, rather than
+running another instrumented model. Exact source path, entry line and concrete Import
+identity distinguish real entries from zero-count placeholder instances. In STL1 Import,
+deformation measurement/build/allocation/final reconciliation enter once each, and animation
+measurement/build enter once each. Both inline-retention factories also enter once.
+Deformation's authored descriptor/row loops and animation's clip/channel writer loops have
+zero counts. The current implicit-default representation therefore does not execute the
+nonempty deformation algorithms whose large symbol overlaps the pages.
+
+Direct empty Vec payloads are possible, but the current table fields also require their
+attributed inline wrapper. A payload-only shortcut would keep the common factory.
+Removing the factory would require a separate ownership/API decision, with its real
+budget and control obligations identified. The
+[earlier optional-domain experiment](2026-11-13-empty-domains.md) already removed historical
+shared owners and their construction without a repeated ordinary gain. Today's inline
+representation does not justify repeating it from a static page overlap.
+
+These results rule out two specific path interpretations, not all future construction
+improvements. No new ordinary comparison, workspace run or archive campaign is necessary:
+all 880 qualified production inputs still match exactly. Keep real semantic rejection,
+capacity admission, source facts, Validate/DraftBuilt and cancellation. A new removable
+responsibility needs its own ordinary comparison; these findings do not select another
+linker-order, inline, cold, type-erasure or owner-layout sweep. The four repeated small
+timing breaches remain open.
 
 Machine-local `endpoint-text-mappings-20261115-*` retains the SDK helper, private callers,
 source inventory, build manifest, eighteen raw child outputs, sections, symbol spans and
 per-page overlaps. `task-page-query-20261115-*` retains the host feasibility receipt and
 downloaded Apple source identities. The bounded catch review is
 `.git/baozi-review/format-depth-execution/actual-mapped-prepare-catch-boundaries.md`.
+The two follow-up reviews are `actual-mapped-stl-detection.md` and
+`actual-mapped-empty-domains.md` in the same machine-local directory. All three agents
+are closed.

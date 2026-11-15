@@ -64,8 +64,11 @@ locates main-image pages under the current task's page-query mode. Its host alia
 18 children, 36 complete calls and all maintained checks pass. OBJ Prepare adds 25 pages /
 400 KiB versus Assimp's two / 32 KiB; STL Import adds 49 / 784 KiB versus four / 64 KiB.
 These diagnostic callers do not replace ordinary timings or price overlapping symbols.
-A bounded actual-page review finds no duplicate Prepare writer; absent-domain construction
-and detection are the next source questions. Production and its qualification remain d7f2322.
+Three bounded actual-page reviews finish with zero selected implementation cuts: the suspected
+Prepare writers are alternative branches; actual binary STL detection avoids text parsing;
+empty deformation/animation factories execute without their nonempty row algorithms.
+All 880 qualified inputs still match. These results narrow source interpretation without a
+speedup claim or another empty-owner experiment. Production and its qualification remain d7f2322.
 
 Earlier implemented-source evidence is the
 [invocation-local storage qualification](../reviews/2026-11-15-invocation-local-storage.md):

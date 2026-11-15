@@ -50,8 +50,12 @@ This identifies actual current-task main-image mappings, rather than default min
 state or a static symbol-size estimate. It still does not price faults or assert that every
 overlapping function executes. A four-body review of actual Prepare catch pages rejects a
 suspected duplicate writer: the neighboring directory/profile factories are skipped here.
-Absent-domain construction and detector responsibility are now bounded source questions;
-another broad hint, layout or type-erasure sweep is not selected.
+The completed detector review finds OBJ UTF-8 rejection at offset 94 and constant-size STL
+count/length recognition; neither format's full-text path executes for STL1. Existing
+source coverage confirms that empty deformation/animation factories enter once but their
+authored row loops do not execute. The two further reviews select zero implementation cuts;
+the earlier neutral optional-empty-owner treatment is not repeated. All 880 current production
+inputs still match d7f2322. Another broad hint, layout or type-erasure sweep is not selected.
 
 Three subsequent current-source contrasts provide no ordinary repair. A
 [fixed whole-function linker order](2026-11-15-whole-function-layout.md) changes actual placement
