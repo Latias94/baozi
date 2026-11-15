@@ -49,6 +49,14 @@ Its two reversed ordinary 24-path rounds establish zero repeated gains/regressio
 absolute medians/IQRs remain exported. These are common responsibility cleanups, not a new
 format feature or a demonstrated first-use repair. The original goal stays active.
 
+The later [copy-entry attribution](../reviews/2026-11-15-ordinary-copy-callers.md) validates
+92 complete unchanged ordinary calls and identifies their actual external copy sites. OBJ1
+copies 42,743 bytes in 37 calls, with about 0.54/0.60 us inside copy entries; STL1 copies
+88,370 bytes in 94 calls, about 1.60/1.44 us. Actual release types distinguish the large
+successful edit candidate from the small rejection. These observations do not justify another
+owner/error/layout redesign or claim a production gain. Existing full 110-path/RSS evidence
+still belongs to `2ab9bbc`, and current small-model timing acceptance remains unfinished.
+
 **Latest shared ownership qualification, 2026-11-15:** The
 [primitive-local attribute replacement](../reviews/2026-11-15-primitive-local-attributes.md)
 completes the [shared R7–R11 implementation](2026-11-15-primitive-local-attributes-plan.md).

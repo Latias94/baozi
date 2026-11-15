@@ -129,6 +129,15 @@ STL1 Import 81.958/81.0835→81.4375/86.1045 us. Retain the identical-check dele
 maintenance, without a claimed performance breakthrough. Warmed CPU locations and smaller
 entry bodies do not close the original first-use gap.
 
+The [actual ordinary copy-entry study](2026-11-15-ordinary-copy-callers.md) follows those
+sampled copies without rebuilding the `7d63212` executable. All 92 complete output checks pass.
+OBJ1 Prepare has 37 external copy calls / 42,743 bytes and 0.5417/0.6042-us accumulated entry
+durations; STL1 Import has 94 calls / 88,370 bytes and 1.6042/1.4375 us. Inline copies and
+caller ownership work are outside those durations; hook/clock effects remain. Exact ordinary
+rlibs also show the 1,760-byte Geometry candidate versus a 56-byte edit rejection. The large
+success-path transfers are not evidence of equally large error carriers. No boxing, terminal
+transport or candidate-layout rewrite is selected as the main repair from these prices.
+
 **Small first-use execution has a concrete executable-image contribution.** An
 intervention on the actual ordinary extraction binary removes two recorded minor
 faults by touching the reader-entry and extraction-continuation pages. It changes
