@@ -119,3 +119,15 @@ snapshot agreement. Grid has visible OBJ ancestry 89.27/89.86% and Core 9.96/9.5
 still maps to real signed conversion/source bounds; the previously rejected token treatment is
 not reopened. Shared text qualification is the next bounded source question, with no new
 implementation or first-call explanation established by the CPU percentages.
+
+The subsequent [compiler-profile counterfactual](2026-11-15-profile-guided-counterfactual.md)
+changes no production source. Training on eight separate models, then comparing twenty-four
+original held-out paths, finds ten repeated gains and one repeated regression. Small OBJ Prepare
+falls from 40.354/38.5205 us to 22.687/19.333 us; Grid Import falls from 10.655521/10.508896 ms
+to 8.328354/8.354917 ms. This demonstrates a material effect of compiler profile decisions,
+without isolating code pages, removing semantic work or adopting PGO. Selected disassembly shows
+inlining and branch reordering, but no justified predicate deletion. The ordinary release and
+full-goal breaches remain unchanged. A separate ordinary two-file literal-check treatment passes
+197 OBJ tests but has zero repeated gains/regressions in two six-path rounds. It is fully removed
+after verifying its source hashes. The PGO effect therefore does not justify assigning the gain
+to those particular repeated terminal reads or retaining their exception.
