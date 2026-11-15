@@ -673,12 +673,7 @@ impl<
         dimension: usize,
         bytes: u64,
     ) -> Result<RetainedStoreReservation<O, D>, StoreRuntimeError<D>> {
-        let parts = self
-            .raw
-            .as_mut()
-            .expect("live direct operation")
-            .exclusive_parts()
-            .map_err(map_execution_error)?;
+        let parts = self.exclusive_parts().map_err(map_execution_error)?;
         let mut context = bind_invocation_context(parts, None);
         runtime_ledger(
             context.parts.ordinary.failure,
@@ -692,12 +687,7 @@ impl<
         &mut self,
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
-        let parts = self
-            .raw
-            .as_mut()
-            .expect("live direct operation")
-            .exclusive_parts()
-            .map_err(map_execution_error)?;
+        let parts = self.exclusive_parts().map_err(map_execution_error)?;
         execute_store_parts(parts, body)
     }
 
@@ -706,12 +696,7 @@ impl<
         boundary: &StoreImporterBoundary,
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
-        let parts = self
-            .raw
-            .as_mut()
-            .expect("live direct operation")
-            .exclusive_parts()
-            .map_err(map_execution_error)?;
+        let parts = self.exclusive_parts().map_err(map_execution_error)?;
         let context = bind_invocation_context(parts, Some(boundary));
         execute_invocation_region(context, RegionPolicy::RootLoan, body)
     }
@@ -721,12 +706,7 @@ impl<
         boundary: &StoreImporterBoundary,
         body: impl for<'op> FnOnce(&mut StoreInvocation<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
-        let parts = self
-            .raw
-            .as_mut()
-            .expect("live direct operation")
-            .service_parts()
-            .map_err(map_execution_error)?;
+        let parts = self.service_parts().map_err(map_execution_error)?;
         let context = bind_invocation_context(parts, Some(boundary));
         execute_invocation_region(context, RegionPolicy::Service, body)
     }
@@ -737,12 +717,7 @@ impl<
         boundary: &StoreImporterBoundary,
         body: impl for<'borrow, 'op> FnOnce(StoreFailureStorage<'borrow, 'op, O, PP, U, D>) -> R,
     ) -> Result<R, StoreInvocationError<D>> {
-        let parts = self
-            .raw
-            .as_mut()
-            .expect("live direct operation")
-            .failure_storage_parts()
-            .map_err(map_execution_error)?;
+        let parts = self.failure_storage_parts().map_err(map_execution_error)?;
         let mut context = bind_invocation_context(parts, Some(boundary));
         let mut guard = InvocationRegionGuard::new(&context);
         let result = body(context.failure_storage());

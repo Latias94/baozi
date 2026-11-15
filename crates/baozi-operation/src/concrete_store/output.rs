@@ -53,16 +53,14 @@ impl<
         &mut self,
         body: impl for<'op> FnOnce(&mut StoreOutputExecution<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
+        let policy = self.policy;
         let origin = StoreOutputOrigin {
-            identity: self.raw.as_ref().expect("live direct operation").identity(),
+            identity: self.identity(),
         };
         let parts = self
-            .raw
-            .as_mut()
-            .expect("live direct operation")
             .exclusive_parts()
             .map_err(execution::map_execution_error)?;
-        execution::execute_store_output_parts(parts, self.policy, origin, body)
+        execution::execute_store_output_parts(parts, policy, origin, body)
     }
 }
 

@@ -52,17 +52,8 @@ fn initial_storage_rejects_invalid_positions_before_work_or_storage_admission() 
         OperationControl::default().with_cancellation(Polls(Arc::clone(&polls))),
         8,
     );
-    let before_storage = operation
-        .raw
-        .as_ref()
-        .unwrap()
-        .dimension(keys.dimension)
-        .unwrap();
-    let before_work = operation
-        .raw
-        .as_ref()
-        .unwrap()
-        .dimension(keys.work_dimension);
+    let before_storage = operation.dimension(keys.dimension).unwrap();
+    let before_work = operation.dimension(keys.work_dimension);
     let result = operation.reserve_initial_storage(keys.unregistered_dimension, 8);
     assert_eq!(
         result.as_ref().err(),
@@ -70,18 +61,8 @@ fn initial_storage_rejects_invalid_positions_before_work_or_storage_admission() 
             position: keys.unregistered_dimension,
         }))
     );
-    assert_eq!(
-        operation.raw.as_ref().unwrap().dimension(keys.dimension),
-        Some(before_storage)
-    );
-    assert_eq!(
-        operation
-            .raw
-            .as_ref()
-            .unwrap()
-            .dimension(keys.work_dimension),
-        before_work
-    );
+    assert_eq!(operation.dimension(keys.dimension), Some(before_storage));
+    assert_eq!(operation.dimension(keys.work_dimension), before_work);
     assert_eq!(polls.load(Ordering::SeqCst), 0);
     drop(result);
     drop(operation);
@@ -96,9 +77,6 @@ fn unused_storage_reservations_roll_back_on_drop_and_unwind() {
             .unwrap();
         assert_eq!(
             operation
-                .raw
-                .as_ref()
-                .unwrap()
                 .dimension(keys.retained_dimension)
                 .unwrap()
                 .current_live_bytes(),
@@ -113,9 +91,6 @@ fn unused_storage_reservations_roll_back_on_drop_and_unwind() {
         assert_eq!(result.is_err(), unwind);
         assert_eq!(
             operation
-                .raw
-                .as_ref()
-                .unwrap()
                 .dimension(keys.retained_dimension)
                 .unwrap()
                 .current_live_bytes(),
@@ -145,7 +120,7 @@ fn service_admission_validates_positions_before_polling_or_attempted_work() {
         OperationControl::default().with_cancellation(Polls(Arc::clone(&polls))),
         8,
     );
-    let before = operation.raw.as_ref().unwrap().dimension(keys.dimension);
+    let before = operation.dimension(keys.dimension);
     assert_eq!(
         operation.admit_service_work([keys.work_dimension, usize::MAX], [1, 1]),
         Err(StoreRuntimeError::Ledger(LedgerCause::UnknownPosition {
@@ -153,16 +128,8 @@ fn service_admission_validates_positions_before_polling_or_attempted_work() {
         }))
     );
     assert_eq!(polls.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        operation.raw.as_ref().unwrap().dimension(keys.dimension),
-        before
-    );
-    let work = operation
-        .raw
-        .as_ref()
-        .unwrap()
-        .dimension(keys.work_dimension)
-        .unwrap();
+    assert_eq!(operation.dimension(keys.dimension), before);
+    let work = operation.dimension(keys.work_dimension).unwrap();
     assert_eq!((work.attempted(), work.consumed()), (0, 0));
     drop(operation);
 }

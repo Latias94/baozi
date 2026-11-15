@@ -158,6 +158,13 @@ source nor execution borrows escape into candidates or completion. Build does no
 independently pairable Scene or raw operation. Generation-qualified targets and actual domain
 relationships remain checked without duplicate pointer certificates or `BoundSourceSeal`.
 
+The concrete operation directly owns its coordinator, lifecycle cells and terminal-storage
+reservation. There is no intervening raw owning aggregate or raw finished-result handoff.
+Execution parts borrow that same state. On consuming failure, unwind or abandonment, the owner
+discards unused snapshot backing, destroys coordinator ownership, then releases terminal storage.
+Successful completion destroys the coordinator before exposing output and binds the same admitted
+terminal storage to the extracted snapshot.
+
 The private candidate origin retains the original `LedgerIdentity`; another invocation cannot finish
 it, even for the same source. Its checked identity sequence never wraps. Core separately owns sealed
 generation reservation and exhaustion. No-output completion checks work, scratch and final control

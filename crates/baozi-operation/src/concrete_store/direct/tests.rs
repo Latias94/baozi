@@ -399,7 +399,7 @@ fn direct_output_and_typed_snapshot_drop_independently_without_retaining_the_led
                 Ok((candidate, execution.origin()))
             })
             .unwrap();
-        let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        let probe = operation.test_shared_probe();
         assert!(probe.is_available());
         let generations = AtomicUsize::new(0);
         let finished = operation
@@ -454,7 +454,7 @@ fn consuming_failure_releases_terminal_storage_after_escaped_scratch() {
             .unwrap();
         let scratch_bytes = u64::try_from(scratch.as_ref().capacity()).unwrap();
         assert!(scratch_bytes >= 4);
-        let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        let probe = operation.test_shared_probe();
         assert!(probe.terminal_backing_capacity() > 0);
         let generations = AtomicUsize::new(0);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -544,7 +544,7 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
             Ok((storage, execution.origin()))
         })
         .unwrap();
-    let source_probe = source.raw.as_ref().unwrap().test_shared_probe();
+    let source_probe = source.test_shared_probe();
     let finished = source
         .finish_output(Some((origin, storage)), None, progress(), || Ok(11))
         .unwrap();
@@ -708,5 +708,85 @@ fn no_output_keeps_requested_failure_provisional_until_final_control() {
             );
             assert_eq!(finished.control_cause, None);
         }
+    }
+}
+
+#[test]
+fn no_output_distinguishes_success_handled_body_rejection_and_swallowed_body_error() {
+    for (known_error, requested) in [(false, None), (true, Some(41)), (true, None)] {
+        let (mut operation, _, _) = operation(OperationControl::default());
+        let result =
+            operation.with_action_execution::<_, StoreRuntimeError<TestDimension>>(|actions| {
+                actions.begin_action(1)?;
+                actions.complete_action()?;
+                if known_error {
+                    Err(StoreRuntimeError::SuccessOutcomeRejected)
+                } else {
+                    Ok(())
+                }
+            });
+        assert_eq!(result.is_err(), known_error);
+        let finished = operation
+            .finish_without_output(requested, progress())
+            .unwrap();
+        assert!(finished.output.is_none());
+        match (known_error, requested, finished.terminal_cause) {
+            (false, None, StoreTerminalCause::Success) => {}
+            (true, Some(41), StoreTerminalCause::Failure(cause)) => {
+                assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
+                assert_eq!(cause.code(), 41);
+            }
+            (true, None, StoreTerminalCause::Failure(cause)) => {
+                assert_eq!(cause.class(), StorePreparationFailureClass::ProductGraph);
+            }
+            _ => panic!("no-output completion lost the body's handling disposition"),
+        }
+        drop(finished);
+    }
+}
+
+#[test]
+fn consuming_failure_discards_terminal_backing_while_scratch_keeps_ledger_alive() {
+    struct PanicOnDrop;
+    impl Drop for PanicOnDrop {
+        fn drop(&mut self) {
+            panic!("candidate cleanup failed");
+        }
+    }
+
+    for unwind in [false, true] {
+        let (mut owner, bytes, _) = operation(OperationControl::default());
+        let origin = StoreOutputOrigin {
+            identity: owner.identity(),
+        };
+        let scratch = {
+            let mut parts = owner.exclusive_parts().unwrap();
+            parts.ordinary.storage.reserve(bytes, 7).unwrap()
+        };
+        let probe = owner.test_shared_probe();
+        assert!(probe.terminal_backing_capacity() > 0);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.finish_output(
+                unwind.then(|| (origin, PanicOnDrop)),
+                Some(17),
+                progress(),
+                || Ok(()),
+            )
+        }));
+        if unwind {
+            assert!(result.is_err());
+        } else {
+            assert!(matches!(
+                result.unwrap(),
+                Err(StoreCompletionError::Ledger(
+                    LedgerCause::LiveReservationsRemain { bytes: 7 }
+                ))
+            ));
+        }
+        assert!(probe.is_available());
+        assert_eq!(probe.terminal_backing_capacity(), 0);
+        assert_eq!(probe.current_live_bytes(), 7);
+        drop(scratch);
+        assert!(!probe.is_available());
     }
 }

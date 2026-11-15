@@ -146,9 +146,6 @@ fn returned_build_rejection_can_retain_failure_storage_without_resuming_executio
         assert_eq!(error, Err(StoreRuntimeError::SuccessOutcomeRejected));
         operation.record_requested_failure(73);
         let before = operation
-            .raw
-            .as_ref()
-            .unwrap()
             .dimension(keys.dimension)
             .unwrap()
             .current_live_bytes();
@@ -166,9 +163,6 @@ fn returned_build_rejection_can_retain_failure_storage_without_resuming_executio
             let reservation = result.unwrap();
             assert_eq!(
                 operation
-                    .raw
-                    .as_ref()
-                    .unwrap()
                     .dimension(keys.dimension)
                     .unwrap()
                     .current_live_bytes(),
@@ -178,9 +172,6 @@ fn returned_build_rejection_can_retain_failure_storage_without_resuming_executio
         }
         assert_eq!(
             operation
-                .raw
-                .as_ref()
-                .unwrap()
                 .dimension(keys.dimension)
                 .unwrap()
                 .current_live_bytes(),
@@ -313,7 +304,7 @@ fn generation_panic_unwinds_the_candidate_and_keeps_its_shared_source_usable() {
             Ok((build(execution, &drops)?, execution.origin()))
         })
         .unwrap();
-    let probe = target.raw.as_ref().unwrap().test_shared_probe();
+    let probe = target.test_shared_probe();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         target.finish_output(
             Some((origin, candidate)),
@@ -331,24 +322,13 @@ fn generation_panic_unwinds_the_candidate_and_keeps_its_shared_source_usable() {
     assert!(!probe.is_available());
     assert_eq!(storage.as_ref().values, [11, 17, 23]);
     let (mut sibling, _) = direct_operation(OperationControl::default(), 32);
-    let before_share = sibling
-        .raw
-        .as_ref()
-        .unwrap()
-        .dimension(keys.retained_dimension);
+    let before_share = sibling.dimension(keys.retained_dimension);
     let (shared, origin) = sibling
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok((execution.try_share_storage(&storage)?, execution.origin()))
         })
         .unwrap();
-    assert_eq!(
-        sibling
-            .raw
-            .as_ref()
-            .unwrap()
-            .dimension(keys.retained_dimension),
-        before_share
-    );
+    assert_eq!(sibling.dimension(keys.retained_dimension), before_share);
     assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
     let finished = sibling
         .finish_output(Some((origin, shared)), None, test_final_progress(), || {
@@ -547,12 +527,7 @@ fn validation_start_progress_preserves_observer_cancellation_without_charging_wo
     assert!(matches!(rejected, Err(StoreRuntimeError::Control(_))));
     assert!(!executed);
     assert_eq!(events.load(Ordering::SeqCst), 1);
-    let work = operation
-        .raw
-        .as_ref()
-        .unwrap()
-        .dimension(keys.work_dimension)
-        .unwrap();
+    let work = operation.dimension(keys.work_dimension).unwrap();
     assert_eq!((work.attempted(), work.consumed()), (0, 0));
     drop(operation);
 }
@@ -588,9 +563,6 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
         .unwrap();
     assert_eq!(
         operation
-            .raw
-            .as_ref()
-            .unwrap()
             .dimension(keys.retained_dimension)
             .unwrap()
             .current_live_bytes(),
@@ -610,9 +582,6 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
         .unwrap();
     assert_eq!(
         operation
-            .raw
-            .as_ref()
-            .unwrap()
             .dimension(keys.retained_dimension)
             .unwrap()
             .current_live_bytes(),
@@ -623,9 +592,6 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
     drop((first, second));
     assert_eq!(
         operation
-            .raw
-            .as_ref()
-            .unwrap()
             .dimension(keys.retained_dimension)
             .unwrap()
             .current_live_bytes(),
@@ -649,9 +615,6 @@ fn invalid_actual_backing_bytes_release_the_original_payload_and_admission() {
         let drops = Arc::new(AtomicUsize::new(0));
         let (mut operation, keys) = direct_operation(OperationControl::default(), 32);
         let before = operation
-            .raw
-            .as_ref()
-            .unwrap()
             .dimension(keys.retained_dimension)
             .unwrap()
             .current_live_bytes();
@@ -685,9 +648,6 @@ fn invalid_actual_backing_bytes_release_the_original_payload_and_admission() {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert_eq!(
             operation
-                .raw
-                .as_ref()
-                .unwrap()
                 .dimension(keys.retained_dimension)
                 .unwrap()
                 .current_live_bytes(),
@@ -744,11 +704,7 @@ fn retained_names_budget_rejects_before_storage_admission_and_prepare() {
     policy.semantic_bytes_dimension = Some(keys.work_dimension);
     let mut operation =
         TestOperation::try_new(OperationControl::default(), direct_limits(3), policy).unwrap();
-    let before = operation
-        .raw
-        .as_ref()
-        .unwrap()
-        .dimension(keys.retained_dimension);
+    let before = operation.dimension(keys.retained_dimension);
     let mut prepared = false;
     let rejected =
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -779,14 +735,7 @@ fn retained_names_budget_rejects_before_storage_admission_and_prepare() {
     })) if dimension == TestDimension::Work)
     );
     assert!(!prepared);
-    assert_eq!(
-        operation
-            .raw
-            .as_ref()
-            .unwrap()
-            .dimension(keys.retained_dimension),
-        before
-    );
+    assert_eq!(operation.dimension(keys.retained_dimension), before);
     let finished = operation
         .finish_without_output(None, test_final_progress())
         .unwrap();

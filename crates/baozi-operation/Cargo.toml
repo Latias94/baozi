@@ -12,4 +12,3 @@ readme = "README.md"
 
 [dependencies]
 triomphe.workspace = true
-scopeguard.workspace = true

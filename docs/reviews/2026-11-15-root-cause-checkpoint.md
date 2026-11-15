@@ -1,6 +1,7 @@
 # Separate demonstrated performance causes from removable design debt
 
-The latest qualified runtime is `f793f56`. The complete source-depth, independent-consumer,
+The latest qualified runtime is recorded in the [sole-invocation-owner report](2026-11-15-sole-invocation-owner.md).
+The complete source-depth, independent-consumer,
 archive, control, budget and precision checks pass, but the parent performance goal is unfinished.
 The current results establish a format-local cause for part of Grid128's gap. They do not establish
 a language-wide limit, a missing thread pool, or a single common check that explains small models.
@@ -13,6 +14,7 @@ a language-wide limit, a missing thread pool, or a single common check that expl
 | Shared Scene-domain roots and immutable-source edit forks | Own eleven domain headers inline; stage only changed domains and commit the actual mutable Scene after terminal success | No repeated timing gain or regression in 24 paired paths; Scene value grows 96 to 1,928 bytes, existing debug/release stack cases pass |
 | OBJ projected transport alone | Use existing bounded source over the same compact values/selectors, retaining normalization | Not integrated: no repeated gain or regression; nominal Grid reductions remain within dispersion |
 | OBJ optional-channel normalization | Read final Corner values from actual parsed pools through native references; delete local values, sorting, remapping and renumbering | Integrated: Grid Import improves 8.03% / 9.76%, Pipeline also improves; two repeated gains and zero repeated regressions across 24 paired paths |
+| Raw invocation owning shells | Let the concrete operation own its original coordinator/lifecycle/terminal storage; remove the raw owners, finished-result handoff and unused dependency | Integrated after full qualification; no repeated timing gain or regression across 24 paired paths |
 
 These treatments answer different questions. Fewer allocations and calls are real design changes,
 but their existence does not prove the main elapsed cause. The neutral transport-only contrast
@@ -42,19 +44,19 @@ the memory tradeoff, with original per-path IQRs.
 
 ## What still needs attribution
 
-Grid Import is now 10.326646 / 10.459667 ms versus Assimp's 7.775875 / 7.898146 ms,
-or 1.3280 / 1.3243. Pipeline is 10.639896 / 10.663417 ms versus 8.852084 / 8.773375 ms,
-or 1.2020 / 1.2154. Repeated16384 Import is 2.466854 / 2.642958 ms versus
-2.552584 / 2.614980 ms. Repeated and Grid differ substantially in text/numeric input and final
+Grid Import is now 10.428771 / 10.372292 ms versus Assimp's 7.8924375 / 7.8004795 ms,
+or 1.3214 / 1.3297. Pipeline is 10.559979 / 10.6697915 ms versus 8.729771 / 8.6924165 ms,
+or 1.2097 / 1.2275. Repeated16384 Import is 2.371042 / 2.515375 ms versus
+2.3877505 / 2.437854 ms. Repeated and Grid differ substantially in text/numeric input and final
 channels; parity on one is not evidence that the other's work is equivalent.
 
-Small OBJ Prepare remains 39.0420 / 40.6250 us versus 5.2290 / 5.5840 us. It starts after its
+Small OBJ memory Prepare remains 43.2710 / 41.5625 us versus 5.8125 / 5.0625 us. It starts after its
 own complete import, so cross-format pre-import effects on first STL cannot simply be assigned
 to this endpoint. The real Selected path still plans and writes a flat primitive/attribute
 descriptor domain and generates checked numerical output. Existing locating spans bound some
 of that work, without explaining the entire ordinary difference.
 
-Small STL memory Import remains 79.7500 / 90.0830 us versus 14.9785 / 16.5000 us. Historical
+Small STL memory Import remains 80.3335 / 82.8745 us versus 14.8130 / 14.8750 us. Historical
 same-binary text and prior-import interventions locate substantial first-use state across code,
 allocator, cache and prediction. They neither isolate the current shares nor justify product
 prewarming outside the endpoint. Repeated calls perform the same duties much faster, so the

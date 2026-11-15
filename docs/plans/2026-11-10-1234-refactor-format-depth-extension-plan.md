@@ -320,6 +320,17 @@ is in progress on the frozen source; the complete goal remains active.
 
 ---
 
+**2026-11-15 sole-invocation-owner checkpoint.** The
+[ownership cut](2026-11-15-0830-refactor-sole-invocation-owner-plan.md) is implemented and
+[fully qualified](../reviews/2026-11-15-sole-invocation-owner.md): the concrete operation now owns
+its coordinator/lifecycle/terminal storage directly, and the raw owning shells, raw completion
+handoff and unused scopeguard dependency are deleted. Current workspace/consumer/docs/lint/fmt,
+12 offline consumer configurations and ten actual archives/438 exact Rust members pass. Two
+paired 24-path rounds establish zero repeated timing gains/regressions. Both complete 110-path
+rounds pass semantics, but four/three paths remain above 3x; the common identities are OBJ1
+Prepare file/memory and STL1 memory Import. All five RSS ratios pass. U9 and the active parent
+goal remain open; this is source simplification, not a claim that the small-model cause is solved.
+
 ## Product Contract
 
 ### Summary

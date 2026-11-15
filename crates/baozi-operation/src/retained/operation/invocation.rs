@@ -4,14 +4,14 @@ use super::*;
 use crate::coordinator::CoordinatorView;
 use crate::ledger::LedgerReadView;
 
-pub(super) struct InvocationLifecycle {
-    pub(super) sticky_terminal_cause: Cell<Option<PreparationFailureCode>>,
+pub(crate) struct InvocationLifecycle {
+    pub(crate) sticky_terminal_cause: Cell<Option<PreparationFailureCode>>,
     pub(super) control_action_debt: Cell<u16>,
-    pub(super) execution_state: Cell<StoreExecutionState>,
+    pub(crate) execution_state: Cell<StoreExecutionState>,
 }
 
 impl InvocationLifecycle {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             sticky_terminal_cause: Cell::new(None),
             control_action_debt: Cell::new(0),
@@ -19,7 +19,7 @@ impl InvocationLifecycle {
         }
     }
 
-    pub(super) fn record_terminal_gate<D>(
+    pub(crate) fn record_terminal_gate<D>(
         &self,
         result: Result<(), PublicationCause<D>>,
     ) -> Option<ControlCause> {
@@ -42,7 +42,7 @@ impl InvocationLifecycle {
         }
     }
 
-    pub(super) fn preflight_exclusive<O, D: Copy>(
+    pub(crate) fn preflight_exclusive<O, D: Copy>(
         &self,
         recorded: impl FnOnce() -> Option<ControlCause>,
         ledger: LedgerReadView<'_, O, D>,
@@ -58,7 +58,7 @@ impl InvocationLifecycle {
     }
 }
 
-pub(super) struct OperationInvocationView<'loan, O, PP, U, D> {
+pub(crate) struct OperationInvocationView<'loan, O, PP, U, D> {
     coordinator: CoordinatorView<'loan, O, PP, U, D>,
     lifecycle: &'loan mut InvocationLifecycle,
 }
@@ -70,7 +70,7 @@ where
     U: ProgressUnit,
     D: Copy + fmt::Debug,
 {
-    pub(super) fn new(
+    pub(crate) fn new(
         coordinator: CoordinatorView<'loan, O, PP, U, D>,
         lifecycle: &'loan mut InvocationLifecycle,
     ) -> Self {
@@ -80,7 +80,7 @@ where
         }
     }
 
-    pub(super) fn close_terminal_owners(&mut self) -> Option<ControlCause> {
+    pub(crate) fn close_terminal_owners(&mut self) -> Option<ControlCause> {
         let result = self.coordinator.close_for_terminal_extraction();
         self.lifecycle.record_terminal_gate(result)
     }

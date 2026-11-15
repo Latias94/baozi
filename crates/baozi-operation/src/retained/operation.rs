@@ -1,29 +1,19 @@
 //! One invocation owns execution, final control, and its retained snapshot.
 
 use super::{PreparationFailureClass, PreparationFailureCode};
-use crate::concrete_store::StoreCompletionError;
-use crate::coordinator::{OperationCoordinator, OperationPollCheckpoint};
-#[cfg(test)]
-use crate::ledger::{DimensionPolicy, DimensionState};
-use crate::ledger::{LedgerCause, LedgerLimits, LiveReservation};
-use crate::{
-    ControlCause, FinalProgress, OperationControl, OperationOwner, ProgressPhase, ProgressUnit,
-    PublicationCause,
-};
+use crate::coordinator::OperationPollCheckpoint;
+use crate::ledger::{LedgerCause, LiveReservation};
+use crate::{ControlCause, OperationOwner, ProgressPhase, ProgressUnit, PublicationCause};
 use std::cell::Cell;
 use std::fmt;
-#[cfg(test)]
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
-mod direct;
-pub(crate) use direct::{DirectOperation, DirectOperationFinished};
 mod execution;
 pub(crate) use execution::{
     ExecutionError, ExecutionOrdinaryStorage, check_execution_state, check_failure_storage_state,
     check_service_state, poll_execution,
 };
 mod invocation;
-use invocation::{InvocationLifecycle, OperationInvocationView};
+pub(crate) use invocation::{InvocationLifecycle, OperationInvocationView};
 
 /// Execution has stopped independently of the owner's eventual terminal classification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,43 +64,6 @@ pub(crate) fn checked_action_debt(current: u16, cost: u16) -> Result<Option<u16>
 }
 
 pub(crate) const ORDINARY_WORK_PERMIT_ABANDONED_CODE: u32 = 0x4f57_5041;
-
-/// Invocation authority shared by every retained lifecycle stage, independently of its payloads.
-pub(crate) struct OperationInvocation<O, PP, U, D>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + fmt::Debug,
-{
-    pub(super) coordinator: OperationCoordinator<O, PP, U, D>,
-    lifecycle: InvocationLifecycle,
-}
-
-impl<O, PP, U, D> OperationInvocation<O, PP, U, D>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + fmt::Debug,
-{
-    fn preflight_exclusive(&self) -> Result<(), ExecutionError<D>> {
-        self.lifecycle.preflight_exclusive(
-            || self.coordinator.recorded_control_cause(),
-            self.coordinator.retained_ledger().as_read(),
-        )
-    }
-
-    fn borrow_exclusive_parts<'loan>(
-        &'loan mut self,
-    ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
-        self.view().into_exclusive_parts()
-    }
-
-    fn view(&mut self) -> OperationInvocationView<'_, O, PP, U, D> {
-        OperationInvocationView::new(self.coordinator.view(), &mut self.lifecycle)
-    }
-}
 
 /// Records the first trusted terminal cause while keeping a requested cause provisional.
 ///

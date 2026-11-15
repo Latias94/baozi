@@ -9,8 +9,8 @@ pub(crate) use allocation::RetainedAllocationError;
 pub use allocation::{RetainedStorage, SharedRetainedStorage};
 pub(crate) use evidence::{PreparationFailureClass, PreparationFailureCode};
 pub(crate) use operation::{
-    DirectOperation, DirectOperationFinished, ExclusiveOperationParts, ExecutionError,
-    ExecutionOrdinaryStorage, ORDINARY_WORK_PERMIT_ABANDONED_CODE, StoreExecutionState,
+    ExclusiveOperationParts, ExecutionError, ExecutionOrdinaryStorage, InvocationLifecycle,
+    ORDINARY_WORK_PERMIT_ABANDONED_CODE, OperationInvocationView, StoreExecutionState,
     check_execution_state, check_failure_storage_state, check_service_state, checked_action_debt,
     poll_execution, record_terminal_cause_with_precedence,
 };

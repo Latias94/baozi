@@ -252,13 +252,9 @@ impl<
         &mut self,
         body: impl for<'op> FnOnce(&mut StoreActionExecution<'op, O, PP, U, D>) -> Result<R, E>,
     ) -> Result<R, E> {
-        let parts = self
-            .raw
-            .as_mut()
-            .expect("live direct operation")
-            .exclusive_parts()
-            .map_err(map_execution_error)?;
-        execute_store_action_parts(parts, self.policy.work_dimension, body)
+        let work_dimension = self.policy.work_dimension;
+        let parts = self.exclusive_parts().map_err(map_execution_error)?;
+        execute_store_action_parts(parts, work_dimension, body)
     }
 }
 

@@ -1,5 +1,11 @@
 use super::*;
 use crate::LedgerLimits;
+use crate::coordinator::OperationCoordinator;
+use crate::retained::{
+    ExclusiveOperationParts, ExecutionError, InvocationLifecycle, OperationInvocationView,
+    PreparationFailureClass, PreparationFailureCode, StoreExecutionState, check_execution_state,
+    check_failure_storage_state, check_service_state, record_terminal_cause_with_precedence,
+};
 use std::convert::Infallible;
 
 /// One invocation coordinator, consumed by its domain's eventual completion.
@@ -10,7 +16,8 @@ where
     U: ProgressUnit,
     D: Copy + fmt::Debug + Send + Sync + 'static,
 {
-    pub(super) raw: Option<crate::retained::DirectOperation<O, PP, U, D>>,
+    coordinator: Option<OperationCoordinator<O, PP, U, D>>,
+    lifecycle: InvocationLifecycle,
     pub(super) policy: StoreExecutionPolicy,
     terminal_storage: Option<RetainedStoreReservation<O, D>>,
 }
@@ -36,9 +43,24 @@ where
         policy: StoreExecutionPolicy,
     ) -> Result<Self, StoreRuntimeError<D>> {
         Self::validate_start(&limits, policy)?;
-        let raw = crate::retained::DirectOperation::try_new(control, limits)
-            .map_err(StoreRuntimeError::Ledger)?;
-        Self::from_raw(raw, policy)
+        let coordinator =
+            OperationCoordinator::try_new(control, limits).map_err(StoreRuntimeError::Ledger)?;
+        let mut owner = Self {
+            coordinator: Some(coordinator),
+            lifecycle: InvocationLifecycle::new(),
+            policy,
+            terminal_storage: None,
+        };
+        let bytes = owner
+            .coordinator
+            .as_ref()
+            .expect("live direct operation")
+            .retained_ledger()
+            .terminal_snapshot_backing_capacity()
+            .map_err(|cause| StoreRuntimeError::Ledger(LedgerCause::Evidence { cause }))?;
+        owner.terminal_storage =
+            Some(owner.reserve_initial_storage(policy.scratch_dimension, bytes)?);
+        Ok(owner)
     }
 
     fn validate_start(
@@ -62,54 +84,46 @@ where
         Ok(())
     }
 
-    fn from_raw(
-        raw: crate::retained::DirectOperation<O, PP, U, D>,
-        policy: StoreExecutionPolicy,
-    ) -> Result<Self, StoreRuntimeError<D>> {
-        let mut owner = Self {
-            raw: Some(raw),
-            policy,
-            terminal_storage: None,
-        };
-        let bytes = owner
-            .raw
-            .as_ref()
-            .expect("live direct operation")
-            .snapshot_backing_capacity()
-            .map_err(|cause| StoreRuntimeError::Ledger(LedgerCause::Evidence { cause }))?;
-        owner.terminal_storage =
-            Some(owner.reserve_initial_storage(policy.scratch_dimension, bytes)?);
-        Ok(owner)
-    }
-
     pub fn poll(&mut self) -> Result<(), StoreRuntimeError<D>> {
-        self.raw
+        self.coordinator
             .as_mut()
             .expect("live direct operation")
             .poll()
+            .inspect_err(|cause| {
+                record_terminal_cause_with_precedence(
+                    &self.lifecycle.sticky_terminal_cause,
+                    PreparationFailureCode::from_control(cause),
+                );
+            })
             .map_err(StoreRuntimeError::Control)
     }
 
     pub fn check_execution_running(&self) -> Result<(), StoreRuntimeError<D>> {
-        self.raw
-            .as_ref()
-            .expect("live direct operation")
-            .check_execution_running()
-            .map_err(execution::map_execution_error)
+        check_execution_state(
+            &self.lifecycle.sticky_terminal_cause,
+            &self.lifecycle.execution_state,
+            || {
+                self.coordinator
+                    .as_ref()
+                    .expect("live direct operation")
+                    .recorded_control_cause()
+            },
+        )
+        .map_err(execution::map_execution_error)
     }
 
     pub fn settle_importer_return(&self) {
-        self.raw
-            .as_ref()
-            .expect("live direct operation")
-            .settle_importer_return();
+        StoreExecutionState::settle_caught_unwind(
+            &self.lifecycle.execution_state,
+            &self.lifecycle.sticky_terminal_cause,
+        );
     }
 
     pub fn record_requested_failure(&self, code: u32) {
-        self.raw
-            .as_ref()
-            .expect("live direct operation")
-            .record_requested_failure(code);
+        record_terminal_cause_with_precedence(
+            &self.lifecycle.sticky_terminal_cause,
+            PreparationFailureCode::domain(code),
+        );
     }
 
     pub fn admit_service_work<const N: usize>(
@@ -117,11 +131,90 @@ where
         positions: [usize; N],
         amounts: [u64; N],
     ) -> Result<(), StoreRuntimeError<D>> {
-        self.raw
-            .as_mut()
-            .expect("live direct operation")
+        self.view()
             .admit_service_work(positions, amounts)
             .map_err(execution::map_execution_error)
+    }
+
+    pub(super) fn identity(&self) -> crate::ledger::LedgerIdentity {
+        self.coordinator
+            .as_ref()
+            .expect("live direct operation")
+            .retained_ledger()
+            .as_read()
+            .identity()
+    }
+
+    pub(super) fn exclusive_parts(
+        &mut self,
+    ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
+        let coordinator = self.coordinator.as_ref().expect("live direct operation");
+        self.lifecycle.preflight_exclusive(
+            || coordinator.recorded_control_cause(),
+            coordinator.retained_ledger().as_read(),
+        )?;
+        self.view().into_exclusive_parts()
+    }
+
+    pub(super) fn service_parts(
+        &mut self,
+    ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
+        check_service_state(
+            &self.lifecycle.sticky_terminal_cause,
+            &self.lifecycle.execution_state,
+            || {
+                self.coordinator
+                    .as_ref()
+                    .expect("live direct operation")
+                    .recorded_control_cause()
+            },
+        )?;
+        self.view().into_service_parts()
+    }
+
+    pub(super) fn failure_storage_parts(
+        &mut self,
+    ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
+        check_failure_storage_state(
+            &self.lifecycle.sticky_terminal_cause,
+            &self.lifecycle.execution_state,
+            || {
+                self.coordinator
+                    .as_ref()
+                    .expect("live direct operation")
+                    .recorded_control_cause()
+            },
+        )?;
+        self.view().into_service_parts()
+    }
+
+    fn view(&mut self) -> OperationInvocationView<'_, O, PP, U, D> {
+        OperationInvocationView::new(
+            self.coordinator
+                .as_mut()
+                .expect("live direct operation")
+                .view(),
+            &mut self.lifecycle,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn dimension(&self, dimension: usize) -> Option<crate::ledger::DimensionState> {
+        self.coordinator
+            .as_ref()
+            .expect("live direct operation")
+            .retained_ledger()
+            .dimension_state(dimension)
+            .ok()
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_shared_probe(&self) -> crate::ledger::LedgerTestProbe<D> {
+        self.coordinator
+            .as_ref()
+            .expect("live direct operation")
+            .retained_ledger()
+            .test_shared_probe()
     }
 
     #[cfg(test)]
@@ -129,14 +222,11 @@ where
         &self,
         dimension: usize,
     ) -> Result<RetainedStoreDimensionState, StoreRuntimeError<D>> {
-        let snapshot = self
-            .raw
-            .as_ref()
-            .expect("live direct operation")
-            .dimension(dimension)
-            .ok_or(StoreRuntimeError::Ledger(LedgerCause::UnknownPosition {
+        let snapshot = self.dimension(dimension).ok_or(StoreRuntimeError::Ledger(
+            LedgerCause::UnknownPosition {
                 position: dimension,
-            }))?;
+            },
+        ))?;
         Ok(RetainedStoreDimensionState {
             attempted: snapshot.attempted(),
             consumed: snapshot.consumed(),
@@ -175,42 +265,130 @@ where
         progress: FinalProgress<PP, U>,
         reserve_generation: Option<impl FnOnce() -> Result<G, u32>>,
     ) -> Result<DirectStoreFinished<T, G>, StoreCompletionError<D>> {
-        let candidate = match candidate {
-            Some((origin, value))
-                if origin.identity
-                    == self.raw.as_ref().expect("live direct operation").identity() =>
-            {
-                Some(value)
-            }
+        let mut candidate = match candidate {
+            Some((origin, value)) if origin.identity == self.identity() => Some(value),
             Some((_, value)) => {
                 drop(value);
-                self.raw
-                    .as_ref()
-                    .expect("live direct operation")
-                    .reject_foreign_output();
+                record_terminal_cause_with_precedence(
+                    &self.lifecycle.sticky_terminal_cause,
+                    PreparationFailureCode::product_graph(0x444f_0002),
+                );
                 None
             }
             None => None,
         };
-        let reservation = scopeguard::guard(
-            self.terminal_storage
-                .take()
-                .expect("startup admitted terminal storage"),
-            |reservation| reservation.release_storage(()),
-        );
-        let finished = self.raw.take().expect("live direct operation").finish(
-            candidate,
-            requested,
-            progress,
-            reserve_generation,
-        )?;
-        let crate::retained::DirectOperationFinished {
-            output,
-            snapshot,
-            cause,
-            control_cause,
-        } = finished;
-        let snapshot = scopeguard::ScopeGuard::into_inner(reservation).bind_storage(snapshot);
+        if let Some(code) = requested {
+            self.record_requested_failure(code);
+        }
+        self.settle_importer_return();
+        let output_required = reserve_generation.is_some();
+        let state = self.lifecycle.execution_state.get();
+        let handled_body_error = !output_required
+            && state == StoreExecutionState::KnownError
+            && matches!(
+                self.lifecycle.sticky_terminal_cause.get(),
+                Some(cause) if cause.class() == PreparationFailureClass::Requested
+            );
+        if (candidate.is_some() || !output_required)
+            && state != StoreExecutionState::Running
+            && !handled_body_error
+        {
+            record_terminal_cause_with_precedence(
+                &self.lifecycle.sticky_terminal_cause,
+                PreparationFailureCode::product_graph(StoreExecutionState::ABANDONED),
+            );
+        }
+        if output_required
+            && candidate.is_none()
+            && self.lifecycle.sticky_terminal_cause.get().is_none()
+        {
+            self.record_requested_failure(0x444f_0001);
+        }
+        if self.lifecycle.sticky_terminal_cause.get().is_some() {
+            drop(candidate.take());
+        }
+        let ledger = self
+            .coordinator
+            .as_mut()
+            .expect("live direct operation")
+            .retained_ledger_mut();
+        let admission = ledger
+            .seal_ordinary_work()
+            .and_then(|()| ledger.check_direct_output());
+        if admission.is_err() {
+            record_terminal_cause_with_precedence(
+                &self.lifecycle.sticky_terminal_cause,
+                PreparationFailureCode::ledger(),
+            );
+            drop(candidate.take());
+        }
+        let control = self
+            .coordinator
+            .as_mut()
+            .expect("live direct operation")
+            .view()
+            .try_prepare_terminal_control(progress);
+        let control_cause = self.lifecycle.record_terminal_gate(control);
+        let disposal = self.view().close_terminal_owners();
+        let control_cause = control_cause.or(disposal);
+        if self.lifecycle.sticky_terminal_cause.get().is_some() {
+            drop(candidate.take());
+        }
+        let generation =
+            if let (true, Some(reserve_generation)) = (candidate.is_some(), reserve_generation) {
+                match reserve_generation() {
+                    Ok(generation) => Some(generation),
+                    Err(code) => {
+                        self.record_requested_failure(code);
+                        drop(candidate.take());
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+        let committed = self
+            .coordinator
+            .as_mut()
+            .expect("live direct operation")
+            .retained_ledger_mut()
+            .finish_direct_output();
+        if let Err(cause) = committed {
+            record_terminal_cause_with_precedence(
+                &self.lifecycle.sticky_terminal_cause,
+                PreparationFailureCode::ledger(),
+            );
+            drop(candidate.take());
+            if self
+                .coordinator
+                .as_mut()
+                .expect("live direct operation")
+                .retained_ledger_mut()
+                .finish_direct_output()
+                .is_err()
+            {
+                return Err(StoreCompletionError::Ledger(cause));
+            }
+        }
+        let (snapshot, residue) = self
+            .coordinator
+            .as_mut()
+            .expect("live direct operation")
+            .take_terminal_snapshot();
+        if let Some(cause) = residue {
+            drop(candidate.take());
+            return Err(StoreCompletionError::Ledger(cause));
+        }
+        let cause = self.lifecycle.sticky_terminal_cause.get();
+        // Returned allocation owners keep only weak attribution edges into this ledger.
+        // Destroy it before the domain can drop or expose those owners.
+        drop(self.coordinator.take());
+        let output = candidate.zip(generation);
+        let snapshot = self
+            .terminal_storage
+            .take()
+            .expect("startup admitted terminal storage")
+            .bind_storage(snapshot);
         let terminal_cause = cause.map_or(StoreTerminalCause::Success, |cause| {
             StoreTerminalCause::Failure(StorePreparationFailure::from_raw(cause))
         });
@@ -231,10 +409,13 @@ impl<
 > Drop for DirectStoreOperation<O, PP, U, D>
 {
     fn drop(&mut self) {
-        if let Some(raw) = self.raw.as_mut() {
-            raw.discard_snapshot_backing();
+        // Keep the reservation here until backing and coordinator ownership are gone.
+        if let Some(coordinator) = self.coordinator.as_mut() {
+            coordinator
+                .retained_ledger_mut()
+                .discard_terminal_snapshot_backing();
         }
-        drop(self.raw.take());
+        drop(self.coordinator.take());
         if let Some(storage) = self.terminal_storage.take() {
             storage.release_storage(());
         }

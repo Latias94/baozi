@@ -19,7 +19,7 @@ type Execution<'a> = StoreOutputExecution<'a, TestOwner, TestProgress, TestUnit,
 #[test]
 fn inline_storage_has_no_shared_header_allocation_or_size_ceiling() {
     let (mut operation, _) = direct_operation(OperationControl::default(), 8);
-    let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+    let probe = operation.test_shared_probe();
     let before = probe.current_live_bytes();
     let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
     crate::retained::fail_next_final_owner_allocation();
@@ -73,11 +73,11 @@ fn inline_storage_destroys_payload_before_refund_and_outlives_the_completed_ledg
 
     for complete_first in [false, true] {
         let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
-        let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        let probe = operation.test_shared_probe();
         let before = probe.current_live_bytes();
         let observed = Arc::new(AtomicU64::new(u64::MAX));
         let drops = Arc::new(AtomicUsize::new(0));
-        let payload_probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        let payload_probe = operation.test_shared_probe();
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
         let (storage, origin) = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -211,11 +211,7 @@ fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
             drop(replacement);
             assert_eq!(live(&mut operation, keys.retained_dimension), 0);
         } else {
-            let before_work = operation
-                .raw
-                .as_ref()
-                .unwrap()
-                .dimension(keys.work_dimension);
+            let before_work = operation.dimension(keys.work_dimension);
             let error = operation
                 .with_output_execution(build)
                 .err()
@@ -231,20 +227,10 @@ fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
                 ) if value == bytes * 2 && limit == bytes),
                 "{error:?}"
             );
-            assert_eq!(
-                operation
-                    .raw
-                    .as_ref()
-                    .unwrap()
-                    .dimension(keys.work_dimension),
-                before_work
-            );
+            assert_eq!(operation.dimension(keys.work_dimension), before_work);
             assert_eq!(alias.as_ref().as_slice(), &[7]);
             assert_eq!(
                 operation
-                    .raw
-                    .as_ref()
-                    .unwrap()
                     .dimension(keys.retained_dimension)
                     .unwrap()
                     .current_live_bytes(),
@@ -253,9 +239,6 @@ fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
             drop(alias);
             assert_eq!(
                 operation
-                    .raw
-                    .as_ref()
-                    .unwrap()
                     .dimension(keys.retained_dimension)
                     .unwrap()
                     .current_live_bytes(),
@@ -359,7 +342,7 @@ fn run_builder_case(
     (u64, u64, u64),
 ) {
     let (mut operation, keys) = direct_operation(control, work_limit);
-    let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+    let probe = operation.test_shared_probe();
     let before = probe.current_live_bytes();
     let mut counters = (0, 0, 0);
     let result = operation.with_output_execution(|execution| {
@@ -689,7 +672,7 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
             OperationControl::default().with_cancellation(token.clone()),
             u64::MAX,
         );
-        let probe = operation.raw.as_ref().unwrap().test_shared_probe();
+        let probe = operation.test_shared_probe();
         let baseline = probe.current_live_bytes();
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
         let admitted_bytes = SharedRetainedStorage::<()>::header_bytes().unwrap()

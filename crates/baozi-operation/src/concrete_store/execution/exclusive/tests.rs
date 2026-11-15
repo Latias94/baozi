@@ -36,15 +36,8 @@ fn with_cancellable_operation(
         512,
     );
     let dimensions = [keys.dimension, keys.retained_dimension];
-    let baseline = dimensions.map(|dimension| {
-        operation
-            .raw
-            .as_ref()
-            .unwrap()
-            .dimension(dimension)
-            .unwrap()
-            .current_live_bytes()
-    });
+    let baseline =
+        dimensions.map(|dimension| operation.dimension(dimension).unwrap().current_live_bytes());
     body(
         &mut operation,
         keys.work_dimension,
@@ -54,15 +47,8 @@ fn with_cancellable_operation(
             missing_dimension: keys.unregistered_dimension,
         },
     );
-    let after = dimensions.map(|dimension| {
-        operation
-            .raw
-            .as_ref()
-            .unwrap()
-            .dimension(dimension)
-            .unwrap()
-            .current_live_bytes()
-    });
+    let after =
+        dimensions.map(|dimension| operation.dimension(dimension).unwrap().current_live_bytes());
     assert_eq!(after, baseline);
 }
 
@@ -70,10 +56,7 @@ fn with_cancellable_operation(
 fn copy_actions_reject_invalid_cost_before_admitting_work() {
     for max_cost in [0, 257] {
         with_operation(|operation, key, _polls, _storage| {
-            let mut context = bind_invocation_context(
-                operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
-                None,
-            );
+            let mut context = bind_invocation_context(operation.exclusive_parts().unwrap(), None);
             let mut pending = None;
             context.run_copy_unit(key, &mut pending, 1, || ()).unwrap();
             let before = context.work_counters(key).unwrap();
@@ -92,10 +75,7 @@ fn copy_actions_reject_invalid_cost_before_admitting_work() {
 #[test]
 fn host_completion_failure_cleans_the_suffix_and_preserves_completed_work() {
     with_operation(|operation, key, _polls, _keys| {
-        let mut context = bind_invocation_context(
-            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
-            None,
-        );
+        let mut context = bind_invocation_context(operation.exclusive_parts().unwrap(), None);
         let parts = &mut context.parts;
         let exclusive = &mut parts.work;
         let storage = &mut parts.ordinary.storage;
@@ -137,10 +117,7 @@ fn host_completion_failure_cleans_the_suffix_and_preserves_completed_work() {
 #[test]
 fn unapplied_completion_failure_has_no_invented_consumption_and_no_later_abandonment() {
     with_operation(|operation, key, _polls, _keys| {
-        let mut context = bind_invocation_context(
-            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
-            None,
-        );
+        let mut context = bind_invocation_context(operation.exclusive_parts().unwrap(), None);
         let parts = &mut context.parts;
         let exclusive = &mut parts.work;
         let failure = parts.ordinary.failure;
@@ -169,10 +146,7 @@ fn unapplied_completion_failure_has_no_invented_consumption_and_no_later_abandon
 #[test]
 fn real_import_boundary_defers_only_unclassified_unwind_and_caught_return_is_sticky() {
     with_operation(|operation, key, _polls, _keys| {
-        let mut context = bind_invocation_context(
-            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
-            None,
-        );
+        let mut context = bind_invocation_context(operation.exclusive_parts().unwrap(), None);
         let parts = &mut context.parts;
         let exclusive = &mut parts.work;
         let failure = parts.ordinary.failure;
@@ -227,10 +201,7 @@ fn real_import_boundary_defers_only_unclassified_unwind_and_caught_return_is_sti
 #[test]
 fn cleanup_fault_precedes_later_import_disposition_and_preserves_the_actual_prefix() {
     with_operation(|operation, key, _polls, _keys| {
-        let mut context = bind_invocation_context(
-            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
-            None,
-        );
+        let mut context = bind_invocation_context(operation.exclusive_parts().unwrap(), None);
         let parts = &mut context.parts;
         let exclusive = &mut parts.work;
         let failure = parts.ordinary.failure;
@@ -622,7 +593,7 @@ fn invalid_service_storage_position_fails_before_side_effects() {
 fn invalid_work_position_never_runs_the_action_callback() {
     with_operation(|operation, key, polls, keys| {
         let dimension = keys.missing_dimension;
-        let before = operation.raw.as_ref().unwrap().dimension(keys.dimension);
+        let before = operation.dimension(keys.dimension);
         let mut called = false;
         let result = operation.with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(
             |context| {
@@ -637,11 +608,8 @@ fn invalid_work_position_never_runs_the_action_callback() {
             }))
         );
         assert!(!called);
-        assert_eq!(
-            operation.raw.as_ref().unwrap().dimension(keys.dimension),
-            before
-        );
-        let work = operation.raw.as_ref().unwrap().dimension(key).unwrap();
+        assert_eq!(operation.dimension(keys.dimension), before);
+        let work = operation.dimension(key).unwrap();
         assert_eq!((work.attempted(), work.consumed()), (0, 0));
         assert_eq!(polls.load(Ordering::SeqCst), 1);
     });
@@ -654,17 +622,9 @@ fn live_owner_rejection_preserves_the_original_storage_and_ledger() {
         .reserve_initial_storage(keys.retained_dimension, 8)
         .unwrap();
     let payload = vec![7_u8; 8];
-    let before_source = source
-        .raw
-        .as_ref()
-        .unwrap()
-        .dimension(keys.retained_dimension);
+    let before_source = source.dimension(keys.retained_dimension);
     with_operation(|target, _key, _polls, _keys| {
-        let before_target = target
-            .raw
-            .as_ref()
-            .unwrap()
-            .dimension(keys.retained_dimension);
+        let before_target = target.dimension(keys.retained_dimension);
         let result =
             target.with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
                 context.services().validate_live_owner(&reservation)
@@ -673,23 +633,9 @@ fn live_owner_rejection_preserves_the_original_storage_and_ledger() {
             result,
             Err(StoreRuntimeError::Ledger(LedgerCause::OwnerMismatch))
         );
-        assert_eq!(
-            target
-                .raw
-                .as_ref()
-                .unwrap()
-                .dimension(keys.retained_dimension),
-            before_target
-        );
+        assert_eq!(target.dimension(keys.retained_dimension), before_target);
     });
-    assert_eq!(
-        source
-            .raw
-            .as_ref()
-            .unwrap()
-            .dimension(keys.retained_dimension),
-        before_source
-    );
+    assert_eq!(source.dimension(keys.retained_dimension), before_source);
     source
         .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
             context.services().validate_live_owner(&reservation)
@@ -745,10 +691,7 @@ fn service_regions_poll_only_at_actual_service_frontiers() {
 fn direct_service_admission_retains_attempts_and_latches_limit_failure() {
     with_operation(|operation, key, polls, _storage| {
         operation.admit_service_work([key, key], [2, 3]).unwrap();
-        let context = bind_invocation_context(
-            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
-            None,
-        );
+        let context = bind_invocation_context(operation.exclusive_parts().unwrap(), None);
         assert_eq!(context.work_counters(key).unwrap(), (5, 0, 0));
         assert!(matches!(
             operation.admit_service_work([key], [508]),
@@ -788,10 +731,8 @@ fn service_return_does_not_classify_unwind_owned_by_the_registry() {
     with_operation(|operation, key, _polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
-        let context = bind_invocation_context(
-            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
-            Some(&boundary),
-        );
+        let context =
+            bind_invocation_context(operation.exclusive_parts().unwrap(), Some(&boundary));
         let state = context.parts.ordinary.execution_state;
         let failure = context.parts.ordinary.failure;
         let result = execute_invocation_region(context, RegionPolicy::Service, |context| {
@@ -858,10 +799,8 @@ fn service_region_guard_records_unwind_before_any_action_without_classifying_it(
     with_operation(|operation, _key, _polls, _storage| {
         let boundary = StoreImporterBoundary::default();
         assert!(boundary.begin());
-        let context = bind_invocation_context(
-            operation.raw.as_mut().unwrap().exclusive_parts().unwrap(),
-            Some(&boundary),
-        );
+        let context =
+            bind_invocation_context(operation.exclusive_parts().unwrap(), Some(&boundary));
         let state = context.parts.ordinary.execution_state;
         let failure = context.parts.ordinary.failure;
         let panic = catch_unwind(AssertUnwindSafe(|| {
