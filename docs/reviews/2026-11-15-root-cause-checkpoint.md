@@ -22,6 +22,15 @@ worker; the inspected 20/36-KiB frames alone do not justify a stack or thread-st
 Shared mappings, allocator pages, cache and prediction remain unseparated. No product warming
 or ordinary speedup is adopted.
 
+The [current endpoint VM observation](2026-11-15-first-use-vm.md) further narrows that state:
+all forty retained small-OBJ Prepare observations add 400 KiB external and zero net internal,
+versus Assimp's 16 KiB external and zero net internal. First STL Import adds 784 KiB external
+plus 112 KiB median internal, versus 48 KiB / 32 KiB. All 276 children and 552 analytical checks
+pass. These are kernel net categories,
+not allocation totals or per-fault timing, but they give file-backed execution working set
+priority before another temporary allocation or stack rewrite. A separate allocator-option
+contrast stops at its actual-zone gate without a verified treatment or performance conclusion.
+
 ## Evidence from responsibility cuts
 
 | Responsibility examined | Actual decision | Measured result |
