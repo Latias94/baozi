@@ -116,6 +116,72 @@ impl Drop for ObserveDrop {
 }
 
 #[test]
+fn replacing_a_child_preserves_parent_backing_and_both_original_attributions() {
+    let mut source = ledger();
+    let mut edit = ledger();
+    let bytes = SharedRetainedStorage::<ObserveDrop>::header_bytes().unwrap();
+    let mut previous_reservation = source.reserve(0, bytes).unwrap();
+    let mut replacement_reservation = edit.reserve(0, bytes).unwrap();
+    previous_reservation.retain_for_output().unwrap();
+    replacement_reservation.retain_for_output().unwrap();
+    let source_probe = source.test_shared_probe();
+    let edit_probe = edit.test_shared_probe();
+    let source_observed = Arc::new(AtomicU64::new(0));
+    let source_drops = Arc::new(AtomicU64::new(0));
+    let edit_observed = Arc::new(AtomicU64::new(0));
+    let edit_drops = Arc::new(AtomicU64::new(0));
+    let previous_probe = source.test_shared_probe();
+    let previous = SharedRetainedStorage::try_new(
+        ObserveDrop {
+            probe: previous_probe,
+            observed: source_observed.clone(),
+            drops: source_drops.clone(),
+        },
+        previous_reservation.take_storage_owner(),
+    )
+    .unwrap();
+    let children = vec![previous];
+    let parent_bytes =
+        (children.capacity() * size_of::<SharedRetainedStorage<ObserveDrop>>()) as u64;
+    let mut reservation = source.reserve(0, parent_bytes).unwrap();
+    reservation.retain_for_output().unwrap();
+    let mut parent = RetainedStorage::new(children, reservation.take_storage_owner());
+    let backing = parent.as_ref().as_ptr();
+    let capacity = parent.as_ref().capacity();
+    let replacement_probe = edit.test_shared_probe();
+    let replacement = SharedRetainedStorage::try_new(
+        ObserveDrop {
+            probe: replacement_probe,
+            observed: edit_observed.clone(),
+            drops: edit_drops.clone(),
+        },
+        replacement_reservation.take_storage_owner(),
+    )
+    .unwrap();
+    let source_live = source_probe.current_live_bytes();
+    let edit_live = edit_probe.current_live_bytes();
+    let retired = parent.replace_member(0, replacement);
+    assert_eq!(parent.as_ref().as_ptr(), backing);
+    assert_eq!(parent.as_ref().capacity(), capacity);
+    assert_eq!(source_probe.current_live_bytes(), source_live);
+    assert_eq!(edit_probe.current_live_bytes(), edit_live);
+    assert_eq!(source_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(edit_drops.load(Ordering::SeqCst), 0);
+    drop(retired);
+    assert_eq!(source_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(source_observed.load(Ordering::SeqCst), source_live);
+    assert_eq!(source_probe.current_live_bytes(), parent_bytes);
+    assert_eq!(edit_probe.current_live_bytes(), edit_live);
+    drop(parent);
+    assert_eq!(edit_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(edit_observed.load(Ordering::SeqCst), edit_live);
+    assert_eq!(source_probe.current_live_bytes(), 0);
+    assert_eq!(edit_probe.current_live_bytes(), 0);
+    drop(source);
+    drop(edit);
+}
+
+#[test]
 fn failed_shared_header_destroys_payload_before_refunding_attribution() {
     let mut ledger = ledger();
     let bytes = SharedRetainedStorage::<ObserveDrop>::header_bytes().unwrap();

@@ -1,4 +1,4 @@
-//! Immutable payload owners coupled to their original invocation attribution.
+//! Fixed parent backing and independently attributed immutable shared children.
 
 use super::{
     FinalOwnerAllocation, MAX_RETAINED_INLINE_BYTES, RetainedAllocationError,
@@ -80,6 +80,29 @@ impl<T> RetainedStorage<T> {
             .as_mut()
             .expect("live storage owns its attribution")
             .retain_for_output()
+    }
+}
+
+impl<T> RetainedStorage<Vec<SharedRetainedStorage<T>>> {
+    /// Replaces one independently attributed child in an existing host-selected slot.
+    ///
+    /// Parent backing and capacity stay fixed. Both children keep their original invocation
+    /// attribution; the caller retires the returned child after publishing its replacement.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the host has not selected an existing child slot.
+    pub fn replace_member(
+        &mut self,
+        index: usize,
+        replacement: SharedRetainedStorage<T>,
+    ) -> SharedRetainedStorage<T> {
+        let children = self
+            .inner
+            .value
+            .as_mut()
+            .expect("live unique storage owns its payload");
+        std::mem::replace(&mut children[index], replacement)
     }
 }
 
