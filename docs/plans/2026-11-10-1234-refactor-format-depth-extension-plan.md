@@ -54,6 +54,12 @@ produces declarations directly; Assimp uses an in-situ DOM and lazy typed object
 rewrite, new dependency, repeated ASCII/key/index trial or SIMD/thread attribution is selected.
 Correct only stale structural-index wording in the format guide. Production remains1beb6119,
 the latest complete110/RSS/archive authority remainsb4f9765c, and the parent goal remains active.
+The follow-up global Document validation interval is only2.9165/3.1665us inside its separate
+271.6045/287.9165us GLB32 diagnostic. Another92calls+2plain controls pass original oracles and
+non-time equality. A closed necessity audit finds partial range overlap but no complete duplicate
+phase: omitted-resource validity, extension declarations and matrix-target animation retain real
+owners. A narrower acceptance policy is feasible but unselected and unpriced. No further global
+validation deletion experiment follows from this small interval.
 
 **Latest complete qualification, 2026-11-16:** The
 [host-local work migration](../reviews/2026-11-16-host-local-work-admission.md) removes the

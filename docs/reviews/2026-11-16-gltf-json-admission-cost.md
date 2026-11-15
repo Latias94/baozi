@@ -111,3 +111,56 @@ Machine-local receipts under `target/review/format-depth-execution/` use prefix
 The bounded parser report is
 `.git/baozi-review/format-depth-execution/mature-json-parser-feasibility-20261116.md`.
 It is read and closed before collection; it runs no toolchain or sampler.
+
+## Follow-up: global reference validation is a small, distinct region
+
+Another one-interval diagnostic at document-only `467b5beb` measures the original
+`Document::decode(ctx, surfaces)` call. This moves existing declarations and performs global
+extension/schema/reference checks. JSON scanning/declaration construction and selected resource
+preflight remain outside it. The four private overlays, original caller, root target, flags,
+reference control and collection/validation method are the same as above. All agents close before
+sampling. This is a separate executable, so its medians must not be added to the preceding program.
+
+All 92 complete diagnostic calls and two ordinary controls pass every original oracle and exact
+non-time output comparison. Every successful call observes one interval inside the unchanged
+public Import clock. No production source changes. Diagnostic SHA-256:
+`8ba054744cd2242a8d184cb8c2e18337a16d4f8c6cea0993a39ccd3d9b6095d0`.
+The [12-row global-validation export](2026-11-16-gltf-global-validation-spans.csv) retains IQRs.
+Microseconds, R1 / R2:
+
+| Actual interval | GLB1 | GLB32 |
+| --- | ---: | ---: |
+| Global Document validation | 1.5830 / 1.8335 | 2.9165 / 3.1665 |
+| Remaining public Import | 155.6250 / 173.5425 | 268.6465 / 285.0210 |
+| Complete instrumented Import | 157.2080 / 175.4170 | 271.6045 / 287.9165 |
+
+The global hook is a small interval in this program, not a demonstrated principal explanation
+for the remaining Import cost. This does not price the selected preflight or prove that every
+global comparison is necessary. No deletion experiment follows from this locating result.
+
+The independent source reader finds no complete duplicate stage. Some node-child/root range
+checks are repeated, but later selected readers do not establish the current document-wide
+omitted-resource reference policy. The global hook also owns extension-declaration consistency,
+the quantization declaration result and the matrix-node/TRS-animation rule absent from the
+selected animation preflight. Existing checked resource closure guards actual raw handles; a
+later `.get` does not necessarily protect an earlier raw index in the same consumer.
+
+A deliberate narrower resource-validation policy is feasible, with one retained global
+declaration owner, unchanged full graph/root safety, the missing animation rule at its consuming
+owner, and self-contained checked retrieval boundaries. It would change which malformed omitted
+resources are accepted, some error precedence and actual work totals. User authorization permits
+breaking designs, but does not make that phase already redundant or supply a measured reason for
+this additional behavioral change. Do not silently drop the present promise or preserve removed
+comparisons through synthetic charges. No production reconstruction is selected here.
+
+Assimp's lazy retrieval supplies a useful checked-boundary example, but its `Asset::Load` also
+retrieves all skins and animations, and its animation reads can retrieve nodes beyond the chosen
+scene. It is not equivalent to Baozi's no-reverse-expansion selected closure. Do not justify a new
+selection policy by describing Assimp as entirely selected-only.
+
+The bounded source report is
+`.git/baozi-review/format-depth-execution/gltf-global-selected-validation-necessity-20261116.md`,
+read and closed before collection. Its method is source inspection only. Build/source hashes,
+all raw outputs and validation receipt use prefix
+`target/review/format-depth-execution/gltf-global-validation-span-20261116-`. Both locating
+questions are complete, production remains `1beb6119`, and the unachieved parent goal remains active.
