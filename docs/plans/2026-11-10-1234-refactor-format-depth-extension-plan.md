@@ -29,6 +29,14 @@ budget and ownership requirements intact. Historical product-priority updates
 below do not turn an unachieved gate into a pass. The latest qualified source below still has
 four repeated small-model timing failures against that gate.
 
+**Later bounded contrast, 2026-11-15:** A
+[single output-region factory catch](../reviews/2026-11-15-output-region-catch.md)
+preserves the inspected public error and physical/work cleanup contracts, passing 1,775
+related tests and strict checks. Two reversed ordinary 24-path rounds have zero repeated
+gains/regressions. The complete two-file candidate is retired and all 880 qualified production
+inputs match again. No further catch-placement variant is selected, and the active goal remains
+unfinished. This diagnostic does not replace the current source qualification below.
+
 **Latest source qualification, 2026-11-15:** The
 [resource writer closure](../reviews/2026-11-15-resource-writer-closure.md) removes the final
 structural rescan of IDs, endpoints and counts already established by private resource commits.

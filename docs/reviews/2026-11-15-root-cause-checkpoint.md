@@ -57,6 +57,16 @@ authored row loops do not execute. The two further reviews select zero implement
 the earlier neutral optional-empty-owner treatment is not repeated. All 880 current production
 inputs still match d7f2322. Another broad hint, layout or type-erasure sweep is not selected.
 
+A later [single output-region catch contrast](2026-11-15-output-region-catch.md)
+removes factory-local catches in favor of one region catch and private RAII frame cleanup.
+All 1,775 current-candidate Operation/Core/Import/Postprocess tests, strict checks and public
+source-panic/error ownership regressions pass. Two reversed ordinary 24-path rounds show zero
+repeated gains/regressions: OBJ1 Prepare is 36.875/35.0205 us before and 37.6255/41.167 us
+after; STL1 Import is 90.0835/86.813 us before and 90.896/89.4995 us after.
+The whole owned two-file candidate is removed and all 880 ordinary inputs match again.
+This rejects that concrete containment-consolidation remedy, without claiming zero catch
+cost or selecting a further placement/inline variant.
+
 Three subsequent current-source contrasts provide no ordinary repair. A
 [fixed whole-function linker order](2026-11-15-whole-function-layout.md) changes actual placement
 with unchanged text bytes, but has zero repeated gains/regressions in two 24-path rounds.
