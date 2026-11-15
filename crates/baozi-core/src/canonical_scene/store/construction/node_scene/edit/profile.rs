@@ -161,16 +161,18 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
     pub(super) fn validate_selected_relations<C: TypedStorageValidationControl>(
         self,
         state: &ProfileState,
-        layout: ProfileOwnerLayout,
         source_count: usize,
         control: &mut C,
     ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
         let Some(rewrite) = self.rewrite else {
             return Ok(Ok(true));
         };
-        state.validate_metadata_relations(control, layout, source_count, |primitive, local| {
-            rewrite.targets.contains_output_attribute(primitive, local)
-        })
+        state.validate_metadata_relations(
+            control,
+            self.output_layout,
+            source_count,
+            |primitive, local| rewrite.targets.contains_output_attribute(primitive, local),
+        )
     }
 
     pub(super) fn try_new<D>(

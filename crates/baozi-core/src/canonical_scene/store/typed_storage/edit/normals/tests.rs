@@ -1232,8 +1232,6 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     let mapping = plan.mapping(0);
     assert_eq!(mapping.normal, None);
     assert_eq!(mapping.tangent, None);
-    assert_eq!(mapping.position, Some(0));
-    assert_eq!(mapping.smoothing, None);
     assert_eq!(mapping.output_normal, Some(1));
     assert!(plan.contains_output_attribute(0, 1));
     assert_eq!(plan.output_attribute(1, 0), Some(0));

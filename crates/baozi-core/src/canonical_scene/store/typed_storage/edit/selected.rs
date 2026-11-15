@@ -79,11 +79,8 @@ pub(in crate::canonical_scene::store) struct LocalMapping {
     pub source_count: usize,
     pub output_count: usize,
     pub name_bytes: usize,
-    pub position: Option<u32>,
     pub normal: Option<u32>,
     pub tangent: Option<u32>,
-    pub uv: Option<u32>,
-    pub smoothing: Option<u32>,
     pub output_normal: Option<u32>,
     pub output_tangent: Option<u32>,
     pub corner_offset: usize,
@@ -96,11 +93,8 @@ impl LocalMapping {
         source_count: 0,
         output_count: 0,
         name_bytes: 0,
-        position: None,
         normal: None,
         tangent: None,
-        uv: None,
-        smoothing: None,
         output_normal: None,
         output_tangent: None,
         corner_offset: 0,
@@ -635,24 +629,12 @@ fn record_dependency<E>(
 ) -> EditResult<(), E> {
     let index = u32::try_from(index).map_err(|_| overflow())?;
     let duplicate = match attribute.semantic {
-        Semantic::Position => {
-            mapping.position = Some(index);
-            false
-        }
         Semantic::Normal if edit.normals.is_some() || attribute.domain == edit.normal_domain => {
             mapping.normal.replace(index).is_some() && edit.normals.is_some()
         }
         Semantic::Tangent => {
             mapping.tangent.replace(index).is_some()
                 && (edit.tangents.is_some() || edit.remove_tangents)
-        }
-        Semantic::SmoothingGroup => {
-            mapping.smoothing = Some(index);
-            false
-        }
-        Semantic::Texcoord(set) if set == edit.uv_set && attribute.domain == edit.uv_domain => {
-            mapping.uv = Some(index);
-            false
         }
         _ => false,
     };

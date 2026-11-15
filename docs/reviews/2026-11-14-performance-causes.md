@@ -111,6 +111,14 @@ are about 1.1/4.8 us; they exclude caller accounting and cannot explain the whol
 Same-observer SDK process counts retain an execution difference after image touches, with
 kernel/query costs explicitly included. No new source treatment is selected from those counts.
 
+The subsequent [selected-state cleanup](2026-11-15-selected-unused-state.md) acts on two
+bounded source findings: Position/UV/Smoothing mapping columns have no production reader,
+and Selected closure recalculates the same layout already saved by its profile plan. It
+deletes those responsibilities and passes 1,078 related tests, strict lint and formatting.
+Neither independent source reader establishes a new major removable cause; STL numeric
+decode/finite checks occur once and its final relation closure has five actual row actions.
+The cleanup has no new ordinary timing claim and does not close the remaining first-use gap.
+
 **Small first-use execution has a concrete executable-image contribution.** An
 intervention on the actual ordinary extraction binary removes two recorded minor
 faults by touching the reader-entry and extraction-continuation pages. It changes

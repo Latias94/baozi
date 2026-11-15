@@ -7,7 +7,6 @@ use baozi_operation::{
     OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
 };
 
-use super::super::SceneEvidenceCounts;
 use super::super::geometry::map_storage_build;
 use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditProgram};
 use super::profile::retain_edited_profile;
@@ -31,13 +30,6 @@ where
     let changes = stage_changes(execution, pending)?;
     match &pending.program {
         NodeSceneEditProgram::SelectedGeometry(_) => {
-            // Closed writers preserve all source owner counts except the actual field declarations.
-            // Attribute origins stay on those declarations; metadata refers to the resulting layout.
-            let counts = SceneEvidenceCounts::from_tables(&pending.input.tables)
-                .ok_or_else(SceneEditRejection::construction_invariant)?;
-            let layout = counts
-                .profile_owner_layout()
-                .ok_or_else(SceneEditRejection::construction_invariant)?;
             let state = changes
                 .profile_state
                 .as_ref()
@@ -58,7 +50,6 @@ where
                 .profile
                 .validate_selected_relations(
                     state,
-                    layout,
                     pending.input.tables.profile.sources.as_ref().sources.len(),
                     execution,
                 )

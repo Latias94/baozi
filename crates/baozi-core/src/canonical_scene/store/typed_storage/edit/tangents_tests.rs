@@ -346,9 +346,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         let plan = plan.unwrap();
         let mapping = plan.mapping(0);
         assert_eq!(mapping.output_tangent, Some(3));
-        assert_eq!(mapping.position, Some(0));
         assert_eq!(mapping.normal, Some(1));
-        assert_eq!(mapping.uv, Some(4 + u32::from(had_tangent)));
         assert_eq!(mapping.tangent, had_tangent.then_some(3));
         let mut operation = fixture_operation();
         let output = operation

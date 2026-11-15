@@ -67,7 +67,10 @@ task-local `vm.self_region_footprint`. Save and restore that setting. Query the 
 using fixed arrays of at most 1,024 pages, outside the original timestamps.
 
 Three baseline children per case produce identical sets: OBJ1 Prepare adds 26 pages / 416 KiB;
-STL1 Import adds 55 pages / 880 KiB. OS pages are 16,384 bytes. The mapping receipt retains
+STL1 Import adds 55 pages / 880 KiB. An offline section/symbol review identifies 53 STL pages
+in `__text` and two in `__const`; all 26 OBJ pages are in `__text`. The `__TEXT` segment
+includes both code and constants, so these are not 55 executed instruction pages.
+OS pages are 16,384 bytes. The mapping receipt retains
 every address. Touch only those pages in a distinct 184-child observation, and require every
 treated endpoint to add zero further main-image pages. All checks pass.
 
