@@ -19,8 +19,9 @@ call changes OBJ1 Prepare from about 40 us / 25 faults to about 6 us / zero faul
 Import from about 100 us / 53 faults to about 20 us / five faults. All 828 children and 1,932
 analytical checks pass. The large component therefore follows process reuse despite a new
 worker; the inspected 20/36-KiB frames alone do not justify a stack or thread-state rewrite.
-Shared mappings, allocator pages, cache and prediction remain unseparated. No product warming
-or ordinary speedup is adopted.
+That contrast leaves shared mappings, allocator pages, cache and prediction unseparated.
+The later task-mapping observation below identifies actual main-image pages. No product
+warming or ordinary speedup is adopted.
 
 The [current endpoint VM observation](2026-11-15-first-use-vm.md) further narrows that state:
 all forty retained small-OBJ Prepare observations add 400 KiB external and zero net internal,
@@ -38,6 +39,19 @@ construction's four instances share the same Import vocabulary and keep meaningf
 error types; only one executes per target Import, and none executes inside changed Prepare.
 Existing numerical/profile helpers already share their bodies. Static duplication alone does
 not identify the 400-KiB executed footprint or justify another executor/type-erasure rewrite.
+
+The [subsequent task-local mapping capture](2026-11-15-endpoint-text-mappings.md) passes its
+own fresh-file-alias distinction before collecting eighteen children and thirty-six complete,
+analytically checked operations. Baozi OBJ1/OBJ1024 Prepare adds the same 25 main-image pages
+(24 text and one constant, 400 KiB), versus Assimp's two text pages (32 KiB).
+STL1 Import adds 49 pages (47 text and two constant, 784 KiB), versus four (64 KiB).
+Every series has identical sets across its three children; every second operation adds zero.
+This identifies actual current-task main-image mappings, rather than default mincore cache
+state or a static symbol-size estimate. It still does not price faults or assert that every
+overlapping function executes. A four-body review of actual Prepare catch pages rejects a
+suspected duplicate writer: the neighboring directory/profile factories are skipped here.
+Absent-domain construction and detector responsibility are now bounded source questions;
+another broad hint, layout or type-erasure sweep is not selected.
 
 Three subsequent current-source contrasts provide no ordinary repair. A
 [fixed whole-function linker order](2026-11-15-whole-function-layout.md) changes actual placement

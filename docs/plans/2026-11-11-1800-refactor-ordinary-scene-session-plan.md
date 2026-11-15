@@ -59,6 +59,14 @@ above 1.2x and 5/5 above 3x; the same four small-model identities repeat. Five s
 The active goal stays unfinished. The separate fixed-profile compiler localization is diagnostic
 only, with no PGO adoption or new runtime framework selected.
 
+The later [actual endpoint TEXT mapping capture](../reviews/2026-11-15-endpoint-text-mappings.md)
+locates main-image pages under the current task's page-query mode. Its host alias gate passes;
+18 children, 36 complete calls and all maintained checks pass. OBJ Prepare adds 25 pages /
+400 KiB versus Assimp's two / 32 KiB; STL Import adds 49 / 784 KiB versus four / 64 KiB.
+These diagnostic callers do not replace ordinary timings or price overlapping symbols.
+A bounded actual-page review finds no duplicate Prepare writer; absent-domain construction
+and detection are the next source questions. Production and its qualification remain d7f2322.
+
 Earlier implemented-source evidence is the
 [invocation-local storage qualification](../reviews/2026-11-15-invocation-local-storage.md):
 workspace 2,873 passes/six skips, 29 docs, independent consumers, strict checks and ten archives
