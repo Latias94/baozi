@@ -71,6 +71,15 @@ candidate tests, timing, hints or layout variants. SourceEdoes not belong to ord
 helpers semantically, but this factoring does not establish a meaningful linked or elapsed repair.
 Accepted runtime1beb6119and latest complete qualificationb4f9765c remain unchanged; goalactive.
 
+**Native observation prerequisite, 2026-11-16:** The
+[Processor Trace capability check](../reviews/2026-11-16-processor-trace-capability.md) finds the
+standard Xcode instrument and a supported M4 Pro host. One actual launch of the unchanged STL1
+worker fails with exit2 because macOS Processor Trace is disabled; stdout is empty and no trace
+observation is qualified. The setting is under Privacy & Security / Developer Tools. No repeated
+LLDB launch, new custom tracing framework, source change or performance conclusion follows.
+After explicit system configuration, validate one successful recording and inspect its actual
+tables before choosing any further capture. Parent goal remains active and unachieved.
+
 **Latest complete qualification, 2026-11-16:** The
 [host-local work migration](../reviews/2026-11-16-host-local-work-admission.md) removes the
 independent global producer/frame/pending protocol across all four actual hosts, unused raw
