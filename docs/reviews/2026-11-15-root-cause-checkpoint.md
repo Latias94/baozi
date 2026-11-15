@@ -131,3 +131,21 @@ full-goal breaches remain unchanged. A separate ordinary two-file literal-check 
 197 OBJ tests but has zero repeated gains/regressions in two six-path rounds. It is fully removed
 after verifying its source hashes. The PGO effect therefore does not justify assigning the gain
 to those particular repeated terminal reads or retaining their exception.
+
+The subsequent [single-constructor inline contrast](2026-11-15-selected-plan-inline.md)
+verifies actual inlining but finds zero repeated gains/regressions in two twenty-four-path
+rounds. Its only source annotation is removed. The [fixed-profile crate localization](2026-11-15-profile-crate-localization.md)
+then reproduces the ordinary binary exactly under a null wrapper and separately exposes
+four compiler-invocation groups to the unchanged profile. Import/formats reproduces four
+stable Import gains; Core and Operation reproduce none. Postprocess reproduces the large
+Prepare regression. Generic monomorphization and ThinLTO prevent reading these as independent
+business-module prices. No PGO or source hint is adopted, and no further compiler sweep is selected.
+
+Three fresh bounded current-source reads identify one complete repeated responsibility:
+resource sealing structurally rescans private IDs, relation endpoints and counts already
+established by atomic graph commits. Remaining unresolved-request, authorization, cycle/depth,
+capacity, cancellation and publication checks still have actual owners. This supports a
+limited responsibility deletion, without assigning the large first-call gap to that scan.
+Small temporary-string/Geometry-summary/replacement-view observations remain unpriced and
+do not justify another broad rewrite. The principal remaining first-use cause is still
+only partly attributed; do not report the candidate count as a solved latency explanation.
