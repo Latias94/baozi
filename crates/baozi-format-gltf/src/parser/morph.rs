@@ -16,6 +16,12 @@ pub(super) struct MorphContracts<'scope> {
     deltas: usize,
 }
 
+impl MorphContracts<'_> {
+    pub(super) fn selected_mesh_width(&self, source_index: usize) -> Option<usize> {
+        self.meshes.as_slice().get(source_index).copied().flatten()
+    }
+}
+
 pub(super) struct LogicalMorphStorage<'scope> {
     pub(super) definitions: AuthoringRange,
     pub(super) weights: MeteredVec<'scope, f32>,

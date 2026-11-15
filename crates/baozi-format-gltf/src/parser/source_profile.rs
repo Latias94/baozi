@@ -384,7 +384,13 @@ pub(super) fn associate<'session>(
         let owner = ProfileOwner::LogicalMesh(authoring_u32(ctx, mesh_index, "gltf-source-mesh")?);
         profile.declare_origin(ctx, resource_count, owner, source)?;
         mesh_index += 1;
-        let width = super::morph::target_count(ctx, source_index, mesh)?;
+        let width = {
+            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+            prepared
+                .morph_contracts
+                .selected_mesh_width(source_index)
+                .ok_or_else(|| gltf_parse_error("glTF selected mesh morph contract is missing"))?
+        };
         for index in 0..width {
             poll_parser_loop(ctx, index)?;
             let owner = ProfileOwner::MorphDefinition(authoring_u32(
