@@ -20,6 +20,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Current source authority, 2026-11-16:** The
+[renewed root-cause review](../reviews/2026-11-16-root-reassessment.md) qualifies runtime
+`1beb6119`, ordinary SHA-256 `c09423e7…`, with both complete 110-path rounds, five RSS cases,
+and ten actual archives/441 exact Rust members. All original oracles pass. Timing still has
+three repeated >3x identities: OBJ1 Prepare file/memory and STL1 memory Import; all five RSS
+ratios pass. Three fresh source/method readers find no new complete redundant construction
+stage, but launch position correlates with small-endpoint latency in both engines, including
+the new ordinary campaign. The [attribution plan](2026-11-16-0634-perf-first-call-attribution-plan.md)
+owns the next bounded investigation. A speculative primitive rollback journal is withdrawn
+before implementation because cross-domain ownership and terminal disposal are not closed.
+U9 and the parent goal remain active; this checkpoint does not weaken their original criteria.
+
 **Active-goal acceptance, 2026-11-14:** The continued goal explicitly retains the
 complete U1–U9 scope and the original measured 3x timing/RSS requirement. The 1.2x
 aspiration remains a diagnostic ambition. Product acceptance, a green scoped test

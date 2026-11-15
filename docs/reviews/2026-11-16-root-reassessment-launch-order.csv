@@ -1,0 +1,13 @@
+round,case,stage,io_mode,engine,first_count,first_median_ns,first_iqr_ns,second_count,second_median_ns,second_iqr_ns,second_over_first
+1,obj-repeated-1,prepare,file,baozi,10,25833.0,2469.5,10,39437.5,1072.75,1.52663260171099
+1,obj-repeated-1,prepare,file,assimp,10,4187.0,1239.0,10,6042.0,968.75,1.4430379746835442
+1,obj-repeated-1,prepare,memory,baozi,10,28833.0,8479.75,10,39500.0,2114.5,1.369958034196927
+1,obj-repeated-1,prepare,memory,assimp,10,4729.0,1218.5,10,5937.5,917.0,1.2555508564178472
+1,stl-repeated-1,import,memory,baozi,10,64333.5,19791.5,10,95458.5,14875.25,1.4838070367693348
+1,stl-repeated-1,import,memory,assimp,10,15354.5,4541.75,10,18812.5,2219.0,1.2252108502393435
+2,obj-repeated-1,prepare,file,baozi,10,23458.5,1551.5,10,35292.0,4301.75,1.504444018159729
+2,obj-repeated-1,prepare,file,assimp,10,3896.0,426.75,10,4896.0,885.0,1.2566735112936345
+2,obj-repeated-1,prepare,memory,baozi,10,22895.5,1905.25,10,33916.5,1885.0,1.4813609661287153
+2,obj-repeated-1,prepare,memory,assimp,10,3875.0,260.0,10,4542.0,791.0,1.1721290322580644
+2,stl-repeated-1,import,memory,baozi,10,57916.5,16021.75,10,87041.5,18906.75,1.5028791449759569
+2,stl-repeated-1,import,memory,assimp,10,12916.5,1145.5,10,18146.0,3124.25,1.404869740254713
