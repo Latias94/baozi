@@ -72,9 +72,10 @@ pub use dependency::{
 };
 pub use descriptor::{
     CapabilityStatus, DeclarationEvidenceAuthority, DescriptorError, FormatCapability,
-    FormatDescriptor, FormatDescriptorBuilder, FormatEncoding, TextBomPolicy, TextControlPolicy,
-    TextDecodingMode, TextHardCapDimension, TextHardCaps, TextLexicalMode, TextNewline,
-    TextProfile, TextProfileBuilder, TextProfileError, TextProfileField, TextSourceEncoding,
+    FormatDescriptor, FormatDescriptorBuilder, FormatEncoding, StaticFormatDescriptor,
+    TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCapDimension, TextHardCaps,
+    TextLexicalMode, TextNewline, TextProfile, TextProfileBuilder, TextProfileError,
+    TextProfileField, TextSourceEncoding,
 };
 pub use detection::{DetectionAbort, DetectionResult, DetectionScope};
 pub use diagnostic::{

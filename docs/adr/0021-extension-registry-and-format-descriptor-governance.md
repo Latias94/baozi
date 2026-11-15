@@ -216,6 +216,18 @@ or plugin-owned destructor.
 has private fields and validated construction so extensions cannot publish malformed IDs, duplicate
 extensions, unbounded notes, or impossible capability combinations.
 
+Literal declarations may retain their original static storage through
+`FormatDescriptor::from_static(&'static StaticFormatDescriptor)`. Const construction checks the
+same text/grammar bounds, required text profile and unique canonical ordering on Rust 1.95;
+invalid literals cannot become a descriptor. The dynamic builder still owns and normalizes
+runtime-provided strings and tables. Both representations expose the same readers, exact iterator
+lengths, canonical order and value equality. First-party formats use checked constants rather
+than reconstructing immutable declaration strings and tree tables for each importer. This is
+storage ownership, not a cached registry, a trusted declaration flag or an alternate parser path.
+Registration still captures the format's actual descriptor/schema callbacks, contains panics,
+checks identity/duplicates and owns mutable health. Freeze/default compilation and request
+layering keep their existing lifecycle and shared registration semantics.
+
 The registry carries only declaration-time evidence authority: `Unverified`, or a visibly
 issuer-scoped `SelfAttested` claim with its own bounded evidence reference. It has no
 `BaoziVerified` variant, token, constructor, field, or freeze input. Human support tables and format

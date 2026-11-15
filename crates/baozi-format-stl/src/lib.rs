@@ -15,78 +15,81 @@ use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
     FormatCapability, FormatDescriptor, FormatEncoding, NoFormatOptions, OptionCompileError,
     ParseContext, ParseResult, Probe, ReadHint, RegistryBuildScope, RegistryBuilder,
-    RegistryRegistrationError, TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCaps,
-    TextLexicalMode, TextNewline, TextProfile, TextSourceEncoding,
+    RegistryRegistrationError, StaticFormatDescriptor, TextBomPolicy, TextControlPolicy,
+    TextDecodingMode, TextHardCaps, TextLexicalMode, TextNewline, TextProfile, TextSourceEncoding,
 };
 
 pub const FORMAT_ID: &str = "org.baozi.stl";
 
 pub struct StlImporter;
 
+const FORMAT_DESCRIPTOR: FormatDescriptor =
+    FormatDescriptor::from_static(&StaticFormatDescriptor {
+        id: FormatId::from_static(FORMAT_ID),
+        display_name: "STL",
+        extensions: &["stl"],
+        media_types: &["application/sla", "model/stl"],
+        encoding: FormatEncoding::TextOrBinary,
+        text_profile: Some(text_profile()),
+        capabilities: &[
+            (FormatCapability::Geometry, CapabilityStatus::Supported),
+            (FormatCapability::Hierarchy, CapabilityStatus::Partial),
+            (FormatCapability::Materials, CapabilityStatus::Partial),
+            (FormatCapability::Textures, CapabilityStatus::Unsupported),
+            (
+                FormatCapability::CamerasLights,
+                CapabilityStatus::Unsupported,
+            ),
+            (FormatCapability::Animation, CapabilityStatus::Unsupported),
+            (FormatCapability::Skinning, CapabilityStatus::Unsupported),
+            (
+                FormatCapability::MorphTargets,
+                CapabilityStatus::Unsupported,
+            ),
+            (FormatCapability::Metadata, CapabilityStatus::Partial),
+            (
+                FormatCapability::CompressionContainers,
+                CapabilityStatus::Unsupported,
+            ),
+            (
+                FormatCapability::CoordinatesUnits,
+                CapabilityStatus::ParsedLossy,
+            ),
+            (FormatCapability::Diagnostics, CapabilityStatus::Supported),
+            (
+                FormatCapability::ResourceLimits,
+                CapabilityStatus::Supported,
+            ),
+        ],
+        dependency_roles: &[],
+        notes: "STL importer for binary and ASCII triangle meshes",
+        docs_path: Some("docs/formats/stl.md"),
+    });
+
 pub fn format_descriptor() -> FormatDescriptor {
-    FormatDescriptor::builder(
-        FormatId::new(FORMAT_ID).expect("static STL format id must be valid"),
-        "STL",
-    )
-    .extensions(["stl"])
-    .media_types(["model/stl", "application/sla"])
-    .encoding(FormatEncoding::TextOrBinary)
-    .text_profile(text_profile())
-    .capabilities([
-        (FormatCapability::Geometry, CapabilityStatus::Supported),
-        (FormatCapability::Hierarchy, CapabilityStatus::Partial),
-        (FormatCapability::Materials, CapabilityStatus::Partial),
-        (FormatCapability::Textures, CapabilityStatus::Unsupported),
-        (
-            FormatCapability::CamerasLights,
-            CapabilityStatus::Unsupported,
-        ),
-        (FormatCapability::Animation, CapabilityStatus::Unsupported),
-        (FormatCapability::Skinning, CapabilityStatus::Unsupported),
-        (
-            FormatCapability::MorphTargets,
-            CapabilityStatus::Unsupported,
-        ),
-        (FormatCapability::Metadata, CapabilityStatus::Partial),
-        (
-            FormatCapability::CompressionContainers,
-            CapabilityStatus::Unsupported,
-        ),
-        (
-            FormatCapability::CoordinatesUnits,
-            CapabilityStatus::ParsedLossy,
-        ),
-        (FormatCapability::Diagnostics, CapabilityStatus::Supported),
-        (
-            FormatCapability::ResourceLimits,
-            CapabilityStatus::Supported,
-        ),
-    ])
-    .notes("STL importer for binary and ASCII triangle meshes")
-    .docs_path("docs/formats/stl.md")
-    .build()
-    .expect("static STL descriptor must be valid")
+    FORMAT_DESCRIPTOR.clone()
 }
 
-fn text_profile() -> TextProfile {
-    TextProfile::builder(
-        TextHardCaps::new(
-            512 * 1024 * 1024,
-            512 * 1024 * 1024,
-            64 * 1024 * 1024,
-            1_000_000_000,
-            64 * 1024 * 1024,
-        )
-        .expect("static STL text hard caps must be valid"),
+const fn text_profile() -> TextProfile {
+    let hard_caps = match TextHardCaps::new(
+        512 * 1024 * 1024,
+        512 * 1024 * 1024,
+        64 * 1024 * 1024,
+        1_000_000_000,
+        64 * 1024 * 1024,
+    ) {
+        Ok(value) => value,
+        Err(_) => panic!("static STL text hard caps must be valid"),
+    };
+    TextProfile::from_static(
+        hard_caps,
+        &[TextSourceEncoding::Utf8],
+        TextBomPolicy::Forbidden,
+        &[TextNewline::Lf, TextNewline::CrLf],
+        TextLexicalMode::AsciiOnly,
+        &[TextDecodingMode::RejectInvalid],
+        TextControlPolicy::AllowHorizontalTab,
     )
-    .source_encodings([TextSourceEncoding::Utf8])
-    .bom_policy(TextBomPolicy::Forbidden)
-    .newlines([TextNewline::Lf, TextNewline::CrLf])
-    .lexical_mode(TextLexicalMode::AsciiOnly)
-    .decoding_modes([TextDecodingMode::RejectInvalid])
-    .control_policy(TextControlPolicy::AllowHorizontalTab)
-    .build()
-    .expect("static STL text profile must be valid")
 }
 
 #[allow(

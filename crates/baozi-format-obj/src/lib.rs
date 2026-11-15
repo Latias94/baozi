@@ -20,9 +20,9 @@ use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
     FormatCapability, FormatDescriptor, FormatEncoding, FormatOptionLayers, FormatOptionSchema,
     OptionCompileError, OptionCompileScope, ParseContext, ParseResult, Probe, ReadHint,
-    RegistryBuildScope, RegistryBuilder, RegistryRegistrationError, TextBomPolicy,
-    TextControlPolicy, TextDecodingMode, TextHardCaps, TextLexicalMode, TextNewline, TextProfile,
-    TextSourceEncoding,
+    RegistryBuildScope, RegistryBuilder, RegistryRegistrationError, StaticFormatDescriptor,
+    TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCaps, TextLexicalMode, TextNewline,
+    TextProfile, TextSourceEncoding,
 };
 
 pub const FORMAT_ID: &str = "org.baozi.obj";
@@ -31,83 +31,86 @@ const MATERIAL_LIBRARY_ROLE: &str = "material-library";
 
 pub struct ObjImporter;
 
+const FORMAT_DESCRIPTOR: FormatDescriptor = FormatDescriptor::from_static(
+    &StaticFormatDescriptor {
+        id: FormatId::from_static(FORMAT_ID),
+        display_name: "Wavefront OBJ",
+        extensions: &["obj"],
+        media_types: &["model/obj", "text/plain"],
+        encoding: FormatEncoding::Text,
+        text_profile: Some(obj_text_profile()),
+        capabilities: &[
+            (FormatCapability::Geometry, CapabilityStatus::Supported),
+            (FormatCapability::Hierarchy, CapabilityStatus::Partial),
+            (FormatCapability::Materials, CapabilityStatus::Partial),
+            (FormatCapability::Textures, CapabilityStatus::Partial),
+            (
+                FormatCapability::CamerasLights,
+                CapabilityStatus::Unsupported,
+            ),
+            (FormatCapability::Animation, CapabilityStatus::Unsupported),
+            (FormatCapability::Skinning, CapabilityStatus::Unsupported),
+            (
+                FormatCapability::MorphTargets,
+                CapabilityStatus::Unsupported,
+            ),
+            (FormatCapability::Metadata, CapabilityStatus::Partial),
+            (
+                FormatCapability::CompressionContainers,
+                CapabilityStatus::Unsupported,
+            ),
+            (
+                FormatCapability::CoordinatesUnits,
+                CapabilityStatus::ParsedLossy,
+            ),
+            (FormatCapability::Diagnostics, CapabilityStatus::Supported),
+            (
+                FormatCapability::ResourceLimits,
+                CapabilityStatus::Supported,
+            ),
+        ],
+        dependency_roles: &[
+            (
+                material_library_role(),
+                baozi_import::DependencyRequirement::Optional,
+            ),
+            (
+                material_texture_role(),
+                baozi_import::DependencyRequirement::Optional,
+            ),
+        ],
+        notes: "OBJ/MTL importer for ordered point, line and surface geometry, vertex colors and session-snapshotted diffuse, specular, opacity and height textures",
+        docs_path: Some("docs/formats/obj.md"),
+    },
+);
+
 pub fn format_descriptor() -> FormatDescriptor {
-    FormatDescriptor::builder(
-        FormatId::new(FORMAT_ID).expect("static OBJ format id must be valid"),
-        "Wavefront OBJ",
-    )
-    .extensions(["obj"])
-    .media_types(["model/obj", "text/plain"])
-    .encoding(FormatEncoding::Text)
-    .text_profile(obj_text_profile())
-    .capabilities([
-        (FormatCapability::Geometry, CapabilityStatus::Supported),
-        (FormatCapability::Hierarchy, CapabilityStatus::Partial),
-        (FormatCapability::Materials, CapabilityStatus::Partial),
-        (FormatCapability::Textures, CapabilityStatus::Partial),
-        (
-            FormatCapability::CamerasLights,
-            CapabilityStatus::Unsupported,
-        ),
-        (FormatCapability::Animation, CapabilityStatus::Unsupported),
-        (FormatCapability::Skinning, CapabilityStatus::Unsupported),
-        (
-            FormatCapability::MorphTargets,
-            CapabilityStatus::Unsupported,
-        ),
-        (FormatCapability::Metadata, CapabilityStatus::Partial),
-        (
-            FormatCapability::CompressionContainers,
-            CapabilityStatus::Unsupported,
-        ),
-        (
-            FormatCapability::CoordinatesUnits,
-            CapabilityStatus::ParsedLossy,
-        ),
-        (FormatCapability::Diagnostics, CapabilityStatus::Supported),
-        (
-            FormatCapability::ResourceLimits,
-            CapabilityStatus::Supported,
-        ),
-    ])
-    .dependency_roles([
-        (
-            material_texture_role(),
-            baozi_import::DependencyRequirement::Optional,
-        ),
-        (
-            material_library_role(),
-            baozi_import::DependencyRequirement::Optional,
-        ),
-    ])
-    .notes("OBJ/MTL importer for ordered point, line and surface geometry, vertex colors and session-snapshotted diffuse, specular, opacity and height textures")
-    .docs_path("docs/formats/obj.md")
-    .build()
-    .expect("static OBJ descriptor must be valid")
+    FORMAT_DESCRIPTOR.clone()
 }
 
-pub(crate) fn obj_text_profile() -> TextProfile {
-    TextProfile::builder(
-        TextHardCaps::new(
-            512 * 1024 * 1024,
-            1024 * 1024 * 1024,
-            64 * 1024 * 1024,
-            1_000_000_000,
-            64 * 1024 * 1024,
-        )
-        .expect("static OBJ text hard caps must be valid"),
+pub(crate) const fn obj_text_profile() -> TextProfile {
+    let hard_caps = match TextHardCaps::new(
+        512 * 1024 * 1024,
+        1024 * 1024 * 1024,
+        64 * 1024 * 1024,
+        1_000_000_000,
+        64 * 1024 * 1024,
+    ) {
+        Ok(value) => value,
+        Err(_) => panic!("static OBJ text hard caps must be valid"),
+    };
+    TextProfile::from_static(
+        hard_caps,
+        &[TextSourceEncoding::Utf8],
+        TextBomPolicy::Accepted,
+        &[TextNewline::Lf, TextNewline::CrLf],
+        TextLexicalMode::AsciiSyntaxUtf8Values,
+        &[
+            TextDecodingMode::RejectInvalid,
+            TextDecodingMode::ReplaceInvalidUtf8,
+        ],
+        TextControlPolicy::AllowHorizontalTab,
     )
-    .source_encodings([TextSourceEncoding::Utf8])
-    .bom_policy(TextBomPolicy::Accepted)
-    .newlines([TextNewline::Lf, TextNewline::CrLf])
-    .lexical_mode(TextLexicalMode::AsciiSyntaxUtf8Values)
-    .decoding_modes([
-        TextDecodingMode::RejectInvalid,
-        TextDecodingMode::ReplaceInvalidUtf8,
-    ])
-    .control_policy(TextControlPolicy::AllowHorizontalTab)
-    .build()
-    .expect("static OBJ text profile must be valid")
 }
 
 #[allow(
@@ -118,14 +121,12 @@ pub fn register(registry: &mut RegistryBuilder) -> Result<(), RegistryRegistrati
     registry.register(ObjImporter)
 }
 
-pub(crate) fn material_library_role() -> baozi_import::DependencyRoleId {
-    baozi_import::DependencyRoleId::new(MATERIAL_LIBRARY_ROLE)
-        .expect("static OBJ dependency role must be valid")
+pub(crate) const fn material_library_role() -> baozi_import::DependencyRoleId {
+    baozi_import::DependencyRoleId::from_static(MATERIAL_LIBRARY_ROLE)
 }
 
-pub(crate) fn material_texture_role() -> baozi_import::DependencyRoleId {
-    baozi_import::DependencyRoleId::new(MATERIAL_TEXTURE_ROLE)
-        .expect("static OBJ dependency role must be valid")
+pub(crate) const fn material_texture_role() -> baozi_import::DependencyRoleId {
+    baozi_import::DependencyRoleId::from_static(MATERIAL_TEXTURE_ROLE)
 }
 
 impl Format for ObjImporter {

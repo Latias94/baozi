@@ -26,20 +26,40 @@ pub struct DependencyRoleId([u8; MAX_DEPENDENCY_ROLE_ID_BYTES]);
 
 impl DependencyRoleId {
     pub fn new(value: &str) -> Result<Self, DependencyRoleIdError> {
-        validate_role_id(value)?;
+        Self::from_value(value)
+    }
+
+    /// Constructs a literal role with the same grammar as runtime-owned declarations.
+    pub const fn from_static(value: &'static str) -> Self {
+        match Self::from_value(value) {
+            Ok(role) => role,
+            Err(_) => panic!("invalid static dependency role"),
+        }
+    }
+
+    const fn from_value(value: &str) -> Result<Self, DependencyRoleIdError> {
+        if let Err(cause) = validate_role_id(value) {
+            return Err(cause);
+        }
         let mut bytes = [0; MAX_DEPENDENCY_ROLE_ID_BYTES];
-        bytes[..value.len()].copy_from_slice(value.as_bytes());
+        let source = value.as_bytes();
+        let mut index = 0;
+        while index < source.len() {
+            bytes[index] = source[index];
+            index += 1;
+        }
         Ok(Self(bytes))
     }
 
-    pub fn as_str(&self) -> &str {
-        let len = self
-            .0
-            .iter()
-            .position(|byte| *byte == 0)
-            .unwrap_or(MAX_DEPENDENCY_ROLE_ID_BYTES);
-        std::str::from_utf8(&self.0[..len])
-            .expect("DependencyRoleId construction accepts only ASCII bytes")
+    pub const fn as_str(&self) -> &str {
+        let mut len = 0;
+        while len < self.0.len() && self.0[len] != 0 {
+            len += 1;
+        }
+        match std::str::from_utf8(self.0.split_at(len).0) {
+            Ok(value) => value,
+            Err(_) => panic!("DependencyRoleId construction accepts only ASCII bytes"),
+        }
     }
 }
 
@@ -78,21 +98,32 @@ impl fmt::Display for DependencyRoleIdError {
 
 impl Error for DependencyRoleIdError {}
 
-fn validate_role_id(value: &str) -> Result<(), DependencyRoleIdError> {
+const fn validate_role_id(value: &str) -> Result<(), DependencyRoleIdError> {
     if value.is_empty() {
         return Err(DependencyRoleIdError::Empty);
     }
     if value.len() > MAX_DEPENDENCY_ROLE_ID_BYTES {
         return Err(DependencyRoleIdError::TooLong);
     }
-    if value.split('.').any(|segment| {
-        segment.is_empty()
-            || segment.starts_with('-')
-            || segment.ends_with('-')
-            || segment
-                .bytes()
-                .any(|byte| !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
-    }) {
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    let mut segment_started = false;
+    let mut previous_hyphen = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'a'..=b'z' | b'0'..=b'9' => {
+                segment_started = true;
+                previous_hyphen = false;
+            }
+            b'-' if segment_started => previous_hyphen = true,
+            b'.' if segment_started && !previous_hyphen => {
+                segment_started = false;
+            }
+            _ => return Err(DependencyRoleIdError::InvalidGrammar),
+        }
+        index += 1;
+    }
+    if !segment_started || previous_hyphen {
         return Err(DependencyRoleIdError::InvalidGrammar);
     }
     Ok(())
@@ -2160,6 +2191,10 @@ mod tests {
             "material.",
             "material..image",
             "-image",
+            "image-",
+            "material-.image",
+            "material.-image",
+            "图像",
         ] {
             assert!(
                 DependencyRoleId::new(invalid).is_err(),
@@ -2182,11 +2217,15 @@ mod tests {
 
     #[test]
     fn dependency_role_id_is_fixed_capacity_and_clone_is_allocation_free() {
+        const STATIC: DependencyRoleId = DependencyRoleId::from_static("material.library");
+        const HYPHENS: DependencyRoleId = DependencyRoleId::from_static("material--image");
         let role = DependencyRoleId::new("material.library").unwrap();
         let cloned = role.clone();
 
         assert_eq!(size_of::<DependencyRoleId>(), MAX_DEPENDENCY_ROLE_ID_BYTES);
         assert_eq!(cloned, role);
+        assert_eq!(STATIC, role);
+        assert_eq!(HYPHENS.as_str(), "material--image");
     }
 
     #[test]

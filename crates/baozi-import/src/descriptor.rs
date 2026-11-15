@@ -138,9 +138,7 @@ impl TextProfileSetValue for TextSourceEncoding {
     const VALUES: &'static [Self] = &[Self::Utf8];
 
     fn bit(self) -> u8 {
-        match self {
-            Self::Utf8 => 1 << 0,
-        }
+        1 << self as u8
     }
 }
 
@@ -148,11 +146,7 @@ impl TextProfileSetValue for TextNewline {
     const VALUES: &'static [Self] = &[Self::Lf, Self::CrLf, Self::Cr];
 
     fn bit(self) -> u8 {
-        match self {
-            Self::Lf => 1 << 0,
-            Self::CrLf => 1 << 1,
-            Self::Cr => 1 << 2,
-        }
+        1 << self as u8
     }
 }
 
@@ -160,10 +154,7 @@ impl TextProfileSetValue for TextDecodingMode {
     const VALUES: &'static [Self] = &[Self::RejectInvalid, Self::ReplaceInvalidUtf8];
 
     fn bit(self) -> u8 {
-        match self {
-            Self::RejectInvalid => 1 << 0,
-            Self::ReplaceInvalidUtf8 => 1 << 1,
-        }
+        1 << self as u8
     }
 }
 
@@ -196,14 +187,30 @@ impl<T: TextProfileSetValue> TextProfileSet<T> {
     }
 
     fn insert(&mut self, value: T) -> bool {
-        let bit = value.bit();
+        self.insert_bit(value.bit())
+    }
+
+    const fn insert_bit(&mut self, bit: u8) -> bool {
         let inserted = self.bits & bit == 0;
         self.bits |= bit;
         inserted
     }
 
+    const fn insert_static_bit(&mut self, bit: u8) {
+        // Every bit must follow all previously declared bits in canonical enum order.
+        assert!(
+            bit > self.bits,
+            "static text profile values must be unique and in canonical order"
+        );
+        self.insert_bit(bit);
+    }
+
     fn contains(self, value: T) -> bool {
-        self.bits & value.bit() != 0
+        self.contains_bit(value.bit())
+    }
+
+    const fn contains_bit(self, bit: u8) -> bool {
+        self.bits & bit != 0
     }
 
     const fn iter(self) -> TextProfileSetIter<T> {
@@ -269,7 +276,7 @@ pub struct TextHardCaps {
 }
 
 impl TextHardCaps {
-    pub fn new(
+    pub const fn new(
         max_raw_bytes: u64,
         max_decoded_utf8_bytes: u64,
         max_line_index_bytes: u64,
@@ -277,20 +284,35 @@ impl TextHardCaps {
         max_canonical_string_bytes: u64,
     ) -> Result<Self, TextProfileError> {
         Ok(Self {
-            max_raw_bytes: required_hard_cap(max_raw_bytes, TextHardCapDimension::RawBytes)?,
-            max_decoded_utf8_bytes: required_hard_cap(
+            max_raw_bytes: match required_hard_cap(max_raw_bytes, TextHardCapDimension::RawBytes) {
+                Ok(value) => value,
+                Err(cause) => return Err(cause),
+            },
+            max_decoded_utf8_bytes: match required_hard_cap(
                 max_decoded_utf8_bytes,
                 TextHardCapDimension::DecodedUtf8Bytes,
-            )?,
-            max_line_index_bytes: required_hard_cap(
+            ) {
+                Ok(value) => value,
+                Err(cause) => return Err(cause),
+            },
+            max_line_index_bytes: match required_hard_cap(
                 max_line_index_bytes,
                 TextHardCapDimension::LineIndexBytes,
-            )?,
-            max_tokens: required_hard_cap(max_tokens, TextHardCapDimension::Tokens)?,
-            max_canonical_string_bytes: required_hard_cap(
+            ) {
+                Ok(value) => value,
+                Err(cause) => return Err(cause),
+            },
+            max_tokens: match required_hard_cap(max_tokens, TextHardCapDimension::Tokens) {
+                Ok(value) => value,
+                Err(cause) => return Err(cause),
+            },
+            max_canonical_string_bytes: match required_hard_cap(
                 max_canonical_string_bytes,
                 TextHardCapDimension::CanonicalStringBytes,
-            )?,
+            ) {
+                Ok(value) => value,
+                Err(cause) => return Err(cause),
+            },
         })
     }
 
@@ -315,11 +337,14 @@ impl TextHardCaps {
     }
 }
 
-fn required_hard_cap(
+const fn required_hard_cap(
     value: u64,
     dimension: TextHardCapDimension,
 ) -> Result<NonZeroU64, TextProfileError> {
-    NonZeroU64::new(value).ok_or(TextProfileError::ZeroHardCap { dimension })
+    match NonZeroU64::new(value) {
+        Some(value) => Ok(value),
+        None => Err(TextProfileError::ZeroHardCap { dimension }),
+    }
 }
 
 /// Immutable text decoding, lexical, and hard-cap claims for one format.
@@ -335,6 +360,75 @@ pub struct TextProfile {
 }
 
 impl TextProfile {
+    /// Checks canonical literal sets and the same field rules as the dynamic builder.
+    ///
+    /// Panics when a set is empty, duplicated, out of order, or incompatible with decoding.
+    pub const fn from_static(
+        hard_caps: TextHardCaps,
+        source_encodings: &[TextSourceEncoding],
+        bom_policy: TextBomPolicy,
+        newlines: &[TextNewline],
+        lexical_mode: TextLexicalMode,
+        decoding_modes: &[TextDecodingMode],
+        control_policy: TextControlPolicy,
+    ) -> Self {
+        let mut sources = TextProfileSet::empty();
+        let mut index = 0;
+        while index < source_encodings.len() {
+            sources.insert_static_bit(1 << source_encodings[index] as u8);
+            index += 1;
+        }
+        assert!(
+            matches!(
+                require_text_set(sources.is_empty(), TextProfileField::SourceEncodings),
+                Ok(())
+            ),
+            "static text profile requires source encodings"
+        );
+
+        let mut newline_set = TextProfileSet::empty();
+        index = 0;
+        while index < newlines.len() {
+            newline_set.insert_static_bit(1 << newlines[index] as u8);
+            index += 1;
+        }
+        assert!(
+            matches!(
+                require_text_set(newline_set.is_empty(), TextProfileField::Newlines),
+                Ok(())
+            ),
+            "static text profile requires newline forms"
+        );
+
+        let mut modes = TextProfileSet::empty();
+        index = 0;
+        while index < decoding_modes.len() {
+            modes.insert_static_bit(1 << decoding_modes[index] as u8);
+            index += 1;
+        }
+        assert!(
+            matches!(
+                require_text_set(modes.is_empty(), TextProfileField::DecodingModes),
+                Ok(())
+            ),
+            "static text profile requires decoding modes"
+        );
+        assert!(
+            matches!(validate_text_decoding(lexical_mode, modes), Ok(())),
+            "static text profile has incompatible decoding claims"
+        );
+
+        Self {
+            source_encodings: sources,
+            bom_policy,
+            newlines: newline_set,
+            lexical_mode,
+            decoding_modes: modes,
+            control_policy,
+            hard_caps,
+        }
+    }
+
     pub fn builder(hard_caps: TextHardCaps) -> TextProfileBuilder {
         TextProfileBuilder::new(hard_caps)
     }
@@ -434,27 +528,18 @@ impl TextProfileBuilder {
         let source_encodings = self
             .source_encodings
             .map_err(|encoding| TextProfileError::DuplicateSourceEncoding { encoding })?;
-        if source_encodings.is_empty() {
-            return Err(TextProfileError::EmptySet {
-                field: TextProfileField::SourceEncodings,
-            });
-        }
+        require_text_set(
+            source_encodings.is_empty(),
+            TextProfileField::SourceEncodings,
+        )?;
         let newlines = self
             .newlines
             .map_err(|newline| TextProfileError::DuplicateNewline { newline })?;
-        if newlines.is_empty() {
-            return Err(TextProfileError::EmptySet {
-                field: TextProfileField::Newlines,
-            });
-        }
+        require_text_set(newlines.is_empty(), TextProfileField::Newlines)?;
         let decoding_modes = self
             .decoding_modes
             .map_err(|mode| TextProfileError::DuplicateDecodingMode { mode })?;
-        if decoding_modes.is_empty() {
-            return Err(TextProfileError::EmptySet {
-                field: TextProfileField::DecodingModes,
-            });
-        }
+        require_text_set(decoding_modes.is_empty(), TextProfileField::DecodingModes)?;
         let bom_policy = self.bom_policy.ok_or(TextProfileError::MissingField {
             field: TextProfileField::BomPolicy,
         })?;
@@ -465,19 +550,7 @@ impl TextProfileBuilder {
             field: TextProfileField::ControlPolicy,
         })?;
 
-        if !decoding_modes.contains(TextDecodingMode::RejectInvalid) {
-            return Err(TextProfileError::RequiredDecodingModeMissing {
-                mode: TextDecodingMode::RejectInvalid,
-            });
-        }
-        if lexical_mode == TextLexicalMode::AsciiOnly
-            && decoding_modes.contains(TextDecodingMode::ReplaceInvalidUtf8)
-        {
-            return Err(TextProfileError::RecoveryNotSupported {
-                mode: TextDecodingMode::ReplaceInvalidUtf8,
-                lexical_mode,
-            });
-        }
+        validate_text_decoding(lexical_mode, decoding_modes)?;
 
         Ok(TextProfile {
             source_encodings,
@@ -489,6 +562,34 @@ impl TextProfileBuilder {
             hard_caps: self.hard_caps,
         })
     }
+}
+
+const fn require_text_set(empty: bool, field: TextProfileField) -> Result<(), TextProfileError> {
+    if empty {
+        Err(TextProfileError::EmptySet { field })
+    } else {
+        Ok(())
+    }
+}
+
+const fn validate_text_decoding(
+    lexical_mode: TextLexicalMode,
+    decoding_modes: TextProfileSet<TextDecodingMode>,
+) -> Result<(), TextProfileError> {
+    if !decoding_modes.contains_bit(1 << TextDecodingMode::RejectInvalid as u8) {
+        return Err(TextProfileError::RequiredDecodingModeMissing {
+            mode: TextDecodingMode::RejectInvalid,
+        });
+    }
+    if matches!(lexical_mode, TextLexicalMode::AsciiOnly)
+        && decoding_modes.contains_bit(1 << TextDecodingMode::ReplaceInvalidUtf8 as u8)
+    {
+        return Err(TextProfileError::RecoveryNotSupported {
+            mode: TextDecodingMode::ReplaceInvalidUtf8,
+            lexical_mode,
+        });
+    }
+    Ok(())
 }
 
 /// Text-profile field used by structured validation failures.
@@ -574,9 +675,42 @@ impl fmt::Display for TextProfileError {
 
 impl std::error::Error for TextProfileError {}
 
-/// Immutable, validated claims associated with one format identity.
+/// Literal format claims checked by [`FormatDescriptor::from_static`].
+///
+/// Lists must be unique and strictly sorted in their canonical string or enum order.
+/// A descriptor borrows this declaration directly without allocating metadata storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaticFormatDescriptor {
+    pub id: FormatId,
+    pub display_name: &'static str,
+    pub extensions: &'static [&'static str],
+    pub media_types: &'static [&'static str],
+    pub encoding: FormatEncoding,
+    pub text_profile: Option<TextProfile>,
+    pub capabilities: &'static [(FormatCapability, CapabilityStatus)],
+    pub dependency_roles: &'static [(DependencyRoleId, DependencyRequirement)],
+    pub notes: &'static str,
+    pub docs_path: Option<&'static str>,
+}
+
+/// Immutable, validated claims associated with one format identity.
+#[derive(Debug, Clone)]
 pub struct FormatDescriptor {
+    storage: DescriptorStorage,
+}
+
+#[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "registry descriptors already have shared ownership; owned metadata needs no second allocation"
+)]
+enum DescriptorStorage {
+    Static(&'static StaticFormatDescriptor),
+    Owned(OwnedFormatDescriptor),
+}
+
+#[derive(Debug, Clone)]
+struct OwnedFormatDescriptor {
     id: FormatId,
     display_name: Box<str>,
     extensions: Box<[Box<str>]>,
@@ -590,33 +724,69 @@ pub struct FormatDescriptor {
 }
 
 impl FormatDescriptor {
+    /// Checks a literal declaration and retains its original static storage.
+    ///
+    /// Panics for invalid fields, bounds, ordering, duplicates, or missing text profiles.
+    pub const fn from_static(declaration: &'static StaticFormatDescriptor) -> Self {
+        validate_static_descriptor(declaration);
+        Self {
+            storage: DescriptorStorage::Static(declaration),
+        }
+    }
+
     /// Starts a validated descriptor for a stable format identity.
     pub fn builder(id: FormatId, display_name: impl Into<String>) -> FormatDescriptorBuilder {
         FormatDescriptorBuilder::new(id, display_name.into())
     }
 
     pub fn id(&self) -> &FormatId {
-        &self.id
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => &declaration.id,
+            DescriptorStorage::Owned(declaration) => &declaration.id,
+        }
     }
 
     pub fn display_name(&self) -> &str {
-        &self.display_name
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => declaration.display_name,
+            DescriptorStorage::Owned(declaration) => &declaration.display_name,
+        }
     }
 
     pub fn extensions(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.extensions.iter().map(Box::as_ref)
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => {
+                DescriptorIter::Static(declaration.extensions.iter().copied())
+            }
+            DescriptorStorage::Owned(declaration) => {
+                DescriptorIter::Owned(declaration.extensions.iter().map(Box::as_ref))
+            }
+        }
     }
 
     pub fn media_types(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.media_types.iter().map(Box::as_ref)
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => {
+                DescriptorIter::Static(declaration.media_types.iter().copied())
+            }
+            DescriptorStorage::Owned(declaration) => {
+                DescriptorIter::Owned(declaration.media_types.iter().map(Box::as_ref))
+            }
+        }
     }
 
     pub const fn encoding(&self) -> FormatEncoding {
-        self.encoding
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => declaration.encoding,
+            DescriptorStorage::Owned(declaration) => declaration.encoding,
+        }
     }
 
     pub const fn text_profile(&self) -> Option<&TextProfile> {
-        self.text_profile.as_ref()
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => declaration.text_profile.as_ref(),
+            DescriptorStorage::Owned(declaration) => declaration.text_profile.as_ref(),
+        }
     }
 
     /// Returns the declaration evidence available from the registry boundary.
@@ -631,38 +801,134 @@ impl FormatDescriptor {
     pub fn capabilities(
         &self,
     ) -> impl ExactSizeIterator<Item = (FormatCapability, CapabilityStatus)> + '_ {
-        self.capabilities
-            .iter()
-            .map(|(capability, status)| (*capability, *status))
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => {
+                DescriptorIter::Static(declaration.capabilities.iter().copied())
+            }
+            DescriptorStorage::Owned(declaration) => DescriptorIter::Owned(
+                declaration
+                    .capabilities
+                    .iter()
+                    .map(|(capability, status)| (*capability, *status)),
+            ),
+        }
     }
 
     pub fn capability_status(&self, capability: FormatCapability) -> Option<CapabilityStatus> {
-        self.capabilities.get(&capability).copied()
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => declaration
+                .capabilities
+                .binary_search_by_key(&capability, |(key, _)| *key)
+                .ok()
+                .map(|index| declaration.capabilities[index].1),
+            DescriptorStorage::Owned(declaration) => {
+                declaration.capabilities.get(&capability).copied()
+            }
+        }
     }
 
     pub fn dependency_roles(
         &self,
     ) -> impl ExactSizeIterator<Item = (&DependencyRoleId, DependencyRequirement)> {
-        self.dependency_roles
-            .iter()
-            .map(|(role, requirement)| (role, *requirement))
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => DescriptorIter::Static(
+                declaration
+                    .dependency_roles
+                    .iter()
+                    .map(|(role, requirement)| (role, *requirement)),
+            ),
+            DescriptorStorage::Owned(declaration) => DescriptorIter::Owned(
+                declaration
+                    .dependency_roles
+                    .iter()
+                    .map(|(role, requirement)| (role, *requirement)),
+            ),
+        }
     }
 
     pub(crate) fn dependency_requirement(
         &self,
         role: &DependencyRoleId,
     ) -> Option<DependencyRequirement> {
-        self.dependency_roles.get(role).copied()
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => declaration
+                .dependency_roles
+                .binary_search_by(|(key, _)| key.cmp(role))
+                .ok()
+                .map(|index| declaration.dependency_roles[index].1),
+            DescriptorStorage::Owned(declaration) => {
+                declaration.dependency_roles.get(role).copied()
+            }
+        }
     }
 
     pub fn notes(&self) -> &str {
-        &self.notes
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => declaration.notes,
+            DescriptorStorage::Owned(declaration) => &declaration.notes,
+        }
     }
 
     pub fn docs_path(&self) -> Option<&str> {
-        self.docs_path.as_deref()
+        match &self.storage {
+            DescriptorStorage::Static(declaration) => declaration.docs_path,
+            DescriptorStorage::Owned(declaration) => declaration.docs_path.as_deref(),
+        }
     }
 }
+
+impl PartialEq for FormatDescriptor {
+    fn eq(&self, other: &Self) -> bool {
+        self.id() == other.id()
+            && self.display_name() == other.display_name()
+            && self.extensions().eq(other.extensions())
+            && self.media_types().eq(other.media_types())
+            && self.encoding() == other.encoding()
+            && self.text_profile() == other.text_profile()
+            && self.capabilities().eq(other.capabilities())
+            && self.dependency_roles().eq(other.dependency_roles())
+            && self.notes() == other.notes()
+            && self.docs_path() == other.docs_path()
+    }
+}
+
+impl Eq for FormatDescriptor {}
+
+enum DescriptorIter<S, O> {
+    Static(S),
+    Owned(O),
+}
+
+impl<S: Iterator, O: Iterator<Item = S::Item>> Iterator for DescriptorIter<S, O> {
+    type Item = S::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Static(iter) => iter.next(),
+            Self::Owned(iter) => iter.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Static(iter) => iter.size_hint(),
+            Self::Owned(iter) => iter.size_hint(),
+        }
+    }
+}
+
+impl<S: ExactSizeIterator, O: ExactSizeIterator<Item = S::Item>> ExactSizeIterator
+    for DescriptorIter<S, O>
+{
+    fn len(&self) -> usize {
+        match self {
+            Self::Static(iter) => iter.len(),
+            Self::Owned(iter) => iter.len(),
+        }
+    }
+}
+
+impl<S: FusedIterator, O: FusedIterator<Item = S::Item>> FusedIterator for DescriptorIter<S, O> {}
 
 /// Fallible construction surface for a [`FormatDescriptor`].
 #[derive(Debug)]
@@ -760,27 +1026,25 @@ impl FormatDescriptorBuilder {
         let encoding = self.encoding.ok_or(DescriptorError::MissingField {
             field: DescriptorField::Encoding,
         })?;
-        if matches!(
-            encoding,
-            FormatEncoding::Text | FormatEncoding::TextOrBinary
-        ) && self.text_profile.is_none()
-        {
+        if requires_text_profile(encoding) && self.text_profile.is_none() {
             return Err(DescriptorError::MissingField {
                 field: DescriptorField::TextProfile,
             });
         }
 
         Ok(FormatDescriptor {
-            id: self.id,
-            display_name: self.display_name.into_boxed_str(),
-            extensions,
-            media_types,
-            encoding,
-            text_profile: self.text_profile,
-            capabilities,
-            dependency_roles,
-            notes: self.notes.into_boxed_str(),
-            docs_path: self.docs_path.map(String::into_boxed_str),
+            storage: DescriptorStorage::Owned(OwnedFormatDescriptor {
+                id: self.id,
+                display_name: self.display_name.into_boxed_str(),
+                extensions,
+                media_types,
+                encoding,
+                text_profile: self.text_profile,
+                capabilities,
+                dependency_roles,
+                notes: self.notes.into_boxed_str(),
+                docs_path: self.docs_path.map(String::into_boxed_str),
+            }),
         })
     }
 }
@@ -880,6 +1144,109 @@ impl fmt::Display for DescriptorError {
 
 impl std::error::Error for DescriptorError {}
 
+const fn validate_static_descriptor(declaration: &StaticFormatDescriptor) {
+    assert!(
+        bounded_text_error(declaration.display_name, MAX_DISPLAY_NAME_BYTES, false).is_none(),
+        "invalid static descriptor display name"
+    );
+    assert!(
+        declaration.extensions.len() <= MAX_EXTENSION_COUNT,
+        "too many static descriptor extensions"
+    );
+    let mut index = 0;
+    while index < declaration.extensions.len() {
+        let value = declaration.extensions[index];
+        assert!(
+            bounded_text_error(value, MAX_EXTENSION_BYTES, false).is_none()
+                && is_canonical_label(value),
+            "invalid static descriptor extension"
+        );
+        assert!(
+            index == 0 || str_precedes(declaration.extensions[index - 1], value),
+            "static descriptor extensions must be unique and in canonical order"
+        );
+        index += 1;
+    }
+
+    assert!(
+        declaration.media_types.len() <= MAX_MEDIA_TYPE_COUNT,
+        "too many static descriptor media types"
+    );
+    index = 0;
+    while index < declaration.media_types.len() {
+        let value = declaration.media_types[index];
+        assert!(
+            value.len() <= MAX_MEDIA_TYPE_BYTES && is_media_type(value),
+            "invalid static descriptor media type"
+        );
+        assert!(
+            index == 0 || str_precedes(declaration.media_types[index - 1], value),
+            "static descriptor media types must be unique and in canonical order"
+        );
+        index += 1;
+    }
+
+    index = 1;
+    while index < declaration.capabilities.len() {
+        assert!(
+            (declaration.capabilities[index - 1].0 as u8) < declaration.capabilities[index].0 as u8,
+            "static descriptor capabilities must be unique and in canonical order"
+        );
+        index += 1;
+    }
+
+    assert!(
+        declaration.dependency_roles.len() <= MAX_DEPENDENCY_ROLE_COUNT,
+        "too many static descriptor dependency roles"
+    );
+    index = 1;
+    while index < declaration.dependency_roles.len() {
+        assert!(
+            str_precedes(
+                declaration.dependency_roles[index - 1].0.as_str(),
+                declaration.dependency_roles[index].0.as_str(),
+            ),
+            "static descriptor dependency roles must be unique and in canonical order"
+        );
+        index += 1;
+    }
+
+    assert!(
+        bounded_text_error(declaration.notes, MAX_NOTES_BYTES, true).is_none(),
+        "invalid static descriptor notes"
+    );
+    if let Some(path) = declaration.docs_path {
+        assert!(
+            bounded_text_error(path, MAX_DOCS_PATH_BYTES, false).is_none() && is_docs_path(path),
+            "invalid static descriptor documentation path"
+        );
+    }
+    assert!(
+        !requires_text_profile(declaration.encoding) || declaration.text_profile.is_some(),
+        "static text descriptor requires a text profile"
+    );
+}
+
+const fn requires_text_profile(encoding: FormatEncoding) -> bool {
+    matches!(
+        encoding,
+        FormatEncoding::Text | FormatEncoding::TextOrBinary
+    )
+}
+
+const fn str_precedes(left: &str, right: &str) -> bool {
+    let left = left.as_bytes();
+    let right = right.as_bytes();
+    let mut index = 0;
+    while index < left.len() && index < right.len() {
+        if left[index] != right[index] {
+            return left[index] < right[index];
+        }
+        index += 1;
+    }
+    left.len() < right.len()
+}
+
 fn validate_extensions(values: Vec<String>) -> Result<Box<[Box<str>]>, DescriptorError> {
     validate_value_count(
         DescriptorField::Extensions,
@@ -888,18 +1255,12 @@ fn validate_extensions(values: Vec<String>) -> Result<Box<[Box<str>]>, Descripto
     )?;
     let mut normalized = BTreeMap::<String, ()>::new();
     for value in values {
-        if value.is_empty() {
-            return Err(DescriptorError::EmptyField {
-                field: DescriptorField::Extensions,
-            });
-        }
-        if value.len() > MAX_EXTENSION_BYTES {
-            return Err(DescriptorError::ValueTooLong {
-                field: DescriptorField::Extensions,
-                actual: value.len(),
-                maximum: MAX_EXTENSION_BYTES,
-            });
-        }
+        validate_bounded_text(
+            DescriptorField::Extensions,
+            &value,
+            MAX_EXTENSION_BYTES,
+            false,
+        )?;
         if !is_canonical_label(&value) {
             return Err(DescriptorError::InvalidValue {
                 field: DescriptorField::Extensions,
@@ -935,11 +1296,7 @@ fn validate_media_types(values: Vec<String>) -> Result<Box<[Box<str>]>, Descript
                 maximum: MAX_MEDIA_TYPE_BYTES,
             });
         }
-        let mut parts = value.split('/');
-        let valid = matches!((parts.next(), parts.next(), parts.next()), (Some(left), Some(right), None)
-            if !left.is_empty() && !right.is_empty() && left.bytes().all(is_media_type_byte)
-                && right.bytes().all(is_media_type_byte));
-        if !valid {
+        if !is_media_type(&value) {
             return Err(DescriptorError::InvalidValue {
                 field: DescriptorField::MediaTypes,
                 value: value.into_boxed_str(),
@@ -1004,40 +1361,53 @@ fn validate_value_count(
     }
 }
 
+#[derive(Clone, Copy)]
+enum BoundedTextError {
+    Empty,
+    TooLong,
+    Invalid,
+}
+
+const fn bounded_text_error(
+    value: &str,
+    maximum: usize,
+    allow_empty: bool,
+) -> Option<BoundedTextError> {
+    if !allow_empty && value.is_empty() {
+        Some(BoundedTextError::Empty)
+    } else if value.len() > maximum {
+        Some(BoundedTextError::TooLong)
+    } else if contains_text_control(value) {
+        Some(BoundedTextError::Invalid)
+    } else {
+        None
+    }
+}
+
 fn validate_bounded_text(
     field: DescriptorField,
     value: &str,
     maximum: usize,
     allow_empty: bool,
 ) -> Result<(), DescriptorError> {
-    if !allow_empty && value.is_empty() {
-        return Err(DescriptorError::EmptyField { field });
-    }
-    if value.len() > maximum {
-        return Err(DescriptorError::ValueTooLong {
+    match bounded_text_error(value, maximum, allow_empty) {
+        Some(BoundedTextError::Empty) => Err(DescriptorError::EmptyField { field }),
+        Some(BoundedTextError::TooLong) => Err(DescriptorError::ValueTooLong {
             field,
             actual: value.len(),
             maximum,
-        });
-    }
-    if value.chars().any(char::is_control) {
-        return Err(DescriptorError::InvalidValue {
+        }),
+        Some(BoundedTextError::Invalid) => Err(DescriptorError::InvalidValue {
             field,
             value: value.into(),
-        });
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn validate_docs_path(path: &str) -> Result<(), DescriptorError> {
     validate_bounded_text(DescriptorField::DocsPath, path, MAX_DOCS_PATH_BYTES, false)?;
-    let invalid = path.starts_with('/')
-        || path.contains('\\')
-        || path.contains(':')
-        || path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..");
-    if invalid {
+    if !is_docs_path(path) {
         return Err(DescriptorError::InvalidValue {
             field: DescriptorField::DocsPath,
             value: path.into(),
@@ -1046,7 +1416,69 @@ fn validate_docs_path(path: &str) -> Result<(), DescriptorError> {
     Ok(())
 }
 
-fn is_media_type_byte(byte: u8) -> bool {
+const fn contains_text_control(value: &str) -> bool {
+    // Unicode Cc consists exactly of ASCII controls, DEL, and UTF-8 C1 controls.
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte <= 0x1f
+            || byte == 0x7f
+            || (byte == 0xc2
+                && index + 1 < bytes.len()
+                && bytes[index + 1] >= 0x80
+                && bytes[index + 1] <= 0x9f)
+        {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+const fn is_docs_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let mut start = 0;
+    let mut index = 0;
+    loop {
+        if index == bytes.len() || bytes[index] == b'/' {
+            let length = index - start;
+            if length == 0
+                || (length == 1 && bytes[start] == b'.')
+                || (length == 2 && bytes[start] == b'.' && bytes[start + 1] == b'.')
+            {
+                return false;
+            }
+            if index == bytes.len() {
+                return true;
+            }
+            start = index + 1;
+        } else if bytes[index] == b'\\' || bytes[index] == b':' {
+            return false;
+        }
+        index += 1;
+    }
+}
+
+const fn is_media_type(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let mut slash_seen = false;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'/' {
+            if slash_seen || index == 0 || index + 1 == bytes.len() {
+                return false;
+            }
+            slash_seen = true;
+        } else if !is_media_type_byte(bytes[index]) {
+            return false;
+        }
+        index += 1;
+    }
+    slash_seen
+}
+
+const fn is_media_type_byte(byte: u8) -> bool {
     byte.is_ascii_lowercase()
         || byte.is_ascii_digit()
         || matches!(
@@ -1055,14 +1487,17 @@ fn is_media_type_byte(byte: u8) -> bool {
         )
 }
 
-fn is_canonical_label(value: &str) -> bool {
+const fn is_canonical_label(value: &str) -> bool {
+    let bytes = value.as_bytes();
     let mut previous_separator = true;
-    for byte in value.bytes() {
-        match byte {
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
             b'a'..=b'z' | b'0'..=b'9' => previous_separator = false,
             b'-' if !previous_separator => previous_separator = true,
             _ => return false,
         }
+        index += 1;
     }
     !previous_separator
 }
@@ -1070,6 +1505,53 @@ fn is_canonical_label(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const STATIC_HARD_CAPS: TextHardCaps = match TextHardCaps::new(1024, 2048, 512, 128, 4096) {
+        Ok(caps) => caps,
+        Err(_) => panic!("invalid fixture hard caps"),
+    };
+    const STATIC_ROLES: &[(DependencyRoleId, DependencyRequirement)] = &[
+        (
+            DependencyRoleId::from_static("material.library"),
+            DependencyRequirement::Optional,
+        ),
+        (
+            DependencyRoleId::from_static("texture.image"),
+            DependencyRequirement::Required,
+        ),
+    ];
+
+    const fn static_declaration() -> StaticFormatDescriptor {
+        StaticFormatDescriptor {
+            id: FormatId::from_static("obj"),
+            display_name: "Wavefront OBJ",
+            extensions: &["a", "obj", "z"],
+            media_types: &["model/obj", "text/plain"],
+            encoding: FormatEncoding::Text,
+            text_profile: Some(TextProfile::from_static(
+                STATIC_HARD_CAPS,
+                &[TextSourceEncoding::Utf8],
+                TextBomPolicy::Forbidden,
+                &[TextNewline::Lf, TextNewline::CrLf],
+                TextLexicalMode::AsciiSyntaxUtf8Values,
+                &[
+                    TextDecodingMode::RejectInvalid,
+                    TextDecodingMode::ReplaceInvalidUtf8,
+                ],
+                TextControlPolicy::AllowHorizontalTab,
+            )),
+            capabilities: &[
+                (FormatCapability::Geometry, CapabilityStatus::Supported),
+                (FormatCapability::Materials, CapabilityStatus::Partial),
+            ],
+            dependency_roles: STATIC_ROLES,
+            notes: "Fixture notes",
+            docs_path: Some("docs/formats/obj.md"),
+        }
+    }
+
+    static STATIC_DECLARATION: StaticFormatDescriptor = static_declaration();
+    const STATIC_DESCRIPTOR: FormatDescriptor = FormatDescriptor::from_static(&STATIC_DECLARATION);
 
     fn text_hard_caps() -> TextHardCaps {
         TextHardCaps::new(1024, 2048, 512, 128, 4096).unwrap()
@@ -1099,6 +1581,236 @@ mod tests {
             .encoding(FormatEncoding::Text)
             .text_profile(text_profile())
             .capabilities([(FormatCapability::Geometry, CapabilityStatus::Supported)])
+    }
+
+    #[test]
+    fn static_and_owned_descriptors_have_equal_claims_and_exact_iterators() {
+        let borrowed = STATIC_DESCRIPTOR;
+        let owned = descriptor()
+            .extensions(["z", "obj", "a"])
+            .media_types(["text/plain", "model/obj"])
+            .capabilities([
+                (FormatCapability::Materials, CapabilityStatus::Partial),
+                (FormatCapability::Geometry, CapabilityStatus::Supported),
+            ])
+            .dependency_roles([
+                (
+                    DependencyRoleId::new("texture.image").unwrap(),
+                    DependencyRequirement::Required,
+                ),
+                (
+                    DependencyRoleId::new("material.library").unwrap(),
+                    DependencyRequirement::Optional,
+                ),
+            ])
+            .notes("Fixture notes")
+            .docs_path("docs/formats/obj.md")
+            .build()
+            .unwrap();
+        assert_eq!(borrowed, owned);
+        assert_eq!(owned, borrowed);
+        assert_eq!(borrowed.clone(), owned.clone());
+        assert_eq!(borrowed.text_profile(), Some(&text_profile()));
+        assert_ne!(borrowed, descriptor().build().unwrap());
+
+        for descriptor in [&borrowed, &owned] {
+            let mut extensions = descriptor.extensions();
+            assert_eq!(extensions.len(), 3);
+            assert_eq!(extensions.next(), Some("a"));
+            assert_eq!(extensions.size_hint(), (2, Some(2)));
+            assert_eq!(extensions.collect::<Vec<_>>(), ["obj", "z"]);
+
+            let mut media_types = descriptor.media_types();
+            assert_eq!(media_types.len(), 2);
+            assert_eq!(media_types.next(), Some("model/obj"));
+            assert_eq!(media_types.len(), 1);
+            assert_eq!(media_types.next(), Some("text/plain"));
+            assert_eq!(media_types.len(), 0);
+
+            let mut capabilities = descriptor.capabilities();
+            assert_eq!(capabilities.len(), 2);
+            assert_eq!(
+                capabilities.next(),
+                Some((FormatCapability::Geometry, CapabilityStatus::Supported))
+            );
+            assert_eq!(capabilities.len(), 1);
+            assert_eq!(
+                capabilities.next(),
+                Some((FormatCapability::Materials, CapabilityStatus::Partial))
+            );
+            assert_eq!(capabilities.len(), 0);
+            assert_eq!(
+                descriptor.capability_status(FormatCapability::Materials),
+                Some(CapabilityStatus::Partial)
+            );
+            assert_eq!(
+                descriptor.capability_status(FormatCapability::Animation),
+                None
+            );
+
+            let mut roles = descriptor.dependency_roles();
+            assert_eq!(roles.len(), 2);
+            let (role, requirement) = roles.next().unwrap();
+            assert_eq!(role.as_str(), "material.library");
+            assert_eq!(requirement, DependencyRequirement::Optional);
+            assert_eq!(roles.len(), 1);
+            let (role, requirement) = roles.next().unwrap();
+            assert_eq!(role.as_str(), "texture.image");
+            assert_eq!(requirement, DependencyRequirement::Required);
+            assert_eq!(roles.len(), 0);
+            assert_eq!(descriptor.dependency_requirement(role), Some(requirement));
+            assert_eq!(
+                descriptor.dependency_requirement(&DependencyRoleId::new("missing").unwrap()),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn static_descriptor_readers_borrow_original_declaration() {
+        let descriptor = STATIC_DESCRIPTOR.clone();
+        assert!(std::ptr::eq(descriptor.id(), &STATIC_DECLARATION.id));
+        assert!(std::ptr::eq(
+            descriptor.display_name(),
+            STATIC_DECLARATION.display_name
+        ));
+        assert!(std::ptr::eq(
+            descriptor.extensions().next().unwrap(),
+            STATIC_DECLARATION.extensions[0]
+        ));
+        assert!(std::ptr::eq(
+            descriptor.media_types().next().unwrap(),
+            STATIC_DECLARATION.media_types[0]
+        ));
+        assert!(std::ptr::eq(
+            descriptor.text_profile().unwrap(),
+            STATIC_DECLARATION.text_profile.as_ref().unwrap()
+        ));
+        assert!(std::ptr::eq(
+            descriptor.dependency_roles().next().unwrap().0,
+            &STATIC_DECLARATION.dependency_roles[0].0
+        ));
+        assert!(std::ptr::eq(descriptor.notes(), STATIC_DECLARATION.notes));
+        assert!(std::ptr::eq(
+            descriptor.docs_path().unwrap(),
+            STATIC_DECLARATION.docs_path.unwrap()
+        ));
+    }
+
+    #[test]
+    fn static_declarations_reject_invalid_claims() {
+        static INVALID: &[StaticFormatDescriptor] = &[
+            StaticFormatDescriptor {
+                extensions: &["z", "a"],
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                extensions: &["obj", "obj"],
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                extensions: &[".OBJ"],
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                extensions: &["obj"; MAX_EXTENSION_COUNT + 1],
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                media_types: &["text/plain", "model/obj"],
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                media_types: &["text/plain/extra"],
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                capabilities: &[
+                    (FormatCapability::Geometry, CapabilityStatus::Supported),
+                    (FormatCapability::Geometry, CapabilityStatus::Partial),
+                ],
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                dependency_roles: &[
+                    (
+                        DependencyRoleId::from_static("texture.image"),
+                        DependencyRequirement::Required,
+                    ),
+                    (
+                        DependencyRoleId::from_static("material.library"),
+                        DependencyRequirement::Optional,
+                    ),
+                ],
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                display_name: "Invalid\u{85}name",
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                text_profile: None,
+                ..static_declaration()
+            },
+            StaticFormatDescriptor {
+                docs_path: Some("docs/../private.md"),
+                ..static_declaration()
+            },
+        ];
+        for (index, declaration) in INVALID.iter().enumerate() {
+            assert!(
+                std::panic::catch_unwind(|| FormatDescriptor::from_static(declaration)).is_err(),
+                "invalid static declaration {index} was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn static_profiles_reject_invalid_sets_and_recovery() {
+        for newlines in [
+            &[][..],
+            &[TextNewline::Lf, TextNewline::Lf][..],
+            &[TextNewline::Cr, TextNewline::Lf][..],
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| TextProfile::from_static(
+                    STATIC_HARD_CAPS,
+                    &[TextSourceEncoding::Utf8],
+                    TextBomPolicy::Forbidden,
+                    newlines,
+                    TextLexicalMode::Utf8Document,
+                    &[TextDecodingMode::RejectInvalid],
+                    TextControlPolicy::RejectAll,
+                ))
+                .is_err()
+            );
+        }
+        for (lexical_mode, decoding_modes) in [
+            (
+                TextLexicalMode::Utf8Document,
+                &[TextDecodingMode::ReplaceInvalidUtf8][..],
+            ),
+            (
+                TextLexicalMode::AsciiOnly,
+                &[
+                    TextDecodingMode::RejectInvalid,
+                    TextDecodingMode::ReplaceInvalidUtf8,
+                ][..],
+            ),
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| TextProfile::from_static(
+                    STATIC_HARD_CAPS,
+                    &[TextSourceEncoding::Utf8],
+                    TextBomPolicy::Forbidden,
+                    &[TextNewline::Lf],
+                    lexical_mode,
+                    decoding_modes,
+                    TextControlPolicy::RejectAll,
+                ))
+                .is_err()
+            );
+        }
     }
 
     #[test]

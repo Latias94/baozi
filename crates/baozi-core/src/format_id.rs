@@ -19,10 +19,28 @@ pub struct FormatId {
 
 impl FormatId {
     pub fn new(value: impl AsRef<str>) -> Result<Self, FormatIdError> {
-        let value = value.as_ref();
-        validate_format_id(value)?;
+        Self::from_value(value.as_ref())
+    }
+
+    /// Constructs a literal identity, rejecting invalid declarations during constant evaluation.
+    pub const fn from_static(value: &'static str) -> Self {
+        match Self::from_value(value) {
+            Ok(id) => id,
+            Err(_) => panic!("invalid static format identity"),
+        }
+    }
+
+    const fn from_value(value: &str) -> Result<Self, FormatIdError> {
+        if let Err(cause) = validate_format_id(value) {
+            return Err(cause);
+        }
         let mut bytes = [0; MAX_FORMAT_ID_LEN];
-        bytes[..value.len()].copy_from_slice(value.as_bytes());
+        let source = value.as_bytes();
+        let mut index = 0;
+        while index < source.len() {
+            bytes[index] = source[index];
+            index += 1;
+        }
         Ok(Self { bytes })
     }
 
@@ -130,7 +148,7 @@ pub enum FormatIdError {
     InvalidSeparator { offset: usize },
 }
 
-pub(crate) fn validate_format_id(value: &str) -> Result<(), FormatIdError> {
+pub(crate) const fn validate_format_id(value: &str) -> Result<(), FormatIdError> {
     if value.is_empty() {
         return Err(FormatIdError::Empty);
     }
@@ -142,25 +160,28 @@ pub(crate) fn validate_format_id(value: &str) -> Result<(), FormatIdError> {
     }
 
     let mut previous_was_separator = true;
-    let mut last_separator_offset = None;
-    for (offset, byte) in value.bytes().enumerate() {
+    let mut last_separator_offset = 0;
+    let mut offset = 0;
+    let bytes = value.as_bytes();
+    while offset < bytes.len() {
+        let byte = bytes[offset];
         match byte {
             b'a'..=b'z' | b'0'..=b'9' => {
                 previous_was_separator = false;
-                last_separator_offset = None;
             }
             b'-' | b'.' if !previous_was_separator => {
                 previous_was_separator = true;
-                last_separator_offset = Some(offset);
+                last_separator_offset = offset;
             }
             b'-' | b'.' => return Err(FormatIdError::InvalidSeparator { offset }),
             _ => return Err(FormatIdError::InvalidByte { offset }),
         }
+        offset += 1;
     }
 
     if previous_was_separator {
         return Err(FormatIdError::InvalidSeparator {
-            offset: last_separator_offset.unwrap_or(0),
+            offset: last_separator_offset,
         });
     }
     Ok(())
@@ -227,12 +248,14 @@ mod tests {
 
     #[test]
     fn cloning_and_string_conversion_need_no_identifier_allocation() {
+        const STATIC: FormatId = FormatId::from_static("org.example.asset-format");
         let value = FormatId::new("org.example.asset-format").unwrap();
         let cloned = value.clone();
         let from_string = FormatId::try_from(String::from("org.example.asset-format")).unwrap();
 
         assert_eq!(cloned, value);
         assert_eq!(from_string, value);
+        assert_eq!(STATIC, value);
         assert_eq!(std::mem::size_of::<FormatId>(), MAX_FORMAT_ID_LEN);
     }
 

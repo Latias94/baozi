@@ -54,6 +54,12 @@ the public parser interface.
 
 ## Parser Contract
 
+- For literal format claims, define a checked constant with `StaticFormatDescriptor` and
+  `FormatDescriptor::from_static`, then return its clone from `Format::descriptor`. Author static
+  lists in canonical sorted order; const construction rejects malformed or duplicate claims.
+  `FormatId::from_static`, `DependencyRoleId::from_static` and `TextProfile::from_static` keep
+  the same identity/text rules without rebuilding declarations at registration. Use the existing
+  dynamic descriptor builder when an extension actually owns metadata created at runtime.
 - Implement `Format` with one concrete associated `Options` type. Compile bounded defaults once at
   registry freeze; use `NoFormatOptions` for formats without options. A format with serialized
   options declares its `FormatOptionSchema` and compiles the submitted layers against typed defaults

@@ -22,8 +22,8 @@ use baozi_import::{
     DetectionResult, DetectionScope, Format, FormatCapability, FormatDescriptor, FormatEncoding,
     FormatOptionLayers, FormatOptionSchema, OptionCompileError, OptionCompileScope, ParseContext,
     ParseResult, Probe, ReadHint, RegistryBuildScope, RegistryBuilder, RegistryRegistrationError,
-    TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCaps, TextLexicalMode, TextNewline,
-    TextProfile, TextSourceEncoding,
+    StaticFormatDescriptor, TextBomPolicy, TextControlPolicy, TextDecodingMode, TextHardCaps,
+    TextLexicalMode, TextNewline, TextProfile, TextSourceEncoding,
 };
 
 /// Stable identity of the selected glTF 2.0 and GLB profile.
@@ -34,74 +34,77 @@ const EXTERNAL_IMAGE_ROLE: &str = "external-image";
 /// Imports the selected glTF 2.0 and GLB profile documented in `docs/formats/gltf.md`.
 pub struct GltfImporter;
 
+const FORMAT_DESCRIPTOR: FormatDescriptor = FormatDescriptor::from_static(
+    &StaticFormatDescriptor {
+        id: FormatId::from_static(FORMAT_ID),
+        display_name: "glTF 2.0",
+        extensions: &["glb", "gltf"],
+        media_types: &["model/gltf+json", "model/gltf-binary"],
+        encoding: FormatEncoding::TextOrBinary,
+        text_profile: Some(text_profile()),
+        capabilities: &[
+            (FormatCapability::Geometry, CapabilityStatus::Partial),
+            (FormatCapability::Hierarchy, CapabilityStatus::Supported),
+            (FormatCapability::Materials, CapabilityStatus::Partial),
+            (FormatCapability::Textures, CapabilityStatus::ParsedLossy),
+            (FormatCapability::CamerasLights, CapabilityStatus::Partial),
+            (FormatCapability::Animation, CapabilityStatus::Partial),
+            (FormatCapability::Skinning, CapabilityStatus::Partial),
+            (FormatCapability::MorphTargets, CapabilityStatus::Partial),
+            (FormatCapability::Metadata, CapabilityStatus::Partial),
+            (
+                FormatCapability::CompressionContainers,
+                CapabilityStatus::Unsupported,
+            ),
+            (
+                FormatCapability::CoordinatesUnits,
+                CapabilityStatus::Supported,
+            ),
+            (FormatCapability::Diagnostics, CapabilityStatus::Supported),
+            (FormatCapability::ResourceLimits, CapabilityStatus::Partial),
+        ],
+        dependency_roles: &[
+            (external_buffer_role(), DependencyRequirement::Required),
+            (external_image_role(), DependencyRequirement::Required),
+        ],
+        notes: "selected-scene glTF 2.0/GLB PBR/unlit, skin, morph, and TRS animation profile; see exact restrictions",
+        docs_path: Some("docs/formats/gltf.md"),
+    },
+);
+
 /// Describes the supported glTF profile and its explicit partial capabilities.
 pub fn format_descriptor() -> FormatDescriptor {
-    FormatDescriptor::builder(
-        FormatId::new(FORMAT_ID).expect("static glTF format id must be valid"),
-        "glTF 2.0",
+    FORMAT_DESCRIPTOR.clone()
+}
+
+const fn text_profile() -> TextProfile {
+    let hard_caps = match TextHardCaps::new(
+        512 * 1024 * 1024,
+        512 * 1024 * 1024,
+        64 * 1024 * 1024,
+        1_000_000_000,
+        64 * 1024 * 1024,
+    ) {
+        Ok(value) => value,
+        Err(_) => panic!("static glTF text hard caps must be valid"),
+    };
+    TextProfile::from_static(
+        hard_caps,
+        &[TextSourceEncoding::Utf8],
+        TextBomPolicy::Forbidden,
+        &[TextNewline::Lf, TextNewline::CrLf, TextNewline::Cr],
+        TextLexicalMode::Utf8Document,
+        &[TextDecodingMode::RejectInvalid],
+        TextControlPolicy::AllowHorizontalTab,
     )
-    .extensions(["glb", "gltf"])
-    .media_types(["model/gltf+json", "model/gltf-binary"])
-    .encoding(FormatEncoding::TextOrBinary)
-    .text_profile(text_profile())
-    .capabilities([
-        (FormatCapability::Geometry, CapabilityStatus::Partial),
-        (FormatCapability::Hierarchy, CapabilityStatus::Supported),
-        (FormatCapability::Materials, CapabilityStatus::Partial),
-        (FormatCapability::Textures, CapabilityStatus::ParsedLossy),
-        (FormatCapability::CamerasLights, CapabilityStatus::Partial),
-        (FormatCapability::Animation, CapabilityStatus::Partial),
-        (FormatCapability::Skinning, CapabilityStatus::Partial),
-        (FormatCapability::MorphTargets, CapabilityStatus::Partial),
-        (FormatCapability::Metadata, CapabilityStatus::Partial),
-        (
-            FormatCapability::CompressionContainers,
-            CapabilityStatus::Unsupported,
-        ),
-        (
-            FormatCapability::CoordinatesUnits,
-            CapabilityStatus::Supported,
-        ),
-        (FormatCapability::Diagnostics, CapabilityStatus::Supported),
-        (FormatCapability::ResourceLimits, CapabilityStatus::Partial),
-    ])
-    .dependency_roles([
-        (external_buffer_role(), DependencyRequirement::Required),
-        (external_image_role(), DependencyRequirement::Required),
-    ])
-    .notes("selected-scene glTF 2.0/GLB PBR/unlit, skin, morph, and TRS animation profile; see exact restrictions")
-    .docs_path("docs/formats/gltf.md")
-    .build()
-    .expect("static glTF descriptor must be valid")
 }
 
-fn text_profile() -> TextProfile {
-    TextProfile::builder(
-        TextHardCaps::new(
-            512 * 1024 * 1024,
-            512 * 1024 * 1024,
-            64 * 1024 * 1024,
-            1_000_000_000,
-            64 * 1024 * 1024,
-        )
-        .expect("static glTF text hard caps must be valid"),
-    )
-    .source_encodings([TextSourceEncoding::Utf8])
-    .bom_policy(TextBomPolicy::Forbidden)
-    .newlines([TextNewline::Lf, TextNewline::CrLf, TextNewline::Cr])
-    .lexical_mode(TextLexicalMode::Utf8Document)
-    .decoding_modes([TextDecodingMode::RejectInvalid])
-    .control_policy(TextControlPolicy::AllowHorizontalTab)
-    .build()
-    .expect("static glTF text profile must be valid")
+pub(crate) const fn external_buffer_role() -> DependencyRoleId {
+    DependencyRoleId::from_static(EXTERNAL_BUFFER_ROLE)
 }
 
-pub(crate) fn external_buffer_role() -> DependencyRoleId {
-    DependencyRoleId::new(EXTERNAL_BUFFER_ROLE).expect("static glTF dependency role must be valid")
-}
-
-pub(crate) fn external_image_role() -> DependencyRoleId {
-    DependencyRoleId::new(EXTERNAL_IMAGE_ROLE).expect("static glTF dependency role must be valid")
+pub(crate) const fn external_image_role() -> DependencyRoleId {
+    DependencyRoleId::from_static(EXTERNAL_IMAGE_ROLE)
 }
 
 impl Format for GltfImporter {
