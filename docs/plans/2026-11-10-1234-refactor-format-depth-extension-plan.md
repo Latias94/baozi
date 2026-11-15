@@ -61,6 +61,16 @@ phase: omitted-resource validity, extension declarations and matrix-target anima
 owners. A narrower acceptance policy is feasible but unselected and unpriced. No further global
 validation deletion experiment follows from this small interval.
 
+**Subsequent linked-code falsifier, 2026-11-16:** The
+[source-error payload helper experiment](../reviews/2026-11-16-payload-source-error-boundary.md)
+tests a private numerical/source responsibility split after a bounded review rejects universal
+control erasure. Four actual payload instances remain; factoring reduces their ranges and the
+complete text section by only500B. The predeclared8KiB screen fails. Retire the exact one-file
+patch after SHA/HEAD verification and restore all606runtime/937source inputs, with no further
+candidate tests, timing, hints or layout variants. SourceEdoes not belong to ordinary numerical
+helpers semantically, but this factoring does not establish a meaningful linked or elapsed repair.
+Accepted runtime1beb6119and latest complete qualificationb4f9765c remain unchanged; goalactive.
+
 **Latest complete qualification, 2026-11-16:** The
 [host-local work migration](../reviews/2026-11-16-host-local-work-admission.md) removes the
 independent global producer/frame/pending protocol across all four actual hosts, unused raw
