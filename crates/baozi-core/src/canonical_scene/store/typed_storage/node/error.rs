@@ -37,10 +37,6 @@ pub(in crate::canonical_scene::store) enum NodeAuthoringSemanticError {
     #[error("node authoring accounting overflowed for {dimension}")]
     AccountingOverflow { dimension: &'static str },
     #[error(
-        "authored transform scalar count {scalar_count} exceeds the u32 canonical sequence domain"
-    )]
-    TransformDomainTooLarge { scalar_count: u64 },
-    #[error(
         "root reference {root} at roots[{root_index}] is outside authored node count {node_count}"
     )]
     RootOutOfRange {

@@ -331,6 +331,15 @@ rounds pass semantics, but four/three paths remain above 3x; the common identiti
 Prepare file/memory and STL1 memory Import. All five RSS ratios pass. U9 and the active parent
 goal remain open; this is source simplification, not a claim that the small-model cause is solved.
 
+**2026-11-15 Node transform-domain follow-up.** The
+[four-file deletion](../reviews/2026-11-15-node-transform-domain.md) removes an unused aggregate
+transform-scalar counter/u32 rejection and its public error protocol. Nodes already store closed
+Matrix/TRS values inline; actual node IDs and the independent u64 semantic-cell/byte/work budgets
+remain. Workspace all-target/all-feature check, 710 Core tests/four existing skips, strict Core
+Clippy and fmt pass. This intentionally removes a public error variant; no compatibility facade
+or performance improvement is claimed. The latest full timing/RSS/package checkpoint remains
+the preceding `1348c17` source; the parent acceptance goal is still open.
+
 ## Product Contract
 
 ### Summary

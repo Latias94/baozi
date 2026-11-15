@@ -276,10 +276,6 @@ pub enum SceneValidationError {
     )]
     NodeDomainTooLarge { authored_nodes: usize },
     #[error(
-        "authored transform scalar count {scalar_count} exceeds the u32 canonical sequence domain"
-    )]
-    TransformDomainTooLarge { scalar_count: u64 },
-    #[error(
         "root reference {root} at roots[{root_index}] is outside authored node count {node_count}"
     )]
     RootOutOfRange {
@@ -1207,7 +1203,6 @@ impl SceneValidationError {
             | Self::MetadataKeyOrder { .. } => SceneValidationDomain::Profile,
             Self::RootsAbsent
             | Self::NodeDomainTooLarge { .. }
-            | Self::TransformDomainTooLarge { .. }
             | Self::RootOutOfRange { .. }
             | Self::DuplicateRoot { .. }
             | Self::RootHasParent { .. }
@@ -1396,7 +1391,6 @@ impl SceneValidationError {
             Self::InputCountDomainExceeded { .. } => "scene.input-count-domain-exceeded",
             Self::RootsAbsent => "node.roots-absent",
             Self::NodeDomainTooLarge { .. } => "node.node-domain-too-large",
-            Self::TransformDomainTooLarge { .. } => "node.transform-domain-too-large",
             Self::RootOutOfRange { .. } => "node.root-out-of-range",
             Self::DuplicateRoot { .. } => "node.duplicate-root",
             Self::RootHasParent { .. } => "node.root-has-parent",

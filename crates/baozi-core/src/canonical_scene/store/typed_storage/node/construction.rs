@@ -181,7 +181,6 @@ struct CompilationContext<'control, C: CanonicalAuthoringControl> {
     edges: u64,
     references: u64,
     semantic_cells: u64,
-    transform_scalars: u64,
 }
 
 impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
@@ -194,7 +193,6 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
             edges: 0,
             references: 0,
             semantic_cells: 0,
-            transform_scalars: 0,
         }
     }
 
@@ -279,17 +277,6 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
             AuthoredTransformKind::Matrix => MATRIX_SCALARS_PER_NODE,
             AuthoredTransformKind::Trs => TRS_SCALARS_PER_NODE,
         };
-        let transform_scalars = self.transform_scalars.checked_add(scalars).ok_or(
-            NodeAuthoringSemanticError::AccountingOverflow {
-                dimension: "canonical transform scalars",
-            },
-        )?;
-        if transform_scalars > u64::from(u32::MAX) {
-            return Err(NodeAuthoringSemanticError::TransformDomainTooLarge {
-                scalar_count: transform_scalars,
-            }
-            .into());
-        }
         // Both attachment slots and each present target contribute logical cells.
         // They move here from spatial measurement and enter the Scene aggregate once.
         let semantic_cells = self
@@ -305,7 +292,6 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
             self.limits.max_payload_cells(),
         )?;
         self.add_relation(attachments)?;
-        self.transform_scalars = transform_scalars;
         self.semantic_cells = semantic_cells;
         Ok(())
     }

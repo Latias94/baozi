@@ -168,11 +168,6 @@ pub(super) fn node_validation_error(
         Source::NodeDomainTooLarge { authored_nodes } => SceneValidationError::NodeDomainTooLarge {
             authored_nodes: *authored_nodes,
         },
-        Source::TransformDomainTooLarge { scalar_count } => {
-            SceneValidationError::TransformDomainTooLarge {
-                scalar_count: *scalar_count,
-            }
-        }
         Source::RootOutOfRange {
             root_index,
             root,

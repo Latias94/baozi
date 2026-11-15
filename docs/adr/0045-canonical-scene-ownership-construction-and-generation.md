@@ -802,6 +802,11 @@ Closed `AuthoredTransform` values remain closed in `StoredTransform`; reads do n
 revalidate their Matrix/TRS payloads. Space qualifies actual converted Matrix/TRS results at its
 source-bound writer without recalculating the same transformation over the finished tables.
 
+The u32 node domain addresses actual node rows and their synthetic root. Authored Matrix/TRS
+component totals belong to the independent u64 semantic-cell budget; no aggregate transform
+scalar sequence or u32 scalar-domain rejection exists. Inline transform bytes are included in
+the actual node-row capacity plan. Readers and snapshots consume the original per-node value.
+
 Deformation measurements bind original input, actual geometry and the original node map. Empty
 logical/primitive/instance slices independently omit their tables. A globally empty batch retains
 implicit defaults as described above; a nonempty batch's writer emits aligned final defaults for
