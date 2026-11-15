@@ -29,7 +29,6 @@ fn emission_retains_authored_strength_presence_and_bits_separately_from_rgb() {
             factors.emission().strength().map(f32::to_bits),
             strength.map(f32::to_bits)
         );
-        factors.validate().unwrap();
 
         let black = EmissionFactors::try_new(Vec3::ZERO, strength).unwrap();
         assert_eq!(
@@ -149,7 +148,6 @@ fn independent_lobes_preserve_hdr_signed_zero_subnormals_and_unlit_fallback() {
     );
     assert_eq!(factors.clearcoat().unwrap().roughness().to_bits(), 1);
     let allocations = allocation_counter::measure(|| {
-        factors.validate().unwrap();
         for shading in [
             ShadingModel::Unspecified,
             ShadingModel::Unlit,
@@ -167,7 +165,7 @@ fn independent_lobes_preserve_hdr_signed_zero_subnormals_and_unlit_fallback() {
     let transmission_only = MaterialFactors::empty()
         .with_transmission(Some(TransmissionFactors::try_new(0.75).unwrap()));
     assert_eq!(transmission_only.thickness(), None);
-    transmission_only.validate().unwrap();
+    assert_eq!(transmission_only.transmission().unwrap().factor(), 0.75);
     assert_eq!(
         factors
             .with_pbr_metallic_roughness(None)
@@ -269,75 +267,6 @@ fn checked_leaves_reject_invalid_values_with_the_exact_authored_field() {
                 Err(MaterialFactorError::OutsideUnitInterval { field })
             );
         }
-    }
-}
-
-#[test]
-fn actual_values_revalidate_every_new_field_even_with_zero_emission_and_unlit() {
-    let empty = MaterialFactors::empty();
-    let cases = [
-        (
-            empty.with_emission(EmissionFactors {
-                factor: Vec3::new(f32::NAN, 0.0, 0.0),
-                strength: None,
-            }),
-            MaterialFactorField::Emissive,
-        ),
-        (
-            empty.with_emission(EmissionFactors {
-                factor: Vec3::ZERO,
-                strength: Some(f32::NAN),
-            }),
-            MaterialFactorField::EmissiveStrength,
-        ),
-        (
-            empty.with_clearcoat(Some(ClearcoatFactors {
-                factor: f32::NAN,
-                roughness: 0.0,
-            })),
-            MaterialFactorField::Clearcoat,
-        ),
-        (
-            empty.with_clearcoat(Some(ClearcoatFactors {
-                factor: 0.0,
-                roughness: f32::NAN,
-            })),
-            MaterialFactorField::ClearcoatRoughness,
-        ),
-        (
-            empty.with_transmission(Some(TransmissionFactors { factor: f32::NAN })),
-            MaterialFactorField::Transmission,
-        ),
-        (
-            empty.with_thickness(Some(ThicknessFactors {
-                thickness: f32::NAN,
-            })),
-            MaterialFactorField::Thickness,
-        ),
-        (
-            empty.with_sheen(Some(SheenFactors {
-                color: Vec3::new(0.0, f32::NAN, 0.0),
-                roughness: 0.0,
-            })),
-            MaterialFactorField::SheenColor,
-        ),
-        (
-            empty.with_sheen(Some(SheenFactors {
-                color: Vec3::ZERO,
-                roughness: f32::NAN,
-            })),
-            MaterialFactorField::SheenRoughness,
-        ),
-    ];
-    for (factors, field) in cases {
-        let expected = MaterialFactorError::NonFinite { field };
-        let allocations = allocation_counter::measure(|| {
-            assert_eq!(factors.validate(), Err(expected));
-            let semantics =
-                MaterialSemantics::new(ShadingModel::Unlit, AlphaMode::Opaque, false, factors);
-            assert_eq!(semantics.factors().validate(), Err(expected));
-        });
-        assert_eq!(allocations.count_total, 0);
     }
 }
 

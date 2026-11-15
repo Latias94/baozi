@@ -104,3 +104,13 @@ the interface restriction and its new internal completion precondition. No perfo
 retained. Fresh STL/Prepare reviews identify one executable shared material revalidation candidate;
 they establish no new major elapsed cause. This also rules out promoting another static action
 check count as the explanation for the current small-model gap.
+
+The subsequent [closed-appearance deletion](2026-11-15-closed-appearance-values.md) removes actual
+revalidation of private checked leaves in fresh/Space writers, five unused methods and three
+corruption-only hooks. Constructor input rejection, cross-field rules and actual storage/control
+remain. The matched two-STL comparison is neutral; the deletion is retained for the existing type
+boundary, with no speedup claim. Current complete 2x110 output/precision checks pass, but OBJ1
+Prepare remains 39.604/40.167 us versus 4.9375/5.1875 us and STL1 Import 96.521/94.771 us versus
+18.2495/17.813 us. The current numerical export and same-method RSS belong to this six-file
+source; they do not requalify the older package archives or demonstrate that accounting is the
+major cause. Refresh current large-OBJ cost attribution before reusing its older CPU shares.

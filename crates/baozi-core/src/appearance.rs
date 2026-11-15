@@ -100,15 +100,6 @@ impl AlphaMode {
             Self::Opaque | Self::Blend => None,
         }
     }
-
-    pub(crate) fn validate(self) -> Result<(), MaterialFactorError> {
-        match self {
-            Self::Mask(cutoff) => {
-                validate_unit_factor(cutoff.get(), MaterialFactorField::AlphaCutoff)
-            }
-            Self::Opaque | Self::Blend => Ok(()),
-        }
-    }
 }
 
 mod factors;
@@ -306,12 +297,6 @@ impl TextureChannelSwizzle {
     pub const fn lane_count(self) -> u8 {
         self.lane_count
     }
-
-    pub(crate) fn is_valid(self) -> bool {
-        self.channels
-            .get(..usize::from(self.lane_count))
-            .is_some_and(|channels| Self::try_new(channels).is_ok())
-    }
 }
 
 /// Why a fixed channel swizzle was rejected.
@@ -385,10 +370,6 @@ impl TextureTransform {
     pub const fn scale(self) -> Vec2 {
         self.scale
     }
-
-    pub(crate) fn validate(self) -> Result<(), TextureTransformError> {
-        Self::try_new(self.offset, self.rotation_radians, self.scale).map(|_| ())
-    }
 }
 
 impl Default for TextureTransform {
@@ -433,10 +414,6 @@ impl TextureStrength {
 
     pub const fn get(self) -> f32 {
         self.0
-    }
-
-    pub(crate) fn validate(self) -> Result<(), TextureStrengthError> {
-        Self::try_new(self.0).map(|_| ())
     }
 }
 
@@ -857,7 +834,8 @@ fn validate_binding_strength(
         TextureStrengthRequirement::UnitInterval => (0.0..=1.0).contains(&value),
         TextureStrengthRequirement::Nonnegative => value >= 0.0,
         TextureStrengthRequirement::ExactlyOne => value == 1.0,
-        TextureStrengthRequirement::FiniteSigned => value.is_finite(),
+        // TextureStrength construction already guarantees finiteness.
+        TextureStrengthRequirement::FiniteSigned => true,
     };
     if valid {
         Ok(())
@@ -1136,6 +1114,12 @@ mod tests {
         assert_eq!(
             TextureStrength::try_new(f32::INFINITY),
             Err(TextureStrengthError::NonFinite)
+        );
+        assert_eq!(
+            TextureTransform::try_new(Vec2::ZERO, 0.0, Vec2::new(f32::NAN, 1.0)),
+            Err(TextureTransformError::NonFinite {
+                component: TextureTransformComponent::Scale,
+            })
         );
         let hostile = "private-path\ncredential";
         let error = TextureSourceKey::try_new(hostile).expect_err("control text must fail");
@@ -1437,7 +1421,6 @@ mod tests {
         );
         assert_eq!(semantics.channel_mapping().as_slice(), expected);
         assert_eq!(semantics.channel_mapping().lane_count(), 4);
-        assert!(swizzle.is_valid());
         assert_eq!(
             TextureChannelSwizzle::try_new(&[]),
             Err(TextureChannelSwizzleError::Empty)
@@ -1449,11 +1432,6 @@ mod tests {
                 maximum: 4
             })
         );
-        let mut corrupt = swizzle;
-        corrupt.lane_count = 0;
-        assert!(!corrupt.is_valid());
-        corrupt.lane_count = 5;
-        assert!(!corrupt.is_valid());
         require_copy(ShadingModel::Unspecified);
         require_copy(AlphaMode::Opaque);
         require_copy(TextureRole::Normal);
@@ -1462,56 +1440,71 @@ mod tests {
     }
 
     #[test]
-    fn actual_numeric_values_revalidate_without_normalizing_or_allocating() {
-        let mut factors = MaterialFactors::empty()
-            .with_emission(EmissionFactors::try_new(Vec3::new(2.0, -0.0, 0.5), None).unwrap())
-            .with_pbr_metallic_roughness(Some(PbrMetallicRoughnessFactors::default()))
-            .with_pbr_specular_glossiness(Some(
-                PbrSpecularGlossinessFactors::try_new(Color::WHITE, Vec3::new(0.5, 0.5, 0.5), 0.5)
-                    .unwrap(),
-            ))
-            .with_legacy(Some(
-                LegacyMaterialFactors::try_new(
-                    Vec3::ZERO,
-                    Vec3::new(3.0, 2.0, 1.0),
-                    Vec3::ZERO,
-                    Vec3::ZERO,
-                    64.0,
-                    1.0,
-                )
-                .unwrap(),
-            ));
-        let transform =
-            TextureTransform::try_new(Vec2::new(-0.0, -2.0), 7.0, Vec2::new(-3.0, 0.0)).unwrap();
+    fn numeric_construction_preserves_values_without_allocating() {
         let allocation = allocation_counter::measure(|| {
-            assert!(factors.validate().is_ok());
-            assert!(AlphaMode::mask(-0.0).unwrap().validate().is_ok());
-            assert!(transform.validate().is_ok());
-            assert!(TextureStrength::try_new(-2.0).unwrap().validate().is_ok());
+            let factors = MaterialFactors::empty()
+                .with_emission(EmissionFactors::try_new(Vec3::new(2.0, -0.0, 0.5), None).unwrap())
+                .with_pbr_metallic_roughness(Some(PbrMetallicRoughnessFactors::default()))
+                .with_pbr_specular_glossiness(Some(
+                    PbrSpecularGlossinessFactors::try_new(
+                        Color::WHITE,
+                        Vec3::new(0.5, 0.5, 0.5),
+                        0.5,
+                    )
+                    .unwrap(),
+                ))
+                .with_legacy(Some(
+                    LegacyMaterialFactors::try_new(
+                        Vec3::ZERO,
+                        Vec3::new(3.0, 2.0, 1.0),
+                        Vec3::ZERO,
+                        Vec3::ZERO,
+                        64.0,
+                        1.0,
+                    )
+                    .unwrap(),
+                ));
+            assert_eq!(factors.emission().factor().x, 2.0);
+            assert_eq!(
+                factors.emission().factor().y.to_bits(),
+                (-0.0_f32).to_bits()
+            );
+            assert_eq!(factors.emission().strength(), None);
+            assert_eq!(
+                factors.pbr_metallic_roughness(),
+                Some(PbrMetallicRoughnessFactors::default())
+            );
+            assert_eq!(factors.pbr_specular_glossiness().unwrap().glossiness(), 0.5);
+            assert_eq!(
+                factors.legacy().unwrap().diffuse(),
+                Vec3::new(3.0, 2.0, 1.0)
+            );
+            assert_eq!(
+                AlphaMode::mask(-0.0)
+                    .unwrap()
+                    .mask_cutoff()
+                    .unwrap()
+                    .to_bits(),
+                (-0.0_f32).to_bits()
+            );
+            let transform =
+                TextureTransform::try_new(Vec2::new(-0.0, -2.0), 7.0, Vec2::new(-3.0, 0.0))
+                    .unwrap();
+            assert_eq!(transform.offset().x.to_bits(), (-0.0_f32).to_bits());
+            assert_eq!(transform.offset().y, -2.0);
+            assert_eq!(transform.rotation_radians(), 7.0);
+            assert_eq!(transform.scale().x, -3.0);
+            assert_eq!(transform.scale().y.to_bits(), 0);
+            for value in [-2.0_f32, -0.0] {
+                assert_eq!(
+                    TextureStrength::try_new(value).unwrap().get().to_bits(),
+                    value.to_bits()
+                );
+            }
             assert!(validate_texture_source_key("source:custom slot").is_ok());
         });
         assert_eq!(allocation.count_total, 0);
-        assert_eq!(
-            factors.emission().factor().y.to_bits(),
-            (-0.0_f32).to_bits()
-        );
-        assert_eq!(transform.offset().x.to_bits(), (-0.0_f32).to_bits());
-        factors.corrupt_glossiness_for_test();
-        assert!(factors.validate().is_err());
-        assert!(
-            AlphaMode::Mask(AlphaCutoff(f32::INFINITY))
-                .validate()
-                .is_err()
-        );
-        assert!(TextureStrength(f32::INFINITY).validate().is_err());
-        assert!(
-            TextureTransform {
-                scale: Vec2::new(f32::NAN, 1.0),
-                ..transform
-            }
-            .validate()
-            .is_err()
-        );
+        assert_eq!(allocation.bytes_total, 0);
     }
 
     #[test]

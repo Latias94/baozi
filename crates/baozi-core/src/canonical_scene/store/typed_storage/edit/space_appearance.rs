@@ -180,11 +180,7 @@ fn materialize_rows<C: TypedStorageBuildControl>(
             .run_unit(|| {
                 let converted = convert_binding(source, conversion)
                     .map_err(|_| TypedStorageBuildError::Invariant)?;
-                if converted.transform.validate().is_err()
-                    || converted.strength.validate().is_err()
-                    || !converted.channels.is_valid()
-                    || validate_texture_binding_semantics(converted.semantics(None)).is_err()
-                {
+                if validate_texture_binding_semantics(converted.semantics(None)).is_err() {
                     return Err(TypedStorageBuildError::Invariant);
                 }
                 output.bindings.push(converted);
@@ -202,10 +198,7 @@ fn materialize_rows<C: TypedStorageBuildControl>(
             .run_unit(|| {
                 let converted = convert_material(source, conversion)
                     .map_err(|_| TypedStorageBuildError::Invariant)?;
-                if converted.alpha.validate().is_err()
-                    || converted.factors.validate().is_err()
-                    || validate_material_semantics(converted.semantics()).is_err()
-                {
+                if validate_material_semantics(converted.semantics()).is_err() {
                     return Err(TypedStorageBuildError::Invariant);
                 }
                 output.materials.push(converted);

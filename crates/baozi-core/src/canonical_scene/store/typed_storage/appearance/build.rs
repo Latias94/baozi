@@ -2,9 +2,7 @@
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::appearance::{
-    validate_material_semantics, validate_texture_binding_semantics, validate_texture_source_key,
-};
+use crate::appearance::{validate_material_semantics, validate_texture_binding_semantics};
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
@@ -284,17 +282,6 @@ impl AppearanceConstruction<'_> {
                 &mut control,
                 || {
                     let semantics = binding.semantics();
-                    semantics
-                        .transform()
-                        .validate()
-                        .map_err(|_| TypedStorageBuildError::Invariant)?;
-                    semantics
-                        .strength()
-                        .validate()
-                        .map_err(|_| TypedStorageBuildError::Invariant)?;
-                    if !semantics.channel_mapping().is_valid() {
-                        return Err(TypedStorageBuildError::Invariant.into());
-                    }
                     validate_texture_binding_semantics(semantics).map_err(|source| {
                         AppearanceAuthoringSemanticError::InvalidBindingSemantics {
                             binding: binding_index,
@@ -303,12 +290,7 @@ impl AppearanceConstruction<'_> {
                     })?;
                     let key = match semantics.source_key() {
                         None => Presence::Absent,
-                        Some(key) => {
-                            let key = key.as_str();
-                            validate_texture_source_key(key)
-                                .map_err(|_| TypedStorageBuildError::Invariant)?;
-                            Presence::Present(key)
-                        }
+                        Some(key) => Presence::Present(key.as_str()),
                     };
                     let source_key = take_text_range(&mut text_cursor, key, payloads[TEXT])?;
                     Ok(StoredBinding {
@@ -332,16 +314,6 @@ impl AppearanceConstruction<'_> {
                 &mut control,
                 || {
                     let semantics = material.semantics();
-                    // Every present group is checked, including inactive shading fallbacks.
-                    // Retain the original closed values after validation, preserving their bits.
-                    semantics
-                        .alpha_mode()
-                        .validate()
-                        .map_err(|_| TypedStorageBuildError::Invariant)?;
-                    semantics
-                        .factors()
-                        .validate()
-                        .map_err(|_| TypedStorageBuildError::Invariant)?;
                     validate_material_semantics(semantics).map_err(|source| {
                         AppearanceAuthoringSemanticError::InvalidMaterialSemantics {
                             material: material_index,

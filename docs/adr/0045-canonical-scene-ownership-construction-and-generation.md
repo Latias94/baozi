@@ -475,9 +475,13 @@ keep their own real qualification obligations.
 
 Appearance construction binds the original immutable appearance input and resource snapshot table.
 It measures descriptor lengths and factor presence without a resolved-image directory or semantic
-prepass, then writes the two real row/payload owners. Image lengths, material factors, binding
-semantics and names qualify at those writes. Final appearance relations check only texture
-targets, complete material binding ownership and material-local role authority against the actual
+prepass, then writes the two real row/payload owners. Private material-factor leaves, alpha cutoffs,
+texture transforms/strengths, swizzles and source keys are qualified by their constructors or legal
+defaults; composition and copying preserve their bits. Fresh and Space writers do not reconstruct
+those leaves to validate them again. Space creates converted thickness and displacement strength
+through their checked constructors. Image lengths, cross-field material/binding semantics and
+borrowed names/media qualify at the writes. Final appearance relations check only texture targets,
+complete material binding ownership and material-local role authority against the actual
 destination. Source identity, encoded bytes, digest ownership and all present closed material
 values remain unchanged. Fresh construction uses that final relation closure; Selected leaves
 both unchanged appearance owners in the Scene. Space preserves references while writing converted lengths

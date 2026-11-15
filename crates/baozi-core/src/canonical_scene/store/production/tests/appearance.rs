@@ -12,11 +12,11 @@ use baozi_operation::{
 use crate::SCENE_VALIDATION_POLL_INTERVAL;
 use crate::appearance::{
     AlphaMode, AppearanceBuildError, ClearcoatFactors, ColorInterpretation, EmissionFactors,
-    LegacyMaterialFactors, MaterialFactorField, MaterialFactorGroup, MaterialFactors,
-    MaterialSemantics, PbrMetallicRoughnessFactors, PbrSpecularGlossinessFactors, ShadingModel,
-    SheenFactors, TextureBindingSemantics, TextureBlendOperation, TextureChannel,
-    TextureChannelSwizzle, TextureRole, TextureSourceKey, TextureStrength, TextureTransform,
-    ThicknessFactors, TransmissionFactors,
+    LegacyMaterialFactors, MaterialFactorGroup, MaterialFactors, MaterialSemantics,
+    PbrMetallicRoughnessFactors, PbrSpecularGlossinessFactors, ShadingModel, SheenFactors,
+    TextureBindingSemantics, TextureBlendOperation, TextureChannel, TextureChannelSwizzle,
+    TextureRole, TextureSourceKey, TextureStrength, TextureTransform, ThicknessFactors,
+    TransmissionFactors,
 };
 use crate::canonical_scene::store::construction::node_scene::SceneConstructionRejection;
 use crate::canonical_scene::store::construction::node_scene::appearance::retain_appearance;
@@ -603,59 +603,6 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
                 ))
             ));
         }
-    }
-}
-
-#[test]
-fn unselected_present_numeric_groups_are_checked_in_the_actual_material_action() {
-    let all = MaterialFactors::empty()
-        .with_emission(EmissionFactors::try_new(Vec3::ZERO, Some(0.0)).unwrap())
-        .with_pbr_specular_glossiness(Some(
-            PbrSpecularGlossinessFactors::try_new(Color::WHITE, Vec3::ZERO, 0.0).unwrap(),
-        ))
-        .with_clearcoat(Some(ClearcoatFactors::default()))
-        .with_transmission(Some(TransmissionFactors::default()))
-        .with_thickness(Some(ThicknessFactors::default()))
-        .with_sheen(Some(SheenFactors::default()));
-    for case in 0..9 {
-        let mut factors = all;
-        match case {
-            0 => factors.corrupt_emissive_for_test(),
-            1 => factors.corrupt_glossiness_for_test(),
-            _ => factors.corrupt_optional_factor_for_test(
-                [
-                    MaterialFactorField::EmissiveStrength,
-                    MaterialFactorField::Clearcoat,
-                    MaterialFactorField::ClearcoatRoughness,
-                    MaterialFactorField::Transmission,
-                    MaterialFactorField::Thickness,
-                    MaterialFactorField::SheenColor,
-                    MaterialFactorField::SheenRoughness,
-                ][case - 2],
-            ),
-        }
-        let materials = [MaterialAuthoring::new(
-            AuthoringRange::new(0, 0),
-            MaterialSemantics::new(ShadingModel::Unlit, AlphaMode::Opaque, false, factors),
-        )];
-        let construction = AppearanceConstruction::measure(
-            AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
-            ResourceSnapshotAuthoringTable::empty(),
-            SceneValidationLimits::default(),
-            &mut TestControl::default(),
-        )
-        .expect("measurement inspects group presence without reading local scalar validity");
-        let mut control = WriteControl::default();
-        assert!(matches!(
-            construction.build_rows(&mut control),
-            Err(AppearanceStorageBuildError::Storage(
-                TypedStorageBuildError::Invariant
-            ))
-        ));
-        assert_eq!(
-            control.completed, 1,
-            "the local check belongs to the material write action"
-        );
     }
 }
 

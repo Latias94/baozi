@@ -418,44 +418,6 @@ impl MaterialFactors {
         self.sheen
     }
 
-    /// Rechecks actual inline values, including retained inactive fallback groups.
-    pub(crate) fn validate(self) -> Result<(), MaterialFactorError> {
-        EmissionFactors::try_new(self.emission.factor, self.emission.strength)?;
-        if let Some(value) = self.pbr_metallic_roughness {
-            PbrMetallicRoughnessFactors::try_new(
-                value.base_color,
-                value.metallic,
-                value.roughness,
-            )?;
-        }
-        if let Some(value) = self.pbr_specular_glossiness {
-            PbrSpecularGlossinessFactors::try_new(value.diffuse, value.specular, value.glossiness)?;
-        }
-        if let Some(value) = self.legacy {
-            LegacyMaterialFactors::try_new(
-                value.ambient,
-                value.diffuse,
-                value.specular,
-                value.emissive,
-                value.shininess,
-                value.opacity,
-            )?;
-        }
-        if let Some(value) = self.clearcoat {
-            ClearcoatFactors::try_new(value.factor, value.roughness)?;
-        }
-        if let Some(value) = self.transmission {
-            TransmissionFactors::try_new(value.factor)?;
-        }
-        if let Some(value) = self.thickness {
-            ThicknessFactors::try_new(value.thickness)?;
-        }
-        if let Some(value) = self.sheen {
-            SheenFactors::try_new(value.color, value.roughness)?;
-        }
-        Ok(())
-    }
-
     /// Counts semantic numeric cells, excluding absent padding and presence discriminants.
     pub(crate) fn semantic_cell_count(self) -> u64 {
         3 + u64::from(self.emission.strength.is_some())
@@ -544,36 +506,6 @@ impl MaterialFactors {
             && self.thickness.map(|value| value.thickness.to_bits())
                 == other.thickness.map(|value| value.thickness.to_bits())
             && self.sheen.map(sheen) == other.sheen.map(sheen)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn corrupt_emissive_for_test(&mut self) {
-        self.emission.factor.x = f32::NAN;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn corrupt_glossiness_for_test(&mut self) {
-        self.pbr_specular_glossiness.as_mut().unwrap().glossiness = f32::NAN;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn corrupt_optional_factor_for_test(&mut self, field: MaterialFactorField) {
-        match field {
-            MaterialFactorField::EmissiveStrength => self.emission.strength = Some(f32::NAN),
-            MaterialFactorField::Clearcoat => self.clearcoat.as_mut().unwrap().factor = f32::NAN,
-            MaterialFactorField::ClearcoatRoughness => {
-                self.clearcoat.as_mut().unwrap().roughness = f32::NAN
-            }
-            MaterialFactorField::Transmission => {
-                self.transmission.as_mut().unwrap().factor = f32::NAN
-            }
-            MaterialFactorField::Thickness => self.thickness.as_mut().unwrap().thickness = f32::NAN,
-            MaterialFactorField::SheenColor => self.sheen.as_mut().unwrap().color.y = f32::NAN,
-            MaterialFactorField::SheenRoughness => {
-                self.sheen.as_mut().unwrap().roughness = f32::NAN
-            }
-            _ => panic!("expected an optional material factor field"),
-        }
     }
 }
 
