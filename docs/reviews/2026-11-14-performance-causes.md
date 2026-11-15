@@ -21,6 +21,7 @@ the two rounds, in microseconds.
 | Common sparse normal scaling | A full-domain magnitude reduction did a binary lookup for every logical vertex, repeatedly observing the same implicit default | Public normal operation, 100003 logical / two explicit Position rows: 399.271 / 423.396 → 24.5205 / 23.708 | Matched fresh public caller, same complete imported/prepared snapshots and exact output bits; 14319 → 33 actual actions, unchanged 960-byte staging peak; not an ordinary Assimp comparison |
 | Common Attribute origin ownership | Inserting a generated attribute changed flat owner addresses and rebuilt every direct-origin row | Named-mesh GLB256 prepare: 254.458 / 261.000 → 198.3545 / 200.1875 | Ordinary matched supplementary workload; 22.05 / 23.30% repeated reduction, unchanged complete snapshots; contemporary Assimp: 43.604 / 44.854 |
 | Common Scene-space construction | Private checked writers were followed by a second complete conversion/comparison using the same helpers, then Fresh relation replay over unchanged references | Complete public Grid128 Space conversion: 5705.750 / 5732.6875 → 2698.896 / 2683.6875 | Matched fresh public caller; five of six first-conversion paths improve repeatedly, eighteen complete input/output snapshot pairs match and operation peaks stay equal; not an Assimp Space ratio or original-task replacement |
+| Common primitive ownership and metadata planning | One selected field rebuilt unrelated descriptions; deciding that metadata stayed unchanged scanned every descriptor | One-target operation at 8,192 primitives: subsequent first/final-target medians 1265.167 / 1273.917 → 24.416 / 23.583 | Same public seven-case diagnostic protocol, separate captures; 81950 → 51 actual actions, 3605452 → 1500 B invocation peak, unchanged full values/pointers; contemporary Assimp 26.500 / 30.584 us. Original 32-path paired controls show no repeated change |
 | glTF declaration reader | A generic structural tree was retained and replayed to build typed declarations despite having no remaining production consumer | Shared1024 import: 3506.792 / 3556.437 → 3380.083 / 3398.604 | Ordinary matched format-local experiment; six repeated gains across scaling/permuted paths, with no repeated regression |
 
 The source and qualification details are in the
@@ -35,10 +36,37 @@ the logical sparse traversal while retaining the identical full-domain maximum.
 The [checked Space writer cut](2026-11-15-space-checked-writes.md) removes
 redundant output recomputation after a private same-source constructor while
 preserving complete source preflight and actual writer predicates.
-All eight remove real work; none justifies removing finite checks, source-domain
+The [primitive-local repair](2026-11-15-primitive-local-attributes.md) follows a
+scale reproduction that holds generated geometry fixed while adding unrelated
+owners. Its first physical cut reached a constant edit peak but still performed
+`2N + 37` actions. A fresh independent reader located the separate no-change
+metadata scan. A public regression first observed 1,097 actions at 512 primitives
+versus 75 at one; the metered query of actual sorted owner rows closes that second
+cause without a persistent index.
+
+These changes remove real work; none justifies removing finite checks, source-domain
 semantics or cancellation as a group.
 
-The current [invocation-local storage qualification](2026-11-15-invocation-local-storage.md)
+Current `2ab9bbc` qualification passes 2,889 workspace tests/six skips, 29 docs,
+strict checks, independent consumers and ten actual archives with 440 exact Rust
+members. Two complete 110-path rounds pass every oracle; all five same-method RSS
+ratios pass. Current small OBJ Prepare is 38.5620/39.3335 us versus 5.3750/5.2710;
+STL1 Import is 84.0205/85.3750 us versus 14.5835/15.9580. These small first-use
+differences remain open. The selected-edit diagnostic also retains an unexplained
+roughly 20-us increase from 512 to 8,192 unrelated primitives despite only four
+additional metered actions. A new source audit finds no additional whole-Scene
+traversal on that route; stage attribution is needed before another implementation.
+
+The [selected-edit state intervention](2026-11-15-selected-edit-state.md) now supplies
+that distinction. Completion accounts for only about 2.4 us at 8,192 primitives;
+earlier phase costs rise together. In one unchanged executable, inserting an unrelated
+8,192-primitive import before editing the same 512-primitive target changes subsequent
+operation medians from 5.333 to 25.042 us while target actions remain exactly 47 and
+peak remains 1,500 B. Recent process state can therefore reproduce comparable latency
+without larger target work. It does not isolate cache, allocator or scheduling shares,
+justify production warming, or select another O(N) source rewrite.
+
+The earlier [invocation-local storage qualification](2026-11-15-invocation-local-storage.md)
 removes the cross-operation quota mismatch and preserves the independent final-alias repair.
 Two matched extraction rounds establish 18 repeated gains and no regression, while the original
 24 Import/Prepare/Pipeline controls have no repeated change. The comparison includes both the
