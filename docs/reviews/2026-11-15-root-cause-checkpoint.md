@@ -82,6 +82,14 @@ persistent work without pricing removable code or replacing ordinary qualificati
 A fresh source review rejects dynamic key registration as a current Prepare cause;
 that protocol is already absent. A failed native page locator yields no further partition.
 
+The subsequent [current normal-output initialization diagnostic](2026-11-15-normal-output-initialization.md)
+passes 184 complete analytical/precision observations. Small OBJ initializes only three rows:
+the initialization/action interval is about 0.042 us and total output creation is
+0.958 / 0.875 us. Nonindexed GLB1024 instead initializes 3,072 rows in 4.625 / 4.7295 us.
+This does not support an initialization rewrite as the explanation for the small-model gap.
+The old grouped-output conversion/check treatment is already implemented; its stale pending
+record is corrected, and a rename-only duplicate trial is removed without collecting timings.
+
 Continue only from an actual responsibility or a distinguishing locating question. Keep real
 admission before allocation, bounded cancellation, source facts, precision, original-Scene failure
 behavior and first trusted error ownership. Private old loop counts, duplicated source certificates
