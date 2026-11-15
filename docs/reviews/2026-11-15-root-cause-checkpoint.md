@@ -70,6 +70,16 @@ Those granularity choices may change explicitly without removing admission befor
 sticky trusted failure, caught-panic publication ineligibility or the final output gate. This is a
 static necessity result, not a price for accounting or proof of an optimal implementation.
 
+The subsequent [matched-endpoint CPU/fault observation](2026-11-15-endpoint-cpu-faults.md)
+passes 276 fresh children, 10,488 complete calls and 552 first/final analytical checks.
+Small OBJ Prepare records Baozi 36.1250 / 36.5625 us, system CPU 11 / 11 us and
+23 / 23 minor faults, versus Assimp 4.5000 / 4.7080 us, 1 / 1 us and 1 / 1 fault.
+Subsequent complete calls retain a 2.3750 / 2.4375 us versus 0.4590 / 0.5000 us
+wall difference, with zero median faults. This separates first-use contribution from
+persistent work without pricing removable code or replacing ordinary qualification.
+A fresh source review rejects dynamic key registration as a current Prepare cause;
+that protocol is already absent. A failed native page locator yields no further partition.
+
 Continue only from an actual responsibility or a distinguishing locating question. Keep real
 admission before allocation, bounded cancellation, source facts, precision, original-Scene failure
 behavior and first trusted error ownership. Private old loop counts, duplicated source certificates
