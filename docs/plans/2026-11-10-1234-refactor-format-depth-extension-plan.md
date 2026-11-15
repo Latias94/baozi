@@ -44,6 +44,17 @@ versus157.0625/162.3750. Five same-method RSS cases pass3x, with GLB32/STL1024 s
 Keep this interface/ownership reduction without claiming it fixes the principal latency gap.
 The parent goal and timing acceptance remain unfinished.
 
+**Next structural unit, 2026-11-16:** Two closed
+[bounded source audits](../reviews/2026-11-16-host-local-work-ownership-audit.md) identify one
+complete ownership deletion: all four real producer-admission sites have synchronous exclusive
+hosts, but maintain an independent global `WorkFrame`/pending registry. The
+[host-local admission plan](2026-11-16-host-local-work-admission-plan.md) replaces that duplicate
+protocol while retaining actual budgets, forecasts, incomplete-action refusal, first cause,
+final control and physical/edit ownership. This is not an established main latency cause.
+The separate GLB descriptor interval is only7.667/7.729us in its diagnostic program and selects
+no representation rewrite. Finish the local ownership migration as one unit; do not retain an
+old kernel behind a second path or repeat rejected noquota/catch/layout/PGO variants.
+
 **Preceding complete qualification, 2026-11-16:** The
 [physical inline attribution repair](../reviews/2026-11-16-physical-inline-attribution.md)
 removes storage admission and attribution only when a closed inline value has no backing or
