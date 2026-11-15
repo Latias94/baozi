@@ -26,10 +26,25 @@ aspiration remains a diagnostic ambition. Product acceptance, a green scoped tes
 run or an improvement on selected paths cannot complete that broader goal while
 any required current path still exceeds 3x. Keep the precision, source, control,
 budget and ownership requirements intact. Historical product-priority updates
-below do not turn an unachieved gate into a pass. The latest invocation-local runtime has four
-repeatable timing failures against that gate (four/six individual breaches across its two rounds).
+below do not turn an unachieved gate into a pass. The latest qualified source below still has
+four repeated small-model timing failures against that gate.
 
-**Current invocation-local storage qualification, 2026-11-15:** The
+**Latest source qualification, 2026-11-15:** The
+[resource writer closure](../reviews/2026-11-15-resource-writer-closure.md) removes the final
+structural rescan of IDs, endpoints and counts already established by private resource commits.
+All actual request, identity, cycle/depth, storage, cancellation and publication obligations
+remain. Workspace 2,878 tests, 29 docs, independent consumers, strict checks and ten actual archives
+with 438 exact Rust members pass. Two affected ordinary 24-path rounds have zero repeated
+gains/regressions; this is a responsibility deletion without a speedup claim. The two complete
+110-path rounds pass every oracle, with 40/38 ratios above 1.2x and 5/5 above 3x; four small-model
+identities repeat. All five same-method Darwin RSS cases pass. The active goal remains unfinished.
+Three fresh bounded source readers identify no demonstrated major elapsed cause from the smaller
+Geometry-summary/string/replacement-view candidates. The separate
+[fixed-profile crate localization](../reviews/2026-11-15-profile-crate-localization.md) reproduces
+four Import gains through the Import/formats compiler exposure, with no release/CI adoption;
+generic monomorphization and ThinLTO prevent interpreting that as independent module pricing.
+
+**Earlier invocation-local storage qualification, 2026-11-15:** The
 [completed resource-contract replacement](../reviews/2026-11-15-invocation-local-storage.md)
 removes persistent account quotas, slots, leases, lineage and terminal audit mirrors while
 retaining actual per-invocation limits and final-alias attribution. One plan retains 1,026
@@ -39,7 +54,7 @@ pass. Paired ordinary Import/Prepare/Pipeline has no repeated change; paired ext
 18 repeated gains and no regression. Both complete 110-path rounds pass every oracle;
 38/40 exceed 1.2x and 4/6 exceed 3x, with four repeated identities. Five current same-method
 RSS comparisons pass. Small OBJ preparation and STL import remain unresolved. Reports below
-retain their historical source-specific counts and do not supersede this current measurement.
+retain their historical source-specific counts; the latest source qualification is recorded above.
 
 The [remaining-responsibility analysis](../reviews/2026-11-15-remaining-edit-responsibilities.md)
 adds three bounded source reviews and current Import/Prepare locating measurements. All 552

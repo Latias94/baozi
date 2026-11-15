@@ -808,13 +808,13 @@ impl ResourceGraph {
         self.nodes
             .get(primary)
             .ok_or(ResourceGraphError::MissingPrimary)?;
-        self.validate_relation_storage(exec)?;
         let mut acquired = resource_output_vec(exec, self.nodes.len(), "resource-observations")?;
         let mut requests = resource_output_vec(exec, self.relations.len(), "resource-requests")?;
         exec.poll()
             .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
 
-        // All fallible admission, relation closure and control precede ownership transfer.
+        // Private commits already establish IDs, endpoints and counts.
+        // All fallible admission and control precede ownership transfer.
         // IntoIter holds each private arena's backing reservation until its rows are consumed.
         for node in self.nodes.take() {
             acquired.push_reserved_infallible(node.observation);
@@ -1028,46 +1028,6 @@ impl ResourceGraph {
                 resource: "max_resource_graph_depth",
                 limit: self.limits.max_resource_graph_depth as u64,
             });
-        }
-        Ok(())
-    }
-
-    fn validate_relation_storage(
-        &self,
-        exec: &mut ImportRootExecution<'_, '_>,
-    ) -> Result<(), ResourceGraphError> {
-        let relation_count =
-            usize::try_from(self.relation_count).map_err(|_| ResourceGraphError::Overflow)?;
-        if relation_count != self.relations.len() {
-            return Err(ResourceGraphError::IncompleteRelation);
-        }
-        let mut declared = 0usize;
-        for (index, node) in self.nodes.iter().enumerate() {
-            charge_graph_work(exec, 1)?;
-            if node.observation.id.index() != index {
-                return Err(ResourceGraphError::DanglingNode);
-            }
-            declared = declared
-                .checked_add(node.outgoing_count)
-                .ok_or(ResourceGraphError::Overflow)?;
-        }
-        if declared != self.relations.len() {
-            return Err(ResourceGraphError::DanglingNode);
-        }
-        for relation in &*self.relations {
-            charge_graph_work(exec, 1)?;
-            if self
-                .nodes
-                .get(relation.observation.origin.index())
-                .is_none()
-            {
-                return Err(ResourceGraphError::DanglingNode);
-            }
-            if let ResourceRequestOutcome::Available { target } = relation.observation.outcome
-                && self.nodes.get(target.index()).is_none()
-            {
-                return Err(ResourceGraphError::DanglingNode);
-            }
         }
         Ok(())
     }

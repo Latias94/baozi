@@ -1,12 +1,19 @@
 # Separate demonstrated performance causes from removable design debt
 
-The latest qualified runtime is recorded in the [sole-invocation-owner report](2026-11-15-sole-invocation-owner.md).
+The latest qualified runtime is recorded in the [resource writer closure report](2026-11-15-resource-writer-closure.md).
 The complete source-depth, independent-consumer,
 archive, control, budget and precision checks pass, but the parent performance goal is unfinished.
 The current results establish a format-local cause for part of Grid128's gap. They do not establish
 a language-wide limit, a missing thread pool, or a single common check that explains small models.
 
-## What the latest sequence establishes
+The latest source removes the private resource graph final structural replay. All current behavior,
+independent consumers and ten actual archives pass; its two affected ordinary rounds have zero
+repeated gains/regressions. Current complete rounds have 5/5 ratios above 3x, with the same four
+repeated small-model identities, and 40/38 above 1.2x. Five same-method RSS cases pass. The deletion
+is justified by the closed writer boundary and does not solve the large first-call difference.
+The sections below retain their named historical source and observation identities.
+
+## Evidence from responsibility cuts
 
 | Responsibility examined | Actual decision | Measured result |
 | --- | --- | --- |
@@ -42,7 +49,7 @@ The same-method Grid whole-child RSS median rises 0.531250 MiB to 24.500000 MiB,
 peak. The [complete result](2026-11-15-obj-direct-corner-sources.md) retains both the time gain and
 the memory tradeoff, with original per-path IQRs.
 
-## What still needs attribution
+## Earlier residual observations and their limits
 
 Grid Import is now 10.428771 / 10.372292 ms versus Assimp's 7.8924375 / 7.8004795 ms,
 or 1.3214 / 1.3297. Pipeline is 10.559979 / 10.6697915 ms versus 8.729771 / 8.6924165 ms,

@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-16
-updated: 2026-11-11
+updated: 2026-11-15
 authors:
   - Codex
 decision_type: architecture
@@ -142,8 +142,13 @@ evidence does not release another live owner's physical allocation. Failure or u
 abandoned records without publishing an incomplete successful resource result.
 
 Private acquisition rows own the eventual public observation payload from creation. Finalization
-checks the remaining relationships, admits the output arrays and observes control before moving
-those payloads. It does not clone all identity/reference/spelling strings into a second graph.
+rejects outstanding requests, admits the output arrays and observes control before moving
+those payloads. Private append/commit paths establish node IDs, live origins/targets and matching
+counts; finalization does not structurally rescan those same rows. Actual authorization,
+identity/snapshot qualification and bounded cycle/depth checks remain at request/acquisition.
+Deleted scans contribute no synthetic graph-work charges or cancellation checkpoints; current
+work totals and tight work-limit outcomes describe the actual remaining work.
+Finalization does not clone all identity/reference/spelling strings into a second graph.
 Original private arena backing stays covered until its iterator is consumed; exact cache authority,
 adjacency and depth data are destroyed rather than retained in the result.
 

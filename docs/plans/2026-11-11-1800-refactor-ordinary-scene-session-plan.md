@@ -49,6 +49,17 @@ retained-memory governance across completed Scenes/reports. Read that plan for t
 ownership/API cut; account-preservation instructions below describe the earlier stages.
 
 Latest implemented-source evidence is the
+[resource writer closure qualification](../reviews/2026-11-15-resource-writer-closure.md).
+Private graph commits already establish IDs, live endpoints and counts; finalization no longer
+rescans those facts. Actual request, authority, cycle/depth, storage and final-control gates
+remain. Workspace 2,878 tests, 29 docs, independent consumers, strict checks and ten archives with
+438 exact Rust members pass. Two affected 24-path rounds are neutral, so this is a responsibility
+deletion without a speedup claim. Current complete rounds pass all 110 oracles, with 40/38 ratios
+above 1.2x and 5/5 above 3x; the same four small-model identities repeat. Five same-method RSS cases pass.
+The active goal stays unfinished. The separate fixed-profile compiler localization is diagnostic
+only, with no PGO adoption or new runtime framework selected.
+
+Earlier implemented-source evidence is the
 [invocation-local storage qualification](../reviews/2026-11-15-invocation-local-storage.md):
 workspace 2,873 passes/six skips, 29 docs, independent consumers, strict checks and ten archives
 with 439 exact Rust members. Paired Import/Prepare/Pipeline has no repeated change; paired
