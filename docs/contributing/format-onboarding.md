@@ -155,6 +155,12 @@ rejected. Leave generated/default attributes without a direct origin. Source
 objects and exact source-owned metadata can remain in the inventory even when
 no canonical entity points to them.
 
+Attribute metadata owners use `ProfileOwner::Attribute { primitive, local }`: the input
+primitive row and its local attribute position. Do not use an offset into the complete attribute
+input array. Published readers expose `AttributeId`, qualified by the owning PrimitiveId and
+Scene generation; Normal/Tangent reports return that same address. Resolve it through
+`ValidatedScene::attribute` or compare it with the actual `AttributeRef::id()`.
+
 - Valid fixtures for declared supported capabilities.
 - Malformed fixtures for expected failure modes.
 - Golden scene snapshots.

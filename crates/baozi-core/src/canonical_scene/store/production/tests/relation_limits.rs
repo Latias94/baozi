@@ -533,7 +533,7 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
         materials: 0,
         logical_meshes: 0,
         primitives: 0,
-        attributes: 0,
+
         mesh_instances: 0,
         skins: 0,
         morph_definitions: 0,
@@ -543,7 +543,18 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
     })
     .expect("the actual fixture owner layout is representable");
     let map = [1];
-    let owners = ProfileOwnerCatalog::new(&map, layout);
+    let geometry =
+        crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
+            .finish(
+            crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
+                logical_meshes: Vec::new(),
+                primitives: Vec::new().into(),
+                attributes: Vec::new(),
+                mesh_instances: Vec::new(),
+                names: Vec::new(),
+            },
+        );
+    let owners = ProfileOwnerCatalog::new(&map, &geometry, layout);
     let baseline = ProfileConstruction::measure(
         profile.batch(),
         owners,

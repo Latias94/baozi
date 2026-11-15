@@ -168,7 +168,10 @@ impl Format for SourceFixture {
                 },
             ),
             MetadataAuthoringEntry::new(
-                ProfileOwner::Attribute(2),
+                ProfileOwner::Attribute {
+                    primitive: 0,
+                    local: 2,
+                },
                 &key,
                 ExtensionValueRef::String("canonical tangent annotation"),
             ),

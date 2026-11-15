@@ -893,8 +893,8 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
         assert_eq!(unchanged.output_target().generation(), output_generation);
         assert!(unchanged.source_corner_origins().is_none());
         assert!(unchanged.source_face_triangle_offsets().is_none());
-        assert!(unchanged.output_normal_attribute_index().is_none());
-        assert!(unchanged.output_tangent_attribute_index().is_none());
+        assert!(unchanged.output_normal_attribute().is_none());
+        assert!(unchanged.output_tangent_attribute().is_none());
         assert!(!unchanged.removed_tangents());
     }
     let changed = effects.target(1).unwrap();
@@ -975,13 +975,36 @@ fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
                     expected.source_face_triangle_offsets()
                 );
                 assert_eq!(
-                    target.output_normal_attribute_index(),
-                    expected.output_normal_attribute_index()
+                    target.output_normal_attribute().map(|id| id.local()),
+                    expected.output_normal_attribute().map(|id| id.local())
                 );
                 assert_eq!(
-                    target.output_tangent_attribute_index(),
-                    expected.output_tangent_attribute_index()
+                    target.output_tangent_attribute().map(|id| id.local()),
+                    expected.output_tangent_attribute().map(|id| id.local())
                 );
+                for (attribute, expected_attribute, semantic) in [
+                    (
+                        target.output_normal_attribute(),
+                        expected.output_normal_attribute(),
+                        AttributeSemanticRef::Normal,
+                    ),
+                    (
+                        target.output_tangent_attribute(),
+                        expected.output_tangent_attribute(),
+                        AttributeSemanticRef::Tangent,
+                    ),
+                ] {
+                    if let Some(attribute) = attribute {
+                        let expected_attribute = expected_attribute.unwrap();
+                        assert_eq!(attribute.primitive(), target.output_target());
+                        assert_eq!(expected_attribute.primitive(), expected.output_target());
+                        assert_eq!(scene.attribute(attribute).unwrap().semantic(), semantic);
+                        assert_eq!(
+                            explicit.attribute(expected_attribute).unwrap().semantic(),
+                            semantic
+                        );
+                    }
+                }
                 assert_eq!(target.removed_tangents(), expected.removed_tangents());
             } else {
                 assert_eq!(after[index], before[index]);
@@ -991,8 +1014,8 @@ fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
                 );
                 assert!(target.source_corner_origins().is_none());
                 assert!(target.source_face_triangle_offsets().is_none());
-                assert!(target.output_normal_attribute_index().is_none());
-                assert!(target.output_tangent_attribute_index().is_none());
+                assert!(target.output_normal_attribute().is_none());
+                assert!(target.output_tangent_attribute().is_none());
                 assert!(!target.removed_tangents());
                 let primitive = scene.primitive(target.output_target()).unwrap();
                 assert!(primitive.normals(AttributeDomain::Vertex).is_some());
@@ -1359,8 +1382,8 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
             let target = effects.target(report_index).unwrap();
             assert_eq!(target.input_target().generation(), generation);
             assert_eq!(target.output_target().generation(), output_generation);
-            assert!(target.output_normal_attribute_index().is_none());
-            assert!(target.output_tangent_attribute_index().is_none());
+            assert!(target.output_normal_attribute().is_none());
+            assert!(target.output_tangent_attribute().is_none());
             assert!(!target.removed_tangents());
             if matches!(source_index, 0 | 5) {
                 assert_eq!(
@@ -1403,7 +1426,34 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             PostProcessControl::default(),
         )
         .unwrap();
-        assert_eq!(report.geometry_preparation().unwrap().len(), 4);
+        let effects = report.geometry_preparation().unwrap();
+        assert_eq!(effects.len(), 4);
+        for target in effects.targets() {
+            let normal = target.output_normal_attribute().unwrap();
+            let tangent = target.output_tangent_attribute().unwrap();
+            assert_eq!(normal, target.output_target().attribute(1));
+            assert_eq!(tangent, target.output_target().attribute(2));
+            let primitive = batch.primitive(target.output_target()).unwrap();
+            assert_eq!(
+                primitive.normals(AttributeDomain::Corner).unwrap().id(),
+                normal
+            );
+            assert_eq!(
+                primitive
+                    .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+                    .unwrap()
+                    .id(),
+                tangent
+            );
+            assert_eq!(
+                batch.attribute(normal).unwrap().semantic(),
+                AttributeSemanticRef::Normal
+            );
+            assert_eq!(
+                batch.attribute(tangent).unwrap().semantic(),
+                AttributeSemanticRef::Tangent
+            );
+        }
         for i in 0..4 {
             let id = targets(&singles)[i];
             triangulate_primitive(&mut singles, id, PostProcessControl::default()).unwrap();
@@ -1427,6 +1477,45 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             assert_eq!(batch.indices(), single.indices());
             assert_eq!(batch.corner_count(), single.corner_count());
             assert_eq!(batch.face_count(), single.face_count());
+        }
+        drop(batch);
+        drop(singles);
+        for target in effects.targets() {
+            assert_eq!(
+                target.output_normal_attribute(),
+                Some(target.output_target().attribute(1))
+            );
+            assert_eq!(
+                target.output_tangent_attribute(),
+                Some(target.output_target().attribute(2))
+            );
+            match topology {
+                TopologyKind::TriangleList => {
+                    assert!(target.source_corner_origins().is_none());
+                    assert!(target.source_face_triangle_offsets().is_none());
+                }
+                TopologyKind::TriangleStrip => {
+                    assert_eq!(
+                        target.source_corner_origins(),
+                        Some([0, 1, 2, 1, 3, 2].as_slice())
+                    );
+                    assert_eq!(
+                        target.source_face_triangle_offsets(),
+                        Some([0, 1, 2].as_slice())
+                    );
+                }
+                TopologyKind::TriangleFan => {
+                    assert_eq!(
+                        target.source_corner_origins(),
+                        Some([1, 2, 0, 2, 3, 0].as_slice())
+                    );
+                    assert_eq!(
+                        target.source_face_triangle_offsets(),
+                        Some([0, 1, 2].as_slice())
+                    );
+                }
+                _ => unreachable!(),
+            }
         }
     }
     let (mut scene, _) = import(Fixture {
@@ -1768,7 +1857,7 @@ fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_
     let (mut scene, _) = import(Fixture::lists(1)).into_parts();
     let target = targets(&scene)[0];
     let tangent = TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Vertex);
-    let report = generate_normals(
+    let normal_report = generate_normals(
         &mut scene,
         target,
         recipe().normals.unwrap(),
@@ -1776,8 +1865,19 @@ fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_
         PostProcessControl::default(),
     )
     .unwrap();
-    let normal = report.normal_generation().unwrap();
-    assert!(normal.output_tangent_attribute_index().is_some());
+    let normal = normal_report.normal_generation().unwrap();
+    let normal_id = normal.output_normal_attribute();
+    let tangent_id = normal.output_tangent_attribute().unwrap();
+    assert_eq!(normal_id, normal.output_target().attribute(1));
+    assert_eq!(tangent_id, normal.output_target().attribute(2));
+    assert_eq!(
+        scene.attribute(normal_id).unwrap().semantic(),
+        AttributeSemanticRef::Normal
+    );
+    assert_eq!(
+        scene.attribute(tangent_id).unwrap().semantic(),
+        AttributeSemanticRef::Tangent
+    );
     assert_eq!(normal.preparation().geometry_reconstruction_count(), 1);
     let target = normal.output_target();
     let before = field_bits(&scene);
@@ -1794,7 +1894,25 @@ fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_
     .unwrap();
     assert!(report.normal_generation().is_none());
     let prepared = report.geometry_preparation().unwrap().target(0).unwrap();
-    assert!(prepared.output_normal_attribute_index().is_none());
-    assert!(prepared.output_tangent_attribute_index().is_some());
+    assert!(prepared.output_normal_attribute().is_none());
+    let replacement_tangent = prepared.output_tangent_attribute().unwrap();
+    assert_eq!(replacement_tangent, prepared.output_target().attribute(2));
+    assert_eq!(
+        scene.attribute(replacement_tangent).unwrap().semantic(),
+        AttributeSemanticRef::Tangent
+    );
+    for attribute in [normal_id, tangent_id] {
+        assert!(matches!(
+            scene.attribute(attribute),
+            Err(baozi_core::SceneLookupError::GenerationMismatch { .. })
+        ));
+    }
     assert_eq!(field_bits(&scene), before);
+    drop(scene);
+    assert_eq!(normal.output_normal_attribute(), normal_id);
+    assert_eq!(normal.output_tangent_attribute(), Some(tangent_id));
+    assert_eq!(
+        prepared.output_tangent_attribute(),
+        Some(replacement_tangent)
+    );
 }

@@ -31,7 +31,8 @@ fn inspect_origin(scene: &baozi_core::ValidatedScene, node: baozi_core::NodeRef<
 An absent origin is valid. Direct declarations identify current source objects; Scenes retain
 no contributor graph or operation history. Resource identities grant no IO authority.
 `SamplerRef::is_implicit_default()` distinguishes implicit default samplers from authored
-samplers with the same state. Snapshots use schema revision 2 and include these direct facts.
+samplers with the same state. Snapshots use schema revision 3 and include primitive-local
+attribute owners and these direct facts.
 
 Scene construction and edits admit actual storage capacity against one invocation's budget.
 A completed Scene or report carries no persistent quota account or strong invocation ledger.

@@ -8,7 +8,25 @@ fn source_attribute_for_output(
     output: u32,
 ) -> Option<u32> {
     (0..plan.source_geometry().attributes().len() as u32)
-        .find(|&source| plan.output_attribute(source) == Some(output))
+        .find(|&source| output_row_for_source(plan, source) == Some(output))
+}
+
+#[cfg(test)]
+fn output_row_for_source(plan: selected::GeometrySelectionPlan<'_>, source: u32) -> Option<u32> {
+    let mut output_start = 0_u32;
+    for (row, primitive) in plan.source_geometry().primitives().iter().enumerate() {
+        if let Some(local) = (source as usize).checked_sub(primitive.attributes.start())
+            && local < primitive.attributes.len()
+        {
+            return output_start.checked_add(plan.output_attribute(row as u32, local as u32)?);
+        }
+        let count = (0..plan.edits().len())
+            .map(|index| plan.mapping(index))
+            .find(|mapping| mapping.row == row)
+            .map_or(primitive.attributes.len(), |mapping| mapping.output_count);
+        output_start = output_start.checked_add(u32::try_from(count).ok()?)?;
+    }
+    None
 }
 
 #[cfg(test)]

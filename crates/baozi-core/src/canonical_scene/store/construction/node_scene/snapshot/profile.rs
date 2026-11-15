@@ -66,6 +66,7 @@ const SOURCE_OBJECT_BYTE_LENGTH: u8 = 12;
 
 const OWNER_KIND: u8 = 0;
 const OWNER_INDEX: u8 = 1;
+const OWNER_ATTRIBUTE_LOCAL: u8 = 3;
 
 const METADATA_OWNER_KIND: u8 = 0;
 const METADATA_OWNER_INDEX: u8 = 1;
@@ -76,6 +77,7 @@ const METADATA_LOGICAL_ELEMENT_COUNT: u8 = 5;
 const METADATA_VALUE: u8 = 6;
 const METADATA_MEDIA_TYPE: u8 = 7;
 const METADATA_ARRAY_STORAGE_KIND: u8 = 8;
+const METADATA_OWNER_ATTRIBUTE_LOCAL: u8 = 9;
 
 const PROFILE_METADATA_TEXT_LANE: u8 = 0;
 const PROFILE_METADATA_BYTE_LANE: u8 = 1;
@@ -461,13 +463,21 @@ fn write_origins(
             },
         )?;
         begin_row(transcript, ROW_ORIGIN, ordinal)?;
-        let (kind, index) = encode_owner(origin.owner);
+        let (kind, index, local) = encode_owner(origin.owner);
         write_u8_field(transcript, work, OWNER_KIND, kind)?;
         write_u32_field(transcript, work, OWNER_INDEX, index)?;
+        if let Some(local) = local {
+            write_u32_field(transcript, work, OWNER_ATTRIBUTE_LOCAL, local)?;
+        }
         write_usize_field(transcript, work, ORIGIN_SOURCE, origin.source)?;
         let render = preview.begin_geometry_item("profile_origin", ordinal)?;
         preview.geometry_field_u32(render, "kind", u32::from(kind));
-        preview.geometry_field_u32(render, "index", index);
+        if let Some(local) = local {
+            preview.geometry_field_u32(render, "primitive", index);
+            preview.geometry_field_u32(render, "local", local);
+        } else {
+            preview.geometry_field_u32(render, "index", index);
+        }
         preview.geometry_field_usize(render, "source", origin.source);
         preview.end_geometry_item(render);
     }
@@ -516,19 +526,27 @@ fn write_metadata_entry(
     work: &mut SnapshotWorkMeter<'_>,
 ) -> Result<(), NodeSceneSnapshotError> {
     begin_row(transcript, ROW_METADATA, ordinal)?;
-    let (owner_kind, owner_index) = match entry.owner() {
+    let (owner_kind, owner_index, owner_local) = match entry.owner() {
         CanonicalMetadataOwner::Entity(owner) => encode_owner(owner),
-        CanonicalMetadataOwner::SourceObject(index) => (19, index),
+        CanonicalMetadataOwner::SourceObject(index) => (19, index, None),
     };
     write_u8_field(transcript, work, METADATA_OWNER_KIND, owner_kind)?;
     write_u32_field(transcript, work, METADATA_OWNER_INDEX, owner_index)?;
+    if let Some(local) = owner_local {
+        write_u32_field(transcript, work, METADATA_OWNER_ATTRIBUTE_LOCAL, local)?;
+    }
     write_bytes_field(transcript, work, METADATA_KEY, entry.key().as_bytes())?;
     let value = entry.value();
     let value_kind = write_metadata_value(value, transcript, work)?;
 
     let render = preview.begin_geometry_item("profile_metadata", ordinal)?;
     preview.geometry_field_u32(render, "owner_kind", u32::from(owner_kind));
-    preview.geometry_field_u32(render, "owner_index", owner_index);
+    if let Some(local) = owner_local {
+        preview.geometry_field_u32(render, "owner_primitive", owner_index);
+        preview.geometry_field_u32(render, "owner_local", local);
+    } else {
+        preview.geometry_field_u32(render, "owner_index", owner_index);
+    }
     preview.geometry_field_word(render, "key", entry.key());
     preview.geometry_field_u32(render, "value_kind", u32::from(value_kind));
     preview_metadata_value(preview, render, value)?;
@@ -1057,27 +1075,27 @@ const fn encode_digest_algorithm(algorithm: DigestAlgorithm) -> u8 {
     }
 }
 
-const fn encode_owner(owner: CanonicalProfileOwner) -> (u8, u32) {
+const fn encode_owner(owner: CanonicalProfileOwner) -> (u8, u32, Option<u32>) {
     match owner {
-        CanonicalProfileOwner::Scene => (0, 0),
-        CanonicalProfileOwner::SyntheticRoot => (1, 0),
-        CanonicalProfileOwner::Node(index) => (2, index),
-        CanonicalProfileOwner::Camera(index) => (3, index),
-        CanonicalProfileOwner::Light(index) => (4, index),
-        CanonicalProfileOwner::Image(index) => (5, index),
-        CanonicalProfileOwner::Sampler(index) => (6, index),
-        CanonicalProfileOwner::Texture(index) => (7, index),
-        CanonicalProfileOwner::TextureBinding(index) => (8, index),
-        CanonicalProfileOwner::Material(index) => (9, index),
-        CanonicalProfileOwner::LogicalMesh(index) => (10, index),
-        CanonicalProfileOwner::Primitive(index) => (11, index),
-        CanonicalProfileOwner::Attribute(index) => (12, index),
-        CanonicalProfileOwner::MeshInstance(index) => (13, index),
-        CanonicalProfileOwner::Skin(index) => (14, index),
-        CanonicalProfileOwner::MorphDefinition(index) => (15, index),
-        CanonicalProfileOwner::MorphDelta(index) => (16, index),
-        CanonicalProfileOwner::AnimationClip(index) => (17, index),
-        CanonicalProfileOwner::AnimationChannel(index) => (18, index),
+        CanonicalProfileOwner::Scene => (0, 0, None),
+        CanonicalProfileOwner::SyntheticRoot => (1, 0, None),
+        CanonicalProfileOwner::Node(index) => (2, index, None),
+        CanonicalProfileOwner::Camera(index) => (3, index, None),
+        CanonicalProfileOwner::Light(index) => (4, index, None),
+        CanonicalProfileOwner::Image(index) => (5, index, None),
+        CanonicalProfileOwner::Sampler(index) => (6, index, None),
+        CanonicalProfileOwner::Texture(index) => (7, index, None),
+        CanonicalProfileOwner::TextureBinding(index) => (8, index, None),
+        CanonicalProfileOwner::Material(index) => (9, index, None),
+        CanonicalProfileOwner::LogicalMesh(index) => (10, index, None),
+        CanonicalProfileOwner::Primitive(index) => (11, index, None),
+        CanonicalProfileOwner::Attribute { primitive, local } => (12, primitive, Some(local)),
+        CanonicalProfileOwner::MeshInstance(index) => (13, index, None),
+        CanonicalProfileOwner::Skin(index) => (14, index, None),
+        CanonicalProfileOwner::MorphDefinition(index) => (15, index, None),
+        CanonicalProfileOwner::MorphDelta(index) => (16, index, None),
+        CanonicalProfileOwner::AnimationClip(index) => (17, index, None),
+        CanonicalProfileOwner::AnimationChannel(index) => (18, index, None),
     }
 }
 

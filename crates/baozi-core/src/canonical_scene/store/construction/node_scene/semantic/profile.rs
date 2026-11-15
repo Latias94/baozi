@@ -65,10 +65,10 @@ impl<'scene> NodeSceneProfileTables<'scene> {
         owner: CanonicalProfileOwner,
     ) -> Option<usize> {
         match owner {
-            CanonicalProfileOwner::Attribute(index) => self
+            CanonicalProfileOwner::Attribute { primitive, local } => self
                 .geometry
-                .attributes()
-                .get(index as usize)?
+                .primitive_attributes(primitive as usize)?
+                .get(local as usize)?
                 .source_origin
                 .map(|source| (source.get() - 1) as usize),
             owner => self
@@ -85,6 +85,7 @@ impl<'scene> NodeSceneProfileTables<'scene> {
             next_resource: 0,
             next_source: 0,
             next_origin: 0,
+            next_primitive_origin: 0,
             next_attribute_origin: 0,
             metadata: MetadataCursor::default(),
         }
@@ -102,6 +103,7 @@ pub(in crate::canonical_scene::store) struct NodeSceneProfileCursor<'scene> {
     next_resource: usize,
     next_source: usize,
     next_origin: usize,
+    next_primitive_origin: usize,
     next_attribute_origin: usize,
     metadata: MetadataCursor<'scene>,
 }
@@ -160,9 +162,16 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
         mut observe: impl FnMut() -> Result<(), E>,
     ) -> Result<usize, E> {
         let mut count = self.tables.state.source_origins.len();
-        for attribute in self.tables.geometry.attributes() {
-            observe()?;
-            count += usize::from(attribute.source_origin.is_some());
+        for primitive in 0..self.tables.geometry.primitives().len() {
+            let attributes = self
+                .tables
+                .geometry
+                .primitive_attributes(primitive)
+                .expect("validated primitive fields exist");
+            for attribute in attributes {
+                observe()?;
+                count += usize::from(attribute.source_origin.is_some());
+            }
         }
         Ok(count)
     }
@@ -217,7 +226,11 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
         let origins = &self.tables.state.source_origins;
         // The flat table has no Attribute owners; this domain lies between its two parts.
         if let Some(row) = origins.get(self.next_origin)
-            && row.owner < CanonicalProfileOwner::Attribute(0)
+            && row.owner
+                < (CanonicalProfileOwner::Attribute {
+                    primitive: 0,
+                    local: 0,
+                })
         {
             self.next_origin += 1;
             return Ok(Some(NodeSceneProfileOrigin {
@@ -225,17 +238,28 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
                 source: row.source as usize,
             }));
         }
-        let attributes = self.tables.geometry.attributes();
-        while let Some(attribute) = attributes.get(self.next_attribute_origin) {
-            observe()?;
-            let index = self.next_attribute_origin;
-            self.next_attribute_origin += 1;
-            if let Some(source) = attribute.source_origin {
-                return Ok(Some(NodeSceneProfileOrigin {
-                    owner: CanonicalProfileOwner::Attribute(index as u32),
-                    source: (source.get() - 1) as usize,
-                }));
+        while self.next_primitive_origin < self.tables.geometry.primitives().len() {
+            let attributes = self
+                .tables
+                .geometry
+                .primitive_attributes(self.next_primitive_origin)
+                .expect("validated primitive fields exist");
+            while let Some(attribute) = attributes.get(self.next_attribute_origin) {
+                observe()?;
+                let local = self.next_attribute_origin;
+                self.next_attribute_origin += 1;
+                if let Some(source) = attribute.source_origin {
+                    return Ok(Some(NodeSceneProfileOrigin {
+                        owner: CanonicalProfileOwner::Attribute {
+                            primitive: self.next_primitive_origin as u32,
+                            local: local as u32,
+                        },
+                        source: (source.get() - 1) as usize,
+                    }));
+                }
             }
+            self.next_primitive_origin += 1;
+            self.next_attribute_origin = 0;
         }
         let Some(row) = origins.get(self.next_origin) else {
             return Ok(None);
@@ -255,7 +279,8 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
         if self.next_resource != self.resource_count()
             || self.next_source != self.source_count()
             || self.next_origin != self.tables.state.source_origins.len()
-            || self.next_attribute_origin != self.tables.geometry.attributes().len()
+            || self.next_primitive_origin != self.tables.geometry.primitives().len()
+            || self.next_attribute_origin != 0
         {
             return Err(invariant(
                 "profile cursor ended before real source rows were exhausted",

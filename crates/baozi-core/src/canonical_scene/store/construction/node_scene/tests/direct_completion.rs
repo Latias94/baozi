@@ -1218,7 +1218,7 @@ fn declared_construction_work(
         .unwrap();
     let profile = ProfileConstruction::measure(
         input.profile(),
-        ProfileOwnerCatalog::new(nodes.canonical_index_by_local(), owners),
+        ProfileOwnerCatalog::new(nodes.canonical_index_by_local(), &tables.geometry, owners),
         limits,
         &mut control,
     )

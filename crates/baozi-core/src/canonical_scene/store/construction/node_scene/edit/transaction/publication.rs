@@ -20,7 +20,7 @@ use super::{
     SceneEditTransaction, SceneGeometryEditCandidate, SceneSpaceEditCandidate, StagedSceneEdit,
 };
 use crate::identity::{
-    PrimitiveId, ReservedSceneGeneration, SceneGenerationError, SceneGenerationId,
+    AttributeId, PrimitiveId, ReservedSceneGeneration, SceneGenerationError, SceneGenerationId,
 };
 use crate::scene_space::SceneSpaceField;
 use crate::space_conversion::TargetSpace;
@@ -291,11 +291,15 @@ impl SceneGeometryTargetEvidence<'_> {
     pub fn output_face_count(self) -> u32 {
         self.row.output_face_count
     }
-    pub fn normal_attribute_index(self) -> Option<u32> {
-        self.row.normal_attribute_index
+    pub fn normal_attribute(self) -> Option<AttributeId> {
+        self.row
+            .normal_attribute_local
+            .map(|local| self.output_target().attribute(local))
     }
-    pub fn tangent_attribute_index(self) -> Option<u32> {
-        self.row.tangent_attribute_index
+    pub fn tangent_attribute(self) -> Option<AttributeId> {
+        self.row
+            .tangent_attribute_local
+            .map(|local| self.output_target().attribute(local))
     }
     pub fn lowered(self) -> bool {
         self.row.corner_range.is_some()

@@ -96,7 +96,8 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
         } else {
             assert!(matches!(result, Err(StoreOutputStorageBuildError::Rejected(
                 GeometryConstructionRejection::Semantic(GeometryAuthoringSemanticError::SourceOriginOutOfRange {
-                    attribute: 0, source_index: actual, source_count: 1,
+                    primitive: 0,
+                    local: 0, source_index: actual, source_count: 1,
                 })
             )) if actual == source_index));
             assert_eq!(reads.get(), 0);

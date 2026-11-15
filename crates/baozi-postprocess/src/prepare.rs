@@ -597,7 +597,7 @@ fn report_for(
             Some(evidence)
                 if evidence
                     .target(0)
-                    .is_some_and(|t| t.normal_attribute_index().is_some()) =>
+                    .is_some_and(|t| t.normal_attribute().is_some()) =>
             {
                 PostProcessReport::normals(
                     target,

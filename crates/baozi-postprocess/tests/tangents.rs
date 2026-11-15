@@ -208,22 +208,39 @@ fn ordinary_and_mirrored_uvs_publish_corner_tangents_and_detached_evidence() {
         assert_eq!(evidence.input_target(), input);
         assert!(!evidence.replaced_authored_tangents());
         let output = scene.primitive(evidence.output_target()).unwrap();
+        let tangent = output
+            .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+            .unwrap();
+        let tangent_id = evidence.output_tangent_attribute();
+        assert_eq!(tangent_id, tangent.id());
+        assert_eq!(tangent_id.primitive(), output.id());
+        assert_eq!(scene.attribute(tangent_id).unwrap().id(), tangent.id());
+        assert!(matches!(
+            scene.attribute(input.attribute(tangent_id.local())),
+            Err(SceneLookupError::GenerationMismatch { .. })
+        ));
         for tangent in generated_tangents(output) {
             assert_tangent(tangent, expected);
         }
         assert_eq!(
-            output
-                .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
-                .unwrap()
-                .metadata_owner()
-                .descriptor(),
-            SceneProfileOwner::Attribute(evidence.output_tangent_attribute_index())
+            tangent.metadata_owner().descriptor(),
+            SceneProfileOwner::Attribute {
+                primitive: 0,
+                local: tangent_id.local(),
+            }
         );
         let output = evidence.output_target();
         drop(scene);
         drop(import_evidence);
         assert_eq!(report.tangent_generation().unwrap().input_target(), input);
         assert_eq!(report.tangent_generation().unwrap().output_target(), output);
+        assert_eq!(
+            report
+                .tangent_generation()
+                .unwrap()
+                .output_tangent_attribute(),
+            tangent_id
+        );
     }
 }
 

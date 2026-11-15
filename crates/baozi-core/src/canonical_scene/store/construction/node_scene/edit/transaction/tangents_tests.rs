@@ -386,8 +386,34 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                         .collect::<Vec<_>>(),
                     );
                     let evidence = &output.evidence;
-                    assert_eq!(evidence.target(0).unwrap().input_target(), target);
+                    let target_evidence = evidence.target(0).unwrap();
+                    assert_eq!(target_evidence.input_target(), target);
                     assert_eq!(evidence.output_generation(), scene.generation());
+                    let generated = if tangent {
+                        assert!(target_evidence.normal_attribute().is_none());
+                        target_evidence.tangent_attribute().unwrap()
+                    } else {
+                        assert!(target_evidence.tangent_attribute().is_none());
+                        target_evidence.normal_attribute().unwrap()
+                    };
+                    assert_eq!(
+                        generated,
+                        target_evidence
+                            .output_target()
+                            .attribute(if tangent { 2 } else { 1 })
+                    );
+                    assert_eq!(
+                        scene.attribute(generated).unwrap().semantic(),
+                        if tangent {
+                            crate::AttributeSemanticRef::Tangent
+                        } else {
+                            crate::AttributeSemanticRef::Normal
+                        }
+                    );
+                    assert!(matches!(
+                        scene.attribute(target.attribute(generated.local())),
+                        Err(crate::SceneLookupError::GenerationMismatch { .. })
+                    ));
                     drop(output);
                     assert_ne!(scene.generation(), generation);
                     assert!(matches!(

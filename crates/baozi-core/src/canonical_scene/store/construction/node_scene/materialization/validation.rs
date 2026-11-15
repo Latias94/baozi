@@ -257,11 +257,15 @@ pub(super) fn geometry_validation_error(
     use GeometryAuthoringSemanticError as Source;
     Some(match cause {
         Source::SourceOriginOutOfRange {
-            attribute,
+            primitive,
+            local,
             source_index,
             source_count,
         } => SceneValidationError::SourceOriginOutOfRange {
-            owner: SceneProfileOwner::Attribute(*attribute as u32),
+            owner: SceneProfileOwner::Attribute {
+                primitive: *primitive as u32,
+                local: *local as u32,
+            },
             source_index: *source_index,
             source_count: *source_count,
         },
@@ -1386,9 +1390,10 @@ pub(super) fn profile_validation_error(
         Source::DuplicateSourceOrigin { owner } => SceneValidationError::DuplicateSourceOrigin {
             owner: profile_owner(*owner),
         },
-        Source::AttributeSourceOriginInProfile { attribute } => {
+        Source::AttributeSourceOriginInProfile { primitive, local } => {
             SceneValidationError::AttributeSourceOriginInProfile {
-                attribute: *attribute,
+                primitive: *primitive,
+                local: *local,
             }
         }
         Source::SourceOriginOutOfRange {

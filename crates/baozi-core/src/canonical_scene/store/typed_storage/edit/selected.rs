@@ -293,27 +293,53 @@ impl<'a> GeometrySelectionPlan<'a> {
         })
     }
 
-    pub(in crate::canonical_scene::store) fn output_attribute(self, source: u32) -> Option<u32> {
-        let i = self
+    pub(in crate::canonical_scene::store) fn contains_output_attribute(
+        self,
+        primitive: u32,
+        local: u32,
+    ) -> bool {
+        let index = self
             .mappings
-            .partition_point(|m| m.source_start <= source as usize);
-        let Some(index) = i.checked_sub(1) else {
-            return Some(source);
+            .partition_point(|mapping| mapping.row < primitive as usize);
+        match self
+            .mappings
+            .get(index)
+            .filter(|mapping| mapping.row == primitive as usize)
+        {
+            Some(mapping) => (local as usize) < mapping.output_count,
+            None => self
+                .source
+                .primitive_attributes(primitive as usize)
+                .is_some_and(|attributes| attributes.get(local as usize).is_some()),
+        }
+    }
+
+    pub(in crate::canonical_scene::store) fn output_attribute(
+        self,
+        primitive: u32,
+        local: u32,
+    ) -> Option<u32> {
+        self.source
+            .primitive_attributes(primitive as usize)?
+            .get(local as usize)?;
+        let index = self
+            .mappings
+            .partition_point(|m| m.row < primitive as usize);
+        let Some(m) = self
+            .mappings
+            .get(index)
+            .filter(|m| m.row == primitive as usize)
+        else {
+            return Some(local);
         };
         let edit = &self.edits[index];
-        let m = self.mapping(index);
-        if source as usize >= m.source_start + m.source_count {
-            return u32::try_from(
-                source as usize - m.source_start - m.source_count + m.output_start + m.output_count,
-            )
-            .ok();
-        }
+        let source = u32::try_from(m.source_start.checked_add(local as usize)?).ok()?;
         if m.normal == Some(source) && edit.normals.is_some() {
-            return m.output_normal;
+            return m.output_normal?.checked_sub(m.output_start as u32);
         }
         if m.tangent == Some(source) && (edit.tangents.is_some() || edit.remove_tangents) {
             return if edit.tangents.is_some() {
-                m.output_tangent
+                m.output_tangent?.checked_sub(m.output_start as u32)
             } else {
                 None
             };
@@ -324,8 +350,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                     (edit.tangents.is_some() || edit.remove_tangents)
                         && m.tangent.is_some_and(|i| i < source),
                 );
-        let mut output =
-            m.output_start + (source as usize - m.source_start).checked_sub(removed_before)?;
+        let mut output = m.output_start + (local as usize).checked_sub(removed_before)?;
         for added in [
             m.output_normal.filter(|_| edit.normals.is_some()),
             m.output_tangent.filter(|_| edit.tangents.is_some()),
@@ -337,7 +362,9 @@ impl<'a> GeometrySelectionPlan<'a> {
                 output += 1;
             }
         }
-        (output < m.output_start + m.output_count).then_some(output as u32)
+        (output < m.output_start + m.output_count)
+            .then(|| u32::try_from(output - m.output_start).ok())
+            .flatten()
     }
 }
 

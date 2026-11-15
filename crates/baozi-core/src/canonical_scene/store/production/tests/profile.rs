@@ -78,7 +78,7 @@ const COUNTS: ProfileOwnerCounts = ProfileOwnerCounts {
     materials: 0,
     logical_meshes: 0,
     primitives: 0,
-    attributes: 0,
+
     mesh_instances: 0,
     skins: 0,
     morph_definitions: 0,
@@ -121,9 +121,20 @@ fn with_input<R>(body: impl FnOnce(ProfileAuthoringBatch<'_>, ProfileOwnerCatalo
         &vocabulary.key,
         ExtensionValueRef::String("profile 世界"),
     )];
+    let geometry =
+        crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
+            .finish(
+            crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
+                logical_meshes: Vec::new(),
+                primitives: Vec::new().into(),
+                attributes: Vec::new(),
+                mesh_instances: Vec::new(),
+                names: Vec::new(),
+            },
+        );
     body(
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&entries)),
-        ProfileOwnerCatalog::new(&[], ProfileOwnerLayout::try_new(COUNTS).unwrap()),
+        ProfileOwnerCatalog::new(&[], &geometry, ProfileOwnerLayout::try_new(COUNTS).unwrap()),
     )
 }
 
@@ -424,12 +435,23 @@ fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
         ..COUNTS
     })
     .unwrap();
+    let geometry =
+        crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
+            .finish(
+            crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
+                logical_meshes: Vec::new(),
+                primitives: Vec::new().into(),
+                attributes: Vec::new(),
+                mesh_instances: Vec::new(),
+                names: Vec::new(),
+            },
+        );
     let mut result = None;
     let allocation = allocation_counter::measure(|| {
         result = Some(
             ProfileConstruction::measure(
                 ProfileAuthoringBatch::empty(),
-                ProfileOwnerCatalog::new(&[], layout),
+                ProfileOwnerCatalog::new(&[], &geometry, layout),
                 SceneValidationLimits::default().with_max_scratch_bytes(0),
                 &mut MeasureControl::default(),
             )

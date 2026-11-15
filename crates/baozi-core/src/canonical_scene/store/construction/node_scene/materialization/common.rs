@@ -367,7 +367,7 @@ where
         materials: count(appearance.rows.as_ref().materials.len())?,
         logical_meshes: count(geometry.logical_meshes().len())?,
         primitives: count(geometry.primitives().len())?,
-        attributes: count(geometry.attributes().len())?,
+
         mesh_instances: count(geometry.mesh_instances().len())?,
         skins: count(deformation.as_ref().skins.len())?,
         morph_definitions: count(deformation.as_ref().morph_definitions.len())?,
@@ -378,7 +378,7 @@ where
     .map_err(NodeSceneConstructionRejection::ProfileOwnerCatalog)?;
     let profile = ProfileConstruction::measure(
         input.profile,
-        ProfileOwnerCatalog::new(compiled.canonical_index_by_local(), owners),
+        ProfileOwnerCatalog::new(compiled.canonical_index_by_local(), &geometry, owners),
         remaining,
         &mut ScopedAuthoringControl::new(execution),
     )

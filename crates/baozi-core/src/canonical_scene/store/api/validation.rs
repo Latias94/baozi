@@ -185,7 +185,11 @@ pub enum SceneProfileOwner {
     Material(u32),
     LogicalMesh(u32),
     Primitive(u32),
-    Attribute(u32),
+    /// An attribute in a canonical Scene primitive row, addressed within that primitive.
+    Attribute {
+        primitive: u32,
+        local: u32,
+    },
     MeshInstance(u32),
     Skin(u32),
     MorphDefinition(u32),
@@ -220,7 +224,7 @@ impl SceneProfileOwner {
             O::Material(i) => Self::Material(i),
             O::LogicalMesh(i) => Self::LogicalMesh(i),
             O::Primitive(i) => Self::Primitive(i),
-            O::Attribute(i) => Self::Attribute(i),
+            O::Attribute { primitive, local } => Self::Attribute { primitive, local },
             O::MeshInstance(i) => Self::MeshInstance(i),
             O::Skin(i) => Self::Skin(i),
             O::MorphDefinition(i) => Self::MorphDefinition(i),
@@ -1067,8 +1071,10 @@ pub enum SceneValidationError {
     OwnerOutOfRange { owner: SceneAuthoredProfileOwner },
     #[error("profile owner {owner:?} has more than one direct source declaration")]
     DuplicateSourceOrigin { owner: SceneProfileOwner },
-    #[error("attribute {attribute} must declare its source on the attribute descriptor")]
-    AttributeSourceOriginInProfile { attribute: u32 },
+    #[error(
+        "primitive {primitive} attribute {local} must declare its source on the attribute descriptor"
+    )]
+    AttributeSourceOriginInProfile { primitive: u32, local: u32 },
     #[error(
         "profile owner {owner:?} references source {source_index} outside source count {source_count}"
     )]

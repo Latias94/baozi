@@ -419,6 +419,13 @@ impl GeometryStorage {
         &self.fields.as_ref().attributes
     }
 
+    pub(super) fn primitive_attributes(&self, row: usize) -> Option<&[StoredAttribute]> {
+        self.primitives()
+            .get(row)?
+            .attributes
+            .get(self.attributes())
+    }
+
     pub(super) fn mesh_instances(&self) -> &[StoredMeshInstance] {
         &self.directory.as_ref().mesh_instances
     }

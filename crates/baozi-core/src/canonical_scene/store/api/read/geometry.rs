@@ -186,9 +186,10 @@ impl<'s> AttributeRef<'s> {
     pub fn metadata_owner(&self) -> super::EntityMetadataOwner {
         super::EntityMetadataOwner::new(
             self.primitive.scene,
-            crate::canonical_scene::store::production::CanonicalProfileOwner::Attribute(
-                (self.primitive.read().attributes.start() + self.local) as u32,
-            ),
+            crate::canonical_scene::store::production::CanonicalProfileOwner::Attribute {
+                primitive: self.primitive.row as u32,
+                local: self.local as u32,
+            },
         )
     }
     pub const fn domain(&self) -> AttributeDomain {

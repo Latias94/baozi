@@ -78,10 +78,11 @@ pub(in crate::canonical_scene::store) enum GeometryAuthoringSemanticError {
     #[error("attribute {attribute} has zero lanes")]
     ZeroAttributeLanes { attribute: usize },
     #[error(
-        "attribute {attribute} source origin {source_index} exceeds source identity count {source_count}"
+        "primitive {primitive} attribute {local} source origin {source_index} exceeds source identity count {source_count}"
     )]
     SourceOriginOutOfRange {
-        attribute: usize,
+        primitive: usize,
+        local: usize,
         source_index: u32,
         source_count: u32,
     },

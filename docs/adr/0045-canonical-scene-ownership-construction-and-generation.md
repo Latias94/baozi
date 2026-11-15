@@ -459,8 +459,10 @@ the actual destination topology. No mutable primitive rows escape the production
 
 Public geometry readers borrow the sealed typed rows directly. They do not construct semantic
 snapshot rows or payload cursors to answer ordinary mesh, primitive, attribute or instance reads.
-AttributeRef pairs its final descriptor and names pool from the same Scene; its metadata token
-uses that receiver's generation and global attribute row even when payload owners are shared.
+AttributeRef pairs its final descriptor and names pool from the same Scene. AttributeId names
+the generation-qualified primitive and its local field; direct lookup validates that primitive
+and local membership. Its metadata token uses the receiver's generation and canonical
+primitive/local coordinate even when numerical payload owners are shared.
 Semantic, tangent and AttributeData descriptions are borrowed on demand. Scalar elements retain
 the original dense or sparse storage, precision and explicit/default identity.
 

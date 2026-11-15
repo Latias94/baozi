@@ -1,5 +1,5 @@
 use baozi_core::__scene_integration::integration::SceneGeometrySelectionEvidence;
-use baozi_core::PrimitiveId;
+use baozi_core::{AttributeId, PrimitiveId};
 
 /// Published tangent-generation effects, retained independently of the Scene owner.
 pub struct TangentGenerationReport {
@@ -43,13 +43,13 @@ impl TangentGenerationReport {
             .replaced_tangent()
     }
 
-    /// The generated field's index in the Scene-wide attribute table.
-    pub fn output_tangent_attribute_index(&self) -> u32 {
+    /// The generated tangent field in the output primitive's generation.
+    pub fn output_tangent_attribute(&self) -> AttributeId {
         self.preparation
             .evidence
             .target(0)
             .expect("published tangent target")
-            .tangent_attribute_index()
+            .tangent_attribute()
             .expect("published tangent")
     }
 }
@@ -64,10 +64,7 @@ impl std::fmt::Debug for TangentGenerationReport {
                 "replaced_authored_tangents",
                 &self.replaced_authored_tangents(),
             )
-            .field(
-                "output_tangent_attribute_index",
-                &self.output_tangent_attribute_index(),
-            )
+            .field("output_tangent_attribute", &self.output_tangent_attribute())
             .finish()
     }
 }

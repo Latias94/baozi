@@ -74,9 +74,12 @@ impl TypedStorageBuildControl for Control {
     }
 }
 
-fn catalog() -> ProfileOwnerCatalog<'static> {
+fn catalog(
+    geometry: &crate::canonical_scene::store::typed_storage::GeometryStorage,
+) -> ProfileOwnerCatalog<'_> {
     ProfileOwnerCatalog::new(
         &[],
+        geometry,
         ProfileOwnerLayout::try_new(ProfileOwnerCounts {
             nodes: 0,
             cameras: 0,
@@ -88,7 +91,7 @@ fn catalog() -> ProfileOwnerCatalog<'static> {
             materials: 0,
             logical_meshes: 0,
             primitives: 0,
-            attributes: 0,
+
             mesh_instances: 0,
             skins: 0,
             morph_definitions: 0,
@@ -122,9 +125,20 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
         ),
     ];
     let input = ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::new(&entries));
+    let geometry =
+        crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
+            .finish(
+            crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
+                logical_meshes: Vec::new(),
+                primitives: Vec::new().into(),
+                attributes: Vec::new(),
+                mesh_instances: Vec::new(),
+                names: Vec::new(),
+            },
+        );
     let construction = ProfileConstruction::measure(
         input,
-        catalog(),
+        catalog(&geometry),
         SceneValidationLimits::default(),
         &mut Measure,
     )
@@ -190,9 +204,20 @@ fn finite_metadata_checks_complete_the_attempt_and_denial_preserves_the_control_
         ExtensionValueRef::DenseArray(ExtensionArrayRef::F64(&values)),
     )];
     let input = ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::new(&entries));
+    let geometry =
+        crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
+            .finish(
+            crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
+                logical_meshes: Vec::new(),
+                primitives: Vec::new().into(),
+                attributes: Vec::new(),
+                mesh_instances: Vec::new(),
+                names: Vec::new(),
+            },
+        );
     let construction = ProfileConstruction::measure(
         input,
-        catalog(),
+        catalog(&geometry),
         SceneValidationLimits::default(),
         &mut Measure,
     )

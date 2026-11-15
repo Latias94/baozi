@@ -437,6 +437,7 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
         .collect();
     let strip = [[0, 1, 2], [1, 3, 2]];
     let fan = [[1, 2, 0], [2, 3, 0]];
+    let normals = [[0.0_f64, 0.0, 1.0]; 6];
     let mut edits = [
         SceneGeometryReplacement::new(ids[0]),
         SceneGeometryReplacement::new(ids[1]),
@@ -449,6 +450,8 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
         triangles: &fan,
         face_offsets: &[0, 1, 2],
     });
+    edits[0].normals = Some(VectorValues::F64(&normals));
+    edits[1].normals = Some(VectorValues::F64(&normals));
     let generation = scene.generation();
     let evidence = run(&mut scene, &edits, true, None).unwrap();
     assert_ne!(scene.generation(), generation);
@@ -456,6 +459,26 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
         let target = evidence.target(index).unwrap();
         assert_eq!(target.input_target(), ids[index]);
         assert_eq!(target.output_target().generation(), scene.generation());
+        let normal = target.normal_attribute().unwrap();
+        assert_eq!(normal, target.output_target().attribute(1));
+        assert_eq!(
+            scene
+                .primitive(target.output_target())
+                .unwrap()
+                .normals(AttributeDomain::Corner)
+                .unwrap()
+                .id(),
+            normal
+        );
+        assert_eq!(
+            scene.attribute(normal).unwrap().semantic(),
+            crate::AttributeSemanticRef::Normal
+        );
+        assert!(matches!(
+            scene.attribute(ids[index].attribute(1)),
+            Err(crate::SceneLookupError::GenerationMismatch { .. })
+        ));
+        assert!(target.tangent_attribute().is_none());
         assert_eq!(target.corner_origins().unwrap(), expected.as_flattened());
         assert_eq!(target.face_offsets().unwrap(), [0, 1, 2]);
         assert_eq!(
@@ -472,6 +495,14 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
     assert_eq!(
         evidence.target(1).unwrap().corner_origins().unwrap(),
         fan.as_flattened()
+    );
+    assert_eq!(
+        evidence.target(1).unwrap().face_offsets(),
+        Some([0, 1, 2].as_slice())
+    );
+    assert_eq!(
+        evidence.target(1).unwrap().normal_attribute(),
+        Some(ids[1].rebind(evidence.output_generation()).attribute(1))
     );
     drop(evidence);
 }
@@ -734,7 +765,13 @@ fn field_only_evidence_retains_only_the_target_buffer_in_either_scene_drop_order
         let row = evidence.target(0).unwrap();
         assert!(row.changed());
         assert!(row.removed_tangent());
-        assert!(row.normal_attribute_index().is_some());
+        let normal = row.normal_attribute().unwrap();
+        assert_eq!(normal, row.output_target().attribute(1));
+        assert!(row.tangent_attribute().is_none());
+        assert_eq!(
+            input.attribute(normal).unwrap().semantic(),
+            crate::AttributeSemanticRef::Normal
+        );
         assert!(row.corner_origins().is_none());
         assert!(row.face_offsets().is_none());
         if evidence_first {
@@ -751,6 +788,7 @@ fn field_only_evidence_retains_only_the_target_buffer_in_either_scene_drop_order
                 evidence.target(0).unwrap().output_target().generation(),
                 output_generation
             );
+            assert_eq!(evidence.target(0).unwrap().normal_attribute(), Some(normal));
             drop(evidence);
         }
     }

@@ -5,8 +5,8 @@
 
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, DigestAlgorithm,
-    MetadataValueRef, PrimitiveId, SceneSnapshot, SceneSnapshotLimits, SourceObjectLocatorRef,
-    ValidatedScene,
+    MetadataOwnerRef, MetadataValueRef, PrimitiveId, SceneProfileOwner, SceneSnapshot,
+    SceneSnapshotLimits, SourceObjectLocatorRef, ValidatedScene,
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeSemantic, AuthoredTransform,
@@ -243,14 +243,20 @@ impl Format for MetadataImporter {
         )];
         if self.authored_normals {
             metadata.push(MetadataAuthoringEntry::new(
-                ProfileOwner::Attribute(1),
+                ProfileOwner::Attribute {
+                    primitive: 0,
+                    local: 1,
+                },
                 &keys[1],
                 ExtensionValueRef::String("authored α normal"),
             ));
         }
         metadata.extend([
             MetadataAuthoringEntry::new(
-                ProfileOwner::Attribute(tangent),
+                ProfileOwner::Attribute {
+                    primitive: 0,
+                    local: tangent,
+                },
                 &keys[2],
                 ExtensionValueRef::Bytes {
                     media_type: &media_type,
@@ -258,27 +264,42 @@ impl Format for MetadataImporter {
                 },
             ),
             MetadataAuthoringEntry::new(
-                ProfileOwner::Attribute(tangent),
+                ProfileOwner::Attribute {
+                    primitive: 0,
+                    local: tangent,
+                },
                 &keys[3],
                 ExtensionValueRef::F64(123.125),
             ),
             MetadataAuthoringEntry::new(
-                ProfileOwner::Attribute(uv),
+                ProfileOwner::Attribute {
+                    primitive: 0,
+                    local: uv,
+                },
                 &keys[4],
                 ExtensionValueRef::F64(-0.0),
             ),
             MetadataAuthoringEntry::new(
-                ProfileOwner::Attribute(custom),
+                ProfileOwner::Attribute {
+                    primitive: 0,
+                    local: custom,
+                },
                 &keys[5],
                 ExtensionValueRef::F64(PRECISE),
             ),
             MetadataAuthoringEntry::new(
-                ProfileOwner::Attribute(second_start + 1),
+                ProfileOwner::Attribute {
+                    primitive: 1,
+                    local: 1,
+                },
                 &keys[6],
                 ExtensionValueRef::F64(SECOND_PRECISE),
             ),
             MetadataAuthoringEntry::new(
-                ProfileOwner::Attribute(second_start + 1),
+                ProfileOwner::Attribute {
+                    primitive: 1,
+                    local: 1,
+                },
                 &keys[7],
                 ExtensionValueRef::String("second primitive β"),
             ),
@@ -387,16 +408,40 @@ fn metadata_row<'a>(snapshot: &'a SceneSnapshot, key: &str) -> &'a str {
     row
 }
 
-fn assert_attribute_metadata(snapshot: &SceneSnapshot, key: &str, owner: u32, value: &str) {
+fn assert_attribute_metadata(
+    scene: &ValidatedScene,
+    snapshot: &SceneSnapshot,
+    key: &str,
+    attribute: AttributeRef<'_>,
+    value: &str,
+) {
+    let resolved = scene
+        .attribute(attribute.id())
+        .expect("live metadata attribute");
+    let entry = scene
+        .metadata_entries()
+        .find(|entry| entry.key() == key)
+        .unwrap();
+    assert_eq!(
+        entry.owner(),
+        MetadataOwnerRef::Entity(resolved.metadata_owner())
+    );
+    let SceneProfileOwner::Attribute { primitive, local } = resolved.metadata_owner().descriptor()
+    else {
+        panic!("attribute metadata owner");
+    };
+    assert_eq!(local, attribute.id().local());
     let row = metadata_row(snapshot, key);
     assert!(
-        row.contains(&format!(" owner_kind=12 owner_index={owner} key={key} ")),
+        row.contains(&format!(
+            " owner_kind=12 owner_primitive={primitive} owner_local={local} key={key} "
+        )),
         "{row}"
     );
     assert!(row.ends_with(value), "{row}");
 }
 
-fn assert_retained_metadata(snapshot: &SceneSnapshot, had_normal: bool) {
+fn assert_retained_metadata(scene: &ValidatedScene, snapshot: &SceneSnapshot, had_normal: bool) {
     // Metadata currently has a public bounded snapshot view. Require its complete preview and
     // every surviving row, including exact floating-point bits, rather than only total counts.
     assert_eq!(
@@ -408,35 +453,62 @@ fn assert_retained_metadata(snapshot: &SceneSnapshot, had_normal: bool) {
         snapshot.profile_metadata_entry_count()
     );
     assert!(!snapshot.preview().contains(" key=test:tangent-"));
-    let scene = metadata_row(snapshot, "test:scene");
-    assert!(scene.contains(" owner_kind=0 owner_index=0 key=test:scene "));
-    assert!(scene.ends_with("value_kind=2 u64=73"));
+    let scene_row = metadata_row(snapshot, "test:scene");
+    assert!(scene_row.contains(" owner_kind=0 owner_index=0 key=test:scene "));
+    assert!(scene_row.ends_with("value_kind=2 u64=73"));
+    let mesh = scene.meshes().next().unwrap();
+    let primitive = mesh.primitives().next().unwrap();
+    let second = mesh.primitives().nth(1).unwrap();
+    fn retained<'scene>(
+        primitive: baozi_core::PrimitiveRef<'scene>,
+        semantic: AttributeSemanticRef<'_>,
+    ) -> AttributeRef<'scene> {
+        primitive
+            .attributes()
+            .find(|attribute| attribute.semantic() == semantic)
+            .unwrap()
+    }
     if had_normal {
         assert_attribute_metadata(
+            scene,
             snapshot,
             "test:normal-label",
-            1,
+            retained(primitive, AttributeSemanticRef::Normal),
             "value_kind=4 string=authored α normal",
         );
     } else {
         assert!(!snapshot.preview().contains(" key=test:normal-label "));
     }
-    for (key, owner, value) in [
-        ("test:uv-negative-zero", 2, -0.0_f64),
-        ("test:precision-next", 4, PRECISE),
-        ("test:second-bits", 6, SECOND_PRECISE),
+    for (key, attribute, value) in [
+        (
+            "test:uv-negative-zero",
+            retained(primitive, AttributeSemanticRef::Texcoord(0)),
+            -0.0_f64,
+        ),
+        (
+            "test:precision-next",
+            retained(primitive, AttributeSemanticRef::Custom("test:precision")),
+            PRECISE,
+        ),
+        (
+            "test:second-bits",
+            retained(second, AttributeSemanticRef::Custom("test:precision")),
+            SECOND_PRECISE,
+        ),
     ] {
         assert_attribute_metadata(
+            scene,
             snapshot,
             key,
-            owner,
+            attribute,
             &format!("value_kind=3 f64_bits=0x{:016x}", value.to_bits()),
         );
     }
     assert_attribute_metadata(
+        scene,
         snapshot,
         "test:second-label",
-        6,
+        retained(second, AttributeSemanticRef::Custom("test:precision")),
         "value_kind=4 string=second primitive β",
     );
 }
@@ -731,7 +803,17 @@ fn assert_changed_report(
     assert_eq!(normal.replaced_authored_normals(), replaced);
     assert_eq!(normal.removed_tangents(), removed);
     assert_eq!(normal.removed_metadata_entries(), removed_metadata);
-    assert_eq!(normal.output_normal_attribute_index(), 1);
+    let attribute = scene
+        .primitive(normal.output_target())
+        .unwrap()
+        .attributes()
+        .find(|attribute| attribute.semantic() == AttributeSemanticRef::Normal)
+        .expect("published Normal attribute");
+    assert_eq!(normal.output_normal_attribute(), attribute.id());
+    assert_eq!(
+        scene.attribute(attribute.id()).unwrap().id(),
+        attribute.id()
+    );
     normal.output_target()
 }
 
@@ -802,15 +884,32 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         .1
         .as_ptr();
     assert_attribute_metadata(
+        &scene,
         &before,
         "test:uv-negative-zero",
-        3,
+        scene
+            .primitive(target(&scene))
+            .unwrap()
+            .texcoords(0, AttributeDomain::Corner)
+            .unwrap(),
         "value_kind=3 f64_bits=0x8000000000000000",
     );
     assert_attribute_metadata(
+        &scene,
         &before,
         "test:second-label",
-        7,
+        scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .nth(1)
+            .unwrap()
+            .attribute(
+                AttributeSemanticRef::Custom("test:precision"),
+                AttributeDomain::Vertex,
+            )
+            .unwrap(),
         "value_kind=4 string=second primitive β",
     );
     let input = target(&scene);
@@ -850,7 +949,7 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         first_snapshot.profile_resource_count(),
         before.profile_resource_count()
     );
-    assert_retained_metadata(&first_snapshot, true);
+    assert_retained_metadata(&scene, &first_snapshot, true);
     assert_output_geometry(&scene, first_target, AttributeDomain::Vertex);
     assert_retained_origins(&scene, first_target, true, AttributeDomain::Vertex);
     assert_eq!(
@@ -911,13 +1010,13 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         before.profile_resource_count()
     );
     assert!(metadata_rows(&first_snapshot).eq(metadata_rows(&second_snapshot)));
-    assert_retained_metadata(&second_snapshot, true);
+    assert_retained_metadata(&scene, &second_snapshot, true);
     assert_retained_origins(&scene, second_target, true, AttributeDomain::Corner);
     assert_eq!(source_raw_metadata(&scene).as_ptr(), raw_metadata_pointer);
     drop(first_report);
     drop(second_report);
     assert_output_geometry(&scene, second_target, AttributeDomain::Corner);
-    assert_retained_metadata(&snapshot(&scene), true);
+    assert_retained_metadata(&scene, &snapshot(&scene), true);
     assert_retained_origins(&scene, second_target, true, AttributeDomain::Corner);
 }
 
@@ -952,7 +1051,7 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
         after.profile_resource_count(),
         before.profile_resource_count()
     );
-    assert_retained_metadata(&after, false);
+    assert_retained_metadata(&scene, &after, false);
     assert_output_geometry(&scene, output, AttributeDomain::Vertex);
     assert_retained_origins(&scene, output, false, AttributeDomain::Vertex);
     drop(scene);
@@ -962,7 +1061,7 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
         .expect("report survives both Scene owners");
     assert_eq!(effects.input_target(), input);
     assert_eq!(effects.output_target(), output);
-    assert_eq!(effects.output_normal_attribute_index(), 1);
+    assert_eq!(effects.output_normal_attribute(), output.attribute(1));
     assert_eq!(effects.removed_metadata_entries(), 2);
     assert!(effects.removed_tangents());
     assert!(!effects.replaced_authored_normals());

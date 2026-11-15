@@ -49,8 +49,10 @@ pub(in crate::canonical_scene::store) enum ProfileAuthoringSemanticError {
     OwnerOutOfRange { owner: ProfileOwner },
     #[error("profile owner {owner:?} has more than one direct source declaration")]
     DuplicateSourceOrigin { owner: CanonicalProfileOwner },
-    #[error("attribute {attribute} must declare its source on the attribute descriptor")]
-    AttributeSourceOriginInProfile { attribute: u32 },
+    #[error(
+        "primitive {primitive} attribute {local} must declare its source on the attribute descriptor"
+    )]
+    AttributeSourceOriginInProfile { primitive: u32, local: u32 },
     #[error(
         "profile owner {owner:?} references source {source_index} outside source count {source_count}"
     )]

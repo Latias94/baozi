@@ -87,8 +87,14 @@ fn lengths(pools: &MetadataPayloads) -> [usize; 7] {
     ]
 }
 
-const DELETED: CanonicalProfileOwner = CanonicalProfileOwner::Attribute(1);
-const KEPT: CanonicalProfileOwner = CanonicalProfileOwner::Attribute(2);
+const DELETED: CanonicalProfileOwner = CanonicalProfileOwner::Attribute {
+    primitive: 0,
+    local: 1,
+};
+const KEPT: CanonicalProfileOwner = CanonicalProfileOwner::Attribute {
+    primitive: 0,
+    local: 2,
+};
 
 fn mixed_fixture() -> (
     Vec<StoredMetadataEntry>,
@@ -374,7 +380,13 @@ fn deletion_compacts_every_pool_and_preserves_all_twenty_variants_and_bits() {
 #[test]
 fn no_deletion_keeps_existing_payload_ranges_and_capacities() {
     let (entries, p, _, _) = mixed_fixture();
-    for deleted in [None, Some(CanonicalProfileOwner::Attribute(0))] {
+    for deleted in [
+        None,
+        Some(CanonicalProfileOwner::Attribute {
+            primitive: 0,
+            local: 0,
+        }),
+    ] {
         let mut plan = None;
         let allocations = allocation_counter::measure(|| {
             plan = Some(

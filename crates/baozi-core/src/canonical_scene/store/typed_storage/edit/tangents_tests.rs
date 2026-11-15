@@ -347,7 +347,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             .map(|row| super::source_attribute_for_output(plan, row))
             .collect();
         let output_rows: Vec<_> = (0..source.attributes().len() as u32)
-            .map(|row| plan.output_attribute(row))
+            .map(|row| super::output_row_for_source(plan, row))
             .collect();
         let source_facts = geometry_facts(&source);
         let output = finish_geometry_edit(operation, source.data, output);
@@ -696,7 +696,7 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
             &mut Control::default(),
         )
         .unwrap();
-        let output_row = plan.output_attribute(source_row as u32).unwrap() as usize;
+        let output_row = super::output_row_for_source(plan, source_row as u32).unwrap() as usize;
         assert_eq!(
             super::source_attribute_for_output(plan, output_row as u32),
             Some(source_row as u32)

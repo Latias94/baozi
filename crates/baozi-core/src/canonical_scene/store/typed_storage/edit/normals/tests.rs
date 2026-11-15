@@ -547,8 +547,11 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
         &mut Control::default(),
     )
     .unwrap();
-    assert_eq!(plan.output_attribute(removed_attribute as u32), None);
-    let output_attribute = plan.output_attribute(retained_attribute).unwrap();
+    assert_eq!(
+        super::output_row_for_source(plan, removed_attribute as u32),
+        None
+    );
+    let output_attribute = super::output_row_for_source(plan, retained_attribute).unwrap();
     assert_eq!(output_attribute, retained_attribute - 1);
     assert_eq!(
         super::source_attribute_for_output(plan, output_attribute),
@@ -667,7 +670,10 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 normal.then_some(2)
             );
             if tangent {
-                assert_eq!(plan.output_attribute(if normal { 3 } else { 2 }), None);
+                assert_eq!(
+                    super::output_row_for_source(plan, if normal { 3 } else { 2 }),
+                    None
+                );
             }
             let mut operation = fixture_operation();
             let output = operation
@@ -679,7 +685,7 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 .map(|row| super::source_attribute_for_output(plan, row))
                 .collect();
             let output_rows: Vec<_> = (0..source.attributes().len() as u32)
-                .map(|row| plan.output_attribute(row))
+                .map(|row| super::output_row_for_source(plan, row))
                 .collect();
             let source_facts = geometry_facts(&source);
             let output = finish_geometry_edit(operation, source.data, output);
@@ -1105,7 +1111,7 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
             &mut Control::default(),
         )
         .unwrap();
-        let output_row = plan.output_attribute(source_row as u32).unwrap() as usize;
+        let output_row = super::output_row_for_source(plan, source_row as u32).unwrap() as usize;
         assert_eq!(
             super::source_attribute_for_output(plan, output_row as u32),
             Some(source_row as u32)
@@ -1177,7 +1183,7 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     assert_eq!(mapping.smoothing, None);
     assert_eq!(mapping.output_normal, Some(1));
     assert_eq!(super::source_attribute_for_output(plan, 1), None);
-    assert_eq!(plan.output_attribute(1), Some(2));
+    assert_eq!(super::output_row_for_source(plan, 1), Some(2));
     let mut operation = fixture_operation();
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))

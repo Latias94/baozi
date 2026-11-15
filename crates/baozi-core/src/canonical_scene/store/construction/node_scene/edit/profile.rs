@@ -47,11 +47,18 @@ pub(super) enum ProfileEditTargets<'scene> {
 impl ProfileEditTargets<'_> {
     fn output_owner(self, source: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
         match (self, source) {
-            (Self::Selection(plan), CanonicalProfileOwner::Attribute(index)) => plan
-                .output_attribute(index)
-                .map(CanonicalProfileOwner::Attribute),
+            (Self::Selection(plan), CanonicalProfileOwner::Attribute { primitive, local }) => plan
+                .output_attribute(primitive, local)
+                .map(|local| CanonicalProfileOwner::Attribute { primitive, local }),
             _ => Some(source),
         }
+    }
+
+    fn contains_output_attribute(self, primitive: u32, local: u32) -> bool {
+        let Self::Selection(plan) = self else {
+            return false;
+        };
+        plan.contains_output_attribute(primitive, local)
     }
 }
 
@@ -101,11 +108,12 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         source_count: usize,
         control: &mut C,
     ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
-        if self.rewrite.is_none() {
-            Ok(Ok(true))
-        } else {
-            state.validate_metadata_relations(control, layout, source_count)
-        }
+        let Some(rewrite) = self.rewrite else {
+            return Ok(Ok(true));
+        };
+        state.validate_metadata_relations(control, layout, source_count, |primitive, local| {
+            rewrite.targets.contains_output_attribute(primitive, local)
+        })
     }
 
     pub(super) fn try_new<D>(
@@ -176,7 +184,9 @@ impl ProfileStateRewrite<'_> {
                             let Some(owner) = self.targets.output_owner(owner) else {
                                 return Ok(None);
                             };
-                            if !output_layout.contains(owner) {
+                            if !output_layout.contains(owner, |primitive, local| {
+                                self.targets.contains_output_attribute(primitive, local)
+                            }) {
                                 return Err(TypedStorageBuildError::Invariant);
                             }
                             CanonicalMetadataOwner::Entity(owner)

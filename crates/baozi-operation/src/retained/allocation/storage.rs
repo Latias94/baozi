@@ -1,5 +1,3 @@
-//! Fixed parent backing and independently attributed immutable shared children.
-
 use super::{
     FinalOwnerAllocation, MAX_RETAINED_INLINE_BYTES, RetainedAllocationError,
     RetainedFinalOwnerInner, UnarmedRetainedFinalOwner,

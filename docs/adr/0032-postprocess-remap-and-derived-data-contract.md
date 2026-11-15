@@ -382,7 +382,7 @@ Corner, and Face identities, indices, other attributes, and unrelated primitive 
 unchanged, including dense/sparse encoding and scalar bits.
 
 The concrete attribute mapping inserts a new Normal in canonical semantic order, maps a replacement
-to the old Normal, removes a deleted Tangent, and reindexes all later Scene-wide attribute owners.
+to the old Normal, removes a deleted Tangent, and remaps only local owners in the edited primitive.
 Profile owners come from the final typed Scene layout. Generated Normal descriptors have no invented
 source origin. Surviving declarations retain their direct source references and metadata descriptors
 follow the actual owner mapping. Pure reindexing retains the unchanged metadata payload owner in the
@@ -427,7 +427,7 @@ Output scratch and retained overlap use existing fallible capacity admission. Do
 sparse lookup comparisons and bounded face kernels use the existing work/control lane. The
 closed writer consumes the exact borrowed replacement and closes destination relations before completion.
 Ordinary failure or cancellation returns the original readable Scene and generation. Changed
-evidence exposes the input/output target, replacement fact and generated attribute index, and
+evidence exposes the input/output target, replacement fact and generated AttributeId, and
 remains owned after the Scene is dropped. No empty remap or general pass scheduler is created.
 
 ### Direct Whole-Scene Spatial Conversion

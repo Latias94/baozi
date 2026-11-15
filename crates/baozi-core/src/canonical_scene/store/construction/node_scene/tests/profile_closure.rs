@@ -124,7 +124,7 @@ fn layout(nodes: usize) -> ProfileOwnerLayout {
         materials: 0,
         logical_meshes: 0,
         primitives: 0,
-        attributes: 0,
+
         mesh_instances: 0,
         skins: 0,
         morph_definitions: 0,
@@ -141,11 +141,22 @@ fn retain(
     map: &[u32],
     limits: SceneValidationLimits,
 ) -> Result<ProfileStorage, Rejection> {
+    let geometry =
+        crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
+            .finish(
+            crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
+                logical_meshes: Vec::new(),
+                primitives: Vec::new().into(),
+                attributes: Vec::new(),
+                mesh_instances: Vec::new(),
+                names: Vec::new(),
+            },
+        );
     operation
         .with_output_execution(|execution| {
             let construction = match ProfileConstruction::measure(
                 input,
-                ProfileOwnerCatalog::new(map, layout(map.len())),
+                ProfileOwnerCatalog::new(map, &geometry, layout(map.len())),
                 limits,
                 &mut ScopedAuthoringControl::new(execution),
             ) {
@@ -1003,7 +1014,10 @@ fn missing_origins_are_valid_and_reordered_nodes_keep_their_actual_direct_source
 fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fallback() {
     with_input(|input| {
         let retired_attribute = [SourceOriginAuthoring::new(
-            ProfileOwner::Attribute(0),
+            ProfileOwner::Attribute {
+                primitive: 0,
+                local: 0,
+            },
             SourceIdentityLocalId::new(0),
         )];
         assert!(matches!(
@@ -1012,7 +1026,10 @@ fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fal
                 &[1],
                 SceneValidationLimits::default()
             ),
-            ProfileAuthoringSemanticError::AttributeSourceOriginInProfile { attribute: 0 }
+            ProfileAuthoringSemanticError::AttributeSourceOriginInProfile {
+                primitive: 0,
+                local: 0
+            }
         ));
         let duplicate =
             [SourceOriginAuthoring::new(ProfileOwner::Scene, SourceIdentityLocalId::new(0)); 2];

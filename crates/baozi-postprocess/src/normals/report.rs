@@ -1,6 +1,6 @@
 use super::NormalMode;
 use baozi_core::__scene_integration::integration::SceneGeometrySelectionEvidence;
-use baozi_core::PrimitiveId;
+use baozi_core::{AttributeId, PrimitiveId};
 
 /// Published normal-generation effects, retained independently of the Scene owner.
 pub struct NormalGenerationReport {
@@ -12,12 +12,12 @@ impl NormalGenerationReport {
     pub const fn preparation(&self) -> &crate::GeometryPreparationReport {
         &self.preparation
     }
-    pub fn output_tangent_attribute_index(&self) -> Option<u32> {
+    pub fn output_tangent_attribute(&self) -> Option<AttributeId> {
         self.preparation
             .evidence
             .target(0)
             .expect("published normal target")
-            .tangent_attribute_index()
+            .tangent_attribute()
     }
 
     pub(crate) const fn selected(evidence: SceneGeometrySelectionEvidence) -> Self {
@@ -75,13 +75,13 @@ impl NormalGenerationReport {
     pub fn removed_metadata_entries(&self) -> u32 {
         self.preparation.evidence.removed_metadata_entries()
     }
-    /// The generated field's index in the Scene-wide attribute table.
-    pub fn output_normal_attribute_index(&self) -> u32 {
+    /// The generated normal field in the output primitive's generation.
+    pub fn output_normal_attribute(&self) -> AttributeId {
         self.preparation
             .evidence
             .target(0)
             .expect("published normal target")
-            .normal_attribute_index()
+            .normal_attribute()
             .expect("published normal")
     }
 }

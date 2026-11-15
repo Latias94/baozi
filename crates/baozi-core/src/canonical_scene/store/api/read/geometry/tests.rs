@@ -172,10 +172,13 @@ fn attribute(scene: &ValidatedScene) -> AttributeRef<'_> {
         )
         .expect("authored custom attribute");
     assert_eq!(value.metadata_owner().generation(), scene.generation());
-    // The preceding primitive makes the global row differ from the primitive-local row.
+    // The preceding primitive makes the canonical primitive row differ from the field's local row.
     assert_eq!(
         value.metadata_owner().descriptor(),
-        crate::SceneProfileOwner::Attribute(2)
+        crate::SceneProfileOwner::Attribute {
+            primitive: 1,
+            local: 1
+        }
     );
     value
 }

@@ -35,7 +35,7 @@ fn owner_layout() -> ProfileOwnerLayout {
         materials: 0,
         logical_meshes: 0,
         primitives: 0,
-        attributes: 0,
+
         mesh_instances: 0,
         skins: 0,
         morph_definitions: 0,
@@ -64,13 +64,25 @@ fn source_metadata_has_its_own_membership_domain() {
         entry(CanonicalMetadataOwner::SourceObject(1)),
     ];
     assert_eq!(
-        validate_metadata_owners(&mut Control::default(), &entries, owner_layout(), 2),
+        validate_metadata_owners(
+            &mut Control::default(),
+            &entries,
+            owner_layout(),
+            2,
+            |_, _| false
+        ),
         Ok(Ok(true)),
     );
     for source in [2, u32::MAX] {
         entries[2].owner = CanonicalMetadataOwner::SourceObject(source);
         assert_eq!(
-            validate_metadata_owners(&mut Control::default(), &entries, owner_layout(), 2),
+            validate_metadata_owners(
+                &mut Control::default(),
+                &entries,
+                owner_layout(),
+                2,
+                |_, _| false
+            ),
             Ok(Err(ProfileRelationError::Invariant)),
         );
     }
@@ -89,6 +101,7 @@ fn metadata_entity_membership_rejects_synthetic_node_zero_and_absent_domains() {
                 &[entry(CanonicalMetadataOwner::Entity(owner))],
                 owner_layout(),
                 2,
+                |_, _| false,
             ),
             Ok(Err(ProfileRelationError::Invariant)),
         );
@@ -107,7 +120,7 @@ fn metadata_membership_observes_control_for_each_actual_entry() {
             ..Control::default()
         };
         assert_eq!(
-            validate_metadata_owners(&mut reject, &entries, owner_layout(), 1),
+            validate_metadata_owners(&mut reject, &entries, owner_layout(), 1, |_, _| false),
             Err(position),
         );
         let mut stop = Control {
@@ -115,7 +128,7 @@ fn metadata_membership_observes_control_for_each_actual_entry() {
             ..Control::default()
         };
         assert_eq!(
-            validate_metadata_owners(&mut stop, &entries, owner_layout(), 1),
+            validate_metadata_owners(&mut stop, &entries, owner_layout(), 1, |_, _| false),
             Ok(Ok(false)),
         );
         assert_eq!(reject.completed, position);

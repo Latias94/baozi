@@ -464,7 +464,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         materials: appearance_input.materials().len() as u32,
         logical_meshes: u32::try_from(geometry.logical_meshes().len()).unwrap(),
         primitives: u32::try_from(geometry.primitives().len()).unwrap(),
-        attributes: u32::try_from(geometry.attributes().len()).unwrap(),
+
         mesh_instances: u32::try_from(geometry.mesh_instances().len()).unwrap(),
         skins: u32::try_from(deformation.skins.len()).unwrap(),
         morph_definitions: u32::try_from(deformation.morph_definitions.len()).unwrap(),
@@ -473,8 +473,11 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         animation_channels: animation_batch.row_counts()[1] as u32,
     })
     .expect("profile owner layout is representable");
-    let profile_owners =
-        ProfileOwnerCatalog::new(node_batch.canonical_index_by_local(), profile_layout);
+    let profile_owners = ProfileOwnerCatalog::new(
+        node_batch.canonical_index_by_local(),
+        geometry,
+        profile_layout,
+    );
     let profile_batch =
         ProfileConstruction::measure(profile.batch(), profile_owners, defaults, &mut control)
             .expect("profile descriptors are measurable independently");

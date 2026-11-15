@@ -1,8 +1,7 @@
-//! Dense canonical owner ordinals and the actual source-local node mapping.
-
 use super::ProfileAuthoringSemanticError;
 pub(in crate::canonical_scene::store) use super::error::ProfileOwnerCatalogError;
 use crate::canonical_scene::store::production::{MetadataAuthoringOwner, ProfileOwner};
+use crate::canonical_scene::store::typed_storage::GeometryStorage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::canonical_scene::store) enum CanonicalProfileOwner {
@@ -18,7 +17,7 @@ pub(in crate::canonical_scene::store) enum CanonicalProfileOwner {
     Material(u32),
     LogicalMesh(u32),
     Primitive(u32),
-    Attribute(u32),
+    Attribute { primitive: u32, local: u32 },
     MeshInstance(u32),
     Skin(u32),
     MorphDefinition(u32),
@@ -46,7 +45,6 @@ pub(in crate::canonical_scene::store) struct ProfileOwnerCounts {
     pub(in crate::canonical_scene::store) materials: u32,
     pub(in crate::canonical_scene::store) logical_meshes: u32,
     pub(in crate::canonical_scene::store) primitives: u32,
-    pub(in crate::canonical_scene::store) attributes: u32,
     pub(in crate::canonical_scene::store) mesh_instances: u32,
     pub(in crate::canonical_scene::store) skins: u32,
     pub(in crate::canonical_scene::store) morph_definitions: u32,
@@ -68,7 +66,11 @@ impl ProfileOwnerLayout {
         Ok(Self { counts })
     }
 
-    pub(in crate::canonical_scene::store) fn contains(self, owner: CanonicalProfileOwner) -> bool {
+    pub(in crate::canonical_scene::store) fn contains(
+        self,
+        owner: CanonicalProfileOwner,
+        contains_attribute: impl FnOnce(u32, u32) -> bool,
+    ) -> bool {
         match owner {
             CanonicalProfileOwner::Scene | CanonicalProfileOwner::SyntheticRoot => true,
             CanonicalProfileOwner::Node(index) => index != 0 && index <= self.counts.nodes,
@@ -81,7 +83,9 @@ impl ProfileOwnerLayout {
             CanonicalProfileOwner::Material(index) => index < self.counts.materials,
             CanonicalProfileOwner::LogicalMesh(index) => index < self.counts.logical_meshes,
             CanonicalProfileOwner::Primitive(index) => index < self.counts.primitives,
-            CanonicalProfileOwner::Attribute(index) => index < self.counts.attributes,
+            CanonicalProfileOwner::Attribute { primitive, local } => {
+                primitive < self.counts.primitives && contains_attribute(primitive, local)
+            }
             CanonicalProfileOwner::MeshInstance(index) => index < self.counts.mesh_instances,
             CanonicalProfileOwner::Skin(index) => index < self.counts.skins,
             CanonicalProfileOwner::MorphDefinition(index) => index < self.counts.morph_definitions,
@@ -95,19 +99,32 @@ impl ProfileOwnerLayout {
 }
 
 /// The existing source-local to canonical node mapping and destination domains.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct ProfileOwnerCatalog<'nodes> {
     canonical_index_by_local: &'nodes [u32],
+    geometry: &'nodes GeometryStorage,
     layout: ProfileOwnerLayout,
+}
+
+impl std::fmt::Debug for ProfileOwnerCatalog<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProfileOwnerCatalog")
+            .field("canonical_index_by_local", &self.canonical_index_by_local)
+            .field("layout", &self.layout)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'nodes> ProfileOwnerCatalog<'nodes> {
     pub(in crate::canonical_scene::store) const fn new(
         canonical_index_by_local: &'nodes [u32],
+        geometry: &'nodes GeometryStorage,
         layout: ProfileOwnerLayout,
     ) -> Self {
         Self {
             canonical_index_by_local,
+            geometry,
             layout,
         }
     }
@@ -134,7 +151,9 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
             ProfileOwner::Material(index) => CanonicalProfileOwner::Material(index),
             ProfileOwner::LogicalMesh(index) => CanonicalProfileOwner::LogicalMesh(index),
             ProfileOwner::Primitive(index) => CanonicalProfileOwner::Primitive(index),
-            ProfileOwner::Attribute(index) => CanonicalProfileOwner::Attribute(index),
+            ProfileOwner::Attribute { primitive, local } => {
+                CanonicalProfileOwner::Attribute { primitive, local }
+            }
             ProfileOwner::MeshInstance(index) => CanonicalProfileOwner::MeshInstance(index),
             ProfileOwner::Skin(index) => CanonicalProfileOwner::Skin(index),
             ProfileOwner::MorphDefinition(index) => CanonicalProfileOwner::MorphDefinition(index),
@@ -142,7 +161,11 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
             ProfileOwner::AnimationClip(index) => CanonicalProfileOwner::AnimationClip(index),
             ProfileOwner::AnimationChannel(index) => CanonicalProfileOwner::AnimationChannel(index),
         };
-        if !self.layout.contains(canonical) {
+        if !self.layout.contains(canonical, |primitive, local| {
+            self.geometry
+                .primitive_attributes(primitive as usize)
+                .is_some_and(|attributes| attributes.get(local as usize).is_some())
+        }) {
             return Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner });
         }
         Ok(canonical)
@@ -172,3 +195,6 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

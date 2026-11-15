@@ -244,7 +244,11 @@ pub enum ProfileOwner {
     Material(u32),
     LogicalMesh(u32),
     Primitive(u32),
-    Attribute(u32),
+    /// An attribute in an input primitive row, addressed within that primitive.
+    Attribute {
+        primitive: u32,
+        local: u32,
+    },
     MeshInstance(u32),
     Skin(u32),
     MorphDefinition(u32),

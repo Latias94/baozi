@@ -128,13 +128,19 @@ fn source_scene(had_tangent: bool) -> NodeSceneSuccessParts {
     )];
     let key = NamespacedName::new("test:retained").unwrap();
     let mut metadata = vec![MetadataAuthoringEntry::new(
-        ProfileOwner::Attribute(second),
+        ProfileOwner::Attribute {
+            primitive: 1,
+            local: 0,
+        },
         &key,
         ExtensionValueRef::String("other primitive"),
     )];
     if had_tangent {
         metadata.push(MetadataAuthoringEntry::new(
-            ProfileOwner::Attribute(3),
+            ProfileOwner::Attribute {
+                primitive: 0,
+                local: 3,
+            },
             &key,
             ExtensionValueRef::String("old tangent"),
         ));

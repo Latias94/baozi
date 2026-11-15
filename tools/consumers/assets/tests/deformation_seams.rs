@@ -616,8 +616,8 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
             target.source_corner_origins(),
             Some([0, 1, 2, 1, 3, 2].as_slice())
         );
-        assert_eq!(target.output_normal_attribute_index(), None);
-        assert_eq!(target.output_tangent_attribute_index(), None);
+        assert_eq!(target.output_normal_attribute(), None);
+        assert_eq!(target.output_tangent_attribute(), None);
         let primitive = scene.primitive(target.output_target())?;
         assert_eq!(primitive.topology(), TopologyKind::TriangleList);
         assert_eq!(primitive.indices(), Some(DEPTH_CORNERS.as_slice()));

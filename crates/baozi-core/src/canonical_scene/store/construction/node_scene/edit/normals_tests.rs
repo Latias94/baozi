@@ -228,14 +228,20 @@ fn source_scene_with_reservation(
     let mut metadata = Vec::new();
     if let Some(index) = normal_index {
         metadata.push(MetadataAuthoringEntry::new(
-            ProfileOwner::Attribute(index),
+            ProfileOwner::Attribute {
+                primitive: 0,
+                local: index,
+            },
             &keys[0],
             ExtensionValueRef::String("normal α"),
         ));
     }
     if let Some(index) = tangent_index {
         metadata.push(MetadataAuthoringEntry::new(
-            ProfileOwner::Attribute(index),
+            ProfileOwner::Attribute {
+                primitive: 0,
+                local: index,
+            },
             &keys[1],
             ExtensionValueRef::Bytes {
                 media_type: &media_type,
@@ -244,12 +250,18 @@ fn source_scene_with_reservation(
         ));
     }
     metadata.push(MetadataAuthoringEntry::new(
-        ProfileOwner::Attribute(texcoord_index),
+        ProfileOwner::Attribute {
+            primitive: 0,
+            local: texcoord_index,
+        },
         &keys[2],
         ExtensionValueRef::DenseArray(ExtensionArrayRef::F64(&METADATA_SCALARS)),
     ));
     metadata.push(MetadataAuthoringEntry::new(
-        ProfileOwner::Attribute(second_start + 1),
+        ProfileOwner::Attribute {
+            primitive: 1,
+            local: 1,
+        },
         &keys[3],
         ExtensionValueRef::Bytes {
             media_type: &media_type,
@@ -536,6 +548,10 @@ fn assert_valid_profile(tables: &SceneTables, plan: impl Into<ProfileValidationF
             &mut control,
             layout,
             tables.profile.sources.as_ref().sources.len(),
+            |primitive, local| tables
+                .geometry
+                .primitive_attributes(primitive as usize)
+                .is_some_and(|attributes| attributes.get(local as usize).is_some()),
         ),
         Ok(Ok(true))
     );
@@ -546,8 +562,11 @@ fn assert_valid_profile(tables: &SceneTables, plan: impl Into<ProfileValidationF
 }
 
 fn origin(tables: &SceneTables, owner: CanonicalProfileOwner) -> Option<u32> {
-    if let CanonicalProfileOwner::Attribute(index) = owner {
-        return tables.geometry.attributes()[index as usize]
+    if let CanonicalProfileOwner::Attribute { primitive, local } = owner {
+        return tables
+            .geometry
+            .primitive_attributes(primitive as usize)?
+            .get(local as usize)?
             .source_origin
             .map(|source| source.get() - 1);
     }
@@ -585,7 +604,10 @@ fn assert_metadata(profile: &ProfileStorage, normal: bool, uv_owner: u32, second
     let uv = metadata(profile, "test:uv");
     assert_eq!(
         uv.owner,
-        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute(uv_owner))
+        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+            primitive: 0,
+            local: uv_owner
+        })
     );
     let StoredMetadataValue::F64Array(range) = uv.value else {
         panic!("F64 metadata type");
@@ -601,7 +623,10 @@ fn assert_metadata(profile: &ProfileStorage, normal: bool, uv_owner: u32, second
     let second = metadata(profile, "test:second");
     assert_eq!(
         second.owner,
-        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute(second_owner))
+        CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+            primitive: 1,
+            local: second_owner
+        })
     );
     let StoredMetadataValue::Bytes {
         media_type,
@@ -619,13 +644,53 @@ fn assert_metadata(profile: &ProfileStorage, normal: bool, uv_owner: u32, second
         let entry = metadata(profile, "test:normal");
         assert_eq!(
             entry.owner,
-            CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute(1))
+            CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+                primitive: 0,
+                local: 1
+            })
         );
         let StoredMetadataValue::String(value) = entry.value else {
             panic!("normal metadata type");
         };
         assert_eq!(value.get_str(&pools.text), Some("normal α"));
     }
+}
+
+#[test]
+fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
+    let NodeSceneSuccessParts { scene, .. } =
+        source_scene_with_reservation(true, true, SceneGenerationId::reserve);
+    let input = ValidatedScene::from_node_scene(scene);
+    let primitive = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let mut replacement = SceneGeometryReplacement::new(primitive);
+    replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
+    replacement.remove_tangents = true;
+    let edits = [replacement];
+    let mut mappings = Vec::with_capacity(1);
+    let geometry = GeometrySelectionPlan::try_new(
+        input.as_node_scene().read_geometry(),
+        &edits,
+        SceneGeometryPlanScratch::for_test(&mut mappings),
+        &mut Control::default(),
+    )
+    .unwrap();
+    let targets = super::ProfileEditTargets::Selection(geometry);
+    assert!(targets.contains_output_attribute(0, 1));
+    assert!(targets.contains_output_attribute(0, 4));
+    assert!(!targets.contains_output_attribute(0, 5));
+    assert!(targets.contains_output_attribute(1, 0));
+    assert!(targets.contains_output_attribute(1, 1));
+    assert!(!targets.contains_output_attribute(1, 2));
+    assert!(!targets.contains_output_attribute(2, 0));
+    assert_eq!(geometry.output_attribute(1, 1), Some(1));
+    assert_eq!(geometry.output_attribute(1, 2), None);
 }
 
 #[test]
@@ -676,17 +741,35 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     assert_eq!(profile.state.as_ref().metadata_entries.len(), 3);
 
     assert_valid_profile(scene_tables(&input), plan);
-    assert_metadata(profile, true, 2, 6);
+    assert_metadata(profile, true, 2, 1);
     assert_eq!(
-        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(1)),
+        origin(
+            scene_tables(&input),
+            CanonicalProfileOwner::Attribute {
+                primitive: 0,
+                local: 1
+            }
+        ),
         None
     );
     assert_eq!(
-        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(2)),
+        origin(
+            scene_tables(&input),
+            CanonicalProfileOwner::Attribute {
+                primitive: 0,
+                local: 2
+            }
+        ),
         Some(0)
     );
     assert_eq!(
-        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(6)),
+        origin(
+            scene_tables(&input),
+            CanonicalProfileOwner::Attribute {
+                primitive: 1,
+                local: 1
+            }
+        ),
         Some(0)
     );
     assert_eq!(profile.metadata.as_ref().bytes, SECOND_PAYLOAD);
@@ -712,7 +795,7 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     let validation_facts = plan;
     drop(source_report);
     assert_valid_profile(scene_tables(&input), validation_facts);
-    assert_metadata(&scene_tables(&input).profile, true, 2, 6);
+    assert_metadata(&scene_tables(&input).profile, true, 2, 1);
     drop(output);
 }
 
@@ -764,17 +847,35 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     assert_eq!(profile.state.as_ref().metadata_entries.len(), 2);
 
     assert_valid_profile(scene_tables(&input), plan);
-    assert_metadata(profile, false, 2, 6);
+    assert_metadata(profile, false, 2, 1);
     assert_eq!(
-        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(1)),
+        origin(
+            scene_tables(&input),
+            CanonicalProfileOwner::Attribute {
+                primitive: 0,
+                local: 1
+            }
+        ),
         None
     );
     assert_eq!(
-        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(2)),
+        origin(
+            scene_tables(&input),
+            CanonicalProfileOwner::Attribute {
+                primitive: 0,
+                local: 2
+            }
+        ),
         Some(0)
     );
     assert_eq!(
-        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(6)),
+        origin(
+            scene_tables(&input),
+            CanonicalProfileOwner::Attribute {
+                primitive: 1,
+                local: 1
+            }
+        ),
         Some(0)
     );
     assert_eq!(
@@ -805,7 +906,7 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     let validation_facts = plan;
     drop(source_report);
     assert_valid_profile(scene_tables(&input), validation_facts);
-    assert_metadata(&scene_tables(&input).profile, false, 2, 6);
+    assert_metadata(&scene_tables(&input).profile, false, 2, 1);
     drop(output);
 }
 
@@ -839,17 +940,35 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     let profile = &scene_tables(&input).profile;
 
     assert_valid_profile(scene_tables(&input), plan);
-    assert_metadata(profile, true, 2, 6);
+    assert_metadata(profile, true, 2, 1);
     assert_eq!(
-        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(1)),
+        origin(
+            scene_tables(&input),
+            CanonicalProfileOwner::Attribute {
+                primitive: 0,
+                local: 1
+            }
+        ),
         None
     );
     assert_eq!(
-        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(2)),
+        origin(
+            scene_tables(&input),
+            CanonicalProfileOwner::Attribute {
+                primitive: 0,
+                local: 2
+            }
+        ),
         Some(0)
     );
     assert_eq!(
-        origin(scene_tables(&input), CanonicalProfileOwner::Attribute(6)),
+        origin(
+            scene_tables(&input),
+            CanonicalProfileOwner::Attribute {
+                primitive: 1,
+                local: 1
+            }
+        ),
         Some(0)
     );
 
@@ -874,7 +993,7 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     let validation_facts = plan;
     drop(source_report);
     assert_valid_profile(scene_tables(&input), validation_facts);
-    assert_metadata(&scene_tables(&input).profile, true, 2, 6);
+    assert_metadata(&scene_tables(&input).profile, true, 2, 1);
     drop(output);
 }
 
@@ -954,7 +1073,7 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
             .as_ptr(),
         entries_before
     );
-    assert_metadata(profile, false, 1, 5);
+    assert_metadata(profile, false, 1, 1);
     assert_valid_profile(scene_tables(&input), plan);
     let geometry = &scene_tables(&input).geometry;
     assert_eq!(

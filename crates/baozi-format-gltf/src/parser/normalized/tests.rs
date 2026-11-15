@@ -154,7 +154,15 @@ fn build_fixture<'scope, 'bytes>(
         sources.declare_origin(scope, 1, ProfileOwner::Light(0), light_source)?;
     }
     if matches!(fault, FixtureFault::RetiredAttributeOrigin) {
-        sources.declare_origin(scope, 1, ProfileOwner::Attribute(0), position_source)?;
+        sources.declare_origin(
+            scope,
+            1,
+            ProfileOwner::Attribute {
+                primitive: 0,
+                local: 0,
+            },
+            position_source,
+        )?;
     }
     // Borrow exact nonzero byte windows; the surrounding guard values must never be read.
     let position_accessor = document.accessors().next().unwrap();

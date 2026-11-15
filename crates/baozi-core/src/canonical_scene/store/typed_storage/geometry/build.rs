@@ -489,7 +489,9 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                             if source_index as usize >= self.source_count {
                                 return Err(
                                     GeometryAuthoringSemanticError::SourceOriginOutOfRange {
-                                        attribute: attribute_index,
+                                        primitive: primitive_index,
+                                        local: attribute_index
+                                            - primitive.attributes().offset() as usize,
                                         source_index,
                                         source_count: self.source_count as u32,
                                     },

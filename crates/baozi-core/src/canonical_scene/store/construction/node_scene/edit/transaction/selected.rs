@@ -183,8 +183,8 @@ pub(super) struct SceneGeometryTargetRow {
     pub(super) source_face_count: u32,
     pub(super) output_corner_count: u32,
     pub(super) output_face_count: u32,
-    pub(super) normal_attribute_index: Option<u32>,
-    pub(super) tangent_attribute_index: Option<u32>,
+    pub(super) normal_attribute_local: Option<u32>,
+    pub(super) tangent_attribute_local: Option<u32>,
     pub(super) changed: bool,
     pub(super) removed_tangent: bool,
     pub(super) replaced_normal: bool,
@@ -218,6 +218,7 @@ pub(super) fn target_row(
         } else {
             (primitive.corner_count, primitive.face_count, None, None)
         };
+    let output_start = u32::try_from(mapping.output_start).ok()?;
     Some(SceneGeometryTargetRow {
         input_target: edit.target,
         vertex_count: primitive.vertex_count,
@@ -225,8 +226,16 @@ pub(super) fn target_row(
         source_face_count: primitive.face_count,
         output_corner_count,
         output_face_count,
-        normal_attribute_index: mapping.output_normal.filter(|_| edit.normals.is_some()),
-        tangent_attribute_index: mapping.output_tangent.filter(|_| edit.tangents.is_some()),
+        normal_attribute_local: if edit.normals.is_some() {
+            Some(mapping.output_normal?.checked_sub(output_start)?)
+        } else {
+            None
+        },
+        tangent_attribute_local: if edit.tangents.is_some() {
+            Some(mapping.output_tangent?.checked_sub(output_start)?)
+        } else {
+            None
+        },
         changed: plan.changed(index),
         removed_tangent: edit.remove_tangents
             && mapping.tangent.is_some()

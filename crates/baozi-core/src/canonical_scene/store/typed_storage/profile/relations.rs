@@ -17,8 +17,15 @@ impl ProfileState {
         control: &mut C,
         actual_layout: ProfileOwnerLayout,
         source_count: usize,
+        contains_attribute: impl Fn(u32, u32) -> bool + Copy,
     ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
-        validate_metadata_owners(control, &self.metadata_entries, actual_layout, source_count)
+        validate_metadata_owners(
+            control,
+            &self.metadata_entries,
+            actual_layout,
+            source_count,
+            contains_attribute,
+        )
     }
 }
 
@@ -27,10 +34,11 @@ fn validate_metadata_owners<C: TypedStorageValidationControl>(
     entries: &[StoredMetadataEntry],
     layout: ProfileOwnerLayout,
     source_count: usize,
+    contains_attribute: impl Fn(u32, u32) -> bool + Copy,
 ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
     for row in entries {
         match control.run_unit(|| match row.owner {
-            CanonicalMetadataOwner::Entity(owner) => layout.contains(owner),
+            CanonicalMetadataOwner::Entity(owner) => layout.contains(owner, contains_attribute),
             CanonicalMetadataOwner::SourceObject(index) => (index as usize) < source_count,
         })? {
             Some(true) => {}

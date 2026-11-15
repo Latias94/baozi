@@ -88,7 +88,14 @@ fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
     };
     let metadata = [
         MetadataAuthoringEntry::for_source(SourceIdentityLocalId::new(2), &key, value),
-        MetadataAuthoringEntry::new(ProfileOwner::Attribute(2), &key, value),
+        MetadataAuthoringEntry::new(
+            ProfileOwner::Attribute {
+                primitive: 0,
+                local: 2,
+            },
+            &key,
+            value,
+        ),
     ];
     let origins = [SourceOriginAuthoring::new(
         ProfileOwner::Primitive(0),
@@ -253,7 +260,10 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
             .metadata_entries
             .iter()
             .any(|entry| entry.owner
-                == CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute(2)))
+                == CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+                    primitive: 0,
+                    local: 2
+                }))
     );
     drop(source_report);
     assert_source_payload(scene_tables(&input), 1);

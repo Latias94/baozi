@@ -210,7 +210,7 @@ impl SceneEvidenceCounts {
             materials: self.material_count,
             logical_meshes: self.logical_mesh_count,
             primitives: self.primitive_count,
-            attributes: self.attribute_count,
+
             mesh_instances: self.mesh_instance_count,
             skins: self.skin_count,
             morph_definitions: self.morph_definition_count,

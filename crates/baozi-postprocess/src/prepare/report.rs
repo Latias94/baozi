@@ -67,11 +67,11 @@ impl<'a> PreparedPrimitiveReport<'a> {
     pub fn source_face_triangle_offsets(self) -> Option<&'a [u32]> {
         self.evidence.face_offsets()
     }
-    pub fn output_normal_attribute_index(self) -> Option<u32> {
-        self.evidence.normal_attribute_index()
+    pub fn output_normal_attribute(self) -> Option<baozi_core::AttributeId> {
+        self.evidence.normal_attribute()
     }
-    pub fn output_tangent_attribute_index(self) -> Option<u32> {
-        self.evidence.tangent_attribute_index()
+    pub fn output_tangent_attribute(self) -> Option<baozi_core::AttributeId> {
+        self.evidence.tangent_attribute()
     }
     pub fn removed_tangents(self) -> bool {
         self.evidence.removed_tangent()

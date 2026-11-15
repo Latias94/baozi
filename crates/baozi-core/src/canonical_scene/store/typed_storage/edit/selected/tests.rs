@@ -257,7 +257,7 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     .unwrap();
     assert_eq!(plan.mapping(0).normal, Some(1));
     assert_eq!(plan.mapping(0).output_normal, Some(1));
-    assert_eq!(plan.output_attribute(1), Some(1));
+    assert_eq!(plan.output_attribute(0, 1), Some(1));
     assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
     assert_eq!(plan.work(), 4);
     let planned_work = plan.work();
@@ -976,7 +976,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         )
         .unwrap();
         assert_eq!(plan.mapping(0).normal, Some(normal));
-        assert_eq!(plan.output_attribute(normal), Some(normal));
+        assert_eq!(plan.output_attribute(0, normal), Some(normal));
         assert_eq!(plan.mapping(0).output_tangent, Some(4));
         let planned_work = plan.work();
         let source_facts = fixtures::geometry_facts(&source);

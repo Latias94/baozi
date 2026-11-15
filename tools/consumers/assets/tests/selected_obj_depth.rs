@@ -286,7 +286,7 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
             quad_report.source_face_triangle_offsets(),
             Some(&[0, 2][..])
         );
-        assert!(quad_report.output_normal_attribute_index().is_none());
+        assert!(quad_report.output_normal_attribute().is_none());
         let quad = scene.primitive(quad_report.output_target())?;
         assert_eq!(quad.face_count(), 2);
         assert_eq!(quad.vertex_count(), 4);
@@ -310,7 +310,14 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
                 .collect::<Vec<_>>()
         );
         let triangle_report = effects.target(1).unwrap();
-        assert!(triangle_report.output_normal_attribute_index().is_some());
+        let normal = triangle_report
+            .output_normal_attribute()
+            .ok_or("missing generated triangle normal address")?;
+        assert_eq!(normal.primitive(), triangle_report.output_target());
+        assert_eq!(
+            scene.attribute(normal)?.semantic(),
+            baozi::AttributeSemanticRef::Normal
+        );
         let triangle = scene.primitive(triangle_report.output_target())?;
         assert_eq!(triangle.indices(), Some(&[0, 1, 2][..]));
         assert_eq!(
