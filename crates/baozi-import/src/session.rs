@@ -285,7 +285,7 @@ impl ImportSessionData<'_> {
                 request.limits().max_diagnostic_message_bytes,
                 request.limits().max_attempted_diagnostic_bytes,
             ))),
-            resource_graph: Some(RefCell::new(ResourceGraph::new(request.limits().clone()))),
+            resource_graph: Some(RefCell::new(ResourceGraph::new(request.limits()))),
             optional_dependency_evidence: RefCell::new(AccountedVec::new()),
             loss_evidence: RefCell::new(AccountedVec::new()),
             source_scope_record: RefCell::new(None),
@@ -752,15 +752,6 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             entry.descriptor().text_profile(),
             self.data.primary_backend_hard_limit,
         ));
-        if let Some(limits) = self.data.effective_limits.as_ref() {
-            self.data
-                .resource_graph
-                .as_mut()
-                .expect("session is active")
-                .get_mut()
-                .set_limits(limits.clone())
-                .map_err(|cause| Self::scope_cause(cause.into_scope_cause()))?;
-        }
         let tightening = {
             let effective_limits = self.data.effective_limits.as_ref().ok_or_else(|| {
                 Self::scope_cause(ScopeAbortCause::DescriptorContract {

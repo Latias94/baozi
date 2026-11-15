@@ -86,7 +86,7 @@ impl SessionFixture {
         let io = baozi_io::MemoryAssetIo::new();
         let authority = io.authority_domain();
         let limits = ResourceLimits::default();
-        let graph = RefCell::new(ResourceGraph::new(limits.clone()));
+        let graph = RefCell::new(ResourceGraph::new(&limits));
         Self {
             entry,
             io,

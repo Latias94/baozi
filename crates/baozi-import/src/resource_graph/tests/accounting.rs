@@ -14,7 +14,7 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
         ))
         .unwrap();
         let authority = AuthorityDomain::new();
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &authority, &source, b"immutable-primary".len())
             .unwrap();
@@ -149,7 +149,7 @@ fn denied_output_capacity_does_not_consume_observation_payloads() {
         let limits = ResourceLimits::default();
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
             graph
                 .bind_primary(
                     exec,
@@ -248,7 +248,7 @@ fn incomplete_request_does_not_consume_observation_payloads() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(
                 exec,
@@ -378,7 +378,7 @@ fn graph_path_capacity_stays_charged_until_its_owner_drops() {
             .live_bytes();
         let authority = AuthorityDomain::new();
         let path = AssetPath::new("models/primary.asset").unwrap();
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &authority, &path, b"primary".len())
             .unwrap();
@@ -495,7 +495,7 @@ fn pending_depth_updates_retain_only_their_own_scratch_capacity() {
 fn rejected_reference_retains_only_honest_original_length() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         let authority = AuthorityDomain::new();
         graph
             .bind_primary(

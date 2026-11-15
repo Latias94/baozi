@@ -21,7 +21,7 @@ fn primary_binding_records_length_without_scanning_payload() {
         let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
         let bytes = vec![23; 2 * (16 * 1024) + 17];
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
 
         let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
         graph
@@ -50,7 +50,7 @@ fn cancelled_primary_binding_does_not_publish_a_partial_node() {
         let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
         let bytes = vec![29; 2 * (16 * 1024) + 17];
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .nodes
             .try_reserve(1, "resource-graph-nodes", |bytes| {
@@ -98,7 +98,7 @@ fn cancellation_before_first_dependency_publication_keeps_node_relation_and_cach
             let identity = dependency_identity(&authority, "dependency.bin");
             let role = DependencyRoleId::new("test.resource").unwrap();
             let bytes = vec![41; 32 * 1024 + 17];
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
             graph.bind_primary(exec, &authority, &path, 0).unwrap();
             let primary = graph.source_for_primary().unwrap();
             let (cache_index, snapshot) = cache_snapshot(&mut graph, exec, &identity, &bytes);
@@ -163,7 +163,7 @@ fn repeated_available_references_reuse_one_immutable_snapshot() {
         let identity = dependency_identity(&authority, "shared.bin");
         let role = DependencyRoleId::new("test.resource").unwrap();
         let bytes = vec![31; 2 * (16 * 1024) + 17];
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &authority, &path, b"primary".len())
             .unwrap();
@@ -232,7 +232,7 @@ fn shared_snapshot_keeps_distinct_authority_qualified_cache_entries() {
         let alias = dependency_identity(&authority, "alias.bin");
         let role = DependencyRoleId::new("test.resource").unwrap();
         let bytes = vec![37; (16 * 1024) + 17];
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &authority, &path, b"".len())
             .unwrap();
@@ -287,7 +287,7 @@ fn available_reference_rejects_cache_index_and_byte_owner_mismatches() {
             let identity = dependency_identity(&authority, "dependency.bin");
             let other_identity = dependency_identity(&authority, "other.bin");
             let role = DependencyRoleId::new("test.resource").unwrap();
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
             graph
                 .bind_primary(exec, &authority, &path, b"".len())
                 .unwrap();
@@ -346,7 +346,7 @@ fn cached_snapshot_reuse_preserves_content_and_cycle_guards() {
         let identity = dependency_identity(&authority, "dependency.bin");
         let role = DependencyRoleId::new("test.resource").unwrap();
         let bytes = vec![47; (16 * 1024) + 17];
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &authority, &path, b"".len())
             .unwrap();

@@ -229,41 +229,35 @@ impl<'a> AvailableResourceIdentity<'a> {
 /// One session-owned graph. `DependencyCache` remains the sole physical acquisition cache.
 pub(crate) struct ResourceGraph {
     cache: DependencyCache,
-    limits: ResourceLimits,
+    max_nodes: usize,
+    max_relations: usize,
+    max_depth: usize,
     nodes: AccountedVec<GraphNode>,
     relations: AccountedVec<GraphRelation>,
     cache_to_node: AccountedVec<Option<usize>>,
     primary: Option<usize>,
     relation_count: u64,
     pending_relations: u64,
-    maximum_depth: u64,
     depth_epoch: u64,
     sealed_resources: Option<ImportResources>,
 }
 
 impl ResourceGraph {
-    pub(crate) fn new(limits: ResourceLimits) -> Self {
+    pub(crate) fn new(limits: &ResourceLimits) -> Self {
         Self {
             cache: DependencyCache::new(),
-            limits,
+            max_nodes: limits.max_resource_graph_nodes,
+            max_relations: limits.max_resource_graph_relations,
+            max_depth: limits.max_resource_graph_depth,
             nodes: AccountedVec::new(),
             relations: AccountedVec::new(),
             cache_to_node: AccountedVec::new(),
             primary: None,
             relation_count: 0,
             pending_relations: 0,
-            maximum_depth: 0,
             depth_epoch: 0,
             sealed_resources: None,
         }
-    }
-
-    pub(crate) fn set_limits(&mut self, limits: ResourceLimits) -> Result<(), ResourceGraphError> {
-        if self.sealed_resources.is_some() {
-            return Err(ResourceGraphError::AlreadySealed);
-        }
-        self.limits = limits;
-        self.validate_current_limits()
     }
 
     pub(crate) fn origin_identity(&self, cache_index: usize) -> Option<&DependencyIdentity> {
@@ -532,10 +526,10 @@ impl ResourceGraph {
             .checked_add(self.pending_relations)
             .and_then(|value| value.checked_add(1))
             .ok_or(ResourceGraphError::Overflow)?;
-        if next > u64::try_from(self.limits.max_resource_graph_relations).unwrap_or(u64::MAX) {
+        if next > u64::try_from(self.max_relations).unwrap_or(u64::MAX) {
             return Err(ResourceGraphError::Limit {
                 resource: "max_resource_graph_relations",
-                limit: self.limits.max_resource_graph_relations as u64,
+                limit: self.max_relations as u64,
             });
         }
         charge_attempted(exec, ImportDimension::ResourceGraphRelations, 1)?;
@@ -583,10 +577,10 @@ impl ResourceGraph {
         let depth = source_depth
             .checked_add(1)
             .ok_or(ResourceGraphError::Overflow)?;
-        if depth > u64::try_from(self.limits.max_resource_graph_depth).unwrap_or(u64::MAX) {
+        if depth > u64::try_from(self.max_depth).unwrap_or(u64::MAX) {
             return Err(ResourceGraphError::Limit {
                 resource: "max_resource_graph_depth",
-                limit: self.limits.max_resource_graph_depth as u64,
+                limit: self.max_depth as u64,
             });
         }
         if let Some(target) = self.find_node(exec, identity)? {
@@ -714,7 +708,6 @@ impl ResourceGraph {
         // All allocation, validation, and fallible operation accounting precede this commit.
         // No observer or control callback can see a partially linked edge/depth update.
         if let Some(node) = new_node {
-            self.maximum_depth = self.maximum_depth.max(node.depth);
             self.nodes.push_reserved_infallible(node);
         }
         self.cache_to_node[cache_index] = Some(target);
@@ -735,7 +728,6 @@ impl ResourceGraph {
         for update in &*depth_updates {
             let node = &mut self.nodes[update.index];
             node.depth = node.depth.max(update.depth);
-            self.maximum_depth = self.maximum_depth.max(node.depth);
         }
         Ok(())
     }
@@ -1002,38 +994,13 @@ impl ResourceGraph {
             .len()
             .checked_add(additional)
             .ok_or(ResourceGraphError::Overflow)?;
-        if count > self.limits.max_resource_graph_nodes {
+        if count > self.max_nodes {
             return Err(ResourceGraphError::Limit {
                 resource: "max_resource_graph_nodes",
-                limit: self.limits.max_resource_graph_nodes as u64,
+                limit: self.max_nodes as u64,
             });
         }
         Ok(())
-    }
-
-    fn validate_current_limits(&self) -> Result<(), ResourceGraphError> {
-        self.require_node_capacity(0)?;
-        if self.relation_count
-            > u64::try_from(self.limits.max_resource_graph_relations).unwrap_or(u64::MAX)
-        {
-            return Err(ResourceGraphError::Limit {
-                resource: "max_resource_graph_relations",
-                limit: self.limits.max_resource_graph_relations as u64,
-            });
-        }
-        if self.maximum_depth()
-            > u64::try_from(self.limits.max_resource_graph_depth).unwrap_or(u64::MAX)
-        {
-            return Err(ResourceGraphError::Limit {
-                resource: "max_resource_graph_depth",
-                limit: self.limits.max_resource_graph_depth as u64,
-            });
-        }
-        Ok(())
-    }
-
-    fn maximum_depth(&self) -> u64 {
-        self.maximum_depth
     }
 }
 
@@ -1549,7 +1516,7 @@ mod tests {
         let authority = AuthorityDomain::default();
         let primary_path = AssetPath::new("main.asset").unwrap();
         let role = DependencyRoleId::new("test.resource").unwrap();
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &authority, &primary_path, b"primary".len())
             .unwrap();
@@ -1589,7 +1556,7 @@ mod tests {
     }
 
     #[test]
-    fn shared_existing_target_updates_observations_maximum_depth() {
+    fn shared_existing_target_updates_descendant_depth() {
         let limits = ResourceLimits::default();
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let (mut graph, role, identity_a, node_c) = shared_depth_prefix(exec, 3);
@@ -1615,9 +1582,8 @@ mod tests {
                     AvailableResourceIdentity::new(&identity_a, identity_a.path(), None),
                 )
                 .unwrap();
+            assert_eq!(graph.nodes.iter().map(|node| node.depth).max(), Some(3));
             graph.seal(exec).unwrap();
-
-            assert_eq!(graph.maximum_depth, 3);
             drop(graph.take_resources().unwrap());
         });
     }
@@ -1634,7 +1600,7 @@ mod tests {
             let primary_path = AssetPath::new("main.asset").unwrap();
             let role = DependencyRoleId::new("test.resource").unwrap();
             let identity = dependency_identity(&authority, "dependency.asset");
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
             cache_snapshot(&mut graph, exec, &identity, b"dependency");
             let cache_storage = exec
                 .dimension_state(ImportDimension::ScratchBytes)
@@ -1720,7 +1686,7 @@ mod tests {
             .unwrap();
             let authority = AuthorityDomain::default();
             let primary_path = AssetPath::new("main.asset").unwrap();
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
 
             assert!(
                 graph
@@ -1746,7 +1712,7 @@ mod tests {
                 DimensionPolicy::reservable_bytes(0, 0, baseline),
             )
             .unwrap();
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
             let entry_envelope = graph
                 .cache
                 .capacity_plan()

@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-16
-updated: 2026-11-15
+updated: 2026-11-16
 authors:
   - Codex
 decision_type: architecture
@@ -135,6 +135,13 @@ Retain the private expansion cycle/depth guard and its bounded traversal work. A
 in-flight `Resolving` marker alone cannot detect recursive expansion of already cached resources.
 Removing canonical graph finalization does not remove recursion protection or permit dangling
 request origins/targets.
+
+The graph owns only its three fixed request bounds: nodes, relationships and depth. Selected
+format text/backend limits tighten their actual input, text and numeric services; they do not
+change those graph bounds. Selection therefore neither reinstalls a complete `ResourceLimits`
+value in the graph nor revalidates unchanged graph totals. Each actual graph mutation checks its
+original bound. Nodes retain their real depths for expansion; no extra maximum-depth summary is
+maintained solely to repeat a removed policy-transition check.
 
 Retained observations and strings own their actual capacity leases. Shared image bytes and source
 facts can outlive the report, Scene or backend according to their actual owners. Dropping numerical

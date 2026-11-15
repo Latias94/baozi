@@ -23,7 +23,7 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
             let authority = AuthorityDomain::new();
             let primary_path = AssetPath::new("main.bin").unwrap();
             let role = DependencyRoleId::new("test.resource").unwrap();
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
             graph
                 .bind_primary(exec, &authority, &primary_path, b"primary".len())
                 .unwrap();
@@ -147,7 +147,7 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
             assert_eq!(relations.consumed(), 2 * count);
             assert_eq!(graph.nodes.len(), leaf_count + 1);
             assert_eq!(graph.relations.len(), 2 * leaf_count);
-            assert_eq!(graph.maximum_depth(), 1);
+            assert_eq!(graph.nodes.iter().map(|node| node.depth).max(), Some(1));
 
             graph.seal(exec).unwrap();
             let observations = graph.take_resources().unwrap();
@@ -198,7 +198,7 @@ fn indexed_node_lookup_requires_an_available_bound_exact_identity() {
         let other_authority = AuthorityDomain::new();
         let primary_path = AssetPath::new("main.bin").unwrap();
         let role = DependencyRoleId::new("test.resource").unwrap();
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &authority, &primary_path, b"primary".len())
             .unwrap();
@@ -267,7 +267,7 @@ fn abandoned_cache_slot_reuse_binds_only_the_new_available_identity() {
         let authority = AuthorityDomain::new();
         let primary_path = AssetPath::new("main.bin").unwrap();
         let role = DependencyRoleId::new("test.resource").unwrap();
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &authority, &primary_path, b"primary".len())
             .unwrap();
@@ -360,7 +360,7 @@ fn acquisition_operations_observe_cancellation_before_the_next_probe() {
         let control = ImportOperationControl::default().with_cancellation(cancellation.clone());
         with_store_body(limits.clone(), control, |exec| {
             let authority = AuthorityDomain::new();
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
             graph
                 .bind_primary(
                     exec,
@@ -438,7 +438,7 @@ fn acquisition_lookup_preserves_graph_work_denial_as_a_scope_ledger_failure() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let identity = dependency_identity(&authority, "available.bin");
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         let (_, snapshot) = cache_snapshot(&mut graph, exec, &identity, b"x");
         let before = graph_work(exec);
         exec.tighten_dimension_policy(

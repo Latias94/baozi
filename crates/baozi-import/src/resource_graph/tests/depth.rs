@@ -8,12 +8,11 @@ fn work(exec: &ImportRootExecution<'_, '_>) -> u64 {
         .consumed()
 }
 
-fn committed(graph: &ResourceGraph) -> (Vec<u64>, usize, u64, u64) {
+fn committed(graph: &ResourceGraph) -> (Vec<u64>, usize, u64) {
     (
         graph.nodes.iter().map(|node| node.depth).collect(),
         graph.relations.len(),
         graph.relation_count,
-        graph.maximum_depth,
     )
 }
 
@@ -50,7 +49,7 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let role = DependencyRoleId::new("test.resource").unwrap();
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
             graph
                 .bind_primary(
                     exec,
@@ -135,8 +134,8 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
                 add_available(&mut graph, exec, deeper, &role, &target, b"t"),
                 t
             );
+            assert_eq!(graph.nodes[tail].depth, 6);
             graph.seal(exec).unwrap();
-            assert_eq!(graph.maximum_depth, 6);
             drop(graph.take_resources().unwrap());
             drop(graph);
         });
@@ -222,7 +221,7 @@ fn rejected_relation_completion_commits_no_new_node_cache_binding_or_links() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let role = DependencyRoleId::new("test.resource").unwrap();
-        let mut graph = ResourceGraph::new(limits);
+        let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(
                 exec,
@@ -279,7 +278,7 @@ fn prepared_target_rejects_interleaved_commits_that_change_depth_or_create_a_bac
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let role = DependencyRoleId::new("test.resource").unwrap();
-            let mut graph = ResourceGraph::new(limits);
+            let mut graph = ResourceGraph::new(&limits);
             graph
                 .bind_primary(
                     exec,

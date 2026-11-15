@@ -4141,7 +4141,7 @@ mod tests {
                     let source = AssetPath::new("primary.bin").unwrap();
                     let issuer = DependencyOriginIssuer::new();
                     let diagnostics = RefCell::new(DiagnosticSink::new(16, 4096, 512, 8192));
-                    let graph = RefCell::new(ResourceGraph::new(limits.clone()));
+                    let graph = RefCell::new(ResourceGraph::new(&limits));
                     store
                         .owner
                         .with_root_execution(|host| {

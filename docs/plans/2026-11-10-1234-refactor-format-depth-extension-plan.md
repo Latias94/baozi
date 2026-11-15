@@ -45,6 +45,15 @@ Import startup, and STL numerical values are decoded/finite-checked once. Their 
 fixed-graph-policy and writer-local relation options are unpriced simplifications, not established
 repairs for the main gap. The parent goal and timing acceptance remain unfinished.
 
+**Later bounded simplification, 2026-11-16:** The
+[current root-cause audit](../reviews/2026-11-16-current-root-cause-audit.md) exports the two
+independent source reads and removes ResourceGraph's unused selected-policy transition.
+The graph retains only its actual three frozen bounds; ordinary mutation still checks them.
+Delete the whole-limit clones, repeat validation and maximum-depth summary used only by that
+transition. Import470/470 and strict all-target checks pass. This source has no new ordinary
+timing/RSS/package campaign; the absolute values above belong to qualified `68af2e7b`.
+The change is a responsibility deletion, without a principal latency-repair claim.
+
 **Latest complete qualification and ownership repair, 2026-11-15:** The
 [independent descriptor blocks](../reviews/2026-11-15-field-descriptor-ownership.md) complete
 the [within-primitive ownership plan](2026-11-15-field-descriptor-ownership-plan.md).

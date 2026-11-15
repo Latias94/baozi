@@ -107,7 +107,7 @@ impl ResourceGraph {
         }
 
         nodes[target].depth_visit.proposed = target_depth;
-        let maximum_depth = u64::try_from(self.limits.max_resource_graph_depth).unwrap_or(u64::MAX);
+        let maximum_depth = u64::try_from(self.max_depth).unwrap_or(u64::MAX);
         let mut updates = AccountedVec::new();
         for &index in postorder.iter().rev() {
             charge_graph_work(exec, 1)?;
