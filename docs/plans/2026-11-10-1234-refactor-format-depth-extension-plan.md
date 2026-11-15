@@ -49,6 +49,12 @@ They locate process-wide first-use state and predominantly external resident gro
 adds 400 KiB external versus Assimp's 16 KiB, with zero net internal growth in both. Give the
 file-backed execution working set priority over another stack or temporary-allocation rewrite;
 individual page identities and per-function time remain unproven. No product warming is adopted.
+The subsequent [fixed function order](../reviews/2026-11-15-whole-function-layout.md),
+[staging scope](../reviews/2026-11-15-selected-fallible-scope.md) and
+[direct typed edit-builder](../reviews/2026-11-15-endpoint-source-coverage.md) contrasts are all
+neutral in their two ordinary 24-path rounds and are retired. Source coverage supplies reached
+branches, not page identities or machine-code byte shares. All 880 production inputs again match
+the qualified source; these diagnostics do not close its remaining performance gate.
 
 **Earlier invocation-local storage qualification, 2026-11-15:** The
 [completed resource-contract replacement](../reviews/2026-11-15-invocation-local-storage.md)

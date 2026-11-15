@@ -39,6 +39,17 @@ error types; only one executes per target Import, and none executes inside chang
 Existing numerical/profile helpers already share their bodies. Static duplication alone does
 not identify the 400-KiB executed footprint or justify another executor/type-erasure rewrite.
 
+Three subsequent current-source contrasts provide no ordinary repair. A
+[fixed whole-function linker order](2026-11-15-whole-function-layout.md) changes actual placement
+with unchanged text bytes, but has zero repeated gains/regressions in two 24-path rounds.
+A [single fallible staging scope](2026-11-15-selected-fallible-scope.md) shrinks the Selected
+body by 652 bytes and passes all Postprocess tests, but is also neutral and removed.
+[Endpoint-only source coverage](2026-11-15-endpoint-source-coverage.md) then confirms the known
+selection request path without pre-import work. Removing its request/storage/facts-kind pairing
+passes 1,068 Core/Postprocess tests but is neutral in ordinary comparison and is fully removed.
+All 880 qualified production inputs match d7f2322 again. None of these static simplifications
+or nominal median differences is retained as a performance improvement.
+
 ## Evidence from responsibility cuts
 
 | Responsibility examined | Actual decision | Measured result |

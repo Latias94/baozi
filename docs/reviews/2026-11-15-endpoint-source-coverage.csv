@@ -1,0 +1,13 @@
+endpoint,function_family,entry_count,regions,positive_count_regions
+obj-repeated-1-prepare,execute_selected,1,89,49
+obj-repeated-1-prepare,materialize_request,1,60,36
+obj-repeated-1-prepare,writer_attribute,3,104,52
+obj-repeated-1-prepare,run_import_session,0,43,0
+obj-repeated-1024-prepare,execute_selected,1,89,49
+obj-repeated-1024-prepare,materialize_request,1,60,36
+obj-repeated-1024-prepare,writer_attribute,3,104,52
+obj-repeated-1024-prepare,run_import_session,0,43,0
+stl-repeated-1-import,execute_selected,0,89,0
+stl-repeated-1-import,materialize_request,0,60,0
+stl-repeated-1-import,writer_attribute,0,104,0
+stl-repeated-1-import,run_import_session,1,43,39
