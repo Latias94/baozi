@@ -422,7 +422,7 @@ fn admission_keeps_every_representable_attempt_and_prefers_attempted_failure() {
     ));
     assert_eq!(row_counters(view.rows), [(2, 0, 0), (5, 0, 0)]);
     assert!(!view.header.producer_open);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -441,7 +441,7 @@ fn consumed_admission_failure_keeps_attempts_without_claiming_a_lane() {
     ));
     assert_eq!(row_counters(view.rows), [(3, 0, 0)]);
     assert!(!view.header.producer_open);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -466,7 +466,7 @@ fn admission_attempted_and_duplicate_overflow_are_atomic() {
         })
     ));
     assert_eq!(row_counters(view.rows), [(0, 0, 0), (u64::MAX, 0, 0)]);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -501,7 +501,7 @@ fn duplicate_batch_completion_and_resolution_preserve_exact_prefixes() {
     frame.resolve(&mut view, false).unwrap();
     assert!(!frame.active);
     assert_eq!(row_counters(view.rows), [(4, 2, 0), (5, 2, 0)]);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -533,7 +533,7 @@ fn completion_overrun_and_inactive_frame_do_not_advance_any_prefix() {
     );
     assert_eq!(frame.remaining, [0, 0]);
     assert_eq!(row_counters(view.rows), [(5, 5, 0)]);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -558,7 +558,7 @@ fn grouped_applied_failure_advances_every_duplicate_and_dimension_together() {
     assert_eq!(row_counters(view.rows), [(4, 2, 2), (5, 2, 3)]);
     frame.resolve(&mut view, false).unwrap();
     assert_eq!(row_counters(view.rows), [(4, 2, 0), (5, 2, 0)]);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -588,7 +588,7 @@ fn corrupt_unrepresentable_group_completion_changes_no_counter_or_remaining() {
         [(2, 0, 0), (u64::MAX, u64::MAX, 0)]
     );
     assert_eq!(
-        kernel::check_quiescent(view.rows, view.header),
+        view.as_read().check_quiescent(),
         Err(LedgerCause::FinalSnapshotShapeMismatch)
     );
 }
@@ -611,7 +611,7 @@ fn fully_completed_unresolved_frame_keeps_ownership_after_metadata_leaves_scope(
         assert!(frame.active);
         assert_eq!(row_counters(view.rows), [(3, 3, 0)]);
         assert_eq!(
-            kernel::check_quiescent(view.rows, view.header),
+            view.as_read().check_quiescent(),
             Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
         );
     }
@@ -634,23 +634,23 @@ fn zero_and_empty_envelopes_each_own_the_single_producer_slot() {
         Err(LedgerCause::InactiveLinearWorkPermit)
     ));
     assert_eq!(
-        kernel::check_quiescent(view.rows, view.header),
+        view.as_read().check_quiescent(),
         Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
     );
     zero.resolve(&mut view, false).unwrap();
     let mut empty = view.admit_observed([], []).unwrap();
     assert_eq!(empty.remaining, []);
     assert_eq!(
-        kernel::check_quiescent(view.rows, view.header),
+        view.as_read().check_quiescent(),
         Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
     );
     empty.resolve(&mut view, false).unwrap();
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
     let unresolved = view.admit_observed([0], [0]).unwrap();
     assert!(unresolved.active);
     assert_eq!(row_counters(view.rows), [(0, 0, 0)]);
     assert_eq!(
-        kernel::check_quiescent(view.rows, view.header),
+        view.as_read().check_quiescent(),
         Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
     );
 }
@@ -724,7 +724,7 @@ fn rejected_refill_and_fresh_admission_keep_the_same_attempted_prefix() {
             Err(cause) if cause == expected
         ));
         assert_eq!(row_counters(fresh_view.rows), [(2, 1, 0)]);
-        kernel::check_quiescent(fresh_view.rows, fresh_view.header).unwrap();
+        fresh_view.as_read().check_quiescent().unwrap();
 
         let mut sequence = owner([(90, attempted, consumed)]);
         let sequence_positions = [0];
@@ -740,11 +740,11 @@ fn rejected_refill_and_fresh_admission_keep_the_same_attempted_prefix() {
         assert_eq!(frame.remaining, [0]);
         assert_eq!(row_counters(sequence_view.rows), [(2, 1, 0)]);
         assert_eq!(
-            kernel::check_quiescent(sequence_view.rows, sequence_view.header),
+            sequence_view.as_read().check_quiescent(),
             Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
         );
         frame.resolve(&mut sequence_view, false).unwrap();
-        kernel::check_quiescent(sequence_view.rows, sequence_view.header).unwrap();
+        sequence_view.as_read().check_quiescent().unwrap();
     }
 }
 
@@ -769,7 +769,7 @@ fn refill_overflow_keeps_the_last_representable_prefix_without_pending_credit() 
     assert_eq!(frame.remaining, [0]);
     assert_eq!(row_counters(view.rows), [(u64::MAX, u64::MAX, 0)]);
     frame.resolve(&mut view, false).unwrap();
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -789,7 +789,7 @@ fn position_validation_rechecks_revoked_mode_without_work() {
         assert_eq!(frame.remaining, [0]);
         assert_eq!(row_counters(view.rows), [(0, 0, 0); 2]);
         frame.resolve(&mut view, false).unwrap();
-        kernel::check_quiescent(view.rows, view.header).unwrap();
+        view.as_read().check_quiescent().unwrap();
     }
 }
 
@@ -812,7 +812,7 @@ fn faulted_frames_cannot_replenish() {
     );
     assert_eq!(row_counters(view.rows), [(1, 1, 0)]);
     frame.resolve(&mut view, false).unwrap();
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -830,7 +830,7 @@ fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_complet
     assert_eq!(row_counters(view.rows), [(5, 3, 0)]);
     assert!(!view.header.producer_open);
     assert_eq!(
-        kernel::check_quiescent(view.rows, view.header),
+        view.as_read().check_quiescent(),
         Err(LedgerCause::FinalSnapshotShapeMismatch)
     );
 
@@ -845,7 +845,7 @@ fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_complet
     frame.resolve(&mut view, true).unwrap();
     assert_eq!(row_counters(view.rows), [(2, 2, 0)]);
     assert_eq!(
-        kernel::check_quiescent(view.rows, view.header),
+        view.as_read().check_quiescent(),
         Err(LedgerCause::FinalSnapshotShapeMismatch)
     );
 }
@@ -887,17 +887,6 @@ fn work_integrity_retains_header_fault_after_pending_cleanup() {
     assert_eq!(
         work.check_integrity(),
         Err(LedgerCause::FinalSnapshotShapeMismatch)
-    );
-}
-
-#[test]
-fn orphan_pending_work_prevents_quiescence() {
-    let mut work = owner([(1, 10, 10)]);
-    let view = work.view();
-    view.rows[0].state.pending_consumed = 1;
-    assert_eq!(
-        kernel::check_quiescent(view.rows, view.header),
-        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
     );
 }
 

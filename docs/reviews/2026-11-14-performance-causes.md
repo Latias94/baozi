@@ -138,6 +138,15 @@ rlibs also show the 1,760-byte Geometry candidate versus a 56-byte edit rejectio
 success-path transfers are not evidence of equally large error carriers. No boxing, terminal
 transport or candidate-layout rewrite is selected as the main repair from these prices.
 
+The [remaining quiescence traversal deletion](2026-11-15-header-quiescence.md) uses
+the existing sole-producer/integrity invariant verified across all actual work writers.
+It removes the final entry scan without new state, while retaining numerical admission,
+completion and terminal checks. Workspace 2,888 tests, 29 docs and strict checks pass.
+Both linked scan backedges disappear, but two reversed ordinary 24-path rounds establish
+zero repeated gains/regressions. OBJ1 Prepare is 34.4795/37.604 us versus Assimp
+5.021/5.229; STL1 Import is 97.2085/93.104 us versus 17.6455/16.729.
+Retain the responsibility cleanup without declaring the remaining latency explained.
+
 **Small first-use execution has a concrete executable-image contribution.** An
 intervention on the actual ordinary extraction binary removes two recorded minor
 faults by touching the reader-entry and extraction-continuation pages. It changes

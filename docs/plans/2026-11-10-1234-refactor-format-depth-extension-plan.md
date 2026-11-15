@@ -57,6 +57,15 @@ successful edit candidate from the small rejection. These observations do not ju
 owner/error/layout redesign or claim a production gain. Existing full 110-path/RSS evidence
 still belongs to `2ab9bbc`, and current small-model timing acceptance remains unfinished.
 
+The [remaining quiescence scan deletion](../reviews/2026-11-15-header-quiescence.md)
+uses the original sole-producer and integrity states after an independent full-writer
+invariant audit. No new metadata or unchecked path is introduced; actual arithmetic and
+terminal validation stay intact. Workspace 2,888 tests, 29 docs and strict checks pass.
+Both linked pending-row loops disappear, but two reversed ordinary 24-path rounds again
+show zero repeated gains/regressions. OBJ1 Prepare is 34.4795/37.604 us versus Assimp
+5.021/5.229 us; STL1 Import is 97.2085/93.104 us versus 17.6455/16.729 us.
+This is a common responsibility deletion, not a repaired first-use cause or completed goal.
+
 **Latest shared ownership qualification, 2026-11-15:** The
 [primitive-local attribute replacement](../reviews/2026-11-15-primitive-local-attributes.md)
 completes the [shared R7–R11 implementation](2026-11-15-primitive-local-attributes-plan.md).

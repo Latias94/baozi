@@ -44,7 +44,10 @@ impl<D> WorkReadView<'_, D> {
 
     pub(in crate::ledger) fn check_quiescent(&self) -> Result<(), LedgerCause<D>> {
         self.check_integrity()?;
-        check_quiescent(self.rows, self.header)
+        if self.header.producer_open {
+            return Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 });
+        }
+        Ok(())
     }
 }
 
@@ -634,18 +637,4 @@ pub(in crate::ledger) fn validate_work_state<D: Copy>(
         effective,
         policy.consumed_limit,
     )
-}
-
-/// Shared persistent ownership check. The aliasable adapter additionally checks borrow faults.
-pub(in crate::ledger) fn check_quiescent<D>(
-    rows: &[WorkEntry<D>],
-    header: &WorkHeader,
-) -> Result<(), LedgerCause<D>> {
-    if header.integrity_fault {
-        return Err(LedgerCause::FinalSnapshotShapeMismatch);
-    }
-    if header.producer_open || rows.iter().any(|row| row.state.pending_consumed != 0) {
-        return Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 });
-    }
-    Ok(())
 }

@@ -84,7 +84,7 @@ fn duplicate_completion_trace(view: &mut WorkView<'_, u8>) {
     assert_eq!(counters(view), [(1, 1, 0), (5, 4, 1)]);
     producer.resolve(view, false).unwrap();
     assert_eq!(counters(view), [(1, 1, 0), (5, 4, 0)]);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn reserved_producer_row_transfers_the_actual_prefix_and_resolves_only_its_suffi
         producer.resolve(&mut view, false).unwrap();
         assert!(!view.header.producer_open);
         assert_eq!(counters(&view), [(3, completed, 0), (0, 0, 0)]);
-        kernel::check_quiescent(view.rows, view.header).unwrap();
+        view.as_read().check_quiescent().unwrap();
     }
 }
 
@@ -141,7 +141,7 @@ fn reserved_producer_row_keeps_admitted_headroom_at_the_counter_boundary() {
     }
     assert_eq!(counters(&view), [(u64::MAX, u64::MAX, 0), (0, 0, 0)]);
     producer.resolve(&mut view, false).unwrap();
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -256,7 +256,7 @@ fn completion_categories_keep_the_physical_prefix_and_resolve_only_the_suffix() 
     assert_eq!(frame.remaining, [3]);
     frame.resolve(&mut view, false).unwrap();
     assert_eq!(counters(&view), [(4, 1, 0), (0, 0, 0)]);
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -271,11 +271,11 @@ fn zero_and_full_completion_still_own_a_frame_until_explicit_resolution() {
             LinearWorkCompletion::Completed
         ));
         assert!(matches!(
-            kernel::check_quiescent(view.rows, view.header),
+            view.as_read().check_quiescent(),
             Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
         ));
         frame.resolve(&mut view, false).unwrap();
-        kernel::check_quiescent(view.rows, view.header).unwrap();
+        view.as_read().check_quiescent().unwrap();
     }
 }
 
@@ -322,7 +322,7 @@ fn borrowed_positions_validate_without_changing_the_actual_rows() {
     for row in view.rows.iter() {
         assert_eq!(row.state, WorkDimensionState::default());
     }
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -364,7 +364,7 @@ fn borrowed_duplicate_positions_retain_the_physical_prefix_and_actual_row_label(
         (state.attempted, state.consumed, state.pending_consumed),
         (5, 4, 0)
     );
-    kernel::check_quiescent(view.rows, view.header).unwrap();
+    view.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -578,5 +578,10 @@ fn work_view_borrows_actual_fixed_rows_and_header_through_completion_and_cleanup
     for index in [0, 2, 3, 5] {
         assert_eq!(rows[index].state, WorkDimensionState::default());
     }
-    kernel::check_quiescent(&rows, &header).unwrap();
+    WorkReadView {
+        rows: &rows,
+        header: &header,
+    }
+    .check_quiescent()
+    .unwrap();
 }

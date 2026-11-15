@@ -213,6 +213,15 @@ Duplicate positions aggregate within the transaction, without stored representat
 directories. Atomic completion preserves the first typed cause in position order. A failed
 admission executes no action and records no fabricated consumption.
 
+The kernel's original producer-open state owns quiescence. Initial rows have zero pending
+consumption; successful admission opens their sole producer before returning. Completion and
+replenishment preserve the correspondence between pending rows and that producer's remaining
+amounts. Resolution clears its complete suffix before closing. A failed or abandoned cleanup
+retains either the open producer or the sticky integrity fault. Exclusive entry therefore checks
+integrity and producer state in constant time, without rescanning every work row. Terminal
+numerical snapshot validation remains unchanged. Private field mutation that forges orphan
+pending work is not a supported raw-state input contract.
+
 Work completion is action-scoped. Normal return consumes the completed unit even when it reports a
 domain rejection. Panic, cancellation observed before action start, or an action that never returns
 does not consume that unit. Previously completed units are never refunded. Chunked work completes
