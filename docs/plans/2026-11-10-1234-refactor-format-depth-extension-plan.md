@@ -43,6 +43,18 @@ All diagnostic markers are removed, 895 source/manifest inputs match, and the ex
 binary is reproduced. No new metric/API framework is selected. The original goal stays active.
 
 **Latest locating evidence, 2026-11-15:** The
+[actual first-page access observation](../reviews/2026-11-15-executed-page-entries.md)
+works without the failed native debugger launch and passes eighteen complete ordinary
+calls. It distinguishes instruction from data accesses on reprotected main-image pages,
+rather than assigning execution from symbol overlap. Four same-vocabulary numerical
+admission bodies actually execute during STL detection. A separate ninety-two-import
+diagnostic prices all six detector chunks at 3.9375/3.8755 us, with per-child noncallback
+differences 3.125/3.022 us including observation overhead. No callback-erasure or work-sharing
+layer is selected as a principal repair. All temporary markers are removed and the exact
+qualified ordinary binary is reproduced. Forced page counts are not natural mappings or
+timing results; the preceding complete qualification and original open goal stand.
+
+The earlier
 [unchanged ordinary first-use observations](../reviews/2026-11-15-ordinary-first-use-cost.md)
 pass 920 complete output checks without rebuilding either qualified executable. Touching only
 the actual new main-image pages before the original clocks changes OBJ1 Prepare from about

@@ -1,0 +1,5 @@
+case,round,calls,stage_ns,stage_ns_iqr,total_ns,total_ns_iqr,callback_ns,callback_ns_iqr,noncallback_ns,noncallback_ns_iqr
+stl-repeated-1,1,6,106187.0,43979.25,3937.5,1364.75,812.5,218.5,3125.0,1167.0
+stl-repeated-1,2,6,104833.5,28010.75,3875.5,1416.75,876.5,125.25,3022.0,1335.75
+obj-repeated-1,1,12,177833.0,43291.75,9188.5,2924.75,3916.5,980.25,5187.5,1634.5
+obj-repeated-1,2,12,159021.0,28750.0,8542.0,1729.25,3728.5,480.25,4814.0,1257.5

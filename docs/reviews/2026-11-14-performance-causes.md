@@ -111,6 +111,16 @@ unresolved rather than being replaced by the separate Space gains.
 
 ## Causes located without an effective production repair
 
+The [actual first-page observation](2026-11-15-executed-page-entries.md) records first
+instruction/data accesses in the unchanged current ordinary programs without debugger
+attachment. Eighteen complete calls pass; same-series ordered signatures match. It
+establishes execution of four same-vocabulary admission instances during STL detection.
+These forced accesses include already resident pages and cannot price natural first use.
+A separate ninety-two-import diagnostic prices all six STL detector work chunks at
+3.9375/3.8755 us, with noncallback differences 3.125/3.022 us including required work and
+observation overhead. This does not select another callback or accounting-sharing layer
+as a principal repair. All markers are removed and the exact qualified binary is reproduced.
+
 The [unchanged ordinary first-use study](2026-11-15-ordinary-first-use-cost.md) now
 separates main-image demand from remaining execution on the qualified `2ab9bbc` binaries.
 All 920 complete output checks pass. Three baseline children agree on 26 newly mapped main
