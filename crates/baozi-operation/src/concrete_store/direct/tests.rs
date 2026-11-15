@@ -224,18 +224,18 @@ fn direct_startup_and_execution_need_no_retained_fallback_product() {
     let backing = operation.dimension_state(bytes).unwrap().live_bytes();
     assert_eq!(backing, 0);
     let initial = operation.dimension_state(work).unwrap();
-    let counters = operation
-        .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            let positions = [work];
-            let value = execution.run_action(positions, [3], 3, || 17)?;
-            assert_eq!(value, 17);
-            execution.work_counters(work)
+    let consumed = operation
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            for value in [11, 17, 23] {
+                assert_eq!(execution.run_unit(|| value)?, value);
+            }
+            execution.consumed_work()
         })
         .unwrap();
-    assert_eq!(
-        (counters.0, counters.1),
-        (initial.attempted() + 3, initial.consumed() + 3)
-    );
+    assert_eq!(consumed, initial.consumed() + 3);
+    let after = operation.dimension_state(work).unwrap();
+    assert_eq!(after.attempted(), initial.attempted() + 3);
+    assert_eq!(after.consumed(), initial.consumed() + 3);
     assert_eq!(
         operation.dimension_state(bytes).unwrap().live_bytes(),
         backing
@@ -356,9 +356,8 @@ fn direct_execution_observes_cancellation_before_the_action() {
     let before_work = operation.dimension_state(work).unwrap();
     let mut called = false;
     let result =
-        operation.with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            let positions = [work];
-            execution.run_action(positions, [1], 1, || called = true)
+        operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            execution.run_unit(|| called = true).map_err(Into::into)
         });
     assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
     assert!(!called);
@@ -495,19 +494,18 @@ fn consuming_failure_preserves_escaped_scratch_until_its_owner_drops() {
 
 #[test]
 fn caught_extension_panic_rejects_a_previously_staged_candidate() {
-    let (mut operation, _, work) = operation(OperationControl::default());
+    let (mut operation, _, _) = operation(OperationControl::default());
     let origin = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok(execution.origin())
         })
         .unwrap();
     let result: Result<(), StoreRuntimeError<TestDimension>> =
-        operation.with_exclusive_execution(|execution| {
+        operation.with_output_execution(|execution| {
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                execution.run_action([work], [1], 1, || panic!("extension failed"))
+                execution.run_unit::<()>(|| panic!("extension failed"))
             }));
             assert!(caught.is_err());
-            execution.settle_returned_callback();
             Ok(())
         });
     assert!(result.is_err());
@@ -889,7 +887,7 @@ fn usage_output_observes_original_roles_and_destroys_the_ledger_before_returning
     let bytes = TestDimension::ScratchBytes as usize;
     let scratch = operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            execution.run_action([bytes], [3], 1, || ())?;
+            execution.charge_observed([bytes], [3])?;
             execution.allocate_bytes(bytes, 64)
         })
         .unwrap();

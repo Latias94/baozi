@@ -37,7 +37,7 @@ struct Snapshot {
     readers: Vec<PrimitiveId>,
     address: usize,
     capacity: usize,
-    work: (u64, u64, u64),
+    work: (u64, u64),
     polls: usize,
     event_index: usize,
 }
@@ -114,7 +114,7 @@ impl Trace {
             .count() as u64;
         assert_eq!(
             frontier.work,
-            (storage.work.0 + completed, storage.work.1 + completed, 0)
+            (storage.work.0 + completed, storage.work.1 + completed)
         );
         let later: Vec<_> = self.events[frontier.event_index..]
             .iter()
@@ -168,7 +168,6 @@ pub(super) fn before_leaf(
             let mut frontier = trace.snapshot(operation, values);
             frontier.event_index -= 1;
             assert_eq!(frontier.work.0, frontier.work.1);
-            assert_eq!(frontier.work.2, 0);
             if matches!(trace.fault, Fault::Deny(..)) {
                 operation
                     .tighten_dimension_policy(
@@ -321,11 +320,10 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
         &mut scene,
         crate::PostProcessControl::default(),
         |operation| {
-            let mut before = (0, 0, 0);
+            let mut before = (0, 0);
             let result = operation.with_action_execution(|source, active| {
                 before = active.work_counters(PostProcessDimension::Work as usize)?;
                 assert_eq!(before.0, before.1);
-                assert_eq!(before.2, 0);
                 active.tighten_dimension_policy(
                     PostProcessDimension::Work as usize,
                     DimensionPolicy::counter(MAX_WORK, before.1 + 1),
@@ -349,7 +347,7 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
                     active
                         .work_counters(PostProcessDimension::Work as usize)
                         .unwrap(),
-                    (before.0 + 2, before.1 + 1, 0)
+                    (before.0 + 2, before.1 + 1)
                 );
                 result
             });
@@ -588,7 +586,7 @@ fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
         let before = trace.frontier.as_ref().unwrap().work;
         assert_eq!(
             trace.rejected.as_ref().unwrap().work,
-            (before.0 + 1, before.1, 0)
+            (before.0 + 1, before.1)
         );
         if leaf == Leaf::Append {
             assert_eq!(
@@ -668,7 +666,6 @@ fn actual_many_lookup_cancellation_preserves_the_completed_reader_prefix() {
         (
             storage.work.0 + 2 * prefix as u64,
             storage.work.1 + 2 * prefix as u64,
-            0,
         )
     );
     let rejected = trace.rejected.as_ref().unwrap();
@@ -721,7 +718,7 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
         &mut scene,
         crate::PostProcessControl::default().with_cancellation_signal(SelectionCancellation),
         |operation| {
-            let mut completed = (0, 0, 0);
+            let mut completed = (0, 0);
             let mut polls_at_error = 0;
             let result = operation.with_action_execution(|source, active| {
                 let result =
@@ -767,7 +764,7 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
     assert!(trace.current.is_none());
     let frontier = trace.frontier.as_ref().unwrap();
     let storage = trace.storage.as_ref().unwrap();
-    assert_eq!(completed, (storage.work.0 + 3, storage.work.1 + 3, 0));
+    assert_eq!(completed, (storage.work.0 + 3, storage.work.1 + 3));
     let later: Vec<_> = trace.events[frontier.event_index..]
         .iter()
         .copied()

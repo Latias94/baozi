@@ -11,7 +11,9 @@ Dependencies require origin-qualified resolver authority. Registering a format
 does not establish Baozi maturity or authorize filesystem or network access.
 
 `max_work_units` bounds attempted and consumed general import work, including parser-declared
-actions, acquisition, hashing and delegated Core work. `max_live_bytes` bounds simultaneously
+actions, acquisition, hashing and delegated Core work. Parser `charge` and `charge_batch` admit
+attempted work only; host-owned IO and Core actions record completion at their own boundaries.
+Scalar callback hosts do not expose an escaping work permit. `max_live_bytes` bounds simultaneously
 live import-owned input, scratch, Scene output and evidence during one invocation. Actual capacity
 is admitted before allocation and checked against that envelope. Unused reservations roll back
 once after their storage is destroyed. Shared storage keeps its invocation attribution until the

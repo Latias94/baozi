@@ -331,16 +331,13 @@ fn run_builder_case(
     work_limit: u64,
     control: OperationControl<TestProgress, TestUnit>,
     body: impl FnOnce(&mut Execution<'_>) -> Result<(), StoreRuntimeError<TestDimension>>,
-) -> (
-    Result<(), StoreRuntimeError<TestDimension>>,
-    (u64, u64, u64),
-) {
+) -> (Result<(), StoreRuntimeError<TestDimension>>, (u64, u64)) {
     let (mut operation, keys) = direct_operation(control, work_limit);
     let before = operation
         .dimension(keys.retained_dimension)
         .unwrap()
         .current_live_bytes();
-    let mut counters = (0, 0, 0);
+    let mut counters = (0, 0);
     let mut probe = None;
     let result = operation.with_output_execution(|execution| {
         let result = body(execution);
@@ -358,13 +355,6 @@ fn run_builder_case(
             .work
             .counters(keys.work_dimension)
             .unwrap();
-        execution
-            .actions
-            .context
-            .parts
-            .work
-            .check_quiescent()
-            .expect("the builder must resolve its original producer envelope");
         result
     });
     assert_eq!(
@@ -419,7 +409,7 @@ fn inline_capacity_budget_rejection_does_not_enter_preparation_or_the_builder() 
             limit,
         }
     )) if value == envelope && limit == envelope - 1));
-    assert_eq!(counters, (0, 0, 0));
+    assert_eq!(counters, (0, 0));
 }
 
 #[test]
@@ -483,7 +473,7 @@ fn builder_upfront_budget_rejection_records_the_plan_before_running_the_builder(
     });
     assert!(!built);
     assert!(matches!(result, Err(StoreRuntimeError::Ledger(_))));
-    assert_eq!(counters, (5, 0, 0));
+    assert_eq!(counters, (5, 0));
 }
 
 #[test]
@@ -519,7 +509,7 @@ fn builder_returned_rejection_keeps_planned_attempts_and_only_the_returned_prefi
         Err(StoreRuntimeError::SuccessOutcomeRejected)
     });
     assert_eq!(completed, 2);
-    assert_eq!(counters, (5, 2, 0));
+    assert_eq!(counters, (5, 2));
 }
 
 #[test]
@@ -545,7 +535,7 @@ fn builder_caught_action_panic_cannot_resume_or_publish() {
             });
         assert_eq!(result, Err(StoreRuntimeError::BuilderPanicked));
         assert!(!retried);
-        assert_eq!(counters, (2, 1, 0));
+        assert_eq!(counters, (2, 1));
     }
 }
 
@@ -571,7 +561,7 @@ fn builder_preparation_failure_does_not_admit_the_build_envelope() {
             .map_err(StoreOutputStorageBuildError::into_runtime)
     });
     assert!(!built);
-    assert_eq!(counters, (1, 1, 0));
+    assert_eq!(counters, (1, 1));
 }
 
 #[test]
@@ -627,7 +617,7 @@ fn builder_preserves_exact_zero_and_string_bounds_after_preparation_singletons()
                     .map_err(StoreOutputStorageBuildError::into_runtime)
             });
         assert_eq!(result.err(), expected);
-        assert_eq!(counters, (2 + work, 2 + completed, 0));
+        assert_eq!(counters, (2 + work, 2 + completed));
     }
 }
 
@@ -687,15 +677,12 @@ fn builder_cancellation_uses_the_invocations_shared_256_cost_credit() {
         assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
         assert_eq!(completed, expected_prefix);
         let preparation = u64::from(cost != 0);
-        assert_eq!(
-            counters,
-            (600 + preparation, expected_prefix + preparation, 0)
-        );
+        assert_eq!(counters, (600 + preparation, expected_prefix + preparation));
     }
 }
 
 #[test]
-fn builder_panics_release_pending_without_completing_the_panicking_action() {
+fn builder_panics_preserve_the_completed_prefix_and_drop_payload_before_refund() {
     struct PartialPayload<'a> {
         values: Vec<u8>,
         ledger: LedgerTestProbe<TestDimension>,
@@ -724,7 +711,7 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
         let dropped_at = Cell::new(None);
         let mut original_control = None;
         let mut completed = 0;
-        let mut counters = (0, 0, 0);
+        let mut counters = (0, 0);
         let result =
             operation.with_output_execution::<(), StoreRuntimeError<TestDimension>>(|execution| {
                 let built = execution.try_retain_storage_prepared::<_, (), Infallible, 1>(
@@ -770,13 +757,6 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
                         unreachable!()
                     },
                 );
-                execution
-                    .actions
-                    .context
-                    .parts
-                    .work
-                    .check_quiescent()
-                    .expect("caught panic must release the original pending work");
                 counters = execution
                     .actions
                     .context
@@ -792,15 +772,15 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
             assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
             assert_eq!(result.as_ref().err(), original_control.as_ref());
             assert_eq!(completed, 0);
-            assert_eq!(counters, (6, 1, 0));
+            assert_eq!(counters, (6, 1));
         } else if in_preparation {
             assert_eq!(result, Err(StoreRuntimeError::BuilderPanicked));
             assert_eq!(completed, 0);
-            assert_eq!(counters, (2, 1, 0));
+            assert_eq!(counters, (2, 1));
         } else {
             assert_eq!(result, Err(StoreRuntimeError::BuilderPanicked));
             assert_eq!(completed, 2);
-            assert_eq!(counters, (5, 2, 0));
+            assert_eq!(counters, (5, 2));
         }
         let partial_items = if prior_cancellation {
             0
@@ -835,9 +815,6 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
             assert_eq!(finished.control_cause, None);
         }
         let work = finished.resources;
-        assert_eq!(
-            (work.attempted_work(), work.consumed_work()),
-            (counters.0, counters.1)
-        );
+        assert_eq!((work.attempted_work(), work.consumed_work()), counters);
     }
 }

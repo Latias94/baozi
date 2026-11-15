@@ -123,14 +123,12 @@ impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {
             stored.view().dimensions[position].state,
         ))
     }
-    pub(crate) fn check_quiescent(&self) -> Result<(), LedgerCause<D>> {
-        self.work.as_read().check_quiescent()
-    }
     pub(crate) fn tighten_policy<O: OperationOwner>(
         &mut self,
         storage: &mut ExclusiveStorage<'_, O, D>,
         position: usize,
         policy: DimensionPolicy,
+        outstanding: u64,
     ) -> Result<(), LedgerCause<D>> {
         self.validate_positions([position])?;
         let dimension = self.work.rows[position].dimension;
@@ -141,12 +139,13 @@ impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {
             position,
             dimension,
             policy,
+            outstanding,
         )
     }
-    pub(crate) fn counters(&self, position: usize) -> Result<(u64, u64, u64), LedgerCause<D>> {
+    pub(crate) fn counters(&self, position: usize) -> Result<(u64, u64), LedgerCause<D>> {
         self.validate_positions([position])?;
         let state = self.work.rows[position].state;
-        Ok((state.attempted, state.consumed, state.pending_consumed))
+        Ok((state.attempted, state.consumed))
     }
     pub(crate) fn tighten_work_limit<O: OperationOwner>(
         &mut self,
@@ -166,6 +165,7 @@ impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {
                 consumed_limit: maximum,
                 live_byte_limit,
             },
+            0,
         )
     }
 }

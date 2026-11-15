@@ -25,13 +25,6 @@ impl<'loan, O, D> LedgerView<'loan, O, D> {
         self.storage.reborrow()
     }
 
-    pub(crate) fn into_exclusive(
-        self,
-    ) -> Result<super::exclusive::WorkAndStorage<'loan, O, D>, LedgerCause<D>> {
-        self.check_work_quiescent()?;
-        self.into_service()
-    }
-
     pub(crate) fn into_service(
         self,
     ) -> Result<super::exclusive::WorkAndStorage<'loan, O, D>, LedgerCause<D>> {
@@ -50,12 +43,7 @@ impl<'loan, O, D> LedgerView<'loan, O, D> {
         self.work.validate_positions(positions)
     }
 
-    pub(crate) fn check_work_quiescent(&self) -> Result<(), LedgerCause<D>> {
-        self.work.as_read().check_quiescent()
-    }
-
-    pub(crate) fn seal_ordinary_work(&mut self) -> Result<(), LedgerCause<D>> {
-        self.check_work_quiescent()?;
+    pub(crate) fn seal_ordinary_work(&mut self) {
         let mut storage = self.storage.state.write();
         if self.work.header.mode == WorkMode::Ordinary {
             if storage.publication == PublicationState::Open {
@@ -63,18 +51,10 @@ impl<'loan, O, D> LedgerView<'loan, O, D> {
             }
             self.work.header.mode = WorkMode::OrdinarySealed;
         }
-        Ok(())
     }
 
-    pub(crate) fn close_work(&mut self) -> Result<(), LedgerCause<D>> {
-        self.check_work_quiescent()?;
-        match self.work.header.mode {
-            WorkMode::Ordinary => Err(LedgerCause::InactiveLinearWorkPermit),
-            WorkMode::OrdinarySealed | WorkMode::Closed => {
-                self.work.header.mode = WorkMode::Closed;
-                Ok(())
-            }
-        }
+    pub(crate) fn close_work(&mut self) {
+        self.work.header.mode = WorkMode::Closed;
     }
 }
 
@@ -88,7 +68,6 @@ impl<O, D: Copy> LedgerReadView<'_, O, D> {
         &self,
         position: usize,
     ) -> Result<DimensionState, LedgerCause<D>> {
-        self.work.check_integrity()?;
         let row = self
             .work
             .rows
@@ -105,17 +84,8 @@ impl<O, D: Copy> LedgerReadView<'_, O, D> {
 
     pub(crate) fn terminal_residue_cause(&self) -> Option<LedgerCause<D>> {
         let state = self.storage.read();
-        self.work
-            .check_integrity()
+        validate_rows(self.work.rows, state.view().dimensions.len())
             .err()
-            .or_else(|| {
-                validate_rows(
-                    self.work.rows,
-                    self.work.header,
-                    state.view().dimensions.len(),
-                )
-                .err()
-            })
             .or_else(|| {
                 (state.current_live_bytes != 0).then_some(LedgerCause::LiveReservationsRemain {
                     bytes: state.current_live_bytes,
@@ -145,6 +115,7 @@ impl<O: OperationOwner, D: Copy + fmt::Debug> LedgerView<'_, O, D> {
             position,
             dimension,
             upper_bound,
+            0,
         )
     }
 

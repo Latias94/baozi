@@ -287,7 +287,7 @@ fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
             actions.work_counters(Dimension::Work as usize)
         })
         .unwrap();
-    assert_eq!(initial, (0, 0, 0));
+    assert_eq!(initial, (0, 0));
     operation
         .with_action_execution::<_, StoreRuntimeError<Dimension>>(|actions| {
             for _ in 0..2 {

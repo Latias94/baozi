@@ -1,9 +1,9 @@
 //! Exclusive numeric execution and host-owned service/action regions over one invocation.
 
 use super::*;
-use crate::ledger::{WorkFrame, WorkView};
+use crate::ledger::ObservedWork;
 use crate::retained::{
-    ExclusiveOperationParts, PreparationFailureCode, StoreExecutionState, checked_action_debt,
+    ExclusiveOperationParts, PreparationFailureCode, StoreExecutionState,
     record_terminal_cause_with_precedence,
 };
 use std::cell::Cell;
@@ -18,7 +18,6 @@ mod services;
 pub use services::StoreInvocationServices;
 
 const ABANDONED: u32 = StoreExecutionState::ABANDONED;
-const INVALID_COST: u32 = 0x4143_4f53;
 
 /// Whether the host is inside the real registry invocation.
 /// This contains no numeric admission or mutable work capability.
@@ -109,48 +108,28 @@ fn runtime_ledger<T, D>(
     })
 }
 
-/// Only the host owns this guard. A forgotten client borrow cannot forget the frame.
-pub(in crate::concrete_store) struct ActionHost<'a, 'op, const N: usize, D: Copy + fmt::Debug> {
-    work: &'a mut WorkView<'op, D>,
-    frame: WorkFrame<N>,
+/// The callback's host retains its actual row loan and unwind responsibility.
+struct ActionHost<'a> {
+    work: ObservedWork<'a>,
     failure: &'a Cell<Option<PreparationFailureCode>>,
     execution_state: &'a Cell<StoreExecutionState>,
     boundary: Option<&'a StoreImporterBoundary>,
+    armed: bool,
 }
 
-impl<const N: usize, D: Copy + fmt::Debug> ActionHost<'_, '_, N, D> {
-    pub(in crate::concrete_store) fn complete(
-        &mut self,
-        amounts: [u64; N],
-    ) -> Result<(), LedgerCause<D>> {
-        let result = self
-            .frame
-            .complete_batch_with_outcome(self.work, amounts)
-            .into_result();
-        if result.is_err() {
-            // The kernel already distinguished applied physical prefixes from unapplied failure.
-            record(self.failure, PreparationFailureCode::ledger());
-            let _ = self.frame.resolve(self.work, false);
+impl ActionHost<'_> {
+    fn finish(mut self, completed: bool) {
+        if completed {
+            self.work.complete_all();
         }
-        result
-    }
-
-    pub(in crate::concrete_store) fn finish(mut self) -> Result<(), LedgerCause<D>> {
-        let result = self.frame.resolve(self.work, false);
-        if result.is_err() {
-            record(self.failure, PreparationFailureCode::ledger());
-        }
-        result
+        self.armed = false;
     }
 }
 
-impl<const N: usize, D: Copy + fmt::Debug> Drop for ActionHost<'_, '_, N, D> {
+impl Drop for ActionHost<'_> {
     fn drop(&mut self) {
-        if self.frame.active {
+        if self.armed {
             mark_unwind(self.execution_state, self.failure, self.boundary);
-            if self.frame.resolve(self.work, false).is_err() {
-                record(self.failure, PreparationFailureCode::ledger());
-            }
         }
     }
 }
@@ -264,138 +243,40 @@ impl<
         }
     }
 
-    fn before(&mut self, cost: u16) -> Result<(), StoreInvocationError<D>> {
-        self.running()?;
-        let next = checked_action_debt(self.parts.ordinary.debt.get(), cost).map_err(|()| {
-            record(
-                self.parts.ordinary.failure,
-                PreparationFailureCode::product_graph(INVALID_COST),
-            );
-            StoreRuntimeError::ExecutionStopped
-        })?;
-        if next.is_none() {
-            self.checkpoint()?;
-        }
-        Ok(())
-    }
-
-    fn completed(&mut self, captured_cost: u16) -> Result<(), StoreInvocationError<D>> {
-        match checked_action_debt(self.parts.ordinary.debt.get(), captured_cost) {
-            Ok(Some(next)) => {
-                self.parts.ordinary.debt.set(next);
-                Ok(())
-            }
-            _ => {
-                record(
-                    self.parts.ordinary.failure,
-                    PreparationFailureCode::product_graph(INVALID_COST),
-                );
-                Err(StoreRuntimeError::ExecutionStopped)
-            }
-        }
-    }
-
-    /// Completes a normally returned bounded invocation, including a returned semantic `Err`.
-    /// The leaf receives no context. Physical-prefix completion precedes any result inspection.
-    pub fn run_action<T, const N: usize>(
+    /// The root already polls; successful returned callbacks complete this admitted row.
+    /// A returned outer error or unwind preserves attempts without inventing completion.
+    pub fn run_observed_fallible_action<T, E>(
         &mut self,
-        positions: [usize; N],
-        amounts: [u64; N],
-        control_cost: u16,
-        action: impl FnOnce() -> T,
-    ) -> Result<T, StoreInvocationError<D>> {
-        self.run_action_outcome(positions, amounts, Some(control_cost), action, |_| true)
-    }
-
-    /// A detector or validating host consumes its chunk only when the physical callback succeeds.
-    /// Panics still unwind through the actual action guard to the caller's existing catch boundary.
-    pub fn run_fallible_action<T, E, const N: usize>(
-        &mut self,
-        positions: [usize; N],
-        amounts: [u64; N],
-        control_cost: u16,
+        position: usize,
+        amount: u64,
         action: impl FnOnce() -> Result<T, E>,
     ) -> Result<Result<T, E>, StoreInvocationError<D>> {
-        self.run_action_outcome(
-            positions,
-            amounts,
-            Some(control_cost),
-            action,
-            Result::is_ok,
-        )
-    }
-
-    /// A root host has already performed its prescribed poll before observed admission.
-    /// This path does not add action cadence debt to that existing checkpoint policy.
-    pub fn run_observed_action<T, const N: usize>(
-        &mut self,
-        positions: [usize; N],
-        amounts: [u64; N],
-        action: impl FnOnce() -> T,
-    ) -> Result<T, StoreInvocationError<D>> {
-        self.run_action_outcome(positions, amounts, None, action, |_| true)
-    }
-
-    pub fn run_observed_fallible_action<T, E, const N: usize>(
-        &mut self,
-        positions: [usize; N],
-        amounts: [u64; N],
-        action: impl FnOnce() -> Result<T, E>,
-    ) -> Result<Result<T, E>, StoreInvocationError<D>> {
-        self.run_action_outcome(positions, amounts, None, action, Result::is_ok)
-    }
-
-    fn run_action_outcome<T, const N: usize>(
-        &mut self,
-        positions: [usize; N],
-        amounts: [u64; N],
-        control_cost: Option<u16>,
-        action: impl FnOnce() -> T,
-        consumes: impl FnOnce(&T) -> bool,
-    ) -> Result<T, StoreInvocationError<D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
-            self.parts.work.work.validate_positions(positions),
+            self.parts.work.work.validate_positions([position]),
         )?;
-        let captured_cost = control_cost;
-        if let Some(cost) = captured_cost {
-            self.before(cost)?;
-        } else {
-            self.running()?;
-        }
-        let mut host = self.admit_action(positions, amounts)?;
+        self.running()?;
+        let host = self.admit_action(position, amount)?;
         let value = action();
-        let completed = consumes(&value);
-        if completed {
-            let completion = host.complete(amounts);
-            // Complete() resolves immediately on a ledger failure, before value/capture destruction.
-            if let Err(cause) = completion {
-                return Err(StoreRuntimeError::Ledger(cause));
-            }
-        }
-        let finish = host.finish();
-        runtime_ledger(self.parts.ordinary.failure, finish)?;
-        if completed && let Some(cost) = captured_cost {
-            self.completed(cost)?;
-        }
+        host.finish(value.is_ok());
         Ok(value)
     }
 
-    pub(in crate::concrete_store) fn admit_action<const N: usize>(
+    fn admit_action(
         &mut self,
-        positions: [usize; N],
-        amounts: [u64; N],
-    ) -> Result<ActionHost<'_, 'op, N, D>, StoreRuntimeError<D>> {
-        let frame = runtime_ledger(
+        position: usize,
+        amount: u64,
+    ) -> Result<ActionHost<'_>, StoreRuntimeError<D>> {
+        let work = runtime_ledger(
             self.parts.ordinary.failure,
-            self.parts.work.work.admit_observed(positions, amounts),
+            self.parts.work.work.admit_observed(position, amount),
         )?;
         Ok(ActionHost {
-            work: &mut self.parts.work.work,
-            frame,
+            work,
             failure: self.parts.ordinary.failure,
             execution_state: self.parts.ordinary.execution_state,
             boundary: self.boundary,
+            armed: true,
         })
     }
 
@@ -410,15 +291,12 @@ impl<
             self.parts.ordinary.failure,
             self.parts
                 .work
-                .tighten_policy(&mut self.parts.ordinary.storage, dimension, policy),
+                .tighten_policy(&mut self.parts.ordinary.storage, dimension, policy, 0),
         )
     }
 
-    /// Cold exact work observation, including pending competition. This does not allocate.
-    pub fn work_counters(
-        &self,
-        dimension: usize,
-    ) -> Result<(u64, u64, u64), StoreInvocationError<D>> {
+    /// Reads the original attempted and completed work without allocating.
+    pub fn work_counters(&self, dimension: usize) -> Result<(u64, u64), StoreInvocationError<D>> {
         runtime_ledger(
             self.parts.ordinary.failure,
             self.parts.work.counters(dimension),
@@ -774,15 +652,13 @@ fn execute_invocation_region<
     if result.is_err() {
         host.context.stop_known_error();
     }
-    let mut close = runtime_ledger(
-        host.context.parts.ordinary.failure,
-        host.context.parts.work.check_quiescent(),
-    );
-    if result.is_ok() && close.is_ok() && !matches!(policy, RegionPolicy::RootLoan) {
-        close = host.context.running();
-        if close.is_ok() && matches!(policy, RegionPolicy::Exclusive) {
-            close = host.context.checkpoint();
-        }
+    let mut close = if result.is_ok() && !matches!(policy, RegionPolicy::RootLoan) {
+        host.context.running()
+    } else {
+        Ok(())
+    };
+    if result.is_ok() && close.is_ok() && matches!(policy, RegionPolicy::Exclusive) {
+        close = host.context.checkpoint();
     }
     match result {
         Err(cause) => {

@@ -10,9 +10,9 @@ pub use allocation::{RetainedStorage, SharedRetainedStorage};
 pub(crate) use evidence::{PreparationFailureClass, PreparationFailureCode};
 pub(crate) use operation::{
     ExclusiveOperationParts, ExecutionError, ExecutionOrdinaryStorage, InvocationLifecycle,
-    ORDINARY_WORK_PERMIT_ABANDONED_CODE, OperationInvocationView, StoreExecutionState,
-    check_execution_state, check_failure_storage_state, check_service_state, checked_action_debt,
-    poll_execution, record_terminal_cause_with_precedence,
+    OperationInvocationView, StoreExecutionState, UNFINISHED_ACTION_CODE, check_execution_state,
+    check_failure_storage_state, check_service_state, poll_execution,
+    record_terminal_cause_with_precedence,
 };
 
 #[cfg(test)]

@@ -19,16 +19,19 @@ checks without a generation. Successful output is `(payload, generation)`, witho
 
 Each owning layer supplies its ordered, dense dimension policies to the original operation.
 Hidden numerical calls use `usize` positions; actual rows retain their domain labels for truthful
-runtime errors. Execution policies contain positions, and the single active producer frame owns
-their pending positions and completion debt. Reservations and private candidate origins retain
-the original `LedgerIdentity`; equal dimension labels or source generations cannot authorize a
-foreign invocation.
+runtime errors. Execution policies contain positions. Root callbacks borrow a scalar
+`ObservedWork<'_>` loan, `Copy` callbacks keep a local host guard, event execution keeps local
+Idle/Begun state and its captured control cost, and a prepared storage factory owns its admitted row
+and forecast. No observed-work state escapes those hosts. `work_counters(position)` returns only
+`(attempted, consumed)`. Reservations and private candidate origins retain the original
+`LedgerIdentity`; equal dimension labels or source generations cannot authorize a foreign invocation.
 
 Actual work/count admissions and bounded control govern loops. `CapacityPlan` envelopes admit
 actual headers and backing before allocation and qualify returned capacities. Reservations take
 bytes; binding a valid inline payload is infallible, while shared header allocation remains
 fallible. Sharing checkpoints and clones the real immutable allocation, with no numerical clone
 plan or post-clone completion transaction.
+Zero-byte growable scratch reservations retain their original identity and must end before completion.
 
 Retained integration supports concrete Baozi storage fields. One attribution follows each shared
 allocation through its last actual alias. Dropping an earlier handle refunds no active invocation
@@ -39,23 +42,26 @@ disposal boundaries. Closed builders keep partial storage local through cleanup 
 rollback. Arbitrary escaped builder allocations have no containment contract.
 
 Retained-output classification replaces the strong ledger edge with a `Weak` edge without refunding
-active live bytes. Completion checks private work/storage quiescence and destroys the original ledger
-before exposing returned owners. Published Scenes and reports retain no strong ledger or control
-edge; later drops free storage without revising completed evidence.
+active live bytes. Completion checks work-row shape and physical storage residue, then destroys
+the original ledger before exposing returned owners. Published Scenes and reports retain no strong
+ledger or control edge; later drops free storage without revising completed evidence.
 
 Persistent accounts, factories, plan-family slot caps, physical byte/allocation quotas, leases and
 publication-lineage IDs are removed. Each import or edit keeps its actual invocation work, live-byte
 and private evidence-storage limits. Completed results may together exceed any one invocation's
 budget: Baozi no longer governs aggregate retained memory across operations. No dummy account,
 optional fast mode, replacement proof token or registry supplies that policy. Expected capacity,
-allocation and ledger failures remain typed; `StoreCompletionError<D>` preserves the original local
-Ledger cause. See [storage ownership](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
+allocation and ledger failures remain typed; `StoreCompletionError<D>` retains the original typed
+`Ledger(LedgerCause<D>)` detail. See [storage ownership](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
 
 `DirectStoreFinished<T, G>` carries `StoreResourceUsage`: the invocation peak, scratch peak,
 attempted work and completed work from the original numeric roles. Both output and no-output
 completion return these same four scalar facts. Import and Postprocess expose those facts without
 allocating, projecting or retaining a dimension report backing. The ledger keeps its actual work
-and storage rows, administrative admission, pending-work and integrity checks.
+and storage rows, administrative admission, row-shape and physical-residue checks.
+Terminal sealing and closing are infallible mode transitions; final control reports
+`ControlCause` directly, while ledger completion and resource extraction preserve typed
+`LedgerCause<D>` details through `StoreCompletionError<D>`.
 Numerical phase byte accounting, reusable work layouts, general checkpoints,
 generic finish and reservation relabel/split
 protocols are removed. Observer progress phases and Import's session-owned `last_completed()`

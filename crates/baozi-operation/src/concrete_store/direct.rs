@@ -140,7 +140,7 @@ where
             &self.lifecycle.execution_state,
             || coordinator.recorded_control_cause(),
         )?;
-        self.view().into_exclusive_parts()
+        self.view().into_execution_parts()
     }
 
     pub(super) fn service_parts(
@@ -156,7 +156,7 @@ where
                     .recorded_control_cause()
             },
         )?;
-        self.view().into_service_parts()
+        self.view().into_execution_parts()
     }
 
     pub(super) fn failure_storage_parts(
@@ -172,7 +172,7 @@ where
                     .recorded_control_cause()
             },
         )?;
-        self.view().into_service_parts()
+        self.view().into_execution_parts()
     }
 
     fn view(&mut self) -> OperationInvocationView<'_, O, PP, U, D> {
@@ -300,9 +300,8 @@ where
             .as_mut()
             .expect("live direct operation")
             .retained_ledger_mut();
-        let admission = ledger
-            .seal_ordinary_work()
-            .and_then(|()| ledger.check_direct_output());
+        ledger.seal_ordinary_work();
+        let admission = ledger.check_direct_output();
         if admission.is_err() {
             record_terminal_cause_with_precedence(
                 &self.lifecycle.sticky_terminal_cause,

@@ -387,9 +387,11 @@ fn caught_extension_panic_rejects_staged_geometry_without_changing_the_source() 
     let result: Result<(), StoreRuntimeError<TestDimension>> =
         operation.operation.with_exclusive_execution(|execution| {
             let panic = catch_unwind(AssertUnwindSafe(|| {
-                execution.run_action([policy.work_dimension], [1], 1, || {
-                    panic!("edit extension failed")
-                })
+                execution.run_observed_fallible_action(
+                    policy.work_dimension,
+                    1,
+                    || -> Result<(), std::convert::Infallible> { panic!("edit extension failed") },
+                )
             }));
             assert!(panic.is_err());
             execution.settle_returned_callback();

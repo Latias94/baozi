@@ -30,6 +30,24 @@ below do not turn an unachieved gate into a pass. The latest qualified source be
 three repeated small-model timing failures against that gate.
 
 **Latest complete qualification, 2026-11-16:** The
+[host-local work migration](../reviews/2026-11-16-host-local-work-admission.md) removes the
+independent global producer/frame/pending protocol across all four actual hosts, unused raw
+callback variants, duplicate invocation-part builders and the now-impossible publication Ledger
+wrapper. Real attempted/completed limits, factory forecasts, event tightening, first cause,
+control and physical/edit ownership remain. Workspace2,882/six skips,29docs, strict checks,
+Assets145/one skip, Scene10, fuzz16/bins, ten actual archives/441Rust members and937 frozen inputs
+pass. Two reversed32-path source comparisons establish zero repeated gains and zero regressions.
+Both complete110 rounds pass all oracles;43/39 exceed1.2x with37repeating, and4/3 exceed3x with
+the same three repeated small-model failures. Current memory OBJ1 Prepare39.4165/38.9375us versus
+5.7295/5.6040; STL1 Import73.1040/80.6875 versus15.5835/14.9160; Grid128 Pipeline10429.6460/
+10373.1250 versus8689.3540/8861.9585; GLB32 Import322.7920/318.7500 versus161.2290/162.1875;
+OBJ16384 Extract42.6040/42.3125 versus186.0835/186.5835. Five whole-child RSS cases pass3x;
+GLB32/STL1024 remain above1.2x. Smaller binary size and nominal STL medians do not establish a
+source-paired speedup. Two further closed readers find no new complete empty-domain or forecast
+deletion candidate, and no new runtime experiment follows from those negative results. The
+bounded unit is complete; the parent timing goal remains active.
+
+**Preceding complete qualification, 2026-11-16:** The
 [compact Import result](../reviews/2026-11-16-compact-import-resource-usage.md) deletes full
 dimension snapshots, their compulsory backing and duplicate completion branches. Import and edits
 retain the same original four resource facts, actual live budgets, typed failures, source/precision,
@@ -44,7 +62,7 @@ versus157.0625/162.3750. Five same-method RSS cases pass3x, with GLB32/STL1024 s
 Keep this interface/ownership reduction without claiming it fixes the principal latency gap.
 The parent goal and timing acceptance remain unfinished.
 
-**Next structural unit, 2026-11-16:** Two closed
+**Structural selection preceding that migration, 2026-11-16:** Two closed
 [bounded source audits](../reviews/2026-11-16-host-local-work-ownership-audit.md) identify one
 complete ownership deletion: all four real producer-admission sites have synchronous exclusive
 hosts, but maintain an independent global `WorkFrame`/pending registry. The
@@ -52,8 +70,8 @@ hosts, but maintain an independent global `WorkFrame`/pending registry. The
 protocol while retaining actual budgets, forecasts, incomplete-action refusal, first cause,
 final control and physical/edit ownership. This is not an established main latency cause.
 The separate GLB descriptor interval is only7.667/7.729us in its diagnostic program and selects
-no representation rewrite. Finish the local ownership migration as one unit; do not retain an
-old kernel behind a second path or repeat rejected noquota/catch/layout/PGO variants.
+no representation rewrite. The completed local ownership migration is one unit and retains no
+old kernel behind a second path. Do not repeat rejected noquota/catch/layout/PGO variants.
 
 **Preceding complete qualification, 2026-11-16:** The
 [physical inline attribution repair](../reviews/2026-11-16-physical-inline-attribution.md)

@@ -75,8 +75,8 @@ struct Trace {
     face_offsets: Vec<u32>,
     normal_bits: Vec<u64>,
     frontier: Option<Frontier>,
-    work_before: Option<(u64, u64, u64)>,
-    work_after_tightening: Option<(u64, u64, u64)>,
+    work_before: Option<(u64, u64)>,
+    work_after_tightening: Option<(u64, u64)>,
     live_capacity_bytes: u64,
     output_reservation_bytes: u64,
     pending_target: Option<PrimitiveId>,
@@ -205,7 +205,6 @@ pub(super) fn prepared_prefix_ready(
                 .prefix_targets
                 .extend(prefix.iter().map(|row| row.target));
             let before = operation.work_counters(PostProcessDimension::Work as usize)?;
-            assert_eq!(before.2, 0);
             trace.work_before = Some(before);
             operation
                 .tighten_dimension_policy(
@@ -837,7 +836,6 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     assert_eq!(*limit, trace.live_capacity_bytes);
     assert_eq!(*value, *limit + trace.output_reservation_bytes);
     let before = trace.work_before.unwrap();
-    assert_eq!(before.2, 0);
     assert_eq!(trace.work_after_tightening, Some(before));
     let resources = failure.resources().unwrap();
     assert_eq!(trace.startup_scratch_bytes, 0);
@@ -884,7 +882,6 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
         panic!("the second backfill append admission must fail: {failure:?}");
     };
     let before = trace.work_before.unwrap();
-    assert_eq!(before.2, 0);
     assert_eq!(trace.work_after_tightening, Some(before));
     assert_eq!(*dimension, PostProcessDimension::Work);
     assert_eq!(*class, CounterClass::Consumed);

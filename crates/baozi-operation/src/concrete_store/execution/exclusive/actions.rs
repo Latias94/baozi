@@ -2,15 +2,14 @@
 
 use super::*;
 mod output;
-use crate::retained::ORDINARY_WORK_PERMIT_ABANDONED_CODE;
+use crate::retained::UNFINISHED_ACTION_CODE;
 pub(in crate::concrete_store) use output::execute_store_output_parts;
 pub use output::{StoreOutputExecution, StoreOutputStorageBuildControl};
 
 /// A borrowed action host for kernels that report separate begin and completion events.
 ///
-/// The host owns the unfinished frame. Clients receive only a mutable borrow, so forgetting
-/// that borrow cannot discard its pending work or cleanup. Normally completed leaves reuse
-/// one producer envelope through the existing singleton replenishment kernel.
+/// The host owns the unfinished event and the actual unique work view. Clients receive only
+/// a mutable borrow; forgetting that reference cannot discard the host's completion check.
 ///
 pub struct StoreActionExecution<
     'op,
@@ -21,7 +20,6 @@ pub struct StoreActionExecution<
 > {
     context: StoreInvocation<'op, O, PP, U, D>,
     work_position: usize,
-    pending: Option<WorkFrame<1>>,
     action_pending: Option<u16>,
 }
 
@@ -44,68 +42,46 @@ impl<
     /// Admits exactly one real action, capturing its control cost before physical execution.
     pub fn begin_action(&mut self, max_cost: u16) -> Result<(), StoreRuntimeError<D>> {
         if self.action_pending.is_some() {
-            return Err(StoreRuntimeError::ObservedWorkOutstanding);
+            return Err(self.reject_event(StoreRuntimeError::ObservedWorkOutstanding));
         }
         self.context
             .parts
             .ordinary
             .before_action(max_cost)
             .map_err(map_execution_error)?;
-        let failure = self.context.parts.ordinary.failure;
-        match &mut self.pending {
-            Some(frame) => runtime_ledger(
-                failure,
-                frame.replenish_one(&mut self.context.parts.work.work),
-            )?,
-            None => {
-                self.pending = Some(runtime_ledger(
-                    failure,
-                    self.context
-                        .parts
-                        .work
-                        .work
-                        .admit_observed([self.work_position], [1]),
-                )?);
-            }
-        }
+        let _admission = runtime_ledger(
+            self.context.parts.ordinary.failure,
+            self.context
+                .parts
+                .work
+                .work
+                .admit_observed(self.work_position, 1),
+        )?;
+        // This region retains the unique work view and its local event after the row loan ends.
         self.action_pending = Some(max_cost);
         Ok(())
     }
 
     /// Records the literal completed prefix before advancing the captured control debt.
     pub fn complete_action(&mut self) -> Result<(), StoreRuntimeError<D>> {
-        let cost = self
-            .action_pending
-            .ok_or(StoreRuntimeError::ObservedWorkIncomplete)?;
-        let frame = self
-            .pending
-            .as_mut()
-            .ok_or(StoreRuntimeError::ObservedWorkIncomplete)?;
-        if frame.remaining != [1] {
-            return Err(StoreRuntimeError::ObservedWorkIncomplete);
-        }
+        let Some(cost) = self.action_pending else {
+            return Err(self.reject_event(StoreRuntimeError::ObservedWorkIncomplete));
+        };
         let completed = runtime_ledger(
             self.context.parts.ordinary.failure,
-            frame
-                .complete_batch_with_outcome(&mut self.context.parts.work.work, [1])
-                .into_result(),
+            self.context
+                .parts
+                .work
+                .work
+                .complete_observed([self.work_position], [1]),
         );
         self.action_pending = None;
-        if let Err(cause) = completed {
-            let _ = self.resolve_pending();
-            return Err(cause);
-        }
-        let debt = self
-            .context
+        completed?;
+        self.context
             .parts
             .ordinary
             .completed_action(cost)
-            .map_err(map_execution_error);
-        if let Err(cause) = debt {
-            let _ = self.resolve_pending();
-            return Err(cause);
-        }
-        Ok(())
+            .map_err(map_execution_error)
     }
 
     /// Tightens the actual joint work/storage policy, retaining already completed evidence.
@@ -126,12 +102,13 @@ impl<
                 &mut self.context.parts.ordinary.storage,
                 dimension,
                 policy,
+                u64::from(self.action_pending.is_some() && dimension == self.work_position),
             ),
         )
     }
 
     /// Copies current work facts without an alias to the numeric state.
-    pub fn work_counters(&self, dimension: usize) -> Result<(u64, u64, u64), StoreRuntimeError<D>> {
+    pub fn work_counters(&self, dimension: usize) -> Result<(u64, u64), StoreRuntimeError<D>> {
         self.validate_dimension(dimension)?;
         runtime_ledger(
             self.context.parts.ordinary.failure,
@@ -191,25 +168,18 @@ impl<
         )
     }
 
-    fn resolve_pending(&mut self) -> Result<(), StoreRuntimeError<D>> {
-        match self.pending.take() {
-            Some(mut frame) => runtime_ledger(
-                self.context.parts.ordinary.failure,
-                frame.resolve(&mut self.context.parts.work.work, false),
-            ),
-            None => Ok(()),
-        }
+    fn reject_event(&self, cause: StoreRuntimeError<D>) -> StoreRuntimeError<D> {
+        record(
+            self.context.parts.ordinary.failure,
+            PreparationFailureCode::product_graph(UNFINISHED_ACTION_CODE),
+        );
+        cause
     }
 
     fn finish(&mut self, successful: bool) -> Result<(), StoreRuntimeError<D>> {
         if self.action_pending.is_some() {
-            return Err(StoreRuntimeError::ObservedWorkIncomplete);
+            return Err(self.reject_event(StoreRuntimeError::ObservedWorkIncomplete));
         }
-        self.resolve_pending()?;
-        runtime_ledger(
-            self.context.parts.ordinary.failure,
-            self.context.parts.work.check_quiescent(),
-        )?;
         if successful {
             self.context
                 .parts
@@ -230,12 +200,11 @@ impl<
 > Drop for StoreActionExecution<'_, O, PP, U, D>
 {
     fn drop(&mut self) {
-        if self.pending.is_some() {
+        if self.action_pending.is_some() {
             record(
                 self.context.parts.ordinary.failure,
-                PreparationFailureCode::product_graph(ORDINARY_WORK_PERMIT_ABANDONED_CODE),
+                PreparationFailureCode::product_graph(UNFINISHED_ACTION_CODE),
             );
-            let _ = self.resolve_pending();
         }
     }
 }
@@ -302,7 +271,6 @@ where
     let mut execution = StoreActionExecution {
         context,
         work_position: work_dimension,
-        pending: None,
         action_pending: None,
     };
     let result = body(&mut execution);

@@ -34,7 +34,7 @@ fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
             active
                 .work_counters(PostProcessDimension::Work as usize)
                 .unwrap(),
-            (0, 0, 0)
+            (0, 0)
         );
         active.tighten_dimension_policy(
             PostProcessDimension::SceneOutput as usize,

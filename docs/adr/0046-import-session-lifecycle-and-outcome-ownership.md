@@ -194,6 +194,10 @@ execution roles, work layouts, completion arrays or storage loans. The host reta
 operation and physical allocation ownership. Neither a context nor a scratch container can
 finalize an outcome or publish a Scene.
 
+Detection and opaque IO callbacks complete through the synchronous host's scalar row loan. The
+host retains unwind state and the completion boundary; formats receive no escaping work permit.
+Parser `charge` and `charge_batch` record attempted work without claiming arbitrary body completion.
+
 Immutable input and origin getters expose their actual session lifetimes. Scratch containers retain
 values, reservations, an independent session issuer and the terminal latch; they borrow no mutable
 context. Growing or advancing a container/cursor receives the current context and rejects a foreign
@@ -255,6 +259,9 @@ After bootstrap, every survivable path returns exactly one `ImportReport` or `Im
 Local completion failures that cannot produce qualified terminal evidence return the distinct
 `ImportRunError` invocation outcome with their original typed cause. They never fabricate a normal
 failure report or quarantine independently owned sibling storage.
+`ScopeAbortCause::Ledger` keeps detailed `LedgerCause<ImportDimension>` errors from body admission;
+`ImportRunError::Finalization` preserves the original
+`StoreCompletionError<ImportDimension>::Ledger` source when terminal completion fails.
 
 Requested semantic rejection is provisional. The first trusted Control, Ledger or ProductGraph
 cause may supersede it; later trusted causes cannot replace that cause. Faults may strengthen
@@ -311,10 +318,10 @@ The public `ImportResourceUsage` copies only four inline numerical facts from th
 It retains the original terminal cause. Reports and failures expose `resource_usage()`, with no
 per-dimension or phase lookup, terminal backing, allocator effect or implicit shared owner.
 Parser admissions are not observations that an arbitrary parser body completed. Real dimension
-labels remain in detailed typed limit failures. Private current-live, reservation, quiescence and
-evidence-capacity state still enforce admission and cleanup. Published owners retain no strong ledger
-or control edge. Startup and finalization errors retain their original cause without a fabricated
-normal resource result.
+labels remain in detailed typed limit failures. Private current-live, reservation, retained-output and
+evidence-capacity state still enforce admission and physical storage cleanup. Published owners retain
+no strong ledger or control edge. Startup and finalization errors retain their original cause without
+a fabricated normal resource result.
 
 ### Stable Lifecycle Phases
 
@@ -407,8 +414,8 @@ Negative:
 - The private candidate, original-operation pairing and generation admission remain mandatory at finalization.
 - Success returns one centrally validated Scene; failure returns no partial Scene.
 - Terminal class and code come from one ledger-evidence authority.
-- Public resource evidence retains work and peaks; private live, quiescence and evidence-byte
-  checks remain mandatory through completion.
+- Public resource evidence retains work and peaks; private live/reservation, retained-output and
+  evidence-byte checks remain mandatory through completion.
 - Postprocess uses a separate operation and lifecycle.
 
 ## Amendment History

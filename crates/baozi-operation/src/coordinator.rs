@@ -45,46 +45,6 @@ impl<P: Copy, U: Copy> FinalProgress<P, U> {
     }
 }
 
-/// A failure at the final control-to-publication boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum PublicationCause<D> {
-    /// Final progress delivery or the last cancellation/deadline poll failed.
-    Control(ControlCause),
-    /// The pending transaction did not belong to this ledger or could not publish atomically.
-    Ledger(LedgerCause<D>),
-}
-
-impl<D: fmt::Debug> fmt::Display for PublicationCause<D> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Control(cause) => write!(formatter, "publication control failed: {cause}"),
-            Self::Ledger(cause) => write!(formatter, "publication ledger failed: {cause}"),
-        }
-    }
-}
-
-impl<D: fmt::Debug + 'static> std::error::Error for PublicationCause<D> {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Control(cause) => Some(cause),
-            Self::Ledger(cause) => Some(cause),
-        }
-    }
-}
-
-impl<D> From<ControlCause> for PublicationCause<D> {
-    fn from(cause: ControlCause) -> Self {
-        Self::Control(cause)
-    }
-}
-
-impl<D> From<LedgerCause<D>> for PublicationCause<D> {
-    fn from(cause: LedgerCause<D>) -> Self {
-        Self::Ledger(cause)
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct ProgressState {
     completed: u64,
@@ -426,28 +386,23 @@ impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
         ledger: &mut LedgerView<'_, O, D>,
         rows: ProgressRows<'_, PP, U>,
         final_progress: FinalProgress<PP, U>,
-    ) -> Result<(), PublicationCause<D>> {
-        let delivery = match ledger.seal_ordinary_work() {
-            Ok(()) => {
-                let (mut poll, mut progress) = self.split_progress(rows);
-                progress
-                    .report_progress_with_delivery(
-                        &mut poll,
-                        &mut ledger.storage_view(),
-                        final_progress.phase,
-                        final_progress.unit,
-                        final_progress.total,
-                        Some(final_progress.total),
-                        ProgressDelivery::Terminal,
-                    )
-                    .and_then(|()| poll.poll())
-                    .map_err(PublicationCause::Control)
-            }
-            Err(cause) => Err(PublicationCause::Ledger(cause)),
+    ) -> Result<(), ControlCause> {
+        ledger.seal_ordinary_work();
+        let delivery = {
+            let (mut poll, mut progress) = self.split_progress(rows);
+            progress
+                .report_progress_with_delivery(
+                    &mut poll,
+                    &mut ledger.storage_view(),
+                    final_progress.phase,
+                    final_progress.unit,
+                    final_progress.total,
+                    Some(final_progress.total),
+                    ProgressDelivery::Terminal,
+                )
+                .and_then(|()| poll.poll())
         };
-        let disposal = self
-            .dispose_control_owners()
-            .map_err(PublicationCause::Control);
+        let disposal = self.dispose_control_owners();
         delivery.and(disposal)
     }
 
@@ -464,18 +419,11 @@ impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
     fn close_for_terminal_extraction<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
         ledger: &mut LedgerView<'_, O, D>,
-    ) -> Result<(), PublicationCause<D>> {
-        let seal = ledger.seal_ordinary_work();
+    ) -> Result<(), ControlCause> {
+        ledger.seal_ordinary_work();
         let disposal = self.dispose_control_owners();
-        let close = if seal.is_ok() {
-            ledger.close_work()
-        } else {
-            Ok(())
-        };
-        seal?;
-        disposal?;
-        close?;
-        Ok(())
+        ledger.close_work();
+        disposal
     }
 }
 

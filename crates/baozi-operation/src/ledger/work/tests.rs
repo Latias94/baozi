@@ -19,15 +19,15 @@ fn owner<const N: usize>(policies: [(u8, u64, u64); N]) -> WorkState<u8> {
     )
 }
 
-fn counters<const N: usize>(state: &WorkState<u8>) -> [(u64, u64, u64); N] {
+fn counters<const N: usize>(state: &WorkState<u8>) -> [(u64, u64); N] {
     row_counters(&state.rows)
 }
 
-fn row_counters<const N: usize>(rows: &[WorkEntry<u8>]) -> [(u64, u64, u64); N] {
+fn row_counters<const N: usize>(rows: &[WorkEntry<u8>]) -> [(u64, u64); N] {
     assert_eq!(rows.len(), N);
     std::array::from_fn(|index| {
         let row = rows[index].state;
-        (row.attempted, row.consumed, row.pending_consumed)
+        (row.attempted, row.consumed)
     })
 }
 
@@ -43,7 +43,7 @@ fn direct_admission_keeps_duplicate_caller_order_without_claiming_completion() {
             limit: 4
         }),
     ));
-    assert_eq!(counters::<2>(&work), [(5, 0, 0), (0, 0, 0)]);
+    assert_eq!(counters::<2>(&work), [(5, 0), (0, 0)]);
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn direct_admission_checks_all_positions_before_mutating_work() {
         work.view().charge_attempted([0, 2], [1, 1]),
         Err(LedgerCause::UnknownPosition { position: 2 })
     );
-    assert_eq!(counters::<2>(&work), [(0, 0, 0); 2]);
+    assert_eq!(counters::<2>(&work), [(0, 0); 2]);
     assert_eq!(
         work.view().complete_observed([0, usize::MAX], [1, 1]),
         Err(LedgerCause::UnknownPosition {
@@ -69,11 +69,10 @@ fn direct_admission_checks_all_positions_before_mutating_work() {
         Err(LedgerCause::UnknownPosition { position: 2 })
     );
     assert!(matches!(
-        work.view().admit_observed([0, 2], [1, 1]),
+        work.view().admit_observed(2, 1),
         Err(LedgerCause::UnknownPosition { position: 2 })
     ));
-    assert_eq!(counters::<2>(&work), [(0, 0, 0); 2]);
-    work.as_read().check_quiescent().unwrap();
+    assert_eq!(counters::<2>(&work), [(0, 0); 2]);
 }
 
 #[test]
@@ -93,23 +92,18 @@ fn construction_transfers_existing_rows_and_preserves_capacity() {
     assert_eq!(work.rows.as_ptr(), pointer);
     assert_eq!(work.rows.capacity(), capacity);
     assert_eq!(work.as_read().rows[0].dimension, 37);
-    work.check_integrity().unwrap();
 }
 
 #[test]
-fn moving_state_preserves_exact_rows_and_outstanding_ownership() {
+fn moving_state_after_partial_work_preserves_actual_rows_without_refunding_attempts() {
     let mut work = owner([(1, 20, 20)]);
     let rows_pointer = work.rows.as_ptr();
     {
-        let positions = [0];
         let mut view = work.view();
-        let mut frame = view.admit_observed(positions, [5]).unwrap();
-        assert!(matches!(
-            frame.complete_batch_with_outcome(&mut view, [2]),
-            LinearWorkCompletion::Completed
-        ));
-        assert_eq!(frame.remaining, [3]);
-        assert!(frame.active);
+        let mut observed = view.admit_observed(0, 5).unwrap();
+        observed.complete_unit();
+        observed.complete_unit();
+        assert_eq!(observed.remaining(), 3);
     }
     let state = work;
     assert_eq!(state.rows.as_ptr(), rows_pointer);
@@ -118,10 +112,9 @@ fn moving_state_preserves_exact_rows_and_outstanding_ownership() {
         WorkDimensionState {
             attempted: 5,
             consumed: 2,
-            pending_consumed: 3,
         }
     );
-    assert!(state.header.producer_open);
+    assert_eq!(state.header.mode, WorkMode::Ordinary);
 }
 
 #[test]
@@ -139,7 +132,7 @@ fn validation_checks_all_positions_in_caller_order_before_mode() {
             LedgerCause::PublicationAlreadyPending
         };
         assert_eq!(work.view().validate_positions([0]), Err(expected));
-        assert_eq!(counters(&work), [(0, 0, 0)]);
+        assert_eq!(counters(&work), [(0, 0)]);
     }
 }
 
@@ -156,7 +149,7 @@ fn attempted_stops_in_caller_order_and_keeps_representable_limit_failure() {
             limit: 5,
         })
     );
-    assert_eq!(counters(&work), [(4, 0, 0), (6, 0, 0)]);
+    assert_eq!(counters(&work), [(4, 0), (6, 0)]);
 }
 
 #[test]
@@ -171,7 +164,7 @@ fn attempted_overflow_keeps_last_valid_value_and_earlier_entries() {
             dimension: 2
         })
     );
-    assert_eq!(counters(&work), [(3, 0, 0), (u64::MAX - 1, 0, 0)]);
+    assert_eq!(counters(&work), [(3, 0), (u64::MAX - 1, 0)]);
 }
 
 #[test]
@@ -188,43 +181,11 @@ fn direct_completion_orders_actual_positions_and_commits_duplicates_atomically()
             limit: 1,
         })
     );
-    assert_eq!(counters(&work), [(4, 0, 0), (5, 0, 0)]);
+    assert_eq!(counters(&work), [(4, 0), (5, 0)]);
     work.rows[0].policy.consumed_limit = 20;
     work.rows[1].policy.consumed_limit = 20;
     work.view().complete_direct(positions, [2, 2, 1]).unwrap();
-    assert_eq!(counters(&work), [(4, 2, 0), (5, 3, 0)]);
-}
-
-#[test]
-fn direct_completion_accounts_for_other_frames_pending_capacity() {
-    let mut work = owner([(1, 10, 10)]);
-    let mut frame = {
-        let positions = [0];
-        let mut view = work.view();
-        view.admit_observed(positions, [4]).unwrap()
-    };
-    let positions = [0];
-    work.view().charge_attempted(positions, [2]).unwrap();
-    assert_eq!(
-        work.view().complete_direct(positions, [3]),
-        Err(LedgerCause::ConsumedExceedsAttempted {
-            dimension: 1,
-            consumed: 7,
-            attempted: 6,
-        })
-    );
-    assert_eq!(counters(&work), [(6, 0, 4)]);
-    work.view().complete_direct(positions, [2]).unwrap();
-    {
-        let mut view = work.view();
-        assert!(matches!(
-            frame.complete_batch_with_outcome(&mut view, [4]),
-            LinearWorkCompletion::Completed
-        ));
-        assert_eq!(row_counters(view.rows), [(6, 6, 0)]);
-        frame.resolve(&mut view, false).unwrap();
-    }
-    work.as_read().check_quiescent().unwrap();
+    assert_eq!(counters(&work), [(4, 2), (5, 3)]);
 }
 
 #[test]
@@ -234,7 +195,6 @@ fn direct_overflow_in_later_dimension_leaves_entire_consumed_group_unchanged() {
     work.rows[1].state = WorkDimensionState {
         attempted: u64::MAX,
         consumed: u64::MAX,
-        pending_consumed: 0,
     };
     let positions = [1, 0];
     assert_eq!(
@@ -244,7 +204,7 @@ fn direct_overflow_in_later_dimension_leaves_entire_consumed_group_unchanged() {
             dimension: 2
         })
     );
-    assert_eq!(counters(&work), [(2, 0, 0), (u64::MAX, u64::MAX, 0)]);
+    assert_eq!(counters(&work), [(2, 0), (u64::MAX, u64::MAX)]);
 }
 
 #[test]
@@ -261,7 +221,7 @@ fn direct_preserves_earlier_row_limit_before_later_duplicate_overflow() {
             limit: 1,
         })
     );
-    assert_eq!(counters(&work), [(2, 0, 0), (u64::MAX, 0, 0)]);
+    assert_eq!(counters(&work), [(2, 0), (u64::MAX, 0)]);
 }
 
 #[test]
@@ -277,7 +237,7 @@ fn ordered_observation_keeps_prior_pairs_and_the_failing_physical_prefix() {
             limit: 2
         })
     );
-    assert_eq!(counters(&work), [(3, 3, 0), (4, 4, 0)]);
+    assert_eq!(counters(&work), [(3, 3), (4, 4)]);
 }
 
 #[test]
@@ -293,7 +253,7 @@ fn ordered_observation_stops_before_consumed_on_attempted_limit_failure() {
             limit: 2
         })
     );
-    assert_eq!(counters(&work), [(3, 3, 0), (4, 0, 0)]);
+    assert_eq!(counters(&work), [(3, 3), (4, 0)]);
 }
 
 #[test]
@@ -310,30 +270,7 @@ fn consumed_observation_uses_caller_order_without_debiting_attempts() {
             attempted: 4
         })
     );
-    assert_eq!(counters(&work), [(3, 2, 0), (4, 2, 0)]);
-}
-
-#[test]
-fn consumed_observation_retains_physical_prefix_on_pending_projection_failure() {
-    let mut work = owner([(1, 10, 10)]);
-    let mut frame = {
-        let positions = [0];
-        let mut view = work.view();
-        view.admit_observed(positions, [4]).unwrap()
-    };
-    let positions = [0];
-    assert_eq!(
-        work.view().complete_observed(positions, [1]),
-        Err(LedgerCause::ConsumedExceedsAttempted {
-            dimension: 1,
-            consumed: 5,
-            attempted: 4
-        })
-    );
-    assert_eq!(counters(&work), [(4, 1, 4)]);
-    frame.resolve(&mut work.view(), false).unwrap();
-    assert_eq!(counters(&work), [(4, 1, 0)]);
-    work.as_read().check_quiescent().unwrap();
+    assert_eq!(counters(&work), [(3, 2), (4, 2)]);
 }
 
 #[test]
@@ -350,7 +287,7 @@ fn consumed_observation_retains_limit_failure_but_not_unrepresentable_increment(
             limit: 2,
         })
     );
-    assert_eq!(counters(&work), [(u64::MAX, 3, 0)]);
+    assert_eq!(counters(&work), [(u64::MAX, 3)]);
     assert_eq!(
         work.view().complete_observed(positions, [u64::MAX]),
         Err(LedgerCause::ArithmeticOverflow {
@@ -358,80 +295,50 @@ fn consumed_observation_retains_limit_failure_but_not_unrepresentable_increment(
             dimension: 1
         })
     );
-    assert_eq!(counters(&work), [(u64::MAX, 3, 0)]);
+    assert_eq!(counters(&work), [(u64::MAX, 3)]);
 }
 
 #[test]
-fn consumed_observation_stores_representable_prefix_before_effective_overflow() {
-    let mut work = owner([(1, u64::MAX, u64::MAX)]);
-    work.rows[0].state = WorkDimensionState {
-        attempted: u64::MAX,
-        consumed: u64::MAX - 1,
-        pending_consumed: 2,
-    };
-    let positions = [0];
-    assert_eq!(
-        work.view().complete_observed(positions, [1]),
-        Err(LedgerCause::ArithmeticOverflow {
-            class: CounterClass::Consumed,
-            dimension: 1
-        })
-    );
-    assert_eq!(counters(&work), [(u64::MAX, u64::MAX, 2)]);
-}
-
-#[test]
-fn repeated_duplicate_admission_uses_cumulative_rows_and_current_limits() {
+fn repeated_duplicate_observation_uses_cumulative_rows_and_current_limits() {
     let mut work = owner([(1, 11, 11), (2, 20, 20)]);
     for _ in 0..3 {
-        let mut view = work.view();
-        let mut frame = view.admit_observed([1, 0, 0], [2, 2, 1]).unwrap();
-        frame
-            .complete_batch_with_outcome(&mut view, [2, 2, 1])
-            .into_result()
-            .unwrap();
-        frame.resolve(&mut view, false).unwrap();
+        work.view().charge_observed([1, 0, 0], [2, 2, 1]).unwrap();
     }
-    assert_eq!(counters(&work), [(9, 9, 0), (6, 6, 0)]);
-    assert!(matches!(
-        work.view().admit_observed([1, 0, 0], [2, 2, 1]),
+    assert_eq!(counters(&work), [(9, 9), (6, 6)]);
+    assert_eq!(
+        work.view().charge_observed([1, 0, 0], [2, 2, 1]),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Attempted,
             dimension: 1,
             value: 12,
             limit: 11,
         })
-    ));
-    assert_eq!(counters(&work), [(12, 9, 0), (8, 6, 0)]);
-    work.as_read().check_quiescent().unwrap();
+    );
+    assert_eq!(counters(&work), [(12, 11), (8, 8)]);
 }
 
 #[test]
-fn admission_keeps_every_representable_attempt_and_prefers_attempted_failure() {
-    let mut work = owner([(1, 20, 0), (2, 3, 3)]);
-    let positions = [0, 1, 1];
+fn observed_admission_keeps_representable_attempts_and_prefers_attempted_failure() {
+    let mut work = owner([(1, 3, 0), (2, 20, 20)]);
     let mut view = work.view();
     assert!(matches!(
-        view.admit_observed(positions, [2, 3, 2]),
+        view.admit_observed(0, 5),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Attempted,
-            dimension: 2,
+            dimension: 1,
             value: 5,
             limit: 3
         })
     ));
-    assert_eq!(row_counters(view.rows), [(2, 0, 0), (5, 0, 0)]);
-    assert!(!view.header.producer_open);
-    view.as_read().check_quiescent().unwrap();
+    assert_eq!(row_counters(view.rows), [(5, 0), (0, 0)]);
 }
 
 #[test]
-fn consumed_admission_failure_keeps_attempts_without_claiming_a_lane() {
+fn consumed_admission_failure_keeps_attempts_without_claiming_completion() {
     let mut work = owner([(1, 10, 2)]);
-    let positions = [0, 0];
     let mut view = work.view();
     assert!(matches!(
-        view.admit_observed(positions, [2, 1]),
+        view.admit_observed(0, 3),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Consumed,
             dimension: 1,
@@ -439,266 +346,74 @@ fn consumed_admission_failure_keeps_attempts_without_claiming_a_lane() {
             limit: 2
         })
     ));
-    assert_eq!(row_counters(view.rows), [(3, 0, 0)]);
-    assert!(!view.header.producer_open);
-    view.as_read().check_quiescent().unwrap();
+    assert_eq!(row_counters(view.rows), [(3, 0)]);
 }
 
 #[test]
-fn admission_attempted_and_duplicate_overflow_are_atomic() {
+fn observed_admission_overflow_preserves_attempts_and_other_rows() {
     let mut work = owner([(1, u64::MAX, u64::MAX), (2, u64::MAX, u64::MAX)]);
-    let distinct = [0, 1];
-    let duplicate = [0, 0];
     let mut view = work.view();
     view.rows[1].state.attempted = u64::MAX;
     assert!(matches!(
-        view.admit_observed(distinct, [3, 1]),
+        view.admit_observed(1, 1),
         Err(LedgerCause::ArithmeticOverflow {
             class: CounterClass::Attempted,
             dimension: 2
         })
     ));
-    assert!(matches!(
-        view.admit_observed(duplicate, [u64::MAX, 1]),
-        Err(LedgerCause::ArithmeticOverflow {
-            class: CounterClass::Attempted,
-            dimension: 1
-        })
-    ));
-    assert_eq!(row_counters(view.rows), [(0, 0, 0), (u64::MAX, 0, 0)]);
-    view.as_read().check_quiescent().unwrap();
+    assert_eq!(row_counters(view.rows), [(0, 0), (u64::MAX, 0)]);
 }
 
 #[test]
-fn admission_pending_overflow_does_not_commit_an_earlier_projection() {
-    let mut work = owner([(1, u64::MAX, u64::MAX), (2, u64::MAX, u64::MAX)]);
-    let positions = [0, 1];
-    let mut view = work.view();
-    view.rows[1].state.pending_consumed = u64::MAX;
-    assert!(matches!(
-        view.admit_observed(positions, [3, 1]),
+fn direct_duplicate_overflow_does_not_commit_an_earlier_row_projection() {
+    let mut work = owner([(1, 3, 3), (2, u64::MAX, u64::MAX)]);
+    work.view().charge_attempted([0, 1], [3, u64::MAX]).unwrap();
+    assert_eq!(
+        work.view().complete_direct([0, 1, 1], [3, u64::MAX, 1]),
         Err(LedgerCause::ArithmeticOverflow {
             class: CounterClass::Consumed,
             dimension: 2
         })
-    ));
-    assert_eq!(row_counters(view.rows), [(0, 0, 0), (0, 0, u64::MAX)]);
-}
-
-#[test]
-fn duplicate_batch_completion_and_resolution_preserve_exact_prefixes() {
-    let mut work = owner([(1, 20, 20), (2, 20, 20)]);
-    let positions = [1, 0, 1];
-    let mut view = work.view();
-    let mut frame = view.admit_observed(positions, [3, 4, 2]).unwrap();
-    assert_eq!(row_counters(view.rows), [(4, 0, 4), (5, 0, 5)]);
-    assert!(matches!(
-        frame.complete_batch_with_outcome(&mut view, [1, 2, 1]),
-        LinearWorkCompletion::Completed
-    ));
-    assert_eq!(frame.remaining, [2, 2, 1]);
-    assert_eq!(row_counters(view.rows), [(4, 2, 2), (5, 2, 3)]);
-    frame.resolve(&mut view, false).unwrap();
-    assert!(!frame.active);
-    assert_eq!(row_counters(view.rows), [(4, 2, 0), (5, 2, 0)]);
-    view.as_read().check_quiescent().unwrap();
-}
-
-#[test]
-fn completion_overrun_and_inactive_frame_do_not_advance_any_prefix() {
-    let mut work = owner([(1, 20, 20)]);
-    let positions = [0, 0];
-    let mut view = work.view();
-    let mut frame = view.admit_observed(positions, [2, 3]).unwrap();
-    assert!(matches!(
-        frame.complete_batch_with_outcome(&mut view, [1, 4]),
-        LinearWorkCompletion::NotCompleted(LedgerCause::InactiveLinearWorkPermit)
-    ));
-    assert_eq!(frame.remaining, [2, 3]);
-    assert!(frame.active);
-    assert!(!frame.faulted);
-    assert_eq!(row_counters(view.rows), [(5, 0, 5)]);
-    assert!(matches!(
-        frame.complete_batch_with_outcome(&mut view, [2, 3]),
-        LinearWorkCompletion::Completed
-    ));
-    frame.resolve(&mut view, false).unwrap();
-    assert!(matches!(
-        frame.complete_batch_with_outcome(&mut view, [0, 0]),
-        LinearWorkCompletion::NotCompleted(LedgerCause::InactiveLinearWorkPermit)
-    ));
-    assert_eq!(
-        frame.resolve(&mut view, false),
-        Err(LedgerCause::InactiveLinearWorkPermit)
     );
-    assert_eq!(frame.remaining, [0, 0]);
-    assert_eq!(row_counters(view.rows), [(5, 5, 0)]);
-    view.as_read().check_quiescent().unwrap();
+    assert_eq!(counters(&work), [(3, 0), (u64::MAX, 0)]);
 }
 
 #[test]
-fn grouped_applied_failure_advances_every_duplicate_and_dimension_together() {
-    let mut work = owner([(90, 20, 20), (10, 20, 20)]);
-    let positions = [1, 0, 1];
-    let mut view = work.view();
-    let mut frame = view.admit_observed(positions, [3, 4, 2]).unwrap();
-    view.rows[0].policy.consumed_limit = 3;
-    view.rows[1].policy.consumed_limit = 4;
-    assert!(matches!(
-        frame.complete_batch_with_outcome(&mut view, [1, 2, 1]),
-        LinearWorkCompletion::CompletedWithLedgerFailure(LedgerCause::LimitExceeded {
-            class: CounterClass::Consumed,
-            dimension: 90,
-            value: 4,
-            limit: 3,
-        })
-    ));
-    assert_eq!(frame.remaining, [2, 2, 1]);
-    assert!(frame.faulted);
-    assert_eq!(row_counters(view.rows), [(4, 2, 2), (5, 2, 3)]);
-    frame.resolve(&mut view, false).unwrap();
-    assert_eq!(row_counters(view.rows), [(4, 2, 0), (5, 2, 0)]);
-    view.as_read().check_quiescent().unwrap();
-}
-
-#[test]
-fn corrupt_unrepresentable_group_completion_changes_no_counter_or_remaining() {
-    let mut work = owner([(1, u64::MAX, u64::MAX), (2, u64::MAX, u64::MAX)]);
-    let positions = [0, 1];
-    let mut view = work.view();
-    let mut frame = view.admit_observed(positions, [2, 1]).unwrap();
-    view.rows[1].state.consumed = u64::MAX;
-    view.rows[1].state.attempted = u64::MAX;
-    assert!(matches!(
-        frame.complete_batch_with_outcome(&mut view, [1, 1]),
-        LinearWorkCompletion::NotCompleted(LedgerCause::ArithmeticOverflow {
-            class: CounterClass::Consumed,
-            dimension: 2,
-        })
-    ));
-    assert_eq!(frame.remaining, [2, 1]);
-    assert!(frame.faulted);
-    assert_eq!(
-        row_counters(view.rows),
-        [(2, 0, 2), (u64::MAX, u64::MAX, 1)]
-    );
-    frame.resolve(&mut view, false).unwrap();
-    assert_eq!(
-        row_counters(view.rows),
-        [(2, 0, 0), (u64::MAX, u64::MAX, 0)]
-    );
-    assert_eq!(
-        view.as_read().check_quiescent(),
-        Err(LedgerCause::StateShapeMismatch)
-    );
-}
-
-#[test]
-fn fully_completed_unresolved_frame_keeps_ownership_after_metadata_leaves_scope() {
-    let mut work = owner([(1, 10, 10)]);
-    {
-        let positions = [0];
+fn zero_observed_admission_preserves_counters_at_zero_and_at_the_counter_boundary() {
+    for value in [0, u64::MAX] {
+        let mut work = owner([(1, value, value)]);
+        work.rows[0].state = WorkDimensionState {
+            attempted: value,
+            consumed: value,
+        };
         let mut view = work.view();
-        let mut frame = view.admit_observed(positions, [0]).unwrap();
-        for _ in 0..3 {
-            frame.replenish_one(&mut view).unwrap();
-            assert!(matches!(
-                frame.complete_batch_with_outcome(&mut view, [1]),
-                LinearWorkCompletion::Completed
-            ));
+        for _ in 0..2 {
+            let mut observed = view.admit_observed(0, 0).unwrap();
+            assert_eq!(observed.remaining(), 0);
+            observed.complete_all();
+            assert_eq!(observed.remaining(), 0);
         }
-        assert_eq!(frame.remaining, [0]);
-        assert!(frame.active);
-        assert_eq!(row_counters(view.rows), [(3, 3, 0)]);
-        assert_eq!(
-            view.as_read().check_quiescent(),
-            Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-        );
+        assert_eq!(row_counters(view.rows), [(value, value)]);
     }
-    assert_eq!(counters(&work), [(3, 3, 0)]);
-    assert!(work.header.producer_open);
-    assert_eq!(
-        work.as_read().check_quiescent(),
-        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-    );
 }
 
 #[test]
-fn zero_and_empty_envelopes_each_own_the_single_producer_slot() {
-    let mut work = owner([(1, 0, 0)]);
-    let mut view = work.view();
-    let mut zero = view.admit_observed([0], [0]).unwrap();
-    assert_eq!(zero.remaining, [0]);
-    assert!(matches!(
-        view.admit_observed([], []),
-        Err(LedgerCause::InactiveLinearWorkPermit)
-    ));
-    assert_eq!(
-        view.as_read().check_quiescent(),
-        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-    );
-    zero.resolve(&mut view, false).unwrap();
-    let mut empty = view.admit_observed([], []).unwrap();
-    assert_eq!(empty.remaining, []);
-    assert_eq!(
-        view.as_read().check_quiescent(),
-        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-    );
-    empty.resolve(&mut view, false).unwrap();
-    view.as_read().check_quiescent().unwrap();
-    let unresolved = view.admit_observed([0], [0]).unwrap();
-    assert!(unresolved.active);
-    assert_eq!(row_counters(view.rows), [(0, 0, 0)]);
-    assert_eq!(
-        view.as_read().check_quiescent(),
-        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-    );
-}
-
-#[test]
-fn replenishment_keeps_one_envelope_and_records_each_immediate_prefix() {
+fn successive_observed_admissions_record_each_actual_prefix() {
     let mut work = owner([(10, 8, 8), (90, 8, 8)]);
-    {
-        let positions = [1];
-        let mut view = work.view();
-        let mut frame = view.admit_observed(positions, [0]).unwrap();
-        for completed in [1, 2, 3] {
-            frame.replenish_one(&mut view).unwrap();
-            assert_eq!(frame.remaining, [1]);
-            let row = view.rows[1].state;
-            assert_eq!(
-                (row.attempted, row.consumed, row.pending_consumed),
-                (completed, completed - 1, 1)
-            );
-            assert_eq!(
-                frame.replenish_one(&mut view),
-                Err(LedgerCause::InactiveLinearWorkPermit)
-            );
-            assert!(matches!(
-                frame.complete_batch_with_outcome(&mut view, [1]),
-                LinearWorkCompletion::Completed
-            ));
-            assert_eq!(frame.remaining, [0]);
-            let row = view.rows[1].state;
-            assert_eq!(
-                (row.attempted, row.consumed, row.pending_consumed),
-                (completed, completed, 0)
-            );
-            assert_eq!(view.rows[0].state, WorkDimensionState::default());
-            assert!(view.header.producer_open);
+    let mut view = work.view();
+    for completed in [1, 2, 3] {
+        {
+            let mut observed = view.admit_observed(1, 1).unwrap();
+            assert_eq!(observed.remaining(), 1);
+            observed.complete_unit();
+            assert_eq!(observed.remaining(), 0);
         }
-        assert!(matches!(
-            view.admit_observed(positions, [0]),
-            Err(LedgerCause::InactiveLinearWorkPermit)
-        ));
-        frame.resolve(&mut view, false).unwrap();
+        assert_eq!(row_counters(view.rows), [(0, 0), (completed, completed)]);
     }
-    work.as_read().check_quiescent().unwrap();
-    assert_eq!(counters(&work), [(0, 0, 0), (3, 3, 0)]);
 }
 
 #[test]
-fn rejected_refill_and_fresh_admission_keep_the_same_attempted_prefix() {
+fn denied_next_admission_keeps_the_completed_prefix_and_new_attempt() {
     for (attempted, consumed, class) in [
         (1, 20, CounterClass::Attempted),
         (20, 1, CounterClass::Consumed),
@@ -710,178 +425,56 @@ fn rejected_refill_and_fresh_admission_keep_the_same_attempted_prefix() {
             value: 2,
             limit: 1,
         };
-        let mut fresh = owner([(90, attempted, consumed)]);
-        let fresh_positions = [0];
-        let mut fresh_view = fresh.view();
-        let mut first = fresh_view.admit_observed(fresh_positions, [1]).unwrap();
-        assert!(matches!(
-            first.complete_batch_with_outcome(&mut fresh_view, [1]),
-            LinearWorkCompletion::Completed
-        ));
-        first.resolve(&mut fresh_view, false).unwrap();
-        assert!(matches!(
-            fresh_view.admit_observed(fresh_positions, [1]),
-            Err(cause) if cause == expected
-        ));
-        assert_eq!(row_counters(fresh_view.rows), [(2, 1, 0)]);
-        fresh_view.as_read().check_quiescent().unwrap();
-
-        let mut sequence = owner([(90, attempted, consumed)]);
-        let sequence_positions = [0];
-        let mut sequence_view = sequence.view();
-        let mut frame = sequence_view
-            .admit_observed(sequence_positions, [1])
-            .unwrap();
-        assert!(matches!(
-            frame.complete_batch_with_outcome(&mut sequence_view, [1]),
-            LinearWorkCompletion::Completed
-        ));
-        assert_eq!(frame.replenish_one(&mut sequence_view), Err(expected));
-        assert_eq!(frame.remaining, [0]);
-        assert_eq!(row_counters(sequence_view.rows), [(2, 1, 0)]);
-        assert_eq!(
-            sequence_view.as_read().check_quiescent(),
-            Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-        );
-        frame.resolve(&mut sequence_view, false).unwrap();
-        sequence_view.as_read().check_quiescent().unwrap();
+        let mut work = owner([(90, attempted, consumed)]);
+        let mut view = work.view();
+        {
+            let mut observed = view.admit_observed(0, 1).unwrap();
+            observed.complete_unit();
+            assert_eq!(observed.remaining(), 0);
+        }
+        assert_eq!(row_counters(view.rows), [(1, 1)]);
+        assert!(matches!(view.admit_observed(0, 1), Err(cause) if cause == expected));
+        assert_eq!(row_counters(view.rows), [(2, 1)]);
     }
 }
 
 #[test]
-fn refill_overflow_keeps_the_last_representable_prefix_without_pending_credit() {
+fn next_admission_overflow_keeps_the_last_representable_completed_prefix() {
     let mut work = owner([(90, u64::MAX, u64::MAX)]);
-    let positions = [0];
-    let mut view = work.view();
-    let mut frame = view.admit_observed(positions, [0]).unwrap();
-    view.rows[0].state = WorkDimensionState {
-        attempted: u64::MAX,
-        consumed: u64::MAX,
-        pending_consumed: 0,
+    work.rows[0].state = WorkDimensionState {
+        attempted: u64::MAX - 1,
+        consumed: u64::MAX - 1,
     };
-    assert_eq!(
-        frame.replenish_one(&mut view),
+    let mut view = work.view();
+    {
+        let mut observed = view.admit_observed(0, 1).unwrap();
+        observed.complete_unit();
+    }
+    assert!(matches!(
+        view.admit_observed(0, 1),
         Err(LedgerCause::ArithmeticOverflow {
             class: CounterClass::Attempted,
             dimension: 90,
         })
-    );
-    assert_eq!(frame.remaining, [0]);
-    assert_eq!(row_counters(view.rows), [(u64::MAX, u64::MAX, 0)]);
-    frame.resolve(&mut view, false).unwrap();
-    view.as_read().check_quiescent().unwrap();
+    ));
+    assert_eq!(row_counters(view.rows), [(u64::MAX, u64::MAX)]);
 }
 
 #[test]
-fn position_validation_rechecks_revoked_mode_without_work() {
+fn observed_admission_rechecks_sealed_and_closed_mode_before_charging_work() {
     for mode in [WorkMode::OrdinarySealed, WorkMode::Closed] {
         let mut work = owner([(10, 20, 20), (90, 20, 20)]);
-        let positions = [1];
         let mut view = work.view();
-        let mut frame = view.admit_observed(positions, [0]).unwrap();
         view.header.mode = mode;
         let expected = if mode == WorkMode::Closed {
             LedgerCause::PublicationAlreadyCompleted
         } else {
             LedgerCause::PublicationAlreadyPending
         };
-        assert_eq!(view.validate_positions(positions), Err(expected));
-        assert_eq!(frame.remaining, [0]);
-        assert_eq!(row_counters(view.rows), [(0, 0, 0); 2]);
-        frame.resolve(&mut view, false).unwrap();
-        view.as_read().check_quiescent().unwrap();
+        assert_eq!(view.validate_positions([1]), Err(expected.clone()));
+        assert!(matches!(view.admit_observed(1, 1), Err(cause) if cause == expected));
+        assert_eq!(row_counters(view.rows), [(0, 0); 2]);
     }
-}
-
-#[test]
-fn faulted_frames_cannot_replenish() {
-    let mut work = owner([(90, 20, 20)]);
-    let positions = [0];
-    let mut view = work.view();
-    let mut frame = view.admit_observed(positions, [1]).unwrap();
-    view.rows[0].policy.consumed_limit = 0;
-    assert!(matches!(
-        frame.complete_batch_with_outcome(&mut view, [1]),
-        LinearWorkCompletion::CompletedWithLedgerFailure(LedgerCause::LimitExceeded { .. })
-    ));
-    assert_eq!(frame.remaining, [0]);
-    assert!(frame.faulted);
-    assert_eq!(
-        frame.replenish_one(&mut view),
-        Err(LedgerCause::InactiveLinearWorkPermit)
-    );
-    assert_eq!(row_counters(view.rows), [(1, 1, 0)]);
-    frame.resolve(&mut view, false).unwrap();
-    view.as_read().check_quiescent().unwrap();
-}
-
-#[test]
-fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_completion() {
-    let mut work = owner([(1, 10, 10)]);
-    let positions = [0, 0];
-    let mut view = work.view();
-    let mut frame = view.admit_observed(positions, [2, 3]).unwrap();
-    assert!(matches!(
-        frame.complete_batch_with_outcome(&mut view, [1, 2]),
-        LinearWorkCompletion::Completed
-    ));
-    frame.resolve(&mut view, true).unwrap();
-    assert!(!frame.active);
-    assert_eq!(row_counters(view.rows), [(5, 3, 0)]);
-    assert!(!view.header.producer_open);
-    assert_eq!(
-        view.as_read().check_quiescent(),
-        Err(LedgerCause::StateShapeMismatch)
-    );
-
-    let mut work = owner([(1, 10, 10)]);
-    let positions = [0];
-    let mut view = work.view();
-    let mut frame = view.admit_observed(positions, [2]).unwrap();
-    assert!(matches!(
-        frame.complete_batch_with_outcome(&mut view, [2]),
-        LinearWorkCompletion::Completed
-    ));
-    frame.resolve(&mut view, true).unwrap();
-    assert_eq!(row_counters(view.rows), [(2, 2, 0)]);
-    assert_eq!(
-        view.as_read().check_quiescent(),
-        Err(LedgerCause::StateShapeMismatch)
-    );
-}
-
-#[test]
-fn work_integrity_allows_pending_work_without_quiescence() {
-    let mut work = owner([(1, 10, 10)]);
-    let mut frame = {
-        let positions = [0];
-        let mut view = work.view();
-        view.admit_observed(positions, [3]).unwrap()
-    };
-    work.check_integrity().unwrap();
-    assert_eq!(
-        work.as_read().check_quiescent(),
-        Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 })
-    );
-    frame.resolve(&mut work.view(), false).unwrap();
-    assert!(!frame.active);
-    assert_eq!(counters(&work), [(3, 0, 0)]);
-    work.check_integrity().unwrap();
-    work.as_read().check_quiescent().unwrap();
-}
-
-#[test]
-fn work_integrity_retains_header_fault_after_pending_cleanup() {
-    let mut work = owner([(1, 10, 10)]);
-    let positions = [0];
-    let mut frame = work.view().admit_observed(positions, [3]).unwrap();
-    work.header.integrity_fault = true;
-    assert_eq!(work.check_integrity(), Err(LedgerCause::StateShapeMismatch));
-    frame.resolve(&mut work.view(), false).unwrap();
-    assert!(!frame.active);
-    assert_eq!(counters(&work), [(3, 0, 0)]);
-    assert!(!work.header.producer_open);
-    assert_eq!(work.check_integrity(), Err(LedgerCause::StateShapeMismatch));
 }
 
 #[test]
@@ -896,8 +489,8 @@ fn numeric_view_mutates_only_its_borrowed_rows_and_header() {
         assert_eq!(std::ptr::from_ref(&*view.header), header);
         view.charge_observed([0], [3]).unwrap();
     }
-    assert_eq!(counters(&first), [(3, 3, 0)]);
-    assert_eq!(counters(&second), [(0, 0, 0)]);
+    assert_eq!(counters(&first), [(3, 3)]);
+    assert_eq!(counters(&second), [(0, 0)]);
 }
 
 #[test]
@@ -908,7 +501,6 @@ fn invalid_positions_on_empty_work_do_not_change_numeric_rows() {
         Err(LedgerCause::UnknownPosition { position: 0 })
     );
     assert!(empty.rows.is_empty());
-    empty.as_read().check_quiescent().unwrap();
 }
 
 #[test]
@@ -923,9 +515,9 @@ fn work_validation_preserves_effective_attempted_then_consumed_precedence() {
             policy,
             WorkDimensionState {
                 attempted: 6,
-                consumed: 5,
-                pending_consumed: 2,
-            }
+                consumed: 6,
+            },
+            1,
         ),
         Err(LedgerCause::ConsumedExceedsAttempted {
             dimension: 1,
@@ -940,8 +532,8 @@ fn work_validation_preserves_effective_attempted_then_consumed_precedence() {
             WorkDimensionState {
                 attempted: 6,
                 consumed: 5,
-                pending_consumed: 0,
-            }
+            },
+            0,
         ),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Attempted,
@@ -956,9 +548,9 @@ fn work_validation_preserves_effective_attempted_then_consumed_precedence() {
             policy,
             WorkDimensionState {
                 attempted: 5,
-                consumed: 3,
-                pending_consumed: 2,
-            }
+                consumed: 4,
+            },
+            1,
         ),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Consumed,
@@ -974,14 +566,54 @@ fn work_validation_preserves_effective_attempted_then_consumed_precedence() {
             WorkDimensionState {
                 attempted: u64::MAX,
                 consumed: u64::MAX,
-                pending_consumed: 1,
-            }
+            },
+            1,
         ),
         Err(LedgerCause::ArithmeticOverflow {
             class: CounterClass::Consumed,
             dimension: 1
         })
     );
+}
+
+#[test]
+fn tightened_actual_policy_validates_local_outstanding_before_recording_completion() {
+    let mut work = owner([(1, 8, 8)]);
+    work.view().charge_observed([0], [2]).unwrap();
+    work.view().charge_attempted([0], [1]).unwrap();
+    let tightened = WorkPolicy {
+        attempted_limit: 3,
+        consumed_limit: 2,
+    };
+    work.rows[0].policy = tightened;
+    let row = &work.rows[0];
+    assert_eq!(
+        validate_work_state(row.dimension, row.policy, row.state, 0),
+        Ok(())
+    );
+    let expected = LedgerCause::LimitExceeded {
+        class: CounterClass::Consumed,
+        dimension: 1,
+        value: 3,
+        limit: 2,
+    };
+    assert_eq!(
+        validate_work_state(row.dimension, row.policy, row.state, 1),
+        Err(expected.clone())
+    );
+    assert_eq!(work.rows[0].policy, tightened);
+    assert_eq!(counters(&work), [(3, 2)]);
+    assert_eq!(
+        work.view().complete_observed([0], [1]),
+        Err(expected.clone())
+    );
+    assert_eq!(counters(&work), [(3, 3)]);
+    let row = &work.rows[0];
+    assert_eq!(
+        validate_work_state(row.dimension, row.policy, row.state, 0),
+        Err(expected)
+    );
+    assert_eq!(row.policy, tightened);
 }
 
 #[test]
@@ -997,7 +629,7 @@ fn successful_numeric_helpers_never_resolve_diagnostic_keys() {
         check_limit(CounterClass::Attempted, dimension, 5, 5),
         Ok(())
     );
-    assert_eq!(check_effective(dimension, 2, 3, 5, 5), Ok(()));
+    assert_eq!(check_effective(dimension, 5, 5, 5), Ok(()));
     let mut row = WorkEntry {
         dimension: 37,
         policy: WorkPolicy {
@@ -1013,7 +645,6 @@ fn successful_numeric_helpers_never_resolve_diagnostic_keys() {
         WorkDimensionState {
             attempted: 2,
             consumed: 2,
-            pending_consumed: 0,
         }
     );
     assert_eq!(calls.get(), 0);
@@ -1053,15 +684,7 @@ fn numeric_helper_errors_resolve_their_exact_key_once() {
     );
     assert_eq!(calls.replace(0), 1);
     assert_eq!(
-        check_effective(dimension, u64::MAX, 1, u64::MAX, u64::MAX),
-        Err(LedgerCause::ArithmeticOverflow {
-            class: CounterClass::Consumed,
-            dimension: 37,
-        })
-    );
-    assert_eq!(calls.replace(0), 1);
-    assert_eq!(
-        check_effective(dimension, 2, 3, 4, 0),
+        check_effective(dimension, 5, 4, 0),
         Err(LedgerCause::ConsumedExceedsAttempted {
             dimension: 37,
             consumed: 5,
@@ -1070,7 +693,7 @@ fn numeric_helper_errors_resolve_their_exact_key_once() {
     );
     assert_eq!(calls.replace(0), 1);
     assert_eq!(
-        check_effective(dimension, 2, 3, 5, 4),
+        check_effective(dimension, 5, 5, 4),
         Err(LedgerCause::LimitExceeded {
             class: CounterClass::Consumed,
             dimension: 37,
@@ -1169,7 +792,6 @@ fn numeric_interfaces_accept_labels_without_debug_equality_or_ordering() {
         },
         state: WorkDimensionState::default(),
     }]);
-    assert!(work.check_integrity().is_ok());
     assert!(work.view().charge_observed([0], [1]).is_ok());
     assert!(work.view().charge_attempted([0], [1]).is_ok());
     assert!(work.view().complete_direct([0], [1]).is_ok());
@@ -1177,26 +799,15 @@ fn numeric_interfaces_accept_labels_without_debug_equality_or_ordering() {
     assert!(work.view().complete_observed([0], [1]).is_ok());
     {
         let mut view = work.view();
-        let Ok(mut frame) = view.admit_observed([0], [1]) else {
+        let Ok(mut observed) = view.admit_observed(0, 2) else {
             panic!("valid opaque work envelope was rejected");
         };
-        {
-            let Ok(mut reserved) = frame.borrow_reserved_producer_row(&mut view) else {
-                panic!("valid opaque row loan was rejected");
-            };
-            reserved.complete_unit();
-        }
-        assert!(frame.replenish_one(&mut view).is_ok());
-        assert!(matches!(
-            frame.complete_batch_with_outcome(&mut view, [1]),
-            LinearWorkCompletion::Completed
-        ));
-        assert!(frame.resolve(&mut view, false).is_ok());
+        assert_eq!(observed.remaining(), 2);
+        observed.complete_unit();
+        assert_eq!(observed.remaining(), 1);
+        observed.complete_all();
+        assert_eq!(observed.remaining(), 0);
     }
-    assert!(work.as_read().check_quiescent().is_ok());
     let row = work.rows[0].state;
-    assert_eq!(
-        (row.attempted, row.consumed, row.pending_consumed),
-        (5, 5, 0)
-    );
+    assert_eq!((row.attempted, row.consumed), (5, 5));
 }

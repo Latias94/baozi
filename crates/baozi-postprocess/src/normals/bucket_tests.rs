@@ -891,7 +891,7 @@ fn projected_bits(
                             values.iter().map(|row| row.map(f64::to_bits)).collect()
                         }
                     };
-                    let (attempted, consumed, _) = active
+                    let (attempted, consumed) = active
                         .work_counters(crate::PostProcessDimension::Work as usize)
                         .unwrap();
                     assert_eq!(attempted, consumed);

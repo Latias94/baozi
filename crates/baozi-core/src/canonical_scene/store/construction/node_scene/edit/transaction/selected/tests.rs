@@ -875,7 +875,7 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
             .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
                 execution
                     .work_counters(policy.work_dimension)
-                    .map(|(_, consumed, _)| consumed)
+                    .map(|(_, consumed)| consumed)
             })
             .unwrap();
         work_started.set(before);

@@ -98,19 +98,15 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
     }
 
     /// A returned outer error leaves the attempted chunk unconsumed; the original error escapes.
-    pub(crate) fn run_fallible_action<T, E, const N: usize>(
+    pub(crate) fn run_fallible_action<T, E>(
         &mut self,
-        dimensions: [ImportDimension; N],
-        amounts: [u64; N],
+        dimensions: [ImportDimension; 1],
+        amounts: [u64; 1],
         action: impl FnOnce() -> Result<T, E>,
     ) -> Result<Result<T, E>, ImportStoreHostError> {
         self.poll()?;
         self.raw
-            .run_observed_fallible_action(
-                dimensions.map(|dimension| dimension as usize),
-                amounts,
-                action,
-            )
+            .run_observed_fallible_action(dimensions[0] as usize, amounts[0], action)
             .map_err(ImportStoreHostError::from)
     }
 

@@ -101,9 +101,10 @@ capacity verification and control/terminal handling. Nonzero returned capacity c
 zero envelope and rejects. A nonzero envelope that produces zero backing releases its unused
 admission before returning. The inline value remains ordinarily owned with no attribution;
 shared owners retain attribution because their allocation header is real. Mutable zero-byte
-scratch reservations remain active, invocation-bound capabilities that can grow. They are not
-normalized away with final closed values. Ledger promotion and reservable-role errors are no
-longer fabricated solely for an inline factory that creates no storage.
+scratch reservations remain active, invocation-bound capabilities that can grow. They retain their
+original identity and must be released before completion even when their live byte count is zero.
+They are not normalized away with final closed values. Ledger promotion and reservable-role errors
+are no longer fabricated solely for an inline factory that creates no storage.
 
 Primitive-local custom and namespaced tangent text has its own immutable retained backing.
 Nonempty text admits its actual shared header and Vec capacity before writing; an empty text
@@ -149,10 +150,10 @@ header is insufficient. Unarmed/taken states serve fallible header construction 
 
 Retained-output classification replaces the strong ledger edge with a `Weak` edge to the same ledger
 allocation, without refunding live bytes. Pre-completion rollback upgrades that edge and releases only
-after actual destruction. Direct completion checks private work/storage quiescence, retires retained
-attribution and destroys the original ledger before exposing returned owners. Published storage keeps
-no strong ledger or control edge. Its later destruction frees actual storage without revising the
-completed resource observations or charging a later invocation.
+after actual destruction. Direct completion checks work-row shape and physical storage quiescence,
+retires retained attribution and destroys the original ledger before exposing returned owners.
+Published storage keeps no strong ledger or control edge. Its later destruction frees actual
+storage without revising the completed resource observations or charging a later invocation.
 
 Attribution erases producer labels only; its private Arc/Weak coercion adds no allocation or header.
 Reservations still belong to their original ledger. Published Scene tables acquire no
@@ -186,8 +187,8 @@ it, even for the same source. Its checked identity sequence never wraps. Core se
 generation reservation and exhaustion. No-output completion checks work, scratch and final control
 without reserving a generation. Changed completion closes control owners before reserving one
 generation. Requested remains provisional under the first trusted Control, Ledger or ProductGraph
-cause; later causes remain supplemental. `StoreCompletionError<D>` preserves the original local
-`LedgerCause<D>`, not a removed publication-ID error.
+cause; later causes remain supplemental. `StoreCompletionError<D>` keeps its single typed
+`Ledger(LedgerCause<D>)` form and preserves the original local Ledger detail.
 
 Candidates own only actually changed domain storage and complete typed evidence. The nine optional
 `SceneTableChanges` slots exclude appearance payloads and profile sources, which current edits leave

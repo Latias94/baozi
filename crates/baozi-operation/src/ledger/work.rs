@@ -4,12 +4,12 @@
 //! only through its joint work/storage transaction.
 //! Numeric errors use the addressed row's diagnostic label; invalid positions have no label.
 
-use super::{CounterClass, DimensionPolicy, LedgerCause, LinearWorkCompletion};
+use super::{CounterClass, DimensionPolicy, LedgerCause};
 
 mod kernel;
 
 pub(super) use kernel::validate_work_state;
-pub(crate) use kernel::{ReservedProducerRow, WorkFrame, WorkReadView, WorkView};
+pub(crate) use kernel::{ObservedWork, WorkReadView, WorkView};
 #[cfg(test)]
 use kernel::{
     add_attempted, add_consumed, charge_attempted_entry, check_limit, consume_observed_entry,
@@ -34,7 +34,6 @@ impl From<DimensionPolicy> for WorkPolicy {
 pub(super) struct WorkDimensionState {
     pub attempted: u64,
     pub consumed: u64,
-    pub pending_consumed: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -53,16 +52,12 @@ pub(super) enum WorkMode {
 
 pub(super) struct WorkHeader {
     pub(super) mode: WorkMode,
-    pub(super) producer_open: bool,
-    pub(super) integrity_fault: bool,
 }
 
 impl WorkHeader {
     pub(super) const fn new() -> Self {
         Self {
             mode: WorkMode::Ordinary,
-            producer_open: false,
-            integrity_fault: false,
         }
     }
 }
@@ -78,10 +73,6 @@ impl<D> WorkState<D> {
             rows,
             header: WorkHeader::new(),
         }
-    }
-
-    pub(super) fn check_integrity(&self) -> Result<(), LedgerCause<D>> {
-        self.as_read().check_integrity()
     }
 
     pub(super) fn view(&mut self) -> WorkView<'_, D> {

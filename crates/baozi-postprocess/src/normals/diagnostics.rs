@@ -137,7 +137,6 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_usage() {
                                 .expect("completed work state");
                             assert_eq!(state.0, initial.0 + ACTIONS);
                             assert_eq!(state.1, initial.1 + ACTIONS);
-                            assert_eq!(state.2, 0);
                             Ok((state, elapsed))
                         },
                     )

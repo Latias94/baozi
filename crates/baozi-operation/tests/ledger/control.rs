@@ -108,9 +108,8 @@ fn final_observer_can_release_the_same_direct_ledger_storage_without_blocking() 
     assert_eq!(resources.peak_live_bytes(), admitted_bytes);
     assert_eq!(
         (resources.attempted_work(), resources.consumed_work()),
-        (work_before_finish.0, work_before_finish.1),
+        work_before_finish,
     );
-    assert_eq!(work_before_finish.2, 0);
 }
 
 #[test]
@@ -161,9 +160,8 @@ fn assert_final_control_failure(
     assert_eq!(resources.peak_live_bytes(), admitted_bytes);
     assert_eq!(
         (resources.attempted_work(), resources.consumed_work()),
-        (work_before_finish.0, work_before_finish.1),
+        work_before_finish,
     );
-    assert_eq!(work_before_finish.2, 0);
 }
 
 #[test]

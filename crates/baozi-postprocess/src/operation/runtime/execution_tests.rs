@@ -59,12 +59,12 @@ fn with_operation_and_cancel_at<T>(
         cancel_at: Arc::clone(cancel_at),
     });
     with_test_operation(&mut scene, control, move |operation| {
-        let (attempted, completed, pending) = operation
+        let (attempted, completed) = operation
             .with_action_execution(|_, active| {
                 active.work_counters(PostProcessDimension::Work as usize)
             })
             .unwrap();
-        assert_eq!((attempted, completed, pending), (0, 0, 0));
+        assert_eq!((attempted, completed), (0, 0));
         body(operation, completed)
     })
 }
@@ -179,7 +179,7 @@ fn successful_return_with_pending_ownership_is_a_sticky_contract_failure() {
                 active
                     .work_counters(PostProcessDimension::Work as usize)
                     .unwrap(),
-                (initial + 1, initial, 1)
+                (initial + 1, initial)
             );
             polls_at_exit = polls.load(Ordering::Relaxed);
             Ok::<_, StoreRuntimeError<PostProcessDimension>>(())
@@ -219,7 +219,7 @@ fn failed_completion_keeps_the_actual_write_and_original_ledger_cause() {
                 active
                     .work_counters(PostProcessDimension::Work as usize)
                     .unwrap(),
-                (initial + 1, initial, 1)
+                (initial + 1, initial)
             );
             physical = 1;
             // A policy tightened after admission rejects the physical completion, not its prefix.
@@ -234,7 +234,7 @@ fn failed_completion_keeps_the_actual_write_and_original_ledger_cause() {
                 active
                     .work_counters(PostProcessDimension::Work as usize)
                     .unwrap(),
-                (initial + 1, initial + 1, 0)
+                (initial + 1, initial + 1)
             );
             polls_at_exit = polls.load(Ordering::Relaxed);
             completed
@@ -269,12 +269,12 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
             let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
             let generation = scene.generation();
             let mut operation = plan.start(&mut scene, control.into_runtime()).unwrap();
-            let (attempted, initial, pending) = operation
+            let (attempted, initial) = operation
                 .with_action_execution(|_, active| {
                     active.work_counters(PostProcessDimension::Work as usize)
                 })
                 .unwrap();
-            assert_eq!((attempted, initial, pending), (0, 0, 0));
+            assert_eq!((attempted, initial), (0, 0));
             let mut physical = [0; 3];
             let mut polls_at_exit = 0;
             let result = operation.with_action_execution(|_, active| {
@@ -282,7 +282,7 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
                     active
                         .work_counters(PostProcessDimension::Work as usize)
                         .unwrap(),
-                    (initial, initial, 0)
+                    (initial, initial)
                 );
                 for (index, destination) in physical.iter_mut().enumerate() {
                     run_unit(active, || *destination = index + 1)?;
@@ -291,7 +291,7 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
                         active
                             .work_counters(PostProcessDimension::Work as usize)
                             .unwrap(),
-                        (completed, completed, 0)
+                        (completed, completed)
                     );
                 }
                 polls_at_exit = polls.load(Ordering::Relaxed);
@@ -371,7 +371,7 @@ fn panic_between_completed_leaves_keeps_abandonment_without_polling() {
                         active
                             .work_counters(PostProcessDimension::Work as usize)
                             .unwrap(),
-                        (initial + 1, initial + 1, 0)
+                        (initial + 1, initial + 1)
                     );
                     polls_at_exit = polls.load(Ordering::Relaxed);
                     std::panic::panic_any("injected idle region panic");
@@ -423,7 +423,7 @@ fn callback_capture_drop_unwinds_through_idle_sequence_without_polling() {
                         active
                             .work_counters(PostProcessDimension::Work as usize)
                             .unwrap(),
-                        (initial + 1, initial + 1, 0)
+                        (initial + 1, initial + 1)
                     );
                     *observed_polls = counter.load(Ordering::Relaxed);
                     std::hint::black_box(&captured);
@@ -475,7 +475,7 @@ fn completed_leaf_value_drop_unwinds_through_idle_sequence_without_polling() {
                         active
                             .work_counters(PostProcessDimension::Work as usize)
                             .unwrap(),
-                        (initial + 1, initial + 1, 0)
+                        (initial + 1, initial + 1)
                     );
                     polls_at_exit = polls.load(Ordering::Relaxed);
                     std::hint::black_box(&returned);
@@ -535,7 +535,7 @@ fn runtime_refill_denial_keeps_the_literal_write_prefix_and_original_ledger_caus
                     active
                         .work_counters(PostProcessDimension::Work as usize)
                         .unwrap(),
-                    (initial + 2, initial + 1, 0)
+                    (initial + 2, initial + 1)
                 );
                 polls_at_exit = polls.load(Ordering::Relaxed);
                 denied
@@ -582,7 +582,7 @@ fn scratch_allocation_between_leaves_reuses_the_same_invocation_budget_after_dro
                         active
                             .work_counters(PostProcessDimension::Work as usize)
                             .unwrap(),
-                        (initial + 2, initial + 2, 0)
+                        (initial + 2, initial + 2)
                     );
                     drop(scratch);
                     let reused = ScratchVec::<u8>::new(active, 3)?;
@@ -682,7 +682,7 @@ fn final_cancellation_closes_idle_sequences_and_preserves_short_and_full_prefixe
                             active
                                 .work_counters(PostProcessDimension::Work as usize)
                                 .unwrap(),
-                            (completed, completed, 0)
+                            (completed, completed)
                         );
                         polls_at_exit = polls.load(Ordering::Relaxed);
                         cancel_at.store(polls_at_exit + 1, Ordering::Relaxed);
@@ -723,7 +723,7 @@ fn weighted_begin_counts_one_action_and_denied_refill_keeps_prefix() {
                 active
                     .work_counters(PostProcessDimension::Work as usize)
                     .unwrap(),
-                (initial + 1, initial, 1)
+                (initial + 1, initial)
             );
             physical[0] = 1;
             active.complete_action()?;
@@ -731,7 +731,7 @@ fn weighted_begin_counts_one_action_and_denied_refill_keeps_prefix() {
                 active
                     .work_counters(PostProcessDimension::Work as usize)
                     .unwrap(),
-                (initial + 1, initial + 1, 0)
+                (initial + 1, initial + 1)
             );
             active.tighten_dimension_policy(
                 PostProcessDimension::Work as usize,
@@ -746,7 +746,7 @@ fn weighted_begin_counts_one_action_and_denied_refill_keeps_prefix() {
                 active
                     .work_counters(PostProcessDimension::Work as usize)
                     .unwrap(),
-                (initial + 2, initial + 1, 0)
+                (initial + 2, initial + 1)
             );
             denied
         });

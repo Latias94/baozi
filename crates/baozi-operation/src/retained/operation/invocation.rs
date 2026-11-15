@@ -18,25 +18,18 @@ impl InvocationLifecycle {
         }
     }
 
-    pub(crate) fn record_terminal_gate<D>(
+    pub(crate) fn record_terminal_gate(
         &self,
-        result: Result<(), PublicationCause<D>>,
+        result: Result<(), ControlCause>,
     ) -> Option<ControlCause> {
         match result {
             Ok(()) => None,
-            Err(PublicationCause::Control(cause)) => {
+            Err(cause) => {
                 record_terminal_cause_with_precedence(
                     &self.sticky_terminal_cause,
                     PreparationFailureCode::from_control(&cause),
                 );
                 Some(cause)
-            }
-            Err(PublicationCause::Ledger(_)) => {
-                record_terminal_cause_with_precedence(
-                    &self.sticky_terminal_cause,
-                    PreparationFailureCode::ledger(),
-                );
-                None
             }
         }
     }
@@ -67,12 +60,6 @@ where
     pub(crate) fn close_terminal_owners(&mut self) -> Option<ControlCause> {
         let result = self.coordinator.close_for_terminal_extraction();
         self.lifecycle.record_terminal_gate(result)
-    }
-
-    pub(crate) fn into_exclusive_parts(
-        self,
-    ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
-        self.into_execution_parts(false)
     }
 
     pub(crate) fn admit_service_work<const N: usize>(
@@ -134,23 +121,11 @@ where
         result
     }
 
-    pub(crate) fn into_service_parts(
+    pub(crate) fn into_execution_parts(
         self,
-    ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
-        self.into_execution_parts(true)
-    }
-
-    fn into_execution_parts(
-        self,
-        service: bool,
     ) -> Result<ExclusiveOperationParts<'loan, O, PP, U, D>, ExecutionError<D>> {
         let (poll, progress, ledger) = self.coordinator.into_exclusive_progress_and_ledger();
-        let parts = if service {
-            ledger.into_service()
-        } else {
-            ledger.into_exclusive()
-        };
-        let (work, storage) = parts.map_err(|cause| {
+        let (work, storage) = ledger.into_service().map_err(|cause| {
             record_terminal_cause_with_precedence(
                 &self.lifecycle.sticky_terminal_cause,
                 PreparationFailureCode::ledger(),

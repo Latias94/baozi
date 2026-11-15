@@ -111,12 +111,12 @@ pub(super) fn test_final_progress() -> FinalProgress<TestProgress, TestUnit> {
 fn direct_operation_and_finished_resource_usage_can_move_between_threads() {
     fn assert_send<T: Send>() {}
     assert_send::<TestOperation>();
-    let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
+    let (mut operation, _) = direct_operation(OperationControl::default(), 8);
     std::thread::spawn(move || {
         operation
-            .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
-                let positions = [keys.work_dimension];
-                assert_eq!(context.run_action(positions, [2], 1, || 17)?, 17);
+            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                assert_eq!(execution.run_unit(|| 17)?, 17);
+                assert_eq!(execution.run_unit(|| 29)?, 29);
                 Ok(())
             })
             .unwrap();

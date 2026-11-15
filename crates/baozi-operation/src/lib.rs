@@ -46,7 +46,7 @@ pub use control::{
     ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressPhase, ProgressStorageError,
     ProgressUnit, ProgressViolation,
 };
-pub use coordinator::{FinalProgress, PublicationCause};
+pub use coordinator::FinalProgress;
 pub use ledger::{
     CounterClass, DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT, DimensionPolicy, LedgerCause,
     LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError,

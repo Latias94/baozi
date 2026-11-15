@@ -6,7 +6,7 @@ use crate::concrete_store::StoreWorkError;
 use crate::concrete_store::output::{
     StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError,
 };
-use crate::ledger::{ReservedProducerRow, RetainedStorageAttribution};
+use crate::ledger::{ObservedWork, RetainedStorageAttribution};
 use crate::retained::{
     ExecutionOrdinaryStorage, RetainedAllocationError, RetainedStorage, SharedRetainedStorage,
 };
@@ -50,7 +50,7 @@ pub struct StoreOutputStorageBuildControl<
     U: ProgressUnit,
     D: Copy + fmt::Debug + Send + Sync + 'static,
 > {
-    row: Option<ReservedProducerRow<'borrow, D>>,
+    row: Option<ObservedWork<'borrow>>,
     ordinary: &'borrow mut ExecutionOrdinaryStorage<'op, O, PP, U, D>,
     sticky: &'borrow mut Option<StoreRuntimeError<D>>,
     strings_remaining: u64,
@@ -142,13 +142,13 @@ impl<
         self.actions
             .context
             .work_counters(self.policy.work_dimension)
-            .map(|(_, consumed, _)| consumed)
+            .map(|(_, consumed)| consumed)
     }
 
     /// Permanently narrows this invocation's original work row to an additional allowance.
     /// Existing stricter limits and all storage policies remain in force.
     pub fn tighten_remaining_work(&mut self, allowance: u64) -> Result<(), StoreRuntimeError<D>> {
-        let (attempted, _, _) = self
+        let (attempted, _) = self
             .actions
             .context
             .work_counters(self.policy.work_dimension)?;
@@ -210,12 +210,10 @@ impl<
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
-        let result = self.actions.context.run_copy_unit(
-            self.actions.work_position,
-            &mut self.actions.pending,
-            max_cost,
-            action,
-        );
+        let result =
+            self.actions
+                .context
+                .run_copy_unit(self.actions.work_position, max_cost, action);
         self.preserve(result)
     }
 
@@ -436,7 +434,6 @@ impl<
                     .reserve_backing(self.policy.retained_dimension, bytes)?,
             )
         };
-        let mut frame = None;
         let built = catch_unwind(AssertUnwindSafe(|| {
             let prepared = prepare(self)?;
             if let Some(cause) = &self.sticky {
@@ -453,34 +450,24 @@ impl<
                 .running()
                 .map_err(map_execution_error);
             self.preserve(running)?;
-            let resolved = self.actions.resolve_pending();
-            self.preserve(resolved)?;
-            if work != 0 {
-                let admitted = self
-                    .actions
-                    .context
-                    .parts
-                    .work
-                    .work
-                    .admit_observed([self.actions.work_position], [work])
-                    .map_err(StoreRuntimeError::Ledger);
-                frame = Some(self.preserve(admitted)?);
-            }
             let parts = &mut self.actions.context.parts;
-            let row = frame
-                .as_mut()
-                .map(|frame| {
-                    frame
-                        .borrow_reserved_producer_row(&mut parts.work.work)
+            let row = if work == 0 {
+                None
+            } else {
+                Some(
+                    parts
+                        .work
+                        .work
+                        .admit_observed(self.actions.work_position, work)
                         .map_err(|cause| {
                             reject_output_work(
                                 parts.ordinary.failure,
                                 &mut self.sticky,
                                 StoreRuntimeError::Ledger(cause),
                             )
-                        })
-                })
-                .transpose()?;
+                        })?,
+                )
+            };
             let mut control = StoreOutputStorageBuildControl {
                 row,
                 ordinary: &mut parts.ordinary,
@@ -511,14 +498,6 @@ impl<
         }
         if built.is_err() {
             let _ = self.reject(StoreRuntimeError::BuilderPanicked);
-        }
-        let resolved = self.actions.resolve_pending();
-        let _ = self.preserve(resolved);
-        if let Some(frame) = &mut frame {
-            let resolved = frame
-                .resolve(&mut self.actions.context.parts.work.work, false)
-                .map_err(StoreRuntimeError::Ledger);
-            let _ = self.preserve(resolved);
         }
         let (value, backing_bytes) = match built {
             Ok(Ok(value)) => value,
@@ -606,7 +585,6 @@ where
     let actions = StoreActionExecution {
         context,
         work_position: policy.work_dimension,
-        pending: None,
         action_pending: None,
     };
     let mut execution = StoreOutputExecution {

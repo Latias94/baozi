@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-15
+updated: 2026-11-16
 authors:
   - Codex
 decision_type: architecture
@@ -93,10 +93,11 @@ parameters.
 
 ### Invocation Work and Independent Storage
 
-One invocation owns attempted, consumed, pending-consumption, work-policy and scoped-work state.
-Its `WorkState` lends exclusive `WorkView` loans to positional actions and linear envelopes.
-These borrow the actual rows and header, with no dynamic work borrow or reference-counted work
-owner across an action.
+One invocation owns attempted, consumed, work-policy and execution state. Its `WorkState` lends
+exclusive `WorkView` loans to the actual rows and active/sealed/closed mode. `ObservedWork<'_>`
+contains only an `&mut u64` for actual consumed work and a local remaining amount. It has no
+dimension parameter, allocation, `Drop` behavior or global registration. Its loan cannot outlive
+its synchronous host.
 Storage reservations use independently synchronized state in that same ledger. Actual payload
 owners may outlive execution, but published owners retain only weak attribution edges. There is no
 shared-work backend, persistent quota account or second mutable accounting copy.
@@ -117,7 +118,8 @@ Scene-publication or evidence-member count mirrors.
 
 Numerical phase current/peak/retained bytes, phase queries and phase-only consistency checks are
 removed. Aggregate and dimension byte policies remain. Current-live, retained-attribution and
-reservation counts remain private admission and quiescence state, not frozen terminal audits.
+reservation counts remain private physical-storage admission and terminal-residue state, not frozen
+terminal audits.
 Origin-attributed phase peaks are intentionally no longer observable and cannot be reconstructed
 from progress events. Import's session-owned `last_completed()` evidence retains actual lifecycle
 boundaries, including `DraftBuilt` and `Validated`; observer progress retains its own phases,
@@ -131,25 +133,31 @@ validation, capacity bounds, coalescing and final event, including cancellation 
 terminal publication. Terminal control is executed once by consuming finish; no repeat-call
 result cache is retained.
 
-Completion does not itself end scoped ownership. A fully completed envelope must still explicitly
-finish. Forgetting a permit, including one with zero remaining units, leaves persistent ownership
-that rejects terminal finalization. Trusted wrappers may explicitly resolve a verified unfinished
-suffix during error or unwind cleanup while retaining attempted work, completed prefixes and the
-accepted failure. Raw abandonment and conflicting-borrow faults remain fail-closed.
+Each synchronous host owns the local completion boundary. The root observed callback takes one
+position and amount; `Copy` callbacks keep a local host guard; event execution owns the unique work
+view and local Idle/Begun state with the captured control cost; and a storage factory exclusively
+borrows its actual row and owns a local forecast after preparation. Event and factory clients receive
+only a mutable borrow of their host control. No observed-work loan escapes into terminal
+completion.
 
-Numeric work and shared storage guards do not cross allocator entry, extension calls or payload
-destruction. The generic public numerical checkpoint, interim full snapshot, generic finish API
-and its errors, and reservation transition/split/relabel protocols are retired. Bounded action and
-service control polls and domain consuming completion remain. Terminal capture reads scalar facts
-from the original live rows after actual metadata/backing checks; it neither creates dimension
-staging nor restores an earlier counter baseline.
+Storage synchronization guards do not cross allocator entry, extension calls or payload
+destruction. The generic public numerical checkpoint, interim full snapshot, generic numerical
+finish API and its old error wrapper, and reservation transition/split/relabel protocols are
+retired. Bounded action and service control polls and domain consuming completion remain. Terminal
+capture reads scalar facts from the original live rows after actual metadata/backing checks; it
+neither creates dimension staging nor restores an earlier counter baseline.
+
+Terminal work sealing and closing are infallible mode transitions. Final progress delivery and
+control disposal report `ControlCause` directly; ledger completion and resource extraction retain
+their typed `LedgerCause<D>` detail through `StoreCompletionError<D>`.
 
 ### Parser Admission and Storage Identity
 
-Format code uses concrete `ParseContext` services. It does not bind work roles, hold numeric
-frames, return completion arrays or borrow raw storage-accounting capabilities. Private host services
-borrow the one operation only for their actual IO, storage, evidence or canonical work; a service
-borrow does not add another parser entry/final checkpoint or rescan quiescent parser frames.
+Format code uses concrete `ParseContext` services. It does not bind work roles, retain numeric work
+loans beyond a host callback, return completion arrays or borrow raw storage-accounting
+capabilities. Private host services borrow the one operation only for their actual IO, storage,
+evidence or canonical work; a service borrow does not add another parser entry/final checkpoint or
+create a second work owner.
 The registry and terminal owner retain unwind containment, first-cause latching and final control.
 
 The numeric host records only whether the registry is currently inside a parser call. The
@@ -160,9 +168,8 @@ unwind-pending paths, without an unused incomplete-success state or dead complet
 `charge` and `charge_batch` admit bounded parser work **before** the parser processes it. They
 increase attempted counters and enforce each configured dimension. They do not increase consumed
 counters: the host cannot observe the arbitrary parser body's completion. A failed admission
-precedes input-driven growth or work. This replaces the pre-release parser completion protocol;
-old token/action transcript totals are not compatibility guarantees. Physical reads, hashing,
-canonical construction and other host-observed actions keep their attempted/completed accounting.
+precedes input-driven growth or work. Physical reads, hashing, canonical construction
+and other host-observed actions keep their attempted/completed accounting.
 A batch is bounded by actual source bytes or semantic elements, with a cancellation checkpoint
 before the next batch. A format must not request an unbounded batch to evade control latency.
 
@@ -212,29 +219,40 @@ physical allocation owner. Result observations never substitute for the actual r
 ### Admission and Completed Prefixes
 
 Known work is admitted before its action. Attempted and observed charging preserve the caller's
-ordered prefix; direct consumed projections are atomic. Observed-work admission projects its
-pending consumption before issuing a frame that owns the positions and remaining amounts.
-Duplicate positions aggregate within the transaction, without stored representative or completion
-directories. Atomic completion preserves the first typed cause in position order. A failed
-admission executes no action and records no fabricated consumption.
+ordered prefix; direct consumed projections are atomic. Scalar observed admission checks both the
+attempted increment and the prospective consumed increment before returning its local loan.
+Both increments must be representable before attempted state changes; a representable attempt is
+retained on a limit failure, with attempted-limit failure taking precedence over consumed-limit
+failure. `work_counters(position)` returns only `(attempted, consumed)` from the original row.
+Direct completion aggregates duplicate positions within its atomic transaction, without stored
+representative or completion directories. It preserves the first typed cause in position order. A
+failed admission executes no action and records no fabricated consumption.
 
-The kernel's original producer-open state owns quiescence. Initial rows have zero pending
-consumption; successful admission opens their sole producer before returning. Completion and
-replenishment preserve the correspondence between pending rows and that producer's remaining
-amounts. Resolution clears its complete suffix before closing. A failed or abandoned cleanup
-retains either the open producer or the sticky integrity fault. Exclusive entry therefore checks
-integrity and producer state in constant time, without rescanning every work row. Terminal
-numerical state validation remains unchanged. Private field mutation that forges orphan
-pending work is not a supported raw-state input contract.
+Work ownership is lexical: each callback, copy unit, event host and prepared factory returns its
+local admission state before terminal transfer. The ledger validates active mode and row shape;
+physical reservation residue is checked separately. No ledger-level work registry or second global
+completion state is required.
 
-Work completion is action-scoped. Normal return consumes the completed unit even when it reports a
-domain rejection. Panic, cancellation observed before action start, or an action that never returns
-does not consume that unit. Previously completed units are never refunded. Chunked work completes
-each real chunk before admitting or polling the next one.
+Work completion is action-scoped. A normally returned bounded action consumes its unit even when
+its value is a domain rejection. The root fallible wrapper consumes its scalar amount only on
+callback success. Opaque IO results, including EOF and returned read or open errors, use that
+successful callback return; detector callback rejection and IO unwind do not consume the amount.
+Cancellation before action start and panic retain only earlier completed units. Completed work is
+never refunded. Chunked work completes each real chunk before admitting or polling the next one.
 
-An exact semantic envelope is admitted once before canonical materialization or validation. Actual
-actions consume that envelope through scoped units. Under-run, overrun, wrong dimension, or mismatched
-description is a contract failure and cannot be repaired by caller-provided counts.
+For separate events, `Complete` records the literal consumed prefix before reporting a later
+captured control-debt or tightened-limit failure. Double Begin, Complete without Begin, and a
+successful body that returns without Complete latch `ProductGraph` with the existing
+unfinished-action code. Event policy tightening installs the joint work/storage policy first, then
+validates consumed work plus the one locally outstanding unit for the addressed work dimension,
+preserving the existing error order.
+
+After preparation, a retained-storage factory admits its exact work forecast and exclusively loans
+the actual consumed counter to its local build control. Each returned action transfers one remaining
+unit to consumed work. Error or unwind discards only the outstanding eligibility, preserving attempts
+and the completed prefix. Successful return requires no unfinished action and exact exhaustion of
+both work and semantic-string forecasts. A builder that catches an action panic remains ineligible
+for success. Returned capacities still reconcile against the original admitted byte envelope.
 
 Asset snapshot byte admission grants reusable payload capacity within the operation. Legal short
 reads consume only observed bytes and carry unused admitted capacity into later reads without
@@ -297,9 +315,9 @@ while the invocation remains active.
 Retained-output classification replaces the strong edge with a `Weak` edge to the same ledger,
 without refunding active live bytes. Pre-completion rollback upgrades that edge and releases the
 original positioned attribution after destruction. Direct completion checks temporary-storage and
-work quiescence, retires retained attribution, then destroys the original ledger before exposing
-returned owners. Later owner drops free storage without revising completed evidence. No terminal
-reservation array grows with the resource-relation count.
+physical reservation residue, retires retained attribution, then destroys the original ledger
+before exposing returned owners. Later owner drops free storage without revising completed
+evidence. No terminal reservation array grows with the resource-relation count.
 
 The private attribution capability erases producer labels only. Arc/Weak coercion adds no Box,
 ledger, shared header or alternate accounting state. Classification retains typed owner-mismatch
@@ -320,9 +338,10 @@ no reservation and no shared-ledger promotion; preparation, semantic/work admiss
 handling, capacity checks, final control and candidate origin remain. Positive actual capacity
 against a zero envelope rejects. An admitted positive envelope ending with zero actual backing
 releases that admission and returns an unattributed inline value. Byte-only scratch reservations,
-including zero-byte reservations that can grow, retain their original identity and quiescence
-obligations. A shared owner always admits its actual header. A zero-output-only factory no longer
-fails solely because an unused zero-byte reservation would require administrative backing or
+including zero-byte reservations that can grow, retain their original identity and must be released
+before completion; zero live bytes alone does not discharge an active capability. A shared owner
+always admits its actual header. A zero-output-only factory no longer fails solely because an unused
+zero-byte reservation would require administrative backing or
 a reservable storage role; real storage keeps its existing pre-allocation policy checks.
 
 Import's retained admission registers output attribution before allocating its evidence storage.
@@ -358,7 +377,7 @@ resolution occurs in that same transaction before preflight and construction. Pr
 pointer checks, `BoundSourceSeal` and a separate `SceneSpacePlan.source` proof are removed.
 Generation-qualified targets and actual domain relationships remain checked. The candidate's
 private original `LedgerIdentity` rejects a foreign invocation before generation reservation. No-output
-success still checks quiescent work, handled failures, final control and control-owner disposal,
+success still checks work-row shape, handled failures, final control and control-owner disposal,
 without reserving a generation. Missing required import output still fails.
 
 Typed geometry and Space candidates own only changed tables and complete evidence before terminal
@@ -388,7 +407,7 @@ work for a synthetic record, or owns a fallback publication graph.
 Public resource observations contain no terminal current-live, reservation or
 administrative audits, Scene-output counters or evidence-member mirrors. Their `Debug` and equality
 describe only surviving work and peak facts. Private current-live, reservation, retained-output,
-metadata-coverage and quiescence state still govern real admission and completion.
+metadata-coverage and physical-residue state still govern real admission and completion.
 
 The independent evidence-storage byte limit remains hard. It bounds actual ledger rows, progress
 state when observed and actual error/evidence storage. No numerical terminal staging exists.
@@ -430,10 +449,10 @@ row's diagnostic label. Import uses `ImportDimension`; edits use
 line-index and other existing Import budgets remain distinct.
 
 Hidden numerical APIs take `usize` positions, including storage roles, reservations,
-policy tightening and observations. `StoreExecutionPolicy` is nongeneric.
-Work calls take position arrays directly. They validate all positions and the active state before
-polling control or performing effects; an invalid position
-returns `LedgerCause::UnknownPosition { position }`, without inventing a typed dimension.
+policy tightening and observations. `StoreExecutionPolicy` is nongeneric. Batch work calls take
+position arrays directly; observed callbacks admit one position and amount. They validate positions
+and active state before polling control or performing effects; an invalid position returns
+`LedgerCause::UnknownPosition { position }`, without inventing a typed dimension.
 `WorkLayout`, `StoreInvocationLayout`, bind-group and bound-layout APIs are removed, with no
 replacement binding object. Reservations and candidates still require their actual original
 operation identity. Equal positions in separate operations grant no authority over one another's
@@ -472,8 +491,8 @@ Ordinary numeric/topology payload-handle cloning has no independent numerical wo
 Actual domain loops, nonrefundable work/count admissions and control checkpoints bound traversal, acquisition and
 construction. Core's stored source borrow and private fields govern semantic sharing; Operation
 checkpoints and clones the actual immutable owner. One attribution follows that allocation through
-its last alias. There is no reference-clone/typed-handle plan, completion frame or post-clone numeric
-failure. An accepted import yields one actual Scene; a changed edit updates the actual borrowed
+its last alias. There is no reference-clone/typed-handle plan or post-clone numeric failure. An
+accepted import yields one actual Scene; a changed edit updates the actual borrowed
 Scene and yields typed evidence. A read-only operation yields no Scene output. Domain readers expose
 actual report/remap facts without a resource member-count mirror. Logical
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
@@ -487,15 +506,16 @@ semantic counters or credits. Source-specific pre-IO caps remain actual format o
 the final Scene reports its real cardinalities.
 
 Import and edits consume the same direct mechanism and their own original numerical invocation.
-The candidate's actual operation identity, work/storage quiescence and final control remain mandatory. Removing generic evidence records removes only their construction
-and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
+The candidate's actual operation identity, work-row shape, physical storage residue and final control
+remain mandatory. Removing generic evidence records removes only their construction and
+validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
 Import and edit completion read four retained work/peak facts from the same qualified owner
 without creating a terminal dimension vector, reserving its backing or binding an intermediate
-snapshot. Real work integrity, row shape, live/reservation cleanup, administrative coverage,
-final control and generation checks remain. Removing report-only storage does not fabricate its former budget
-failure or retain a dummy reservation; real output/evidence/scratch capacities remain admitted.
+snapshot. Real work row shape, live/reservation cleanup, administrative coverage, final control and
+generation checks remain. Removing report-only storage does not fabricate its former budget failure
+or retain a dummy reservation; real output/evidence/scratch capacities remain admitted.
 The preparation action contract is `typed-scene-preparation-actions/v34`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning a storage handle introduces no numerical micro-actions.
@@ -539,9 +559,9 @@ domain uses it, in bounded chunks of at most 64 tuples. It does not replay impli
 N logical rows or charge deleted binary lookups. Face reads retain their real sparse lookup costs.
 Explicit selection resolution/duplicates, complex topology and changing requests retain their work.
 Work totals and exact exhaustion boundaries describe this smaller vocabulary without replacement
-charges. Only one host-owned producer frame may be open; the old simultaneous Internal lane and
-its open-envelope counter are removed. Parent directory admission precedes child
-preparation; it excludes separately charged child backings. Exact work/byte boundaries describe
+charges. Each path keeps its admitted row and completion state local to the callback, event host,
+or prepared factory. Parent directory admission precedes child preparation; it excludes separately
+charged child backings. Exact work/byte boundaries describe
 this real representation, without synthetic charges for removed pools or copies. The earlier
 label-translation deletion did not itself change the action vocabulary.
 Fresh construction's geometry final validation charges actual material/instance relations,
@@ -618,10 +638,10 @@ Negative:
 | --- | --- | --- |
 | Work is charged before the action and falsely consumed | Critical | separate attempted admission from action-scoped completion |
 | Panic refunds completed work or consumes the panicking unit | Critical | finalize only returned units and retain prior prefix |
-| Item limits are bypassed by repeated replenishment | High | bind item limits to one logical item and reject unqualified replenishment |
+| Item limits are bypassed by repeated admissions | High | bind item limits to the actual logical item and keep each dimension's enforced limit |
 | Allocation occurs before budget admission | Critical | reserve and validate ownership before allocation/growth |
 | A container retains the executor or grows through a foreign session | High | retain an independent issuer/latch and require a matching explicit execution for growth |
-| A region leaks work or silently closes a forgotten scope | Critical | use higher-ranked region lifetimes and verify outstanding ownership before region success and terminal freeze |
+| A host returns with an unfinished action or forecast | Critical | retain host-owned mutable loans and check local event state and factory exhaustion before success |
 | Active invocation bytes are refunded while an alias remains reachable | Critical | keep one attribution in the shared allocation; free header and payload before final release |
 | Shared retained storage is charged once per Scene | High | separate operation attribution from ADR 0044 physical ownership |
 | Failure reporting allocates after exhausted work | High | admit actual bounded error backing before callbacks and move scalar facts at finish |
@@ -638,7 +658,7 @@ Negative:
 | Peak accuracy | peak equals the greatest simultaneously owned admitted capacity | staged allocation tests |
 | Semantic envelope | actual consumed work equals the sealed description on success | canonical construction/validation tests |
 | Region ownership | work/control cannot escape or cross threads; session-bound containers can leave a region | compile-fail and compile-pass capability tests |
-| Parser scope completion | forgotten zero/full scopes and incomplete callbacks cannot yield success | parser work and finalization contract tests |
+| Observed host completion | unmatched events, unexhausted forecasts and caught action panics cannot yield success | event, factory and finalization contract tests |
 | Container lifetime | same-session growth remains admitted; foreign-session growth has no allocation side effects; payload drops before reservation | metered-storage identity, growth, and drop tests |
 | Ownership/evidence separation | aliases share one active attribution; completed output keeps no strong ledger or inherited quota | last-alias, weak-lifetime and multi-generation tests |
 | Terminal availability | every finalizable operation returns original scalar observations; local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |
@@ -653,12 +673,13 @@ Negative:
 - Import execution borrows disjoint capabilities from an ordinary admitted state slot, without a
   whole-owner `RefCell`, saved parser host, or second work backend.
 - Direct parser services and retained-storage builders preserve ordered admission, completed prefixes,
-  failure precedence and outstanding-work detection without public parent/child execution roles.
+  failure precedence and local incomplete-action/factory checks without public parent/child execution
+  roles.
 - Containers retain independent session identity and actual reservations, receive the current
   context for growth, and retain no work or control authority.
 - Attempted, consumed, live and peak stay distinct from actual output/evidence observations.
 - Public resource reports retain attempted/completed work and peaks only; removed terminal audits
-  and count mirrors do not remove private live, quiescence or evidence-byte limits.
+  and count mirrors do not remove private live/reservation, retained-output or evidence-byte limits.
 - Attempted and consumed counters never decrease; completed work is never refunded.
 - An action consumes only after normal return, including a returned semantic rejection.
 - Live storage is admitted before allocation and released only after verified destruction.
@@ -677,8 +698,8 @@ protected-record work and persistent-account terminology retained in those entri
 The public parser execution roles and completion arrays are removed. Concrete context services
 admit parser batches as attempted work and leave their arbitrary bodies unobserved. Host actions
 continue recording actual completion, capacity and ownership at their own boundaries. Keeping the
-old completion frames behind a new facade was rejected because it retained both author burden and
-repeated runtime cost. This changes pre-release parser micro-unit totals, while preserving input
+removed completion protocol behind a new facade was rejected because it retained both author burden
+and repeated runtime cost. This changes pre-release parser micro-unit totals, while preserving input
 and allocation limits, terminal latching, cancellation frontiers and truthful evidence planes.
 
 ### 2026-11-02: Separate import execution borrows from metered storage identity

@@ -30,8 +30,7 @@ fn check_direct_output_state<D: Copy>(
     state: &LedgerState<D>,
     work: &WorkState<D>,
 ) -> Result<(), LedgerCause<D>> {
-    work.check_integrity()?;
-    validate_rows(&work.rows, &work.header, state.dimensions.len())?;
+    validate_rows(&work.rows, state.dimensions.len())?;
     match state.publication {
         PublicationState::Open | PublicationState::Closing => {}
         PublicationState::Published => return Err(LedgerCause::PublicationAlreadyCompleted),
@@ -108,8 +107,6 @@ mod tests {
                 state.retained_output_reservations,
                 state.publication,
                 ledger.work.header.mode,
-                ledger.work.header.producer_open,
-                ledger.work.header.integrity_fault,
             )
         };
         assert_eq!(ledger.check_direct_output(), Err(cause.clone()));
@@ -130,8 +127,6 @@ mod tests {
                 state.retained_output_reservations,
                 state.publication,
                 ledger.work.header.mode,
-                ledger.work.header.producer_open,
-                ledger.work.header.integrity_fault,
             ),
             header
         );
@@ -144,12 +139,12 @@ mod tests {
         let output = retained_output(&mut ledger);
         ledger.work.view().charge_attempted([WORK], [2]).unwrap();
         ledger.work.view().complete_observed([WORK], [2]).unwrap();
-        ledger.seal_ordinary_work().unwrap();
+        ledger.seal_ordinary_work();
         let before_check = format!("{:?}", *ledger.state.read());
         assert_eq!(ledger.check_direct_output(), Ok(()));
         assert_eq!(format!("{:?}", *ledger.state.read()), before_check);
         assert_eq!(ledger.work.header.mode, WorkMode::OrdinarySealed);
-        ledger.close_work().unwrap();
+        ledger.close_work();
         let probe = ledger.test_shared_probe();
 
         ledger.finish_direct_output().unwrap();
@@ -180,27 +175,6 @@ mod tests {
             };
             assert_rejected_unchanged(&mut ledger, cause);
             drop(temporary);
-            drop(retained);
-        }
-    }
-
-    #[test]
-    fn outstanding_work_rejects_even_after_its_remaining_amount_reaches_zero() {
-        for complete in [false, true] {
-            let mut ledger = ledger();
-            let retained = retained_output(&mut ledger);
-            let mut frame = ledger.work.view().admit_observed([WORK], [1]).unwrap();
-            if complete {
-                frame
-                    .complete_batch_with_outcome(&mut ledger.work.view(), [1])
-                    .into_result()
-                    .unwrap();
-            }
-            assert_rejected_unchanged(
-                &mut ledger,
-                LedgerCause::OutstandingLinearWorkPermits { count: 1 },
-            );
-            frame.resolve(&mut ledger.work.view(), false).unwrap();
             drop(retained);
         }
     }

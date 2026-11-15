@@ -5,7 +5,7 @@ date: 2026-11-16
 execution: code
 parent_plan: docs/plans/2026-11-10-1234-refactor-format-depth-extension-plan.md
 depends_on: docs/plans/2026-11-16-compact-import-resource-usage-plan.md
-status: planned
+status: complete
 ---
 
 # Own observed work inside its synchronous host
@@ -86,3 +86,15 @@ workspace/consumer/docs/strict checks and original package qualification. Compar
 ordinary endpoints against the completed preceding binary; export absolute medians/IQRs and
 neutral or regressed outcomes. The user's 1.2x aspiration and the original open goal keep their
 existing definitions. No structural deletion by itself passes the performance goal.
+
+## Executed result
+
+The [completed report](../reviews/2026-11-16-host-local-work-admission.md) records the one
+host-local implementation, removal of the obsolete global protocol and all real consumers.
+Workspace 2,882 tests/six skips, 29 doctests, strict lint, independent consumers, fuzz and all ten
+actual archives pass; 937 frozen source inputs and 606 ordinary build inputs are verified. Two
+reversed 32-path source comparisons establish zero repeated gains and zero repeated regressions.
+Both complete 110-path rounds pass all oracles; the same three paths exceed 3x in both rounds.
+All five whole-child RSS cases pass 3x. This bounded structural unit is complete; the parent
+performance goal remains active. Two additional closed source readers identify no new complete
+empty-domain or forecast deletion candidate and select no repeated runtime experiment.

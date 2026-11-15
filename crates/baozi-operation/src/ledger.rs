@@ -20,7 +20,7 @@ mod work;
 pub(crate) use storage::LedgerIdentity;
 use storage::{DynamicStorage, StorageGuard, StorageOwner, StorageView, StorageViewMut};
 
-pub(crate) use work::{ReservedProducerRow, WorkFrame, WorkView};
+pub(crate) use work::{ObservedWork, WorkView};
 use work::{WorkDimensionState, WorkEntry, WorkMode, WorkPolicy, WorkState};
 
 pub(crate) use reservation::LiveReservation;
@@ -446,8 +446,6 @@ pub enum LedgerCause<D> {
     OwnerIdentityExhausted,
     /// A consumed or otherwise inactive reservation was reused.
     InactiveReservation,
-    /// A linear work permit was completed, released, or otherwise resolved more than once.
-    InactiveLinearWorkPermit,
     /// Another atomic publication transaction is already pending.
     PublicationAlreadyPending,
     /// This ledger already published its one durable output batch.
@@ -456,8 +454,6 @@ pub enum LedgerCause<D> {
     LiveReservationsRemain { bytes: u64 },
     /// Final evidence was requested while zero-byte reservation capabilities remained active.
     ActiveReservationsRemain { count: u64 },
-    /// Final evidence was requested while linear work still reserved consumed capacity.
-    OutstandingLinearWorkPermits { count: u64 },
     /// Internal evidence storage could not be admitted or allocated safely.
     Evidence { cause: LedgerEvidenceError },
     /// The original work, storage, or administrative state is inconsistent.
@@ -505,9 +501,6 @@ impl<D: fmt::Debug> fmt::Display for LedgerCause<D> {
                 formatter.write_str("ledger owner identities exhausted")
             }
             Self::InactiveReservation => formatter.write_str("reservation is no longer active"),
-            Self::InactiveLinearWorkPermit => {
-                formatter.write_str("linear work permit is no longer active")
-            }
             Self::PublicationAlreadyPending => {
                 formatter.write_str("a publication transaction is already pending")
             }
@@ -522,9 +515,6 @@ impl<D: fmt::Debug> fmt::Display for LedgerCause<D> {
                     formatter,
                     "{count} live reservation capabilities remain active"
                 )
-            }
-            Self::OutstandingLinearWorkPermits { count } => {
-                write!(formatter, "{count} linear work permits remain active")
             }
             Self::Evidence { cause } => write!(formatter, "ledger evidence failed: {cause}"),
             Self::StateShapeMismatch => {
@@ -547,7 +537,6 @@ impl<D: fmt::Debug + 'static> std::error::Error for LedgerCause<D> {
 pub(crate) struct DimensionState {
     attempted: u64,
     consumed: u64,
-    pending_consumed: u64,
     current_live_bytes: u64,
     peak_live_bytes: u64,
     retained_output_bytes: u64,
@@ -579,7 +568,6 @@ impl DimensionState {
         Self {
             attempted: work.attempted,
             consumed: work.consumed,
-            pending_consumed: work.pending_consumed,
             current_live_bytes: storage.current_live_bytes,
             peak_live_bytes: storage.peak_live_bytes,
             retained_output_bytes: storage.retained_output_bytes,
@@ -644,28 +632,6 @@ pub(crate) struct LedgerStorageObservation<'op, D> {
         fn(&'op mut ()) -> &'op mut (),
         fn(D) -> D,
     )>,
-}
-
-/// Result of transferring one completed work prefix out of a linear permit.
-///
-/// A ledger limit is checked against both public consumed evidence and the still-pending suffix.
-/// The check can therefore fail after the requested prefix has already completed in the caller.
-/// That prefix remains non-refundable and this result tells wrapper permits whether their mirrored
-/// remaining count must advance even though the ledger cause remains terminal.
-#[must_use = "linear work completion must preserve both progress and its ledger outcome"]
-pub(crate) enum LinearWorkCompletion<D> {
-    Completed,
-    CompletedWithLedgerFailure(LedgerCause<D>),
-    NotCompleted(LedgerCause<D>),
-}
-
-impl<D> LinearWorkCompletion<D> {
-    pub(crate) fn into_result(self) -> Result<(), LedgerCause<D>> {
-        match self {
-            Self::Completed => Ok(()),
-            Self::CompletedWithLedgerFailure(cause) | Self::NotCompleted(cause) => Err(cause),
-        }
-    }
 }
 
 /// Test-only scalar observation of one ledger's live reservation state.
@@ -747,13 +713,13 @@ where
     }
 
     /// Irreversibly revokes ordinary work before any terminal callback is delivered.
-    pub(crate) fn seal_ordinary_work(&mut self) -> Result<(), LedgerCause<D>> {
+    pub(crate) fn seal_ordinary_work(&mut self) {
         self.view().seal_ordinary_work()
     }
 
-    /// Closes the invocation only after all work owners explicitly resolve.
+    /// Closes the invocation after its terminal control owners have been retired.
     #[cfg(test)]
-    pub(crate) fn close_work(&mut self) -> Result<(), LedgerCause<D>> {
+    pub(crate) fn close_work(&mut self) {
         self.view().close_work()
     }
 
@@ -773,6 +739,7 @@ where
         position: usize,
         dimension: D,
         upper_bound: DimensionPolicy,
+        outstanding: u64,
     ) -> Result<(), LedgerCause<D>> {
         Self::ensure_open_header(storage.header)?;
         if work.header.mode != WorkMode::Ordinary {
@@ -790,11 +757,18 @@ where
             consumed_limit: policy.consumed_limit,
         };
         storage_row.policy = StoragePolicy::from_policy(policy);
-        validate_dimension_state(
-            dimension,
-            policy,
-            DimensionState::join(work_row.state, storage_row.state),
-        )
+        work::validate_work_state(dimension, work_row.policy, work_row.state, outstanding)?;
+        if let Some(limit) = policy.live_byte_limit
+            && storage_row.state.current_live_bytes > limit
+        {
+            return Err(LedgerCause::LimitExceeded {
+                class: CounterClass::Live,
+                dimension,
+                value: storage_row.state.current_live_bytes,
+                limit,
+            });
+        }
+        Ok(())
     }
 
     fn ensure_open_header(state: &LedgerHeader) -> Result<(), LedgerCause<D>> {
@@ -1105,44 +1079,7 @@ fn release_positioned_locked<D>(state: &mut LedgerState<D>, dimension_position: 
     }
 }
 
-fn validate_dimension_state<D: Copy>(
-    dimension: D,
-    policy: DimensionPolicy,
-    state: DimensionState,
-) -> Result<(), LedgerCause<D>> {
-    work::validate_work_state(
-        dimension,
-        WorkPolicy::from(policy),
-        WorkDimensionState {
-            attempted: state.attempted,
-            consumed: state.consumed,
-            pending_consumed: state.pending_consumed,
-        },
-    )?;
-    if let Some(limit) = policy.live_byte_limit
-        && state.current_live_bytes > limit
-    {
-        return Err(LedgerCause::LimitExceeded {
-            class: CounterClass::Live,
-            dimension,
-            value: state.current_live_bytes,
-            limit,
-        });
-    }
-    Ok(())
-}
-
-fn validate_rows<D>(
-    rows: &[WorkEntry<D>],
-    header: &work::WorkHeader,
-    dimensions: usize,
-) -> Result<(), LedgerCause<D>> {
-    if header.integrity_fault {
-        return Err(LedgerCause::StateShapeMismatch);
-    }
-    if header.producer_open || rows.iter().any(|row| row.state.pending_consumed != 0) {
-        return Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 });
-    }
+fn validate_rows<D>(rows: &[WorkEntry<D>], dimensions: usize) -> Result<(), LedgerCause<D>> {
     if rows.len() != dimensions {
         return Err(LedgerCause::StateShapeMismatch);
     }

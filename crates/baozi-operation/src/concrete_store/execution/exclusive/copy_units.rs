@@ -2,22 +2,18 @@
 
 use super::*;
 
-struct CopyUnitHost<'a, 'op, D: Copy + fmt::Debug> {
-    work: &'a mut WorkView<'op, D>,
-    frame: &'a mut WorkFrame<1>,
+struct CopyUnitHost<'a> {
+    work: ObservedWork<'a>,
     failure: &'a Cell<Option<PreparationFailureCode>>,
     execution_state: &'a Cell<StoreExecutionState>,
     boundary: Option<&'a StoreImporterBoundary>,
     armed: bool,
 }
 
-impl<D: Copy + fmt::Debug> Drop for CopyUnitHost<'_, '_, D> {
+impl Drop for CopyUnitHost<'_> {
     fn drop(&mut self) {
         if self.armed {
             mark_unwind(self.execution_state, self.failure, self.boundary);
-            if self.frame.active && self.frame.resolve(self.work, false).is_err() {
-                record(self.failure, PreparationFailureCode::ledger());
-            }
         }
     }
 }
@@ -30,81 +26,31 @@ impl<
     D: Copy + fmt::Debug + Send + Sync + 'static,
 > StoreInvocation<'op, O, PP, U, D>
 {
-    pub(in crate::concrete_store) fn close_copy_units(
-        &mut self,
-        pending: &mut Option<WorkFrame<1>>,
-    ) -> Result<(), StoreRuntimeError<D>> {
-        match pending.take() {
-            Some(mut frame) if frame.active => runtime_ledger(
-                self.parts.ordinary.failure,
-                frame.resolve(&mut self.parts.work.work, false),
-            ),
-            _ => Ok(()),
-        }
-    }
-
     pub(in crate::concrete_store) fn run_copy_unit<R: Copy>(
         &mut self,
         position: usize,
-        pending: &mut Option<WorkFrame<1>>,
         max_cost: u16,
         action: impl FnOnce() -> R + Copy,
     ) -> Result<R, StoreRuntimeError<D>> {
-        // A real poll can transfer control. Release the completed envelope before that frontier.
-        if matches!(
-            checked_action_debt(self.parts.ordinary.debt.get(), max_cost),
-            Ok(None)
-        ) {
-            self.close_copy_units(pending)?;
-        }
-        if let Err(cause) = self.before_metered_action(max_cost) {
-            let _ = self.close_copy_units(pending);
-            return Err(cause);
-        }
-        let admission = match pending {
-            Some(frame) => runtime_ledger(
-                self.parts.ordinary.failure,
-                frame.replenish_one(&mut self.parts.work.work),
-            ),
-            None => runtime_ledger(
-                self.parts.ordinary.failure,
-                self.parts.work.work.admit_observed([position], [1]),
-            )
-            .map(|frame| *pending = Some(frame)),
-        };
-        if let Err(cause) = admission {
-            let _ = self.close_copy_units(pending);
-            return Err(cause);
-        }
+        self.before_metered_action(max_cost)?;
+        let work = runtime_ledger(
+            self.parts.ordinary.failure,
+            self.parts.work.work.admit_observed(position, 1),
+        )?;
         let mut host = CopyUnitHost {
-            work: &mut self.parts.work.work,
-            frame: pending
-                .as_mut()
-                .expect("the scalar unit has an admitted frame"),
+            work,
             failure: self.parts.ordinary.failure,
             execution_state: self.parts.ordinary.execution_state,
             boundary: self.boundary,
             armed: true,
         };
-        // No inner catch or callback disposal: the lexical host owns panic resolution, and both
+        // No inner catch or callback disposal: the lexical host owns unwind state, and both
         // captures and returned facts are Copy. The planning host retains the outer catch.
         let value = action();
-        let completion = runtime_ledger(
-            host.failure,
-            host.frame
-                .complete_batch_with_outcome(host.work, [1])
-                .into_result(),
-        );
+        host.work.complete_all();
         host.armed = false;
         drop(host);
-        if let Err(cause) = completion {
-            let _ = self.close_copy_units(pending);
-            return Err(cause);
-        }
-        if let Err(cause) = self.completed_metered_action(max_cost) {
-            let _ = self.close_copy_units(pending);
-            return Err(cause);
-        }
+        self.completed_metered_action(max_cost)?;
         Ok(value)
     }
 }

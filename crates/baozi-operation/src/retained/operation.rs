@@ -3,7 +3,7 @@
 use super::{PreparationFailureClass, PreparationFailureCode};
 use crate::coordinator::OperationPollCheckpoint;
 use crate::ledger::{LedgerCause, LiveReservation};
-use crate::{ControlCause, OperationOwner, ProgressPhase, ProgressUnit, PublicationCause};
+use crate::{ControlCause, OperationOwner, ProgressPhase, ProgressUnit};
 use std::cell::Cell;
 use std::fmt;
 
@@ -62,7 +62,7 @@ pub(crate) fn checked_action_debt(current: u16, cost: u16) -> Result<Option<u16>
         .filter(|next| usize::from(*next) <= crate::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS))
 }
 
-pub(crate) const ORDINARY_WORK_PERMIT_ABANDONED_CODE: u32 = 0x4f57_5041;
+pub(crate) const UNFINISHED_ACTION_CODE: u32 = 0x4f57_5041;
 
 /// Records the first trusted terminal cause while keeping a requested cause provisional.
 ///
