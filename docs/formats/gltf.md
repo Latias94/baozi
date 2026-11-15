@@ -488,8 +488,9 @@ line-record grammar.
 The common `ConformedTextInput` handles forward text records and replacement recovery; it does not
 enforce JSON duplicate-key, nesting, token, object, array, string, number, GLB chunk, or padding limits.
 The importer uses one borrowed, bounded JSON/GLB admission path that preserves
-container-relative raw ranges and exposes the validated BIN chunk separately. The private typed
-document borrows these surfaces and the source index; it never materializes an extra GLB BIN copy.
+container-relative raw ranges and exposes the validated BIN chunk separately. Reader events build
+typed declarations directly; the private document retains their borrowed source strings and ranges,
+without a global structural index or an extra GLB BIN copy.
 
 - Plain `.gltf` counts the complete JSON document against `max_decoded_utf8_bytes`. GLB counts only
   its JSON chunk; the 12-byte container header, chunk header, and BIN chunks are excluded from the
@@ -497,7 +498,7 @@ document borrows these surfaces and the source index; it never materializes an e
 - JSON UTF-8 validation is incremental and polls for every at-most-4096-byte window. An incomplete
   code point at a window edge carries its at-most-three-byte prefix into the next validation window.
   The JSON slice remains borrowed, so decoded-text admission creates no fictitious live allocation;
-  the structural index, typed tables, nested collections and decoded escaped strings have their
+  the frame/key scratch, typed tables, nested collections and decoded escaped strings have their
   actual metered owners. GLB BIN bytes remain part of the admitted primary snapshot, with no
   second full-buffer copy or copy DecodeWork. Selected accessor decoding and encoded-image
   retention still account for their actual work and storage.

@@ -43,6 +43,18 @@ versus163.4380/163.2085. Keep the responsibility reduction without a principal l
 This is not a new full110/RSS/archive campaign; the complete source below remains its authority.
 The bounded unit is complete and the parent goal remains active.
 
+**Subsequent format-local diagnosis, 2026-11-16:** The
+[current JSON admission interval](../reviews/2026-11-16-gltf-json-admission-cost.md) measures
+GLB32 admission/typed declarations69.8545/69.8335us inside complete diagnostic Import277.6665/
+274.6875us. All92calls plus2plain controls pass original oracles and non-time equality. This is
+inclusive diagnostic placement, not ordinary latency or removable lexer time. A closed source/API
+assessment of locked serde_json1.0.154 establishes zero complete compatible replacements under
+actual storage, bounded-control and exact nested-source requirements. Current Reader already
+produces declarations directly; Assimp uses an in-situ DOM and lazy typed objects. No parser
+rewrite, new dependency, repeated ASCII/key/index trial or SIMD/thread attribution is selected.
+Correct only stale structural-index wording in the format guide. Production remains1beb6119,
+the latest complete110/RSS/archive authority remainsb4f9765c, and the parent goal remains active.
+
 **Latest complete qualification, 2026-11-16:** The
 [host-local work migration](../reviews/2026-11-16-host-local-work-admission.md) removes the
 independent global producer/frame/pending protocol across all four actual hosts, unused raw
