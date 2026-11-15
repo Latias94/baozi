@@ -64,61 +64,40 @@ fn no_output_completion_preserves_the_literal_work_prefix_without_commitments() 
         .unwrap();
     assert!(finished.output.is_none());
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(Dimension::Records as usize)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (2, 2));
+    let work = finished.resources;
+    assert_eq!((work.attempted_work(), work.consumed_work()), (2, 2));
 }
 
 #[test]
-fn real_payload_and_snapshot_survive_either_drop_order() {
-    for snapshot_first in [false, true] {
-        let mut operation = direct_operation(OperationControl::default());
-        let drops = Arc::new(AtomicUsize::new(0));
-        let payload = tracked_storage(&mut operation, &drops);
-        let retained = live_bytes(&mut operation, Dimension::OutputBytes);
-        assert!(retained >= 7);
-        let candidate = operation
-            .with_output_execution::<_, StoreRuntimeError<Dimension>>(|execution| {
-                Ok((execution.origin(), payload))
-            })
-            .unwrap();
-        let finished = operation
-            .finish_output(
-                Some(candidate),
-                None,
-                FinalProgress::new(ObserverPhase::Publish, Unit::Work, 7),
-                || Ok(7_u64),
-            )
-            .unwrap();
-        assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-        let (payload, generation) = finished.output.unwrap();
-        let snapshot = finished.resources;
-        assert_eq!(generation, 7);
-        assert!(
-            snapshot
-                .as_ref()
-                .dimension(Dimension::OutputBytes as usize)
-                .unwrap()
-                .peak_live_bytes()
-                >= retained
-        );
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        if snapshot_first {
-            drop(snapshot);
-            assert_eq!(drops.load(Ordering::SeqCst), 0);
-            assert_eq!(payload.as_ref().values.as_slice(), &[42; 7]);
-            drop(payload);
-        } else {
-            drop(payload);
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert!(snapshot.as_ref().peak_live_bytes() >= retained);
-            drop(snapshot);
-        }
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-    }
+fn real_payload_outlives_completion_and_preserves_its_resource_usage() {
+    let mut operation = direct_operation(OperationControl::default());
+    let drops = Arc::new(AtomicUsize::new(0));
+    let payload = tracked_storage(&mut operation, &drops);
+    let retained = live_bytes(&mut operation, Dimension::OutputBytes);
+    assert!(retained >= 7);
+    let candidate = operation
+        .with_output_execution::<_, StoreRuntimeError<Dimension>>(|execution| {
+            Ok((execution.origin(), payload))
+        })
+        .unwrap();
+    let finished = operation
+        .finish_output(
+            Some(candidate),
+            None,
+            FinalProgress::new(ObserverPhase::Publish, Unit::Work, 7),
+            || Ok(7_u64),
+        )
+        .unwrap();
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    let (payload, generation) = finished.output.unwrap();
+    let resources = finished.resources;
+    assert_eq!(generation, 7);
+    assert!(resources.peak_live_bytes() >= retained);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    assert_eq!(payload.as_ref().values.as_slice(), &[42; 7]);
+    drop(payload);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert!(resources.peak_live_bytes() >= retained);
 }
 
 #[test]
@@ -132,7 +111,7 @@ fn real_payload_survives_operation_drop_and_cross_thread_transfer() {
             FinalProgress::new(ObserverPhase::Publish, Unit::Work, 7),
         )
         .unwrap();
-    drop(finished);
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     std::thread::spawn(move || {
         assert_eq!(payload.as_ref().values.as_slice(), &[42; 7]);
@@ -144,7 +123,7 @@ fn real_payload_survives_operation_drop_and_cross_thread_transfer() {
 }
 
 #[test]
-fn real_payload_is_destroyed_once_during_unwind_with_its_snapshot() {
+fn real_payload_is_destroyed_once_during_unwind_after_completion() {
     let mut operation = direct_operation(OperationControl::default());
     let drops = Arc::new(AtomicUsize::new(0));
     let payload = tracked_storage(&mut operation, &drops);
@@ -198,10 +177,6 @@ fn denied_capacity_preserves_live_usage_and_the_terminal_failure() {
         finished.terminal_cause,
         StoreTerminalCause::Failure(_)
     ));
-    let output = finished
-        .resources
-        .as_ref()
-        .dimension(Dimension::OutputBytes as usize)
-        .unwrap();
-    assert_eq!(output.peak_live_bytes(), 0);
+    assert_eq!(finished.resources.peak_live_bytes(), 0);
+    assert_eq!(finished.resources.peak_staging_bytes(), 0);
 }

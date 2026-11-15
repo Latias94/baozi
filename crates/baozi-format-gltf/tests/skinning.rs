@@ -2,8 +2,7 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    ImportDimension, ImportTerminalCause, ImportTerminalFailureClass, SceneValidationError,
-    SourceObjectKind,
+    ImportTerminalCause, ImportTerminalFailureClass, SceneValidationError, SourceObjectKind,
 };
 use common::{
     TestResult, assert_gltf_failure, expected_error, import_assets, import_assets_result,
@@ -125,11 +124,10 @@ fn selected_skin_rejects_a_joint_outside_the_imported_scene() -> TestResult<()> 
         r#""joints": [1, 4]"#,
     )
     .into_bytes();
-    let (result, diagnostics) = import_assets_result(
-        "models/skin.gltf",
-        [("models/skin.gltf", gltf)],
-        sidecar_options(),
-    )?;
+    let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
+    let (result, diagnostics) =
+        import_assets_result("models/skin.gltf", [("models/skin.gltf", gltf)], options)?;
     let error = expected_error(result)?;
 
     assert!(diagnostics.is_empty());
@@ -139,14 +137,6 @@ fn selected_skin_rejects_a_joint_outside_the_imported_scene() -> TestResult<()> 
         Some("joint node 4 outside the imported scene"),
     )?;
     assert!(error.source_scope_record().is_none());
-    assert_eq!(
-        error
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -158,11 +148,10 @@ fn selected_skin_rejects_a_skeleton_outside_the_imported_scene() -> TestResult<(
         r#""skeleton": 4"#,
     )
     .into_bytes();
-    let (result, diagnostics) = import_assets_result(
-        "models/skin.gltf",
-        [("models/skin.gltf", gltf)],
-        sidecar_options(),
-    )?;
+    let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
+    let (result, diagnostics) =
+        import_assets_result("models/skin.gltf", [("models/skin.gltf", gltf)], options)?;
     let error = expected_error(result)?;
 
     assert!(diagnostics.is_empty());
@@ -172,14 +161,6 @@ fn selected_skin_rejects_a_skeleton_outside_the_imported_scene() -> TestResult<(
         Some("skeleton root node 4 outside the imported scene"),
     )?;
     assert!(error.source_scope_record().is_none());
-    assert_eq!(
-        error
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -192,11 +173,10 @@ fn selected_skin_without_mesh_is_rejected_before_dependency_io() -> TestResult<(
             r#"{ "name": "MeshNode", "skin": 0 }"#,
         )
         .into_bytes();
-    let (result, diagnostics) = import_assets_result(
-        "models/skin.gltf",
-        [("models/skin.gltf", gltf)],
-        sidecar_options(),
-    )?;
+    let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
+    let (result, diagnostics) =
+        import_assets_result("models/skin.gltf", [("models/skin.gltf", gltf)], options)?;
     let error = expected_error(result)?;
 
     assert!(diagnostics.is_empty());
@@ -206,14 +186,6 @@ fn selected_skin_without_mesh_is_rejected_before_dependency_io() -> TestResult<(
         Some("declares a skin without a mesh"),
     )?;
     assert!(error.source_scope_record().is_none());
-    assert_eq!(
-        error
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -226,11 +198,10 @@ fn higher_influence_set_requires_its_weight_partner_before_dependency_io() -> Te
             r#""JOINTS_0": 2, "WEIGHTS_0": 3, "JOINTS_1": 2"#,
         )
         .into_bytes();
-    let (result, diagnostics) = import_assets_result(
-        "models/skin.gltf",
-        [("models/skin.gltf", gltf)],
-        sidecar_options(),
-    )?;
+    let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
+    let (result, diagnostics) =
+        import_assets_result("models/skin.gltf", [("models/skin.gltf", gltf)], options)?;
     let error = expected_error(result)?;
 
     assert!(diagnostics.is_empty());
@@ -240,14 +211,6 @@ fn higher_influence_set_requires_its_weight_partner_before_dependency_io() -> Te
         Some("JOINTS and WEIGHTS"),
     )?;
     assert!(error.source_scope_record().is_none());
-    assert_eq!(
-        error
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -294,7 +257,7 @@ fn joint_index_outside_skin_palette_is_invalid_scene() -> TestResult<()> {
             palette_joint: 2,
         })
     );
-    let ImportTerminalCause::Failure(terminal) = error.ledger().terminal_cause() else {
+    let ImportTerminalCause::Failure(terminal) = error.resource_usage().terminal_cause() else {
         panic!("semantic rejection must retain failure evidence");
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);

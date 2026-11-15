@@ -1,9 +1,9 @@
 use crate::{FORMAT_ID, PlyImporter};
 use baozi_core::{AttributeData, AttributeDomain, TopologyKind, ValidatedScene};
 use baozi_import::{
-    CauseOwner, ImportCause, ImportDimension, ImportFailure, ImportOperationControl, ImportPhase,
-    ImportRequest, ImportTerminalCause, ImportTerminalFailureClass, OptionCompileLimits,
-    RegistryBuildLimits, RegistryBuilder, ScopeAbortCause,
+    CauseOwner, ImportCause, ImportFailure, ImportOperationControl, ImportPhase, ImportRequest,
+    ImportTerminalCause, ImportTerminalFailureClass, OptionCompileLimits, RegistryBuildLimits,
+    RegistryBuilder, ScopeAbortCause,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationOrigin, CancellationToken, ControlCause};
@@ -273,24 +273,13 @@ fn assert_signal_failure(failure: &ImportFailure) {
     );
     assert!(failure.diagnostics().is_empty());
     assert!(failure.loss_evidence().is_empty());
-    let ledger = failure.ledger();
+    let usage = failure.resource_usage();
     assert!(matches!(
-        ledger.terminal_cause(),
+        usage.terminal_cause(),
         ImportTerminalCause::Failure(terminal)
             if terminal.class() == ImportTerminalFailureClass::Control
     ));
-    for dimension in [
-        ImportDimension::Records,
-        ImportDimension::Vertices,
-        ImportDimension::Faces,
-        ImportDimension::TopologyCells,
-        ImportDimension::CanonicalOutputBytes,
-    ] {
-        let row = ledger
-            .dimension(dimension)
-            .expect("configured PLY work/storage dimension");
-        assert!(row.consumed() <= row.attempted(), "{dimension:?}: {row:?}");
-    }
+    assert!(usage.consumed_work() <= usage.attempted_work());
 }
 
 fn assert_parser_cancellation(encoding: &str, wide_list: bool) {
@@ -361,62 +350,8 @@ fn assert_parser_cancellation(encoding: &str, wide_list: bool) {
         physical.last_index,
         Some(((physical.indices - 1) % 3) as u32)
     );
-    let ledger = failure.ledger();
-    let admitted_faces = ledger
-        .dimension(ImportDimension::Faces)
-        .unwrap()
-        .attempted();
-    assert!(admitted_faces >= physical.face_rows as u64);
-    assert!(admitted_faces <= physical.face_rows as u64 + MAX_FURTHER_LEAVES as u64);
-    let admitted_topology = if wide_list {
-        WIDE_INDICES as u64 + 1
-    } else {
-        physical.indices as u64
-    };
-    // Work counters describe admitted batches; physical probes establish cancellation latency.
-    for (dimension, attempted) in [
-        (ImportDimension::Vertices, 3),
-        (ImportDimension::Faces, admitted_faces),
-        (ImportDimension::Records, 3 + admitted_faces),
-        (ImportDimension::TopologyCells, admitted_topology),
-    ] {
-        assert_eq!(
-            ledger
-                .dimension(dimension)
-                .expect("PLY admitted work")
-                .attempted(),
-            attempted,
-            "{encoding}, wide_list={wide_list}: {dimension:?}, {observed:?}"
-        );
-        assert_eq!(
-            ledger.dimension(dimension).unwrap().consumed(),
-            0,
-            "parser admission cannot claim observed completion: {dimension:?}"
-        );
-    }
     if wide_list {
         assert_eq!(physical.face_rows, 0);
-        assert_eq!(
-            ledger
-                .dimension(ImportDimension::Records)
-                .unwrap()
-                .attempted(),
-            4
-        );
-        assert_eq!(
-            ledger
-                .dimension(ImportDimension::Faces)
-                .unwrap()
-                .attempted(),
-            1
-        );
-        assert_eq!(
-            ledger
-                .dimension(ImportDimension::TopologyCells)
-                .unwrap()
-                .attempted(),
-            WIDE_INDICES as u64 + 1
-        );
     }
     assert_scene(&retained_scene, wide_list);
     let fresh_token = CancellationToken::new();

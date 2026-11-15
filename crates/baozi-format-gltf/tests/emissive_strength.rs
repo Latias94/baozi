@@ -6,8 +6,8 @@ use baozi_core::{
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    FormatFailureDetailValue, ImportDimension, ImportFailure, ImportLossKind, ImportReport,
-    LossPolicy, SourceScopeEntityKind,
+    FormatFailureDetailValue, ImportFailure, ImportLossKind, ImportReport, LossPolicy,
+    SourceScopeEntityKind,
 };
 use common::{
     TestResult, assert_gltf_failure, expected_error, glb_with_json, gltf_failure, import_assets,
@@ -64,6 +64,7 @@ fn reject_before_dependencies(
     allow_semantic_loss: bool,
 ) -> TestResult<ImportFailure> {
     let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
     if allow_semantic_loss {
         options.loss_policy =
             LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss);
@@ -71,15 +72,6 @@ fn reject_before_dependencies(
     let (result, diagnostics) = import_assets_result(SOURCE, [(SOURCE, document)], options)?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let failure = expected_error(result)?;
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0,
-        "material rejection must precede sidecar IO: {failure:?}",
-    );
     assert!(failure.loss_evidence().is_empty());
     Ok(failure)
 }

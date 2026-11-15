@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-15
+updated: 2026-11-16
 authors:
   - Codex
 decision_type: architecture
@@ -138,17 +138,16 @@ remain independent of accounting parameters. A rejection after actual table cons
 The import session retains the candidate until parser acceptance and complete body/storage cleanup.
 `SceneCandidate::complete_direct` consumes the original direct operation, observes final control,
 and closes its owners before Core reserves one generation. Operation completes its original ledger,
-retires retained attribution and moves the admitted snapshot backing. It destroys the original ledger
+retires retained attribution and extracts four scalar resource facts. It destroys the original ledger
 before exposing owners with weak attribution edges. The final move binds that generation to the
 actual Scene owner without allocation, control callback or semantic validation. Failure returns
 zero Scenes and the original work and peak facts without constructing a retained fallback product. The former
 candidate/assembly `publish` API and its publication-result wrappers are removed.
 
 `SceneDirectCompletion` carries its optional newly constructed Scene, terminal/control causes and
-`RetainedStorage<LedgerSnapshot>` containing the original admitted dense dimension staging.
-`SceneEditDirectCompletion<E>` instead carries optional typed evidence for the already updated
-Scene, the same terminal causes and four original resource facts; it carries no new Scene or
-intermediate dimension snapshot. Its default
+`StoreResourceUsage` containing the original work and peak facts. `SceneEditDirectCompletion<E>`
+carries optional typed evidence for the already updated Scene, the same terminal causes and
+resource facts; it carries no new Scene. Neither completion creates a dimension snapshot. Its default
 evidence type is `Infallible` for no-output completion. Numerical phase removal changes none of the
 source, generation, precision or physical-lifetime obligations above; actual metadata and exact-limit
 boundaries follow ADR 0047.
@@ -640,9 +639,8 @@ Corner/Face origin buffers, or inline Space facts; fresh import creates no evide
 Scene counts. Changed and no-output completion use the same direct operation and original numerical
 ledger. Requested semantic rejection remains provisional under the first trusted runtime cause.
 Completion retires retained attribution, destroys the common ledger before returned storage owners
-can drop weak attribution edges, and extracts the original resource facts. Import moves its
-originally admitted dimension snapshot backing; Postprocess retains only work and peak scalars,
-without creating an intermediate snapshot owner. Table and evidence backing
+can drop weak attribution edges, and extracts the original resource facts. Import and Postprocess
+retain only work and peak scalars, without creating a dimension snapshot owner. Table and evidence backing
 remain owned until their last real owners release storage. Startup or completion failure retains its
 original typed cause without fabricating a terminal snapshot. `StoreCompletionError<D>` carries the
 exact local Ledger cause. Core separately preserves generation exhaustion; neither failure

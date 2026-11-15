@@ -19,12 +19,11 @@ where
     coordinator: Option<OperationCoordinator<O, PP, U, D>>,
     lifecycle: InvocationLifecycle,
     pub(super) policy: StoreExecutionPolicy,
-    terminal_storage: Option<RetainedStoreReservation<O, D>>,
 }
 
-pub struct DirectStoreFinished<T, G, R = crate::retained::RetainedStorage<crate::LedgerSnapshot>> {
+pub struct DirectStoreFinished<T, G> {
     pub output: Option<(T, G)>,
-    pub resources: R,
+    pub resources: StoreResourceUsage,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
 }
@@ -39,35 +38,20 @@ where
     pub fn try_new(
         control: OperationControl<PP, U>,
         limits: LedgerLimits<D>,
-
         policy: StoreExecutionPolicy,
     ) -> Result<Self, StoreRuntimeError<D>> {
         Self::validate_start(&limits, policy)?;
         let coordinator =
             OperationCoordinator::try_new(control, limits).map_err(StoreRuntimeError::Ledger)?;
-        let mut owner = Self {
+        Ok(Self {
             coordinator: Some(coordinator),
             lifecycle: InvocationLifecycle::new(),
             policy,
-            terminal_storage: None,
-        };
-        let bytes = owner
-            .coordinator
-            .as_ref()
-            .expect("live direct operation")
-            .retained_ledger()
-            .terminal_snapshot_backing_capacity()
-            .map_err(|cause| StoreRuntimeError::Ledger(LedgerCause::Evidence { cause }))?;
-        if let Some(bytes) = bytes {
-            owner.terminal_storage =
-                Some(owner.reserve_initial_storage(policy.scratch_dimension, bytes)?);
-        }
-        Ok(owner)
+        })
     }
 
     fn validate_start(
         limits: &LedgerLimits<D>,
-
         policy: StoreExecutionPolicy,
     ) -> Result<(), StoreRuntimeError<D>> {
         for dimension in [
@@ -225,122 +209,50 @@ where
         &self,
         dimension: usize,
     ) -> Result<RetainedStoreDimensionState, StoreRuntimeError<D>> {
-        let snapshot = self.dimension(dimension).ok_or(StoreRuntimeError::Ledger(
+        let state = self.dimension(dimension).ok_or(StoreRuntimeError::Ledger(
             LedgerCause::UnknownPosition {
                 position: dimension,
             },
         ))?;
         Ok(RetainedStoreDimensionState {
-            attempted: snapshot.attempted(),
-            consumed: snapshot.consumed(),
-            live_bytes: snapshot.current_live_bytes(),
+            attempted: state.attempted(),
+            consumed: state.consumed(),
+            live_bytes: state.current_live_bytes(),
         })
     }
 
+    /// Completes an output with scalar observations from the original numeric roles.
     pub fn finish_output<T, G>(
-        mut self,
+        self,
         candidate: Option<(StoreOutputOrigin, T)>,
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: impl FnOnce() -> Result<G, u32>,
     ) -> Result<DirectStoreFinished<T, G>, StoreCompletionError<D>> {
-        let storage = self.terminal_storage.take();
-        let finished = self.finish(
-            candidate,
-            requested,
-            progress,
-            Some(reserve_generation),
-            |coordinator| coordinator.take_terminal_snapshot(),
-        )?;
-        let storage = storage.ok_or(StoreCompletionError::Ledger(
-            LedgerCause::FinalSnapshotShapeMismatch,
-        ))?;
-        Ok(DirectStoreFinished {
-            output: finished.output,
-            resources: storage.bind_storage(finished.resources),
-            terminal_cause: finished.terminal_cause,
-            control_cause: finished.control_cause,
-        })
-    }
-
-    /// Settles the original invocation without reserving a generation or publication identity.
-    pub fn finish_without_output(
-        mut self,
-        requested: Option<u32>,
-        progress: FinalProgress<PP, U>,
-    ) -> Result<DirectStoreFinished<Infallible, Infallible>, StoreCompletionError<D>> {
-        let storage = self.terminal_storage.take();
-        let finished = self.finish(
-            None,
-            requested,
-            progress,
-            None::<fn() -> Result<Infallible, u32>>,
-            |coordinator| coordinator.take_terminal_snapshot(),
-        )?;
-        let storage = storage.ok_or(StoreCompletionError::Ledger(
-            LedgerCause::FinalSnapshotShapeMismatch,
-        ))?;
-        Ok(DirectStoreFinished {
-            output: finished.output,
-            resources: storage.bind_storage(finished.resources),
-            terminal_cause: finished.terminal_cause,
-            control_cause: finished.control_cause,
-        })
-    }
-
-    /// Completes an output with scalar observations from the original numeric roles.
-    pub fn finish_output_with_usage<T, G>(
-        self,
-        candidate: Option<(StoreOutputOrigin, T)>,
-        requested: Option<u32>,
-        progress: FinalProgress<PP, U>,
-        reserve_generation: impl FnOnce() -> Result<G, u32>,
-    ) -> Result<DirectStoreFinished<T, G, StoreResourceUsage>, StoreCompletionError<D>> {
-        let policy = self.policy;
-        self.finish(
-            candidate,
-            requested,
-            progress,
-            Some(reserve_generation),
-            |coordinator| {
-                coordinator
-                    .take_terminal_resource_usage(policy.work_dimension, policy.scratch_dimension)
-            },
-        )
+        self.finish(candidate, requested, progress, Some(reserve_generation))
     }
 
     /// Settles the invocation and returns scalar observations without an output generation.
-    pub fn finish_without_output_with_usage(
+    pub fn finish_without_output(
         self,
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<
-        DirectStoreFinished<Infallible, Infallible, StoreResourceUsage>,
-        StoreCompletionError<D>,
-    > {
-        let policy = self.policy;
+    ) -> Result<DirectStoreFinished<Infallible, Infallible>, StoreCompletionError<D>> {
         self.finish(
             None,
             requested,
             progress,
             None::<fn() -> Result<Infallible, u32>>,
-            |coordinator| {
-                coordinator
-                    .take_terminal_resource_usage(policy.work_dimension, policy.scratch_dimension)
-            },
         )
     }
 
-    fn finish<T, G, R>(
+    fn finish<T, G>(
         mut self,
         candidate: Option<(StoreOutputOrigin, T)>,
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
         reserve_generation: Option<impl FnOnce() -> Result<G, u32>>,
-        export_resources: impl FnOnce(
-            &mut OperationCoordinator<O, PP, U, D>,
-        ) -> Result<(R, Option<LedgerCause<D>>), LedgerCause<D>>,
-    ) -> Result<DirectStoreFinished<T, G, R>, StoreCompletionError<D>> {
+    ) -> Result<DirectStoreFinished<T, G>, StoreCompletionError<D>> {
         let mut candidate = match candidate {
             Some((origin, value)) if origin.identity == self.identity() => Some(value),
             Some((_, value)) => {
@@ -446,7 +358,14 @@ where
                 return Err(StoreCompletionError::Ledger(cause));
             }
         }
-        let resources = export_resources(self.coordinator.as_mut().expect("live direct operation"));
+        let resources = self
+            .coordinator
+            .as_ref()
+            .expect("live direct operation")
+            .take_terminal_resource_usage(
+                self.policy.work_dimension,
+                self.policy.scratch_dimension,
+            );
         // Committed allocation owners keep only weak attribution edges into this ledger.
         // Destroy it before a candidate can drop or the domain can expose those owners.
         drop(self.coordinator.take());
@@ -472,27 +391,6 @@ where
             terminal_cause,
             control_cause,
         })
-    }
-}
-
-impl<
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + fmt::Debug + Send + Sync + 'static,
-> Drop for DirectStoreOperation<O, PP, U, D>
-{
-    fn drop(&mut self) {
-        // Keep the reservation here until backing and coordinator ownership are gone.
-        if let Some(coordinator) = self.coordinator.as_mut() {
-            coordinator
-                .retained_ledger_mut()
-                .discard_terminal_snapshot_backing();
-        }
-        drop(self.coordinator.take());
-        if let Some(storage) = self.terminal_storage.take() {
-            storage.release_storage(());
-        }
     }
 }
 

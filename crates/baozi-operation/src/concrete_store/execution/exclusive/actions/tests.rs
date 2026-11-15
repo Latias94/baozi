@@ -37,14 +37,11 @@ fn with_actual_host<R>(
     let finished = operation
         .finish_without_output(None, test_final_progress())
         .unwrap();
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    let counters = (work.attempted(), work.consumed());
+    let counters = (
+        finished.resources.attempted_work(),
+        finished.resources.consumed_work(),
+    );
     let cause = finished.terminal_cause;
-    drop(finished);
     (
         result.expect("the action body ran"),
         cause,

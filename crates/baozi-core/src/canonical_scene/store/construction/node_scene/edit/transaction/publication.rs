@@ -88,12 +88,10 @@ where
             evidence,
         } = candidate;
         let Self { input, operation } = self;
-        let finished = operation.finish_output_with_usage(
-            Some((origin, (changes, evidence))),
-            None,
-            progress,
-            || reserve().map_err(|_| SceneEditGenerationRejection.stable_code()),
-        )?;
+        let finished =
+            operation.finish_output(Some((origin, (changes, evidence))), None, progress, || {
+                reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
+            })?;
         let evidence = finished.output.map(|((changes, evidence), generation)| {
             let generation = generation.into_id();
             let evidence = handoff(evidence, generation);
@@ -116,9 +114,7 @@ where
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
     ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>> {
-        let finished = self
-            .operation
-            .finish_without_output_with_usage(requested, progress)?;
+        let finished = self.operation.finish_without_output(requested, progress)?;
         Ok(SceneEditDirectCompletion {
             evidence: None,
             resources: finished.resources,

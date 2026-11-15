@@ -27,11 +27,11 @@ use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
     DetectionScope, Format, FormatCapability, FormatDescriptor, FormatEncoding,
     FormatFailureDetailSink, FormatFailureDetailValue, FormatFailureEvidenceProducer, ImportCause,
-    ImportConfigOverlay, ImportDimension, ImportFailure, ImportOperationControl, ImportPhase,
-    ImportRequest, ImportRequestLayer, ImportTerminalCause, ImportTerminalFailureClass,
-    NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult,
-    ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope, RegistryBuilder,
-    ResourceLimitsOverlay, SceneValidationDomain, SceneValidationError, SceneValidationLimit,
+    ImportConfigOverlay, ImportFailure, ImportOperationControl, ImportPhase, ImportRequest,
+    ImportRequestLayer, ImportTerminalCause, ImportTerminalFailureClass, NoFormatOptions,
+    OptionCompileError, OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint,
+    RegistryBuildLimits, RegistryBuildScope, RegistryBuilder, ResourceLimitsOverlay,
+    SceneValidationDomain, SceneValidationError, SceneValidationLimit,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationToken, ControlCause};
@@ -531,7 +531,7 @@ fn failure(input: Input) -> ImportFailure {
 }
 
 fn assert_requested_failure(failure: &ImportFailure) {
-    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+    let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause() else {
         panic!("invalid producer input cannot publish success");
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
@@ -567,7 +567,7 @@ fn numerical_source_failure_keeps_original_format_detail_without_a_built_draft()
         ImportPhase::SelectionCompleted
     );
     assert!(matches!(
-        failure.ledger().terminal_cause(),
+        failure.resource_usage().terminal_cause(),
         ImportTerminalCause::Failure(terminal)
             if terminal.class() == ImportTerminalFailureClass::Requested
                 && terminal.code() == 0x5343_1110
@@ -904,11 +904,7 @@ fn animation_relation_rejections_keep_original_coordinates_and_built_draft() {
             ImportPhase::DraftBuilt,
             "{input:?}"
         );
-        let scratch = failure
-            .ledger()
-            .dimension(ImportDimension::ScratchBytes)
-            .unwrap();
-        assert!(scratch.peak_live_bytes() > 0);
+        assert!(failure.resource_usage().peak_staging_bytes() > 0);
         assert_requested_failure(&failure);
     }
 }

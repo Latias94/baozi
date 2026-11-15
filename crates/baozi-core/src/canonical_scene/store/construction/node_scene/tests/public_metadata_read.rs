@@ -329,7 +329,6 @@ fn metadata_readers_borrow_all_value_variants_and_source_fields_without_allocati
     };
     let owned_json = (media_type.to_owned(), payload.to_vec());
     drop(scene);
-    drop(parts.report);
     assert_eq!(
         owned_locator,
         (
@@ -358,6 +357,4 @@ fn metadata_entity_tokens_do_not_alias_another_scene_generation() {
     );
     drop(first_scene);
     drop(second_scene);
-    drop(first.report);
-    drop(second.report);
 }

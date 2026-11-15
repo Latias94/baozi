@@ -39,46 +39,7 @@ fn imports_one_triangle_ascii_stl_through_session() -> TestResult {
     assert!(!snapshot.preview_bytes_truncated());
     assert!(!snapshot.preview_items_truncated());
     assert!(report.diagnostics().is_empty());
-    assert!(
-        report
-            .ledger()
-            .dimension(ImportDimension::ScratchBytes)
-            .expect("STL normalization storage")
-            .peak_live_bytes()
-            > 0
-    );
-    assert!(
-        report
-            .ledger()
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .expect("STL scene storage")
-            .peak_live_bytes()
-            > 0
-    );
-    assert!(
-        report
-            .ledger()
-            .dimension(ImportDimension::DecodeWork)
-            .expect("STL decode work")
-            .attempted()
-            >= bytes.len() as u64
-    );
-    for (dimension, attempted) in [
-        (ImportDimension::Solids, 1),
-        (ImportDimension::Primitives, 1),
-        (ImportDimension::AttributeStreams, 2),
-        (ImportDimension::GraphNodes, 1),
-        (ImportDimension::GraphEdges, 1),
-    ] {
-        assert_eq!(
-            report
-                .ledger()
-                .dimension(dimension)
-                .expect("STL work dimension")
-                .attempted(),
-            attempted
-        );
-    }
+    assert!(report.resource_usage().peak_live_bytes() > 0);
     Ok(())
 }
 
@@ -218,7 +179,7 @@ fn matching_embedded_name_tabs_still_reach_canonical_name_validation() {
             cause: baozi_import::EntityNameError::ControlCharacter { offset: 4 },
         })
     ));
-    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+    let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause() else {
         panic!("expected canonical name rejection");
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
@@ -406,13 +367,15 @@ fn decode_work_is_admitted_before_ascii_reclassification() {
     let failure = import_bytes_with_limits("decode-limit.stl", bytes.as_bytes(), limits)
         .expect_err("decode work limit must fail before parser scanning");
 
-    assert!(matches!(failure.cause(), ImportCause::Scope(_)));
-    let decode = failure
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .expect("decode dimension");
-    assert_eq!(decode.attempted(), bytes.len() as u64);
-    assert_eq!(decode.consumed(), 0);
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort) if matches!(
+            abort.cause(),
+            ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                dimension: ImportDimension::DecodeWork, value, limit, ..
+            }) if *value == bytes.len() as u64 && *limit == bytes.len() as u64 - 1
+        )
+    ));
 }
 
 #[test]
@@ -423,13 +386,15 @@ fn face_limit_is_charged_before_geometry_growth() {
     let failure = import_bytes_with_limits("face-limit.stl", bytes.as_bytes(), limits)
         .expect_err("face limit must fail");
 
-    assert!(matches!(failure.cause(), ImportCause::Scope(_)));
-    let faces = failure
-        .ledger()
-        .dimension(ImportDimension::Faces)
-        .expect("face dimension");
-    assert_eq!(faces.attempted(), 1);
-    assert_eq!(faces.consumed(), 0);
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort) if matches!(
+            abort.cause(),
+            ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                dimension: ImportDimension::Faces, value: 1, limit: 0, ..
+            })
+        )
+    ));
 }
 
 #[test]
@@ -440,11 +405,6 @@ fn implicit_triangle_topology_needs_no_authored_index_budget() -> TestResult {
     let report = import_bytes_with_limits("implicit-topology.stl", bytes.as_bytes(), limits)
         .expect("implicit sequential topology must not allocate an index array");
     assert_eq!(scene_snapshot(&report)?.primitive_index_count(), 0);
-    let topology = report
-        .ledger()
-        .dimension(ImportDimension::TopologyCells)
-        .unwrap();
-    assert_eq!((topology.attempted(), topology.consumed()), (0, 0));
     Ok(())
 }
 
@@ -464,14 +424,14 @@ fn live_byte_limit_is_exact_across_parse_and_scene_handoff() -> TestResult {
     let bytes = ascii_triangle("bounded");
     let source = "live-limit.stl";
     let baseline = import_bytes(source, bytes.as_bytes())?;
-    let exact_peak = baseline.ledger().peak_live_bytes();
+    let exact_peak = baseline.resource_usage().peak_live_bytes();
     assert!(exact_peak > bytes.len() as u64);
 
     let mut exact = ResourceLimits::default();
     exact.max_live_bytes = exact_peak;
     let exact_report = import_bytes_with_limits(source, bytes.as_bytes(), exact)
         .expect("the exact live-byte limit must succeed");
-    assert_eq!(exact_report.ledger().peak_live_bytes(), exact_peak);
+    assert_eq!(exact_report.resource_usage().peak_live_bytes(), exact_peak);
 
     let excess_limit = exact_peak - 1;
     let mut excess = ResourceLimits::default();
@@ -490,7 +450,7 @@ fn live_byte_limit_is_exact_across_parse_and_scene_handoff() -> TestResult {
         )),
         "{failure:?}"
     );
-    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+    let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause() else {
         panic!("the scope's exact live-byte failure must keep its terminal ledger");
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Ledger);

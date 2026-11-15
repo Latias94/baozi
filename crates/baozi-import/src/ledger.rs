@@ -1,11 +1,9 @@
 use crate::limits::ResourceLimits;
 use crate::store::ImportStoreHostError;
-use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 use baozi_operation::{
-    DimensionPolicy, DimensionSnapshot, LedgerSnapshot, OperationControl, OperationOwner,
-    ProgressPhase, ProgressUnit, StorePreparationFailureClass, StoreTerminalCause,
+    DimensionPolicy, OperationControl, OperationOwner, ProgressPhase, ProgressUnit,
+    StorePreparationFailureClass, StoreResourceUsage, StoreTerminalCause,
 };
-use std::fmt;
 
 #[derive(Debug)]
 pub(crate) struct ImportOperationOwner;
@@ -309,91 +307,47 @@ const _: () = {
 };
 
 pub type ImportOperationControl = OperationControl<ImportProgressPhase, ImportProgressUnit>;
-/// Immutable owner of the admitted invocation peaks, work facts and terminal cause.
-pub struct ImportLedgerSnapshot {
-    snapshot: RetainedStorage<LedgerSnapshot>,
+/// Resource observations from the completed import's original invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportResourceUsage {
+    usage: StoreResourceUsage,
     terminal_cause: ImportTerminalCause,
 }
 
-impl ImportLedgerSnapshot {
-    pub(crate) fn from_admitted_snapshot(
-        snapshot: RetainedStorage<LedgerSnapshot>,
+impl ImportResourceUsage {
+    pub(crate) fn from_completed(
+        usage: StoreResourceUsage,
         terminal_cause: StoreTerminalCause,
     ) -> Self {
         Self {
-            snapshot,
+            usage,
             terminal_cause: ImportTerminalCause::from_store(terminal_cause),
         }
     }
 
-    pub fn peak_live_bytes(&self) -> u64 {
-        self.snapshot.as_ref().peak_live_bytes()
+    /// Returns the invocation-wide owned capacity high-water mark.
+    pub const fn peak_live_bytes(&self) -> u64 {
+        self.usage.peak_live_bytes()
     }
 
-    /// Returns the sole terminal cause frozen in this import ledger.
+    /// Returns the scratch role's capacity high-water mark.
+    pub const fn peak_staging_bytes(&self) -> u64 {
+        self.usage.peak_staging_bytes()
+    }
+
+    /// Returns cumulative attempted work, including rejected or unobserved parser batches.
+    pub const fn attempted_work(&self) -> u64 {
+        self.usage.attempted_work()
+    }
+
+    /// Returns host-observed completed work; arbitrary parser bodies are not observed.
+    pub const fn consumed_work(&self) -> u64 {
+        self.usage.consumed_work()
+    }
+
+    /// Returns the sole terminal cause frozen by the original import finish.
     pub const fn terminal_cause(&self) -> ImportTerminalCause {
         self.terminal_cause
-    }
-
-    pub fn dimension(&self, dimension: ImportDimension) -> Option<ImportDimensionSnapshot> {
-        self.snapshot
-            .as_ref()
-            .dimension(dimension as usize)
-            .map(ImportDimensionSnapshot::from_snapshot)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> &LedgerSnapshot {
-        self.snapshot.as_ref()
-    }
-}
-
-impl fmt::Debug for ImportLedgerSnapshot {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ImportLedgerSnapshot")
-            .field("snapshot", self.snapshot.as_ref())
-            .field("terminal_cause", &self.terminal_cause)
-            .finish()
-    }
-}
-
-impl PartialEq for ImportLedgerSnapshot {
-    fn eq(&self, other: &Self) -> bool {
-        self.snapshot.as_ref() == other.snapshot.as_ref()
-            && self.terminal_cause == other.terminal_cause
-    }
-}
-
-impl Eq for ImportLedgerSnapshot {}
-
-/// Import-owned accounting evidence for one producer-visible dimension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImportDimensionSnapshot {
-    attempted: u64,
-    consumed: u64,
-    peak_live_bytes: u64,
-}
-
-impl ImportDimensionSnapshot {
-    const fn from_snapshot(evidence: &DimensionSnapshot) -> Self {
-        Self {
-            attempted: evidence.attempted(),
-            consumed: evidence.consumed(),
-            peak_live_bytes: evidence.peak_live_bytes(),
-        }
-    }
-
-    pub const fn attempted(self) -> u64 {
-        self.attempted
-    }
-
-    pub const fn consumed(self) -> u64 {
-        self.consumed
-    }
-
-    pub const fn peak_live_bytes(self) -> u64 {
-        self.peak_live_bytes
     }
 }
 

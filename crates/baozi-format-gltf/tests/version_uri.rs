@@ -2,8 +2,8 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    FormatFailureDetailValue, FormatFailureEnvelope, ImportCause, ImportDimension,
-    SceneSnapshotLimits, ScopeAbortCause, SourceScopeEntityKind,
+    FormatFailureDetailValue, FormatFailureEnvelope, ImportCause, SceneSnapshotLimits,
+    ScopeAbortCause, SourceScopeEntityKind,
 };
 use base64::Engine as _;
 use common::{
@@ -220,19 +220,12 @@ fn compatible_minor_versions_are_accepted_and_minimums_are_negotiated_numericall
             ("models/version.gltf", bytes.clone()),
             ("models/version.glb", glb_with_json(&bytes)),
         ] {
-            let (result, diagnostics) =
-                import_assets_result(source, [(source, bytes)], sidecar_options())?;
+            let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
+            let (result, diagnostics) = import_assets_result(source, [(source, bytes)], options)?;
             let failure = expected_error(result)?;
             assert!(diagnostics.is_empty());
             assert_gltf_failure(&failure, code, Some(field))?;
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
         }
     }
     Ok(())
@@ -396,23 +389,17 @@ fn unsupported_uri_forms_fail_with_resource_context_before_dependency_io() -> Te
             "folder/.%2e/file.bin",
             "folder/%2e/file.bin",
         ] {
+            let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
             let (result, diagnostics) = import_assets_result(
                 "models/uri.gltf",
                 [("models/uri.gltf", document_with_uri(uri, image)?)],
-                sidecar_options(),
+                options,
             )?;
             let failure = expected_error(result)?;
             assert!(diagnostics.is_empty());
             assert_gltf_failure(&failure, GltfFailureCode::UnsupportedFeature, None)?;
             assert_uri_context(gltf_failure(&failure)?, image, 0);
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
         }
     }
     Ok(())
@@ -432,23 +419,17 @@ fn malformed_uri_escapes_and_control_characters_fail_with_resource_context() -> 
             "file\n.bin",
             "file\u{0085}.bin",
         ] {
+            let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
             let (result, diagnostics) = import_assets_result(
                 "models/uri.gltf",
                 [("models/uri.gltf", document_with_uri(uri, image)?)],
-                sidecar_options(),
+                options,
             )?;
             let failure = expected_error(result)?;
             assert!(diagnostics.is_empty());
             assert_gltf_failure(&failure, GltfFailureCode::InvalidReference, None)?;
             assert_uri_context(gltf_failure(&failure)?, image, 0);
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
         }
     }
     Ok(())
@@ -476,23 +457,17 @@ fn uri_failures_retain_source_indexes_after_omitted_resources() -> TestResult<()
                 view["buffer"] = json!(1);
             }
         }
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
         let (result, diagnostics) = import_assets_result(
             "models/uri.gltf",
             [("models/uri.gltf", serde_json::to_vec(&document)?)],
-            sidecar_options(),
+            options,
         )?;
         let failure = expected_error(result)?;
         assert!(diagnostics.is_empty());
         assert_gltf_failure(&failure, GltfFailureCode::UnsupportedFeature, None)?;
         assert_uri_context(gltf_failure(&failure)?, image, 1);
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }
@@ -500,13 +475,16 @@ fn uri_failures_retain_source_indexes_after_omitted_resources() -> TestResult<()
 #[test]
 fn decoded_paths_still_require_dependency_authorization() -> TestResult<()> {
     for image in [false, true] {
+        let mut options = GltfTestOptions::memory();
+        options.limits.max_dependency_references =
+            baozi_import::ResourceLimits::default().max_dependency_references;
         let (result, diagnostics) = import_assets_result(
             "models/uri.gltf",
             [(
                 "models/uri.gltf",
                 document_with_uri("../shared/r%C3%A9source.bin", image)?,
             )],
-            GltfTestOptions::memory(),
+            options,
         )?;
         let failure = expected_error(result)?;
         assert!(diagnostics.is_empty());

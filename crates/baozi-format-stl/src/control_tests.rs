@@ -3,8 +3,8 @@ use baozi_core::{
     AttributeData, AttributeDomain, AttributeSemanticRef, TopologyKind, ValidatedScene,
 };
 use baozi_import::{
-    CauseOwner, ImportCause, ImportConfigOverlay, ImportDimension, ImportDimensionSnapshot,
-    ImportFailure, ImportOperationControl, ImportPhase, ImportPlan, ImportReport, ImportRequest,
+    CauseOwner, ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure,
+    ImportOperationControl, ImportPhase, ImportPlan, ImportReport, ImportRequest,
     ImportRequestLayer, ImportTerminalCause, ImportTerminalFailureClass,
     MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder,
     ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
@@ -16,6 +16,44 @@ use std::fmt::Write;
 
 const FACET_COUNT: usize = 1025;
 const COLORED_FACET_COUNT: usize = 8193;
+
+thread_local! {
+    static FACET_SCAN_PROBE: RefCell<Option<(usize, CancellationToken)>> = const { RefCell::new(None) };
+}
+
+struct ScopedFacetScanProbe;
+
+impl ScopedFacetScanProbe {
+    fn install(token: CancellationToken) -> Self {
+        FACET_SCAN_PROBE.with(|slot| {
+            assert!(slot.borrow().is_none());
+            *slot.borrow_mut() = Some((0, token));
+        });
+        Self
+    }
+
+    fn finish(self) -> usize {
+        FACET_SCAN_PROBE.with(|slot| slot.borrow_mut().take().unwrap().0)
+    }
+}
+
+impl Drop for ScopedFacetScanProbe {
+    fn drop(&mut self) {
+        FACET_SCAN_PROBE.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+pub(super) fn facet_scan_completed(faces: usize) {
+    let token = FACET_SCAN_PROBE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let (scanned, token) = slot.as_mut()?;
+        *scanned += faces;
+        Some(token.clone())
+    });
+    if let Some(token) = token {
+        token.cancel();
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 struct WrittenPrefix {
@@ -311,13 +349,6 @@ fn retain_scene(report: ImportReport, facets: usize, colored: bool) -> Validated
     scene
 }
 
-fn row(failure: &ImportFailure, dimension: ImportDimension) -> ImportDimensionSnapshot {
-    failure
-        .ledger()
-        .dimension(dimension)
-        .expect("configured STL dimension")
-}
-
 fn assert_signal_failure(failure: &ImportFailure, source: &AssetPath) {
     assert_eq!(failure.cause().owner(), CauseOwner::Operation);
     assert!(
@@ -344,35 +375,13 @@ fn assert_signal_failure(failure: &ImportFailure, source: &AssetPath) {
     );
     assert!(failure.diagnostics().is_empty());
     assert!(failure.loss_evidence().is_empty());
-    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+    let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause() else {
         panic!("cancelled STL must have terminal failure evidence");
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Control);
-    // The terminal ledger projects Cancelled to control code 1; the scope preserves its origin.
+    // Terminal resource usage projects Cancelled to control code 1; the scope preserves its origin.
     assert_eq!(terminal.code(), 1);
-    for dimension in [
-        ImportDimension::Faces,
-        ImportDimension::Vertices,
-        ImportDimension::AttributeCells,
-        ImportDimension::Records,
-        ImportDimension::Tokens,
-        ImportDimension::DecodeWork,
-        ImportDimension::Meshes,
-        ImportDimension::TopologyCells,
-        ImportDimension::Primitives,
-        ImportDimension::AttributeStreams,
-        ImportDimension::GraphNodes,
-        ImportDimension::GraphEdges,
-        ImportDimension::CanonicalOutputBytes,
-    ] {
-        let row = row(failure, dimension);
-        assert!(row.consumed() <= row.attempted(), "{dimension:?}: {row:?}");
-    }
-}
-
-fn assert_before_mesh_construction(failure: &ImportFailure) {
-    assert_eq!(row(failure, ImportDimension::Meshes).attempted(), 0);
-    assert_eq!(row(failure, ImportDimension::TopologyCells).attempted(), 0);
+    assert!(failure.resource_usage().consumed_work() <= failure.resource_usage().attempted_work());
 }
 
 fn assert_probe(probe: &Probe, token: &CancellationToken, total_rows: usize) -> WrittenPrefix {
@@ -437,24 +446,7 @@ fn ascii_facet_257_cancellation_retains_prefix_and_scene() {
         .into_operation_failure()
         .expect("operation failure");
     assert_signal_failure(&failure, &source);
-    assert_before_mesh_construction(&failure);
-    let last = assert_probe(&probe, &token, FACET_COUNT);
-    for (dimension, attempted) in [
-        (ImportDimension::Faces, last.rows),
-        (ImportDimension::Vertices, last.positions),
-        (
-            ImportDimension::AttributeCells,
-            last.positions + last.normals,
-        ),
-        (ImportDimension::Records, 1 + 7 * last.rows),
-        (ImportDimension::Tokens, 2 + 21 * last.rows),
-    ] {
-        assert_eq!(
-            row(&failure, dimension).attempted(),
-            attempted as u64,
-            "{dimension:?}"
-        );
-    }
+    assert_probe(&probe, &token, FACET_COUNT);
     assert_scene(&retained, FACET_COUNT, false);
     let report = plan
         .clone()
@@ -493,8 +485,6 @@ fn assert_binary_source_cancellation(field: &'static str, facets: usize, colored
         .into_operation_failure()
         .expect("operation failure");
     assert_signal_failure(&failure, &source);
-    assert_eq!(row(&failure, ImportDimension::Meshes).attempted(), 1);
-    assert_eq!(row(&failure, ImportDimension::Primitives).attempted(), 1);
     assert!(token.is_cancelled());
     assert!(probe.token.is_none());
     let raised = probe.cancelled_at.unwrap();
@@ -524,24 +514,6 @@ fn assert_binary_source_cancellation(field: &'static str, facets: usize, colored
         assert_eq!(
             prefix.last_scalar.to_bits(),
             expected_scalar(prefix.end - 1).to_bits()
-        );
-    }
-    let facet_total = facets as u64;
-    for (dimension, admitted) in [
-        (ImportDimension::DecodeWork, bytes.len() as u64),
-        (ImportDimension::Faces, facet_total),
-        (ImportDimension::Vertices, 3 * facet_total),
-        (
-            ImportDimension::AttributeCells,
-            (4 + u64::from(colored)) * facet_total,
-        ),
-        (ImportDimension::Records, facet_total),
-    ] {
-        let row = row(&failure, dimension);
-        assert_eq!(
-            (row.attempted(), row.consumed()),
-            (admitted, 0),
-            "{dimension:?}"
         );
     }
     assert_scene(&retained, facets, colored);
@@ -575,6 +547,63 @@ fn binary_color_source_cancellation_respects_the_actual_read_bound() {
 #[test]
 fn binary_two_facets_cancel_before_publication_of_the_admitted_batch() {
     assert_binary_source_cancellation("positions", 2, false);
+}
+
+#[test]
+fn binary_facet_scan_cancellation_stops_before_the_next_physical_batch() {
+    let plan = import_plan();
+    let source = AssetPath::new("facet-scan-cancellation.stl").unwrap();
+    let bytes = binary_fixture(FACET_COUNT, false);
+    let token = CancellationToken::new();
+    let probe = ScopedFacetScanProbe::install(token.clone());
+    let failure = plan
+        .read_bytes(
+            source.clone(),
+            &bytes,
+            ImportOperationControl::default().with_cancellation(token.clone()),
+        )
+        .expect_err("the first completed facet scan must arm cancellation")
+        .into_operation_failure()
+        .unwrap();
+    let scanned = probe.finish();
+    assert!(token.is_cancelled());
+    assert_eq!(scanned, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS);
+    assert_signal_failure(&failure, &source);
+}
+
+#[test]
+fn binary_color_field_admission_precedes_all_numerical_source_reads() {
+    let mut limits = ResourceLimits::default();
+    limits.max_total_vertex_attribute_cells = 5 * COLORED_FACET_COUNT - 1;
+    let plan = import_plan_with_limits(limits);
+    let bytes = binary_fixture(COLORED_FACET_COUNT, true);
+    let token = CancellationToken::new();
+    let probe = ScopedSourceProbe::install("positions", usize::MAX, token);
+    let failure = plan
+        .read_bytes(
+            AssetPath::new("color-field-admission.stl").unwrap(),
+            &bytes,
+            ImportOperationControl::default(),
+        )
+        .expect_err("the complete color field exceeds the cell budget")
+        .into_operation_failure()
+        .unwrap();
+    let probe = probe.finish();
+    assert_eq!(probe.observations, 0);
+    assert!(probe.last.is_none());
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort) if matches!(
+            abort.cause(),
+            ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                dimension: ImportDimension::AttributeCells,
+                value,
+                limit,
+                ..
+            }) if *value == 5 * COLORED_FACET_COUNT as u64
+                && *limit == 5 * COLORED_FACET_COUNT as u64 - 1
+        )
+    ));
 }
 
 #[test]
@@ -619,17 +648,13 @@ fn binary_geometry_budget_denial_precedes_all_numerical_source_reads() {
                     ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
                         dimension: actual,
                         limit: actual_limit,
+                        value,
                         ..
                     }) if *actual == dimension && *actual_limit == limit as u64
+                        && *value == (limit + next_row) as u64
                 )
             ),
             "{failure:?}"
         );
-        assert_eq!(
-            row(&failure, dimension).attempted(),
-            (limit + next_row) as u64
-        );
-        assert_eq!(row(&failure, dimension).consumed(), 0);
-        assert_before_mesh_construction(&failure);
     }
 }

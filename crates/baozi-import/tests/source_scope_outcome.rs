@@ -454,19 +454,6 @@ fn assert_source_scope_bundle_unpublished(failure: &ImportFailure) {
     assert!(failure.source_scope_record().is_none());
     assert!(failure.loss_evidence().is_empty());
     assert!(failure.diagnostics().is_empty());
-    for dimension in [
-        ImportDimension::SourceScopeRecordCount,
-        ImportDimension::LossEvidenceCount,
-        ImportDimension::LossEvidenceBytes,
-        ImportDimension::DiagnosticCount,
-        ImportDimension::DiagnosticBytes,
-    ] {
-        assert_eq!(
-            failure.ledger().dimension(dimension).unwrap().consumed(),
-            0,
-            "{dimension:?} must not claim an unpublished bundle"
-        );
-    }
 }
 
 #[test]
@@ -537,12 +524,6 @@ fn zero_count_observes_cancellation_before_admission() {
     assert!(matches!(failure.cause(), ImportCause::Scope(abort)
         if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { origin: CancellationOrigin::Signal }))));
     assert_source_scope_bundle_unpublished(&failure);
-    let items = failure
-        .ledger()
-        .dimension(ImportDimension::SourceScopeItemCount)
-        .unwrap();
-    assert_eq!(items.attempted(), 0);
-    assert_eq!(items.consumed(), 0);
 }
 
 #[test]
@@ -643,12 +624,12 @@ fn source_cardinality_and_record_limits_preserve_real_admission() {
         LossPolicy::preserve_or_fail(),
     )
     .unwrap();
-    let items = report
-        .ledger()
-        .dimension(ImportDimension::SourceScopeItemCount)
-        .unwrap();
-    assert_eq!(items.attempted(), 3);
-    assert_eq!(items.consumed(), 3);
+    let counts = report
+        .source_scope_record()
+        .unwrap()
+        .counts(SourceScopeEntityKind::Scene);
+    assert_eq!(counts.selected(), 1);
+    assert_eq!(counts.omitted(), 2);
     limits.max_source_scope_items = 2;
     let failure = run(
         Exit::Success,
@@ -658,26 +639,36 @@ fn source_cardinality_and_record_limits_preserve_real_admission() {
     )
     .unwrap_err();
     assert_source_scope_bundle_unpublished(&failure);
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::SourceScopeItemCount)
-            .unwrap()
-            .attempted(),
-        3
-    );
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::SourceScopeItemCount)
-            .unwrap()
-            .consumed(),
-        1
-    );
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort)
+            if matches!(
+                abort.cause(),
+                ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::SourceScopeItemCount,
+                    value: 3,
+                    limit: 2,
+                    ..
+                })
+            )
+    ));
     limits.max_source_scope_items = 3;
     limits.max_source_scope_records = 0;
     let failure = run(Exit::Success, 3, limits, LossPolicy::preserve_or_fail()).unwrap_err();
     assert_source_scope_bundle_unpublished(&failure);
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort)
+            if matches!(
+                abort.cause(),
+                ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::SourceScopeRecordCount,
+                    value: 1,
+                    limit: 0,
+                    ..
+                })
+            )
+    ));
 }
 
 #[test]

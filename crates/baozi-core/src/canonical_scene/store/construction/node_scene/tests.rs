@@ -246,10 +246,10 @@ pub(super) fn successful_parts(
         NodeSceneConstructionTerminal::Success(parts) => parts,
         NodeSceneConstructionTerminal::Rejected(failure) => {
             panic!(
-                "valid node Scene rejected: class={:?}, code={}, store={:?}",
+                "valid node Scene rejected: class={:?}, code={}, resources={:?}",
                 terminal_failure_class(failure.terminal_cause),
                 terminal_failure_code(failure.terminal_cause),
-                failure.snapshot.as_ref().dimension(0),
+                failure.resources,
             )
         }
     }
@@ -357,7 +357,7 @@ fn dropping_a_typed_candidate_releases_all_retained_storage() {
         .unwrap();
     assert!(completed.output.is_none());
     assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
-    assert!(completed.resources.as_ref().peak_live_bytes() >= retained);
+    assert!(completed.resources.peak_live_bytes() >= retained);
 }
 
 #[test]
@@ -511,16 +511,12 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
                 .authored_transform();
             assert!(inspected.has_same_authored_bits(transforms[local]));
         }
-        let ledger = parts.report.snapshot.as_ref();
+        let resources = parts.report.resources;
         assert_eq!(parts.report.terminal_cause, StoreTerminalCause::Success);
 
-        assert!(ledger.peak_live_bytes() > 0);
-
-        let dimension = ledger.dimension(0).expect("actual Scene work dimension");
-        assert!(dimension.attempted() > 0);
-        assert_eq!(dimension.consumed(), dimension.attempted());
-
-        assert!(dimension.peak_live_bytes() > 0);
+        assert!(resources.peak_live_bytes() > 0);
+        assert!(resources.attempted_work() > 0);
+        assert_eq!(resources.consumed_work(), resources.attempted_work());
 
         drop(parts);
     }
@@ -648,7 +644,7 @@ fn many_primitives_materialize_with_primitive_local_fields() {
     assert_eq!(parts.scene.tables.profile.sources.as_ref().sources.len(), 1);
     assert_eq!(profile.source_origins.len(), 1);
     assert_eq!(parts.report.terminal_cause, StoreTerminalCause::Success);
-    assert!(parts.report.snapshot.as_ref().peak_live_bytes() > 0);
+    assert!(parts.report.resources.peak_live_bytes() > 0);
     drop(parts);
 }
 
@@ -912,7 +908,6 @@ fn published_primitive_id_order_matches_logical_enumeration_across_in_place_edit
         }) if expected == source.generation() && actual == generation)
         );
     }
-    drop(parts.report);
     inspect(&source);
     let generation = source.generation();
     drop(source);

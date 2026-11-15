@@ -5,10 +5,10 @@ use baozi_import::{
     AuthorizedDependency, CapabilityStatus, CauseOwner, CompiledOptions, DependencyPolicyError,
     DependencyReference, DependencyRequirement, DependencyResolver, DependencyRoleId,
     DetectionOutcome, DetectionResult, DetectionScope, Format, FormatCapability, FormatDescriptor,
-    FormatEncoding, ImportCause, ImportDimension, ImportFailure, ImportOperationControl,
-    ImportPhase, ImportPlan, ImportReport, ImportRequest, ImportResult, NoFormatOptions,
-    OptionCompileError, OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint,
-    RegistryBuildLimits, RegistryBuildScope, RegistryBuilder, ScopeAbortCause,
+    FormatEncoding, ImportCause, ImportFailure, ImportOperationControl, ImportPhase, ImportPlan,
+    ImportReport, ImportRequest, ImportResult, NoFormatOptions, OptionCompileError,
+    OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
+    RegistryBuildScope, RegistryBuilder, ScopeAbortCause,
 };
 use baozi_io::{
     AssetIo, AssetLength, AssetOpenError, AssetOpenWorkError, AssetPath, AssetReadError,
@@ -336,7 +336,8 @@ impl AssetIo for CancelOnOpenIo {
                 length: EXACT_ASSET_BYTES,
             },
             Some(AssetLength::Exact(EXACT_ASSET_BYTES as u64)),
-        ))
+        )
+        .with_backend_hard_limit(0))
     }
 }
 
@@ -373,7 +374,8 @@ impl AssetIo for CancelOnDependencyOpenIo {
                 length: EXACT_ASSET_BYTES,
             },
             Some(AssetLength::Exact(EXACT_ASSET_BYTES as u64)),
-        ))
+        )
+        .with_backend_hard_limit(0))
     }
 }
 
@@ -467,14 +469,6 @@ fn primary_open_cancellation_precedes_exact_length_charge_capacity_and_reader_en
         ImportPhase::SessionCreated
     );
     assert_eq!(reader_calls.load(Ordering::Acquire), 0);
-
-    let primary = failure
-        .ledger()
-        .dimension(ImportDimension::PrimaryBytes)
-        .unwrap();
-    assert_eq!(primary.attempted(), 0);
-    assert_eq!(primary.consumed(), 0);
-    assert_eq!(primary.peak_live_bytes(), 0);
 }
 
 #[test]
@@ -514,14 +508,6 @@ fn dependency_open_cancellation_precedes_exact_length_charge_capacity_and_reader
     );
     assert_eq!(io.opens.load(Ordering::Acquire), 2);
     assert_eq!(reader_calls.load(Ordering::Acquire), 0);
-
-    let dependency = failure
-        .ledger()
-        .dimension(ImportDimension::DependencyBytes)
-        .unwrap();
-    assert_eq!(dependency.attempted(), 0);
-    assert_eq!(dependency.consumed(), 0);
-    assert_eq!(dependency.peak_live_bytes(), 0);
 }
 
 #[test]
@@ -605,11 +591,4 @@ fn cached_dependency_reuse_admits_cancellation_before_reference_and_resolver_wor
     assert_eq!(late_successes.load(Ordering::Acquire), 0);
     assert_eq!(resolver.calls.load(Ordering::Acquire), 1);
     assert_eq!(io.opens.load(Ordering::Acquire), 2);
-
-    let references = failure
-        .ledger()
-        .dimension(ImportDimension::DependencyReference)
-        .unwrap();
-    assert_eq!(references.attempted(), 1);
-    assert_eq!(references.consumed(), 1);
 }

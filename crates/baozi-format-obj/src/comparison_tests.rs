@@ -1,11 +1,10 @@
 use super::*;
 use baozi_import::{
     CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor,
-    ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure, ImportOperationControl,
-    ImportRequest, ImportRequestLayer, ImportTerminalFailureClass, NoFormatOptions,
-    OptionCompileError, OptionCompileLimits, ParseContext, Probe, ReadConfidence, ReadHint,
-    RegistryBuildLimits, RegistryBuildScope, RegistryBuilder, ResourceLimits,
-    ResourceLimitsOverlay, ScopeAbortCause,
+    ImportCause, ImportConfigOverlay, ImportFailure, ImportOperationControl, ImportRequest,
+    ImportRequestLayer, ImportTerminalFailureClass, NoFormatOptions, OptionCompileError,
+    OptionCompileLimits, ParseContext, Probe, ReadConfidence, ReadHint, RegistryBuildLimits,
+    RegistryBuildScope, RegistryBuilder, ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationToken, ControlCause};
@@ -20,7 +19,7 @@ type ComparisonAction = for<'session, 'inv> fn(
     &CancellationToken,
 ) -> ParseResult<()>;
 
-// Exercise real parser admissions and terminal ledger evidence through the public import API.
+// Exercise real parser admissions and terminal resource usage through the public import API.
 struct ComparisonProbe {
     action: ComparisonAction,
     physical: Arc<AtomicUsize>,
@@ -56,7 +55,7 @@ impl Format for ComparisonProbe {
         context: &mut ParseContext<'_, '_>,
     ) -> ParseResult<()> {
         (self.action)(context, &self.physical, &self.token)?;
-        // Stop before scene submission so the ledger isolates the comparison work.
+        // Stop before scene submission so resource usage isolates the comparison work.
         Err(context.format_failure(crate::ObjFailure::internal("comparison-test-stop")))
     }
 }
@@ -90,18 +89,15 @@ fn run(action: ComparisonAction, max_work_units: Option<u64>) -> (ImportFailure,
             b"comparison fixture",
             ImportOperationControl::default().with_cancellation(token),
         )
-        .expect_err("the comparison probe always returns terminal ledger evidence")
+        .expect_err("the comparison probe always returns terminal resource usage")
         .into_operation_failure()
         .expect("ordinary comparison failure");
     (failure, physical.load(AtomicOrdering::Relaxed))
 }
 
 fn counts(failure: &ImportFailure) -> (u64, u64) {
-    let row = failure
-        .ledger()
-        .dimension(ImportDimension::WorkUnits)
-        .unwrap();
-    (row.attempted(), row.consumed())
+    let usage = failure.resource_usage();
+    (usage.attempted_work(), usage.consumed_work())
 }
 
 fn baseline() -> u64 {

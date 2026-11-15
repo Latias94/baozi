@@ -334,8 +334,8 @@ fn observed_root_calls_preserve_their_explicit_poll_policy_and_bound_numeric_pre
                 context.complete_observed(positions, [1])?;
                 context.complete_direct(positions, [1])?;
                 context.charge_observed(positions, [1])?;
-                let snapshot = context.dimension_state(key)?;
-                assert_eq!((snapshot.attempted(), snapshot.consumed()), (6, 5));
+                let state = context.dimension_state(key)?;
+                assert_eq!((state.attempted(), state.consumed()), (6, 5));
                 assert_eq!(context.work_counters(key)?, (6, 5, 0));
                 context.parts.work.check_quiescent().unwrap();
                 Ok(())
@@ -492,13 +492,8 @@ fn importer_return_settles_the_original_caught_unwind_without_polling() {
         matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
         if cause.class() == StorePreparationFailureClass::ProductGraph && cause.code() == ABANDONED)
     );
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (1, 0));
-    drop(finished);
+    let work = finished.resources;
+    assert_eq!((work.attempted_work(), work.consumed_work()), (1, 0));
 }
 
 #[test]
@@ -646,7 +641,6 @@ fn live_owner_rejection_preserves_the_original_storage_and_ledger() {
         .finish_without_output(None, test_final_progress())
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-    drop(finished);
 }
 
 #[test]

@@ -147,7 +147,6 @@ fn public_deformation_reads_gltf_palettes_variable_influences_and_morphs_without
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
-    drop(parts.report);
 }
 
 fn deformation_scene() -> NodeSceneSuccessParts {
@@ -554,7 +553,6 @@ fn public_deformation_preserves_presence_identity_order_corrections_and_payload_
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
-    drop(parts.report);
 }
 
 #[test]
@@ -614,7 +612,6 @@ fn public_deformation_random_reads_decode_only_the_selected_row() {
     assert!(tables().morph_delta_at(usize::MAX).is_err());
     assert_eq!(take_row_read_count_for_test(), 0);
     drop(scene);
-    drop(parts.report);
 }
 
 #[test]
@@ -704,5 +701,4 @@ fn public_deformation_checked_lookups_validate_generation_owner_then_range() {
         valid.id()
     );
     drop(scene);
-    drop(parts.report);
 }

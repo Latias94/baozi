@@ -7,7 +7,7 @@ use baozi_gltf_conformance_consumer::{
     compile, import_embedded, import_from_io, register, selected_fixtures,
 };
 use baozi_import::{
-    DependencyPolicyError, ImportCause, ImportDimension, ImportEvidence, ImportPhase,
+    DependencyPolicyError, ImportCause, ImportEvidence, ImportPhase,
     ImportRunError, ScopeAbortCause, SourceScopeEntityKind, SourceScopeSelectionRequest,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
@@ -270,17 +270,6 @@ fn original_shared_profile_has_literal_geometry_through_three_resource_paths() -
         drop((request, registry, io, bytes, binary, reference));
         assert_baozi_geometry(&observation.facts);
         assert_selected_evidence(&observation.evidence);
-        let opens = observation
-            .evidence
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .expect("asset-open dimension")
-            .consumed();
-        assert_eq!(
-            opens,
-            if container == "external" { 2 } else { 0 },
-            "{container}"
-        );
     }
     Ok(())
 }

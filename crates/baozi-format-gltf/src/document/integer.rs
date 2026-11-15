@@ -331,11 +331,8 @@ mod tests {
     }
 
     fn work(failure: &ImportFailure) -> (u64, u64) {
-        let counter = failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .expect("configured work dimension");
-        (counter.attempted(), counter.consumed())
+        let usage = failure.resource_usage();
+        (usage.attempted_work(), usage.consumed_work())
     }
 
     fn admission_work(text: &str) -> TestResult<u64> {

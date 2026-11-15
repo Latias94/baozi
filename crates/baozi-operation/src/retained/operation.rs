@@ -1,4 +1,4 @@
-//! One invocation owns execution, final control, and its retained snapshot.
+//! One invocation owns execution, final control, and its resource usage.
 
 use super::{PreparationFailureClass, PreparationFailureCode};
 use crate::coordinator::OperationPollCheckpoint;

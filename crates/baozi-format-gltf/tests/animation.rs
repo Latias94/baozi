@@ -59,12 +59,6 @@ fn imports_node_trs_animation_with_source_order_and_exact_payloads() -> TestResu
     )?;
 
     assert!(diagnostics.is_empty());
-    let animation_cells = report
-        .ledger()
-        .dimension(ImportDimension::AnimationCells)
-        .expect("animation cells are configured");
-    assert_eq!(animation_cells.attempted(), ANIMATION_CELLS);
-    assert_eq!(animation_cells.attempted(), ANIMATION_CELLS);
 
     let snapshot = scene_snapshot(&report);
     let preview = snapshot.preview();
@@ -141,12 +135,6 @@ fn duplicate_node_animation_target_fails_before_payload_admission() -> TestResul
         GltfFailureCode::InvalidDocument,
         Some("duplicate animation target"),
     )?;
-    let animation_cells = failure
-        .ledger()
-        .dimension(ImportDimension::AnimationCells)
-        .expect("animation cells are configured");
-    assert_eq!(animation_cells.attempted(), 0);
-    assert_eq!(animation_cells.consumed(), 0);
     Ok(())
 }
 
@@ -171,14 +159,6 @@ fn matrix_authored_node_animation_is_rejected_before_payload_admission() -> Test
         GltfFailureCode::InvalidDocument,
         Some("matrix-authored node"),
     )?;
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .expect("animation cells are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -203,14 +183,6 @@ fn animation_output_count_is_rejected_before_payload_admission() -> TestResult<(
         GltfFailureCode::InvalidDocument,
         Some("output accessor count"),
     )?;
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .expect("animation cells are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -233,20 +205,6 @@ fn animation_accessor_byte_stride_fails_before_dependency_io() -> TestResult<()>
             GltfFailureCode::InvalidDocument,
             Some("byteStride"),
         )?;
-        let animation_cells = failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .expect("animation cells are configured");
-        assert_eq!(animation_cells.attempted(), 0);
-        assert_eq!(animation_cells.consumed(), 0);
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .expect("dependency references are configured")
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }
@@ -269,12 +227,6 @@ fn non_finite_animation_payload_is_rejected_without_committing_cells() -> TestRe
         GltfFailureCode::InvalidDocument,
         Some("non-finite animation value"),
     )?;
-    let animation_cells = failure
-        .ledger()
-        .dimension(ImportDimension::AnimationCells)
-        .expect("animation cells are configured");
-
-    assert!(animation_cells.attempted() < ANIMATION_CELLS);
     Ok(())
 }
 
@@ -367,17 +319,12 @@ fn animation_cell_budget_is_admitted_before_accessor_reading() -> TestResult<()>
 
     assert!(diagnostics.is_empty());
     assert_resource_limit(&failure, "max_animation_cells");
-    let cells = failure
-        .ledger()
-        .dimension(ImportDimension::AnimationCells)
-        .unwrap();
-    assert_eq!((cells.attempted(), cells.consumed()), (0, 0));
 
     Ok(())
 }
 
 #[test]
-fn animation_cancellation_preserves_cell_prefix_and_releases_storage() -> TestResult<()> {
+fn animation_materialization_cancellation_is_between_real_payload_errors() -> TestResult<()> {
     let document = animation_glb(base_animation_json(), &base_animation_bin());
     let (calibration, diagnostics, total_polls) =
         controlled_animation_result(&document, GltfTestOptions::memory(), None)?;
@@ -385,44 +332,42 @@ fn animation_cancellation_preserves_cell_prefix_and_releases_storage() -> TestRe
     let _report = calibration?;
     assert!(total_polls > 0);
 
-    let mut cancelled = None;
-    for cancel_on in 1..=total_polls {
+    let mut boundaries = Vec::new();
+    for (offset, reason) in [
+        (0, "non-finite animation time"),
+        (132, "non-finite animation out tangent"),
+    ] {
+        let mut binary = base_animation_bin();
+        write_f32(&mut binary, offset, f32::NAN);
+        let malformed = animation_glb(base_animation_json(), &binary);
         let (result, diagnostics, polls) =
-            controlled_animation_result(&document, GltfTestOptions::memory(), Some(cancel_on))?;
+            controlled_animation_result(&malformed, GltfTestOptions::memory(), None)?;
         assert!(diagnostics.is_empty());
-        let failure = match result {
-            Ok(_) => continue,
-            Err(error) => error.into_operation_failure()?,
-        };
-        assert_eq!(polls, cancel_on);
-        assert_signal_cancelled(&failure);
-        let animation_cells = failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .expect("animation cells are configured");
-        if animation_cells.attempted() > 0 && animation_cells.attempted() < ANIMATION_CELLS {
-            cancelled = Some(failure);
-            break;
-        }
+        assert_gltf_failure(
+            &expected_error(result)?,
+            GltfFailureCode::InvalidDocument,
+            Some(reason),
+        )?;
+        boundaries.push((polls, malformed));
     }
-
-    let failure =
-        cancelled.expect("a calibrated poll must cancel during animation materialization");
-    let animation_cells = failure
-        .ledger()
-        .dimension(ImportDimension::AnimationCells)
-        .expect("animation cells are configured");
-
-    assert!(animation_cells.attempted() < ANIMATION_CELLS);
-    assert!(
-        failure.source_scope_record().is_some(),
-        "source-scope evidence must survive a later cancellation"
-    );
+    let cancel_on = boundaries[0].0 + (boundaries[1].0 - boundaries[0].0) / 2;
+    assert!(boundaries[0].0 < cancel_on && cancel_on < boundaries[1].0);
+    assert!(cancel_on < total_polls);
+    for bytes in [&document, &boundaries[1].1] {
+        let (result, diagnostics, polls) =
+            controlled_animation_result(bytes, GltfTestOptions::memory(), Some(cancel_on))?;
+        assert!(diagnostics.is_empty());
+        assert_eq!(polls, cancel_on);
+        let failure = expected_error(result)?;
+        assert_signal_cancelled(&failure);
+        assert!(failure.source_scope_record().is_some());
+    }
     Ok(())
 }
 
 #[test]
-fn filtered_animation_cancellation_preserves_duration_only_prefix_and_evidence() -> TestResult<()> {
+fn filtered_animation_cancellation_preserves_published_loss_and_source_evidence() -> TestResult<()>
+{
     const LOSS_CODE: &str = "gltf.animation_channel_outside_scene_omitted";
 
     let document = filtered_animation_glb();
@@ -445,18 +390,14 @@ fn filtered_animation_cancellation_preserves_duration_only_prefix_and_evidence()
         };
         assert_eq!(polls, cancel_on);
         assert_signal_cancelled(&failure);
-        let animation_cells = failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .expect("animation cells are configured");
-        if animation_cells.attempted() == 2 {
+        if failure.source_scope_record().is_some() && !failure.loss_evidence().is_empty() {
             cancelled = Some((failure, diagnostics));
             break;
         }
     }
 
-    let (failure, diagnostics) = cancelled
-        .expect("a calibrated poll must cancel after the duration-only time axis is consumed");
+    let (failure, diagnostics) =
+        cancelled.expect("a calibrated poll must cancel after loss and source-scope publication");
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(diagnostics[0].code().as_str(), LOSS_CODE);
     assert_source_channel_loss(
@@ -491,14 +432,6 @@ fn morph_weight_animation_without_mesh_is_rejected() -> TestResult<()> {
         GltfFailureCode::InvalidDocument,
         Some("meshless node"),
     )?;
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .unwrap()
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -590,14 +523,6 @@ fn mixed_target_animation_requires_source_semantic_loss_authority() -> TestResul
                     if code.as_str() == "gltf.animation_channel_outside_scene_omitted"
             )
     ));
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .expect("animation cells are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -676,12 +601,6 @@ fn source_scope_preserves_filtered_animation_and_source_order() -> TestResult<()
         "gltf.animation_channel_outside_scene_omitted",
         ImportLossDisposition::Applied,
     );
-    let animation_cells = report
-        .ledger()
-        .dimension(ImportDimension::AnimationCells)
-        .expect("animation cells are configured");
-    assert_eq!(animation_cells.attempted(), FILTERED_ANIMATION_CELLS);
-    assert_eq!(animation_cells.attempted(), FILTERED_ANIMATION_CELLS);
     let record = report
         .source_scope_record()
         .expect("glTF projection must publish source-scope evidence");
@@ -782,11 +701,6 @@ fn filtered_animation_cell_budget_fails_before_duration_or_payload_reading() -> 
     );
     assert!(failure.source_scope_record().is_some());
     assert_resource_limit(&failure, "max_animation_cells");
-    let cells = failure
-        .ledger()
-        .dimension(ImportDimension::AnimationCells)
-        .unwrap();
-    assert_eq!((cells.attempted(), cells.consumed()), (0, 0));
 
     Ok(())
 }
@@ -831,14 +745,6 @@ fn source_scope_budget_fails_before_scene_publication() -> TestResult<()> {
             assert_resource_limit(&failure, "source-scope-items");
         }
         assert!(failure.source_scope_record().is_none());
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::AnimationCells)
-                .expect("animation cells are configured")
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }

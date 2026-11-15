@@ -92,16 +92,16 @@ impl<
         &self,
         dimension: usize,
     ) -> Result<RetainedStoreDimensionState, StoreInvocationError<D>> {
-        let snapshot = runtime_ledger(
+        let state = runtime_ledger(
             self.parts.ordinary.failure,
             self.parts
                 .work
                 .dimension_state(&self.parts.ordinary.storage, dimension),
         )?;
         Ok(RetainedStoreDimensionState {
-            attempted: snapshot.attempted(),
-            consumed: snapshot.consumed(),
-            live_bytes: snapshot.current_live_bytes(),
+            attempted: state.attempted(),
+            consumed: state.consumed(),
+            live_bytes: state.current_live_bytes(),
         })
     }
 }

@@ -2288,11 +2288,6 @@ mod tests {
                 abort.cause(), ScopeAbortCause::ResourceLimit { resource: "test-line", limit: 4 }
             ))
         );
-        let decode = failure
-            .ledger()
-            .dimension(ImportDimension::DecodeWork)
-            .unwrap();
-        assert!(decode.consumed() <= 8);
     }
 
     fn collect_lines<'input, 'session>(
@@ -2362,7 +2357,7 @@ mod tests {
     }
 
     #[test]
-    fn batch_work_admission_rejects_before_text_construction() {
+    fn batch_work_admission_rejects_before_text_scanning() {
         let limits = ResourceLimits {
             max_decode_work: TEXT_INPUT_WORK_CHUNK_BYTES as u64 - 1,
             ..ResourceLimits::default()
@@ -2373,19 +2368,21 @@ mod tests {
             limits,
             false,
         );
+        let probe = ScanProbeGuard::install(ScanPass::Planning, CancellationToken::new());
         let failure = read_failure(&plan, &vec![b'a'; 2 * TEXT_INPUT_WORK_CHUNK_BYTES]);
         assert!(
             matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
-                abort.cause(), ScopeAbortCause::Ledger(_)
+                abort.cause(),
+                ScopeAbortCause::Ledger(baozi_operation::LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::DecodeWork,
+                    class: baozi_operation::CounterClass::Attempted,
+                    value,
+                    limit,
+                }) if *value == TEXT_INPUT_WORK_CHUNK_BYTES as u64
+                    && *limit == TEXT_INPUT_WORK_CHUNK_BYTES as u64 - 1
             ))
         );
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DecodedTextBytes)
-                .map_or(0, |evidence| evidence.peak_live_bytes()),
-            0
-        );
+        assert!(probe.endpoints().is_empty());
     }
 
     #[test]
@@ -2444,13 +2441,6 @@ mod tests {
                     "{failure:?}"
                 );
             }
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DecodedTextBytes)
-                    .map_or(0, |evidence| evidence.peak_live_bytes()),
-                0,
-            );
         }
     }
 
@@ -2473,13 +2463,6 @@ mod tests {
             matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
                 abort.cause(), ScopeAbortCause::ResourceLimit { resource: "selected-raw", limit: 1 }
             ))
-        );
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DecodeWork)
-                .map_or(0, |evidence| evidence.consumed()),
-            0,
         );
     }
 

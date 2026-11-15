@@ -174,7 +174,7 @@ fn assert_import_eq(left: &ImportReport, right: &ImportReport) {
     assert_eq!(left.diagnostic_summary(), right.diagnostic_summary());
     assert!(left.optional_dependency_evidence().is_empty());
     assert!(right.optional_dependency_evidence().is_empty());
-    assert_eq!(left.ledger(), right.ledger());
+    assert_eq!(left.resource_usage(), right.resource_usage());
     assert_eq!(left.last_completed(), right.last_completed());
     assert_scene_content_eq(left.scene(), right.scene());
 }

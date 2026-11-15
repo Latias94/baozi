@@ -83,30 +83,7 @@ fn imports_one_triangle_binary_stl_through_session() -> TestResult {
         "0x00000000,0x00000000,0x3f800000"
     )));
     assert!(report.diagnostics().is_empty());
-    assert!(
-        report
-            .ledger()
-            .dimension(ImportDimension::ScratchBytes)
-            .expect("STL binary scratch storage")
-            .peak_live_bytes()
-            > 0
-    );
-    assert!(
-        report
-            .ledger()
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .expect("STL binary scene storage")
-            .peak_live_bytes()
-            > 0
-    );
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::DecodeWork)
-            .expect("binary decode work")
-            .attempted(),
-        bytes.len() as u64
-    );
+    assert!(report.resource_usage().peak_live_bytes() > 0);
     Ok(())
 }
 
@@ -178,7 +155,8 @@ fn non_finite_binary_float_reaches_canonical_validation() {
                 &baozi_import::SceneValidationError::NonFiniteAttributeValue { attribute, scalar }
             )
         );
-        let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+        let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause()
+        else {
             panic!("expected canonical authoring rejection")
         };
         assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
@@ -198,26 +176,6 @@ fn face_limit_is_checked_before_binary_allocation() {
         baozi_import::ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
             class: baozi_operation::CounterClass::Attempted, dimension: ImportDimension::Faces, value: 1, limit: 0,
         })))
-    );
-    for (dimension, attempted) in [
-        (ImportDimension::Faces, 1),
-        (ImportDimension::Vertices, 0),
-        (ImportDimension::Meshes, 0),
-    ] {
-        let row = failure.ledger().dimension(dimension).unwrap();
-        assert_eq!(
-            (row.attempted(), row.consumed()),
-            (attempted, 0),
-            "{dimension:?}"
-        );
-    }
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .unwrap()
-            .peak_live_bytes(),
-        0
     );
 }
 
@@ -278,11 +236,7 @@ fn binary_decode_budget_is_exact_and_denies_the_next_batch_before_growth() {
     exact.max_decode_work = 184;
     let report = import_bytes_with_limits("binary-exact-envelope.stl", &bytes, exact)
         .expect("exact binary envelope");
-    let row = report
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .unwrap();
-    assert_eq!((row.attempted(), row.consumed()), (184, 0));
+    assert_eq!(report.scene().mesh_count(), 1);
     let mut below = ResourceLimits::default();
     below.max_decode_work = 183;
     let failure = import_bytes_with_limits("binary-short-envelope.stl", &bytes, below)
@@ -292,27 +246,5 @@ fn binary_decode_budget_is_exact_and_denies_the_next_batch_before_growth() {
         baozi_import::ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
             class: baozi_operation::CounterClass::Attempted, dimension: ImportDimension::DecodeWork, value: 184, limit: 183,
         })))
-    );
-    let decode = failure
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .unwrap();
-    assert_eq!((decode.attempted(), decode.consumed()), (184, 0));
-    for dimension in [
-        ImportDimension::Faces,
-        ImportDimension::Vertices,
-        ImportDimension::Records,
-        ImportDimension::Meshes,
-    ] {
-        let row = failure.ledger().dimension(dimension).unwrap();
-        assert_eq!((row.attempted(), row.consumed()), (0, 0), "{dimension:?}");
-    }
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .unwrap()
-            .peak_live_bytes(),
-        0
     );
 }

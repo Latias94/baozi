@@ -14,8 +14,8 @@ mod exclusive;
 pub(crate) use borrowed::{LedgerReadView, LedgerView};
 pub(crate) use exclusive::{ExclusiveStorage, ExclusiveWork};
 mod reservation;
-mod snapshot;
 mod storage;
+mod usage;
 mod work;
 pub(crate) use storage::LedgerIdentity;
 use storage::{DynamicStorage, StorageGuard, StorageOwner, StorageView, StorageViewMut};
@@ -28,8 +28,7 @@ use reservation::ReservationCore;
 pub(crate) use reservation::RetainedStorageAttribution;
 pub use reservation::RetainedStorageAttributionError;
 
-pub use snapshot::{DimensionSnapshot, LedgerSnapshot, StoreResourceUsage};
-use snapshot::{take_final_snapshot, validate_final_snapshot_shape};
+pub use usage::StoreResourceUsage;
 
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -84,14 +83,14 @@ fn test_take_evidence_over_envelope_failure() -> bool {
     FAIL_NEXT_EVIDENCE_OVER_ENVELOPE.with(|failpoint| failpoint.replace(false))
 }
 
-/// Default hard limit for ledger-owned evidence indexes and staging storage.
+/// Default hard limit for ledger-owned evidence storage.
 pub const DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT: u64 = 1024 * 1024;
 
 /// Identifies the internal evidence storage that could not be admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LedgerEvidencePurpose {
-    /// Frozen dimension policy and final dimension evidence.
+    /// Original work and storage rows with their frozen dimension policies.
     Dimensions,
     /// Retained semantic progress state.
     Progress,
@@ -103,8 +102,8 @@ pub enum LedgerEvidencePurpose {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LedgerEvidenceError {
-    /// Frozen work and storage rows no longer match their preadmitted snapshot buffers.
-    SnapshotShapeMismatch,
+    /// The original ledger storage owner is unavailable or inconsistent.
+    StateShapeMismatch,
     /// A tracked storage owner no longer matches the exact capacity bytes it must release.
     TrackedStorageCoverageMismatch {
         purpose: LedgerEvidencePurpose,
@@ -132,9 +131,7 @@ pub enum LedgerEvidenceError {
 impl fmt::Display for LedgerEvidenceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::SnapshotShapeMismatch => {
-                formatter.write_str("ledger snapshot shape is inconsistent")
-            }
+            Self::StateShapeMismatch => formatter.write_str("ledger storage state is inconsistent"),
             Self::TrackedStorageCoverageMismatch {
                 purpose,
                 retained_bytes,
@@ -172,7 +169,7 @@ impl std::error::Error for LedgerEvidenceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Capacity { cause, .. } => Some(cause),
-            Self::SnapshotShapeMismatch
+            Self::StateShapeMismatch
             | Self::TrackedStorageCoverageMismatch { .. }
             | Self::LimitExceeded { .. }
             | Self::AllocationFailed { .. } => None,
@@ -330,7 +327,6 @@ struct DimensionEntry<D> {
 pub struct LedgerLimits<D> {
     dimensions: Vec<DimensionEntry<D>>,
     work_dimensions: Vec<WorkEntry<D>>,
-    dimension_snapshot_staging: Option<Vec<DimensionSnapshot>>,
     operation_live_byte_limit: u64,
     evidence_byte_limit: u64,
     current_administrative_bytes: u64,
@@ -363,39 +359,11 @@ impl<D: Copy> LedgerLimits<D> {
         )
     }
 
-    /// Admits the original numeric rows under the supplied evidence ceiling, without report backing.
-    pub fn for_resource_usage(
-        operation_live_byte_limit: u64,
-        evidence_byte_limit: u64,
-        dimensions: impl ExactSizeIterator<Item = (D, DimensionPolicy)>,
-    ) -> Result<Self, LedgerLimitsError<D>> {
-        Self::from_dimensions(
-            operation_live_byte_limit,
-            evidence_byte_limit,
-            dimensions,
-            None,
-        )
-    }
-
     /// Admits each actual numeric backing once under the independent evidence ceiling.
     pub fn with_evidence_byte_limit(
         operation_live_byte_limit: u64,
         evidence_byte_limit: u64,
         dimensions: impl ExactSizeIterator<Item = (D, DimensionPolicy)>,
-    ) -> Result<Self, LedgerLimitsError<D>> {
-        Self::from_dimensions(
-            operation_live_byte_limit,
-            evidence_byte_limit,
-            dimensions,
-            Some(Vec::new()),
-        )
-    }
-
-    fn from_dimensions(
-        operation_live_byte_limit: u64,
-        evidence_byte_limit: u64,
-        dimensions: impl ExactSizeIterator<Item = (D, DimensionPolicy)>,
-        mut staging: Option<Vec<DimensionSnapshot>>,
     ) -> Result<Self, LedgerLimitsError<D>> {
         let count = dimensions.len();
         let mut frozen = Vec::new();
@@ -416,9 +384,6 @@ impl<D: Copy> LedgerLimits<D> {
         }
         admit!(&mut frozen);
         admit!(&mut work_dimensions);
-        if let Some(staging) = staging.as_mut() {
-            admit!(staging);
-        }
         for (dimension, policy) in dimensions {
             validate_dimension_policy(dimension, policy)?;
             frozen.push(DimensionEntry {
@@ -431,14 +396,10 @@ impl<D: Copy> LedgerLimits<D> {
                 policy: WorkPolicy::from(policy),
                 state: WorkDimensionState::default(),
             });
-            if let Some(staging) = staging.as_mut() {
-                staging.push(DimensionSnapshot::default());
-            }
         }
         Ok(Self {
             dimensions: frozen,
             work_dimensions,
-            dimension_snapshot_staging: staging,
             operation_live_byte_limit,
             evidence_byte_limit,
             current_administrative_bytes,
@@ -464,7 +425,7 @@ pub enum LedgerCause<D> {
     DimensionPolicyShapeMismatch { dimension: D },
     /// The dimension is a counter and cannot reserve byte capacity.
     DimensionNotReservable { dimension: D },
-    /// Checked arithmetic overflowed without mutating the prior snapshot.
+    /// Checked arithmetic overflowed without mutating the prior state.
     ArithmeticOverflow { class: CounterClass, dimension: D },
     /// A checked counter crossed its frozen effective bound.
     LimitExceeded {
@@ -499,8 +460,8 @@ pub enum LedgerCause<D> {
     OutstandingLinearWorkPermits { count: u64 },
     /// Internal evidence storage could not be admitted or allocated safely.
     Evidence { cause: LedgerEvidenceError },
-    /// Final snapshot staging no longer matches the frozen dimension rows.
-    FinalSnapshotShapeMismatch,
+    /// The original work, storage, or administrative state is inconsistent.
+    StateShapeMismatch,
 }
 
 impl<D: fmt::Debug> fmt::Display for LedgerCause<D> {
@@ -566,8 +527,8 @@ impl<D: fmt::Debug> fmt::Display for LedgerCause<D> {
                 write!(formatter, "{count} linear work permits remain active")
             }
             Self::Evidence { cause } => write!(formatter, "ledger evidence failed: {cause}"),
-            Self::FinalSnapshotShapeMismatch => {
-                formatter.write_str("final snapshot staging does not match ledger rows")
+            Self::StateShapeMismatch => {
+                formatter.write_str("ledger work, storage, or administrative state is inconsistent")
             }
         }
     }
@@ -629,7 +590,6 @@ impl DimensionState {
 #[derive(Debug)]
 pub(crate) struct LedgerState<D> {
     dimensions: Vec<DimensionEntry<D>>,
-    dimension_snapshot_staging: Option<Vec<DimensionSnapshot>>,
     header: LedgerHeader,
 }
 
@@ -731,16 +691,6 @@ impl<D> LedgerTestProbe<D> {
             .upgrade()
             .map_or(0, |state| lock(&state).current_live_bytes)
     }
-
-    pub(crate) fn terminal_backing_capacity(&self) -> usize {
-        self.state.upgrade().map_or(0, |state| {
-            let state = lock(&state);
-            state
-                .dimension_snapshot_staging
-                .as_ref()
-                .map_or(0, Vec::capacity)
-        })
-    }
 }
 
 impl<O, D> fmt::Debug for Ledger<O, D> {
@@ -759,7 +709,6 @@ where
         let LedgerLimits {
             dimensions,
             work_dimensions,
-            dimension_snapshot_staging,
             operation_live_byte_limit,
             evidence_byte_limit,
             current_administrative_bytes,
@@ -770,7 +719,6 @@ where
             work: WorkState::new(work_dimensions),
             state: DynamicStorage::Inline(Some(LedgerState {
                 dimensions,
-                dimension_snapshot_staging,
                 header: LedgerHeader {
                     current_live_bytes: 0,
                     peak_live_bytes: 0,
@@ -793,7 +741,7 @@ where
             state: Arc::downgrade(
                 self.state
                     .shared()
-                    .expect("retained startup has issued storage"),
+                    .expect("real storage admission has issued a shared owner"),
             ),
         }
     }
@@ -1010,7 +958,7 @@ where
         let row = state
             .dimensions
             .get(position)
-            .ok_or(LedgerCause::FinalSnapshotShapeMismatch)?;
+            .ok_or(LedgerCause::StateShapeMismatch)?;
         let limit = row
             .policy
             .live_byte_limit
@@ -1068,13 +1016,6 @@ where
         let buffers = [
             capacity_bytes(&self.work.rows).ok()?,
             capacity_bytes(&storage.dimensions).ok()?,
-            storage
-                .dimension_snapshot_staging
-                .as_ref()
-                .map(capacity_bytes)
-                .transpose()
-                .ok()?
-                .unwrap_or(0),
             progress_bytes,
             if self.state.shared().is_some() {
                 u64::try_from(size_of::<Mutex<Option<LedgerState<D>>>>()).ok()?
@@ -1085,7 +1026,7 @@ where
         buffers.into_iter().try_fold(0_u64, u64::checked_add)
     }
 
-    /// Copies one dimension's scalar evidence without allocating a full snapshot.
+    /// Reads one dimension's actual work and storage state.
     #[cfg(test)]
     pub(crate) fn dimension_state(
         &self,
@@ -1103,16 +1044,6 @@ where
         self.as_read().terminal_residue_cause()
     }
 
-    pub(crate) fn take_terminal_snapshot(
-        &mut self,
-        progress_bytes: u64,
-    ) -> Result<(LedgerSnapshot, Option<LedgerCause<D>>), LedgerCause<D>> {
-        let cause = self.terminal_facts_cause(progress_bytes);
-        let snapshot = take_final_snapshot(&mut self.state.write(), &self.work)
-            .map_err(|fallback| cause.clone().unwrap_or(fallback))?;
-        Ok((snapshot, cause))
-    }
-
     pub(crate) fn take_terminal_resource_usage(
         &self,
         progress_bytes: u64,
@@ -1120,7 +1051,7 @@ where
         scratch_dimension: usize,
     ) -> Result<(StoreResourceUsage, Option<LedgerCause<D>>), LedgerCause<D>> {
         let cause = self.terminal_facts_cause(progress_bytes);
-        let usage = snapshot::resource_usage(
+        let usage = usage::resource_usage(
             &self.state.read(),
             &self.work,
             work_dimension,
@@ -1136,7 +1067,7 @@ where
         let storage = self.state.read();
         cause.or_else(|| {
             (known != Some(storage.current_administrative_bytes))
-                .then_some(LedgerCause::FinalSnapshotShapeMismatch)
+                .then_some(LedgerCause::StateShapeMismatch)
         })
     }
 
@@ -1197,6 +1128,23 @@ fn validate_dimension_state<D: Copy>(
             value: state.current_live_bytes,
             limit,
         });
+    }
+    Ok(())
+}
+
+fn validate_rows<D>(
+    rows: &[WorkEntry<D>],
+    header: &work::WorkHeader,
+    dimensions: usize,
+) -> Result<(), LedgerCause<D>> {
+    if header.integrity_fault {
+        return Err(LedgerCause::StateShapeMismatch);
+    }
+    if header.producer_open || rows.iter().any(|row| row.state.pending_consumed != 0) {
+        return Err(LedgerCause::OutstandingLinearWorkPermits { count: 1 });
+    }
+    if rows.len() != dimensions {
+        return Err(LedgerCause::StateShapeMismatch);
     }
     Ok(())
 }

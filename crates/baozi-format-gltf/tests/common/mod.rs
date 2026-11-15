@@ -84,8 +84,12 @@ pub struct GltfTestOptions {
 
 impl GltfTestOptions {
     pub fn memory() -> Self {
+        // A dependency request must fail in the ledger before an optional resolver denial
+        // can hide it. Specific content/control errors therefore also prove pre-IO order.
+        let mut limits = ResourceLimits::default();
+        limits.max_dependency_references = 0;
         Self {
-            limits: ResourceLimits::default(),
+            limits,
             loss_policy: LossPolicy::preserve_or_fail(),
             allow_dependencies: false,
         }
@@ -201,9 +205,11 @@ pub fn expected_error(result: ImportResult<ImportReport>) -> TestResult<ImportFa
 }
 
 pub fn sidecar_options() -> GltfTestOptions {
-    let mut options = GltfTestOptions::memory();
-    options.allow_dependencies = true;
-    options
+    GltfTestOptions {
+        limits: ResourceLimits::default(),
+        loss_policy: LossPolicy::preserve_or_fail(),
+        allow_dependencies: true,
+    }
 }
 
 pub fn glb_with_json(json: &[u8]) -> Vec<u8> {

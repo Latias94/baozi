@@ -18,9 +18,11 @@ type Execution<'a> = StoreOutputExecution<'a, TestOwner, TestProgress, TestUnit,
 
 #[test]
 fn inline_storage_has_no_shared_header_allocation_or_size_ceiling() {
-    let (mut operation, _) = direct_operation(OperationControl::default(), 8);
-    let probe = operation.test_shared_probe();
-    let before = probe.current_live_bytes();
+    let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
+    let before = operation
+        .dimension(keys.retained_dimension)
+        .unwrap()
+        .current_live_bytes();
     let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
     crate::retained::fail_next_final_owner_allocation();
     let storage = operation
@@ -38,6 +40,7 @@ fn inline_storage_has_no_shared_header_allocation_or_size_ceiling() {
                 .map_err(StoreOutputStorageBuildError::into_runtime)
         })
         .unwrap();
+    let probe = operation.test_shared_probe();
     let actual = storage.as_ref().0.capacity() as u64;
     assert_eq!(storage.as_ref().0.as_slice(), &[7]);
     assert_eq!(storage.as_ref().1, [11; 4096]);
@@ -73,21 +76,32 @@ fn inline_storage_destroys_payload_before_refund_and_outlives_the_completed_ledg
 
     for complete_first in [false, true] {
         let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
-        let probe = operation.test_shared_probe();
-        let before = probe.current_live_bytes();
+        let before = operation
+            .dimension(keys.retained_dimension)
+            .unwrap()
+            .current_live_bytes();
         let observed = Arc::new(AtomicU64::new(u64::MAX));
         let drops = Arc::new(AtomicUsize::new(0));
-        let payload_probe = operation.test_shared_probe();
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
         let (storage, origin) = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 let storage = execution
-                    .try_retain_inline_storage_prepared::<(), _, Infallible, 1>(
+                    .try_retain_inline_storage_prepared::<_, _, Infallible, 1>(
                         [capacity],
                         1,
                         0,
-                        |execution| execution.run_unit(|| ()).map_err(Into::into),
-                        |(), control| {
+                        |execution| {
+                            execution.run_unit(|| ())?;
+                            Ok(execution
+                                .actions
+                                .context
+                                .parts
+                                .ordinary
+                                .storage
+                                .test_shared_probe()
+                                .expect("the builder owns real backing admission"))
+                        },
+                        |payload_probe, control| {
                             let mut values = Vec::new();
                             values
                                 .try_reserve_exact(capacity.allocator_additional())
@@ -109,6 +123,7 @@ fn inline_storage_destroys_payload_before_refund_and_outlives_the_completed_ledg
                 Ok((storage, execution.origin()))
             })
             .unwrap();
+        let probe = operation.test_shared_probe();
         let actual = storage.as_ref().values.capacity() as u64;
         assert_eq!(storage.as_ref().values, [7]);
         assert_eq!(probe.current_live_bytes(), before + actual);
@@ -120,13 +135,8 @@ fn inline_storage_destroys_payload_before_refund_and_outlives_the_completed_ledg
                 .unwrap();
             assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
             assert!(!probe.is_available());
-            let retained = finished
-                .resources
-                .as_ref()
-                .dimension(keys.retained_dimension)
-                .unwrap();
             assert_eq!(
-                retained.peak_live_bytes(),
+                finished.resources.peak_live_bytes(),
                 capacity.envelope_delta_bytes().unwrap()
             );
             let (storage, generation) = finished.output.unwrap();
@@ -248,20 +258,11 @@ fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
         let finished = operation
             .finish_without_output(None, test_final_progress())
             .unwrap();
-        let retained = finished
-            .resources
-            .as_ref()
-            .dimension(keys.retained_dimension)
-            .unwrap();
-        assert_eq!(retained.peak_live_bytes(), bytes);
-        let work = finished
-            .resources
-            .as_ref()
-            .dimension(keys.work_dimension)
-            .unwrap();
+        assert_eq!(finished.resources.peak_live_bytes(), bytes);
+        let work = finished.resources;
         let expected_work = if release_alias_before_retry { 2 } else { 1 };
         assert_eq!(
-            (work.attempted(), work.consumed()),
+            (work.attempted_work(), work.consumed_work()),
             (expected_work, expected_work)
         );
         if release_alias_before_retry {
@@ -317,12 +318,8 @@ fn output_reservations_cannot_grow_above_their_current_admitted_shape() {
         let finished = operation
             .finish_without_output(None, test_final_progress())
             .unwrap();
-        let work = finished
-            .resources
-            .as_ref()
-            .dimension(keys.work_dimension)
-            .unwrap();
-        assert_eq!((work.attempted(), work.consumed()), (0, 0));
+        let work = finished.resources;
+        assert_eq!((work.attempted_work(), work.consumed_work()), (0, 0));
         assert!(
             matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
             if cause.class() == StorePreparationFailureClass::Ledger)
@@ -333,20 +330,27 @@ fn output_reservations_cannot_grow_above_their_current_admitted_shape() {
 fn run_builder_case(
     work_limit: u64,
     control: OperationControl<TestProgress, TestUnit>,
-    body: impl FnOnce(
-        &mut Execution<'_>,
-        &LedgerTestProbe<TestDimension>,
-    ) -> Result<(), StoreRuntimeError<TestDimension>>,
+    body: impl FnOnce(&mut Execution<'_>) -> Result<(), StoreRuntimeError<TestDimension>>,
 ) -> (
     Result<(), StoreRuntimeError<TestDimension>>,
     (u64, u64, u64),
 ) {
     let (mut operation, keys) = direct_operation(control, work_limit);
-    let probe = operation.test_shared_probe();
-    let before = probe.current_live_bytes();
+    let before = operation
+        .dimension(keys.retained_dimension)
+        .unwrap()
+        .current_live_bytes();
     let mut counters = (0, 0, 0);
+    let mut probe = None;
     let result = operation.with_output_execution(|execution| {
-        let result = body(execution, &probe);
+        let result = body(execution);
+        probe = execution
+            .actions
+            .context
+            .parts
+            .ordinary
+            .storage
+            .test_shared_probe();
         counters = execution
             .actions
             .context
@@ -363,9 +367,17 @@ fn run_builder_case(
             .expect("the builder must resolve its original producer envelope");
         result
     });
-    assert_eq!(probe.current_live_bytes(), before);
+    assert_eq!(
+        operation
+            .dimension(keys.retained_dimension)
+            .unwrap()
+            .current_live_bytes(),
+        before
+    );
     drop(operation);
-    assert!(!probe.is_available());
+    if let Some(probe) = probe {
+        assert!(!probe.is_available());
+    }
     (result, counters)
 }
 
@@ -375,7 +387,7 @@ fn inline_capacity_budget_rejection_does_not_enter_preparation_or_the_builder() 
     let envelope = capacity.envelope_delta_bytes().unwrap();
     let mut prepared = false;
     let mut built = false;
-    let (result, counters) = run_builder_case(8, OperationControl::default(), |execution, _| {
+    let (result, counters) = run_builder_case(8, OperationControl::default(), |execution| {
         execution.actions.context.tighten_dimension_policy(
             execution.policy.retained_dimension,
             crate::DimensionPolicy::reservable_bytes(0, 0, envelope - 1),
@@ -413,7 +425,7 @@ fn inline_capacity_budget_rejection_does_not_enter_preparation_or_the_builder() 
 #[test]
 fn builder_upfront_budget_rejection_records_the_plan_before_running_the_builder() {
     struct Prepared<'a> {
-        ledger: &'a LedgerTestProbe<TestDimension>,
+        ledger: LedgerTestProbe<TestDimension>,
         dropped_at_bytes: &'a Cell<u64>,
     }
     impl Drop for Prepared<'_> {
@@ -423,32 +435,52 @@ fn builder_upfront_budget_rejection_records_the_plan_before_running_the_builder(
     }
 
     let mut built = false;
-    let (result, counters) =
-        run_builder_case(2, OperationControl::default(), |execution, ledger| {
-            let before = ledger.current_live_bytes();
-            let dropped_at_bytes = Cell::new(0);
-            let result = execution.try_retain_storage_prepared::<_, (), Infallible, 0>(
-                [],
-                5,
-                0,
-                |_| {
-                    Ok(Prepared {
-                        ledger,
-                        dropped_at_bytes: &dropped_at_bytes,
-                    })
-                },
-                |_, _| {
-                    built = true;
-                    Ok(((), 0))
-                },
-            );
-            let header = SharedRetainedStorage::<()>::header_bytes().unwrap();
-            assert_eq!(dropped_at_bytes.get(), before + header);
-            assert_eq!(ledger.current_live_bytes(), before);
-            result
-                .map(drop)
-                .map_err(StoreOutputStorageBuildError::into_runtime)
-        });
+    let (result, counters) = run_builder_case(2, OperationControl::default(), |execution| {
+        let dimension = execution.policy.retained_dimension;
+        let before = execution
+            .actions
+            .context
+            .dimension_state(dimension)
+            .unwrap()
+            .live_bytes();
+        let dropped_at_bytes = Cell::new(0);
+        let result = execution.try_retain_storage_prepared::<_, (), Infallible, 0>(
+            [],
+            5,
+            0,
+            |execution| {
+                Ok(Prepared {
+                    ledger: execution
+                        .actions
+                        .context
+                        .parts
+                        .ordinary
+                        .storage
+                        .test_shared_probe()
+                        .expect("the builder owns real header admission"),
+                    dropped_at_bytes: &dropped_at_bytes,
+                })
+            },
+            |_, _| {
+                built = true;
+                Ok(((), 0))
+            },
+        );
+        let header = SharedRetainedStorage::<()>::header_bytes().unwrap();
+        assert_eq!(dropped_at_bytes.get(), before + header);
+        assert_eq!(
+            execution
+                .actions
+                .context
+                .dimension_state(dimension)
+                .unwrap()
+                .live_bytes(),
+            before
+        );
+        result
+            .map(drop)
+            .map_err(StoreOutputStorageBuildError::into_runtime)
+    });
     assert!(!built);
     assert!(matches!(result, Err(StoreRuntimeError::Ledger(_))));
     assert_eq!(counters, (5, 0, 0));
@@ -457,25 +489,35 @@ fn builder_upfront_budget_rejection_records_the_plan_before_running_the_builder(
 #[test]
 fn builder_returned_rejection_keeps_planned_attempts_and_only_the_returned_prefix() {
     let mut completed = 0;
-    let (_, counters) = run_builder_case(
-        u64::MAX,
-        OperationControl::default(),
-        |execution, ledger| {
-            let before = ledger.current_live_bytes();
-            let error = execution
-                .try_retain_storage::<(), u8, 0>([], 5, 0, |control| {
-                    for _ in 0..2 {
-                        control.run_unit(|| completed += 1)?;
-                    }
-                    Err(StoreOutputStorageBuildError::Rejected(13))
-                })
-                .err()
-                .unwrap();
-            assert_eq!(error, StoreOutputStorageBuildError::Rejected(13));
-            assert_eq!(ledger.current_live_bytes(), before);
-            Err(StoreRuntimeError::SuccessOutcomeRejected)
-        },
-    );
+    let (_, counters) = run_builder_case(u64::MAX, OperationControl::default(), |execution| {
+        let dimension = execution.policy.retained_dimension;
+        let before = execution
+            .actions
+            .context
+            .dimension_state(dimension)
+            .unwrap()
+            .live_bytes();
+        let error = execution
+            .try_retain_storage::<(), u8, 0>([], 5, 0, |control| {
+                for _ in 0..2 {
+                    control.run_unit(|| completed += 1)?;
+                }
+                Err(StoreOutputStorageBuildError::Rejected(13))
+            })
+            .err()
+            .unwrap();
+        assert_eq!(error, StoreOutputStorageBuildError::Rejected(13));
+        assert_eq!(
+            execution
+                .actions
+                .context
+                .dimension_state(dimension)
+                .unwrap()
+                .live_bytes(),
+            before
+        );
+        Err(StoreRuntimeError::SuccessOutcomeRejected)
+    });
     assert_eq!(completed, 2);
     assert_eq!(counters, (5, 2, 0));
 }
@@ -485,7 +527,7 @@ fn builder_caught_action_panic_cannot_resume_or_publish() {
     for retry in [true, false] {
         let mut retried = false;
         let (result, counters) =
-            run_builder_case(u64::MAX, OperationControl::default(), |execution, _| {
+            run_builder_case(u64::MAX, OperationControl::default(), |execution| {
                 execution
                     .try_retain_storage::<(), Infallible, 0>([], 2, 0, |control| {
                         control.run_unit(|| ())?;
@@ -510,7 +552,7 @@ fn builder_caught_action_panic_cannot_resume_or_publish() {
 #[test]
 fn builder_preparation_failure_does_not_admit_the_build_envelope() {
     let mut built = false;
-    let (_, counters) = run_builder_case(u64::MAX, OperationControl::default(), |execution, _| {
+    let (_, counters) = run_builder_case(u64::MAX, OperationControl::default(), |execution| {
         execution
             .try_retain_storage_prepared::<(), (), Infallible, 0>(
                 [],
@@ -563,7 +605,7 @@ fn builder_preserves_exact_zero_and_string_bounds_after_preparation_singletons()
     ] {
         let mut completed = 0;
         let (result, counters) =
-            run_builder_case(u64::MAX, OperationControl::default(), |execution, _| {
+            run_builder_case(u64::MAX, OperationControl::default(), |execution| {
                 execution.run_unit(|| ())?;
                 execution
                     .try_retain_storage_prepared::<(), (), Infallible, 0>(
@@ -611,7 +653,7 @@ fn builder_cancellation_uses_the_invocations_shared_256_cost_credit() {
             token: token.clone(),
             polls: Arc::clone(&polls),
         });
-        let (result, counters) = run_builder_case(u64::MAX, control, |execution, _| {
+        let (result, counters) = run_builder_case(u64::MAX, control, |execution| {
             let result = execution.try_retain_storage_prepared::<(), (), Infallible, 0>(
                 [],
                 600,
@@ -656,7 +698,7 @@ fn builder_cancellation_uses_the_invocations_shared_256_cost_credit() {
 fn builder_panics_release_pending_without_completing_the_panicking_action() {
     struct PartialPayload<'a> {
         values: Vec<u8>,
-        ledger: &'a LedgerTestProbe<TestDimension>,
+        ledger: LedgerTestProbe<TestDimension>,
         dropped_at: &'a Cell<Option<(usize, u64)>>,
     }
     impl Drop for PartialPayload<'_> {
@@ -672,8 +714,10 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
             OperationControl::default().with_cancellation(token.clone()),
             u64::MAX,
         );
-        let probe = operation.test_shared_probe();
-        let baseline = probe.current_live_bytes();
+        let baseline = operation
+            .dimension(keys.retained_dimension)
+            .unwrap()
+            .current_live_bytes();
         let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
         let admitted_bytes = SharedRetainedStorage::<()>::header_bytes().unwrap()
             + capacity.envelope_delta_bytes().unwrap();
@@ -693,7 +737,14 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
                         }
                         let mut partial = PartialPayload {
                             values: Vec::with_capacity(capacity.envelope_capacity()),
-                            ledger: &probe,
+                            ledger: execution
+                                .actions
+                                .context
+                                .parts
+                                .ordinary
+                                .storage
+                                .test_shared_probe()
+                                .expect("the builder owns real backing admission"),
                             dropped_at: &dropped_at,
                         };
                         if in_preparation {
@@ -762,6 +813,7 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
             dropped_at.get(),
             Some((partial_items, baseline + admitted_bytes))
         );
+        let probe = operation.test_shared_probe();
         assert_eq!(probe.current_live_bytes(), baseline);
         let finished = operation
             .finish_without_output(None, test_final_progress())
@@ -782,13 +834,9 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
         } else {
             assert_eq!(finished.control_cause, None);
         }
-        let work = finished
-            .resources
-            .as_ref()
-            .dimension(keys.work_dimension)
-            .unwrap();
+        let work = finished.resources;
         assert_eq!(
-            (work.attempted(), work.consumed()),
+            (work.attempted_work(), work.consumed_work()),
             (counters.0, counters.1)
         );
     }

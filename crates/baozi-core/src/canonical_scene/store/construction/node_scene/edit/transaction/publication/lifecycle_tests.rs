@@ -74,7 +74,6 @@ fn chained_space_edits_preserve_source_records_and_invalidate_old_generation_han
     ));
     assert_eq!(scene.nodes().len(), 1);
     drop(scene);
-    drop(original.report);
     assert_eq!(second.evidence.source(), TargetSpace::STANDARD);
     assert_eq!(
         second.evidence.target(),
@@ -103,7 +102,6 @@ fn spatial_evidence_and_resource_facts_survive_scene_release() {
     assert_eq!(spatial.lights[0].intensity().to_bits(), 10.0_f32.to_bits());
     assert_eq!(scene.as_node_scene().read_nodes().nodes.len(), 2);
     drop(scene);
-    drop(original.report);
     assert_eq!(evidence.target(), target);
     assert_eq!(evidence.triangle_corner_order(), [0, 2, 1]);
     assert_ne!(evidence.input_generation(), evidence.output_generation());
@@ -165,7 +163,6 @@ fn actual_numeric_and_topology_aliases_outlive_the_edited_scene_and_reports() {
             .as_ref()
     ));
     drop(scene);
-    drop(original.report);
     drop(report);
     let StoredAttributePayload::DenseF64(values) = positions.as_ref() else {
         panic!("the final position alias retains its actual F64 payload");

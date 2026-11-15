@@ -51,12 +51,12 @@ optional fast mode, replacement proof token or registry supplies that policy. Ex
 allocation and ledger failures remain typed; `StoreCompletionError<D>` preserves the original local
 Ledger cause. See [storage ownership](https://github.com/Latias94/baozi/blob/main/docs/adr/0044-retained-physical-storage-ownership-and-account-lineage.md).
 
-`LedgerSnapshot` moves the original admitted dense dimension backing and retains the invocation
-peak plus each row's attempted/completed work and peak. Import exposes typed dimension observations;
-Postprocess copies work, invocation peak and scratch peak, then releases that backing. Public terminal
-live/reservation and administrative audits, Scene-publication counts and evidence-member mirrors
-are removed. Private current-live, quiescence and evidence-capacity checks remain mandatory.
-Numerical phase byte accounting, reusable work layouts, general checkpoints, interim full snapshots,
+`DirectStoreFinished<T, G>` carries `StoreResourceUsage`: the invocation peak, scratch peak,
+attempted work and completed work from the original numeric roles. Both output and no-output
+completion return these same four scalar facts. Import and Postprocess expose those facts without
+allocating, projecting or retaining a dimension report backing. The ledger keeps its actual work
+and storage rows, administrative admission, pending-work and integrity checks.
+Numerical phase byte accounting, reusable work layouts, general checkpoints,
 generic finish and reservation relabel/split
 protocols are removed. Observer progress phases and Import's session-owned `last_completed()`
 boundaries, including `DraftBuilt` and `Validated`, remain independent of numerical accounting.

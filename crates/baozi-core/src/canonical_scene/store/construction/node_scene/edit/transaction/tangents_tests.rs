@@ -431,7 +431,6 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                 }
             }
             drop(scene);
-            drop(source.report);
         }
     }
 }
@@ -494,6 +493,5 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
         ));
         drop(output);
         drop(scene);
-        drop(source.report);
     }
 }

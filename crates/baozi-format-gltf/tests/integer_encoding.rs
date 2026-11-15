@@ -2,7 +2,6 @@ mod common;
 
 use baozi_core::{AttributeElement, TopologyKind};
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::ImportDimension;
 use base64::Engine as _;
 use common::{
     GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, expected_error,
@@ -103,15 +102,6 @@ fn assert_rejected(json: &str, code: GltfFailureCode, reason: Option<&str>) -> T
         let failure = expected_error(result)?;
         assert_gltf_failure(&failure, code, reason)?;
         assert!(failure.source_scope_record().is_none(), "{source}");
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0,
-            "{source}"
-        );
     }
     Ok(())
 }

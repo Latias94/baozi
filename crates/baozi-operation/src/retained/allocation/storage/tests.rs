@@ -67,10 +67,10 @@ fn completed_shared_output_keeps_no_strong_ledger_edge() {
     let derived = source.share();
     let probe = ledger.test_shared_probe();
     ledger.finish_direct_output().unwrap();
-    let (snapshot, cause) = ledger.take_terminal_snapshot(0).unwrap();
+    let (usage, cause) = ledger.take_terminal_resource_usage(0, 0, 0).unwrap();
     assert_eq!(cause, None);
     assert_eq!(
-        snapshot.peak_live_bytes(),
+        usage.peak_live_bytes(),
         SharedRetainedStorage::<Vec<u8>>::header_bytes().unwrap() + 128
     );
     drop(ledger);

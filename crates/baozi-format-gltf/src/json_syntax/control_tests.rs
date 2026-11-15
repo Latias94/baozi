@@ -2,7 +2,7 @@ use super::tests::{admission_plan, glb};
 use super::{MAX_JSON_NESTING_DEPTH, SCAN_CHUNK_BYTES};
 use crate::GltfFailureCode;
 use baozi_import::{
-    FormatFailureDetailValue, ImportCause, ImportDimension, ImportOperationControl, ScopeAbortCause,
+    FormatFailureDetailValue, ImportCause, ImportOperationControl, ScopeAbortCause,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationOrigin, CancellationSignal, ControlCause};
@@ -42,11 +42,6 @@ fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
         } else {
             json.as_bytes().to_vec()
         };
-        let surface_len = if is_glb {
-            bytes.len() - 20
-        } else {
-            bytes.len()
-        } as u64;
         let inspected = Arc::new(AtomicBool::new(false));
         let plan = admission_plan(|_, _, _| {}, Arc::clone(&inspected))?;
         let source = AssetPath::new(if is_glb {
@@ -70,15 +65,8 @@ fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
                 )
                 .expect_err("the inspection format always stops before scene construction")
                 .into_operation_failure()?;
-            let decode = failure
-                .ledger()
-                .dimension(ImportDimension::DecodeWork)
-                .unwrap();
-            assert_eq!(decode.consumed(), 0);
-            assert!(decode.attempted() > 0 && decode.attempted() <= surface_len);
             if let Some(cancel_on) = cancel_on {
                 assert!(!inspected.load(Ordering::SeqCst));
-                assert!(decode.attempted() > SCAN_CHUNK_BYTES as u64);
                 assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
                 assert!(matches!(
                     failure.cause(),
@@ -89,7 +77,6 @@ fn long_decoded_keys_cancel_during_real_admission() -> TestResult {
                 ));
             } else {
                 assert!(inspected.load(Ordering::SeqCst));
-                assert_eq!(decode.attempted(), surface_len);
                 let count = polls.load(Ordering::SeqCst);
                 assert!(count > 2);
                 cancel_on = Some(count / 2);

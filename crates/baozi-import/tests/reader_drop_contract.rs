@@ -137,6 +137,7 @@ enum DropFault {
 struct Observations {
     opens: AtomicUsize,
     reads: AtomicUsize,
+    bytes_read: AtomicUsize,
     eof: AtomicUsize,
     drops: AtomicUsize,
     payload_drops: AtomicUsize,
@@ -179,6 +180,9 @@ impl AssetReader for TestReader {
         let count = buffer.len().min(PAYLOAD.len() - self.offset);
         buffer[..count].copy_from_slice(&PAYLOAD[self.offset..self.offset + count]);
         self.offset += count;
+        self.observations
+            .bytes_read
+            .fetch_add(count, Ordering::AcqRel);
         if count == 0 {
             self.observations.eof.fetch_add(1, Ordering::AcqRel);
         }
@@ -416,12 +420,10 @@ fn reader_drop_preserves_the_first_read_error_and_observed_bytes() {
             scope_cause(&failure),
             ScopeAbortCause::AssetRead(error) if error.kind() == AssetReadErrorKind::InvalidData
         ));
-        let dimension = if matches!(lane, Lane::Primary) {
-            ImportDimension::PrimaryBytes
-        } else {
-            ImportDimension::DependencyBytes
-        };
-        assert_eq!(failure.ledger().dimension(dimension).unwrap().consumed(), 7);
+        assert_eq!(
+            io.observations.bytes_read.load(Ordering::Acquire),
+            PAYLOAD.len()
+        );
         assert_healthy_retry(&retry, lane);
     }
 }
@@ -464,12 +466,9 @@ fn reader_drop_preserves_cancellation_after_open_before_any_read() {
             scope_cause(&failure),
             ScopeAbortCause::Control(ControlCause::Cancelled { .. })
         ));
-        let work = failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap();
-        assert!(work.consumed() >= OPEN_WORK);
-        assert_eq!(work.attempted(), work.consumed());
+        let work = failure.resource_usage();
+        assert!(work.consumed_work() >= OPEN_WORK);
+        assert_eq!(work.attempted_work(), work.consumed_work());
         assert_healthy_retry(&retry, lane);
     }
 }
@@ -490,11 +489,6 @@ fn reader_drop_preserves_early_authority_and_path_identity_rejection() {
                     "opened-object-identity-mismatch"
                 },
             );
-            let opens = failure
-                .ledger()
-                .dimension(ImportDimension::AssetOpen)
-                .unwrap();
-            assert_eq!(opens.consumed(), u64::from(!matches!(lane, Lane::Primary)));
             assert_healthy_retry(&retry, lane);
         }
     }

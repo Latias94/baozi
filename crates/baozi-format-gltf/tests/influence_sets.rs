@@ -2,8 +2,8 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    DiagnosticSeverity, ImportCause, ImportDimension, ImportFailure, ImportReport,
-    SceneValidationError, ScopeAbortCause, SourceObjectKind, SourceScopeEntityKind,
+    DiagnosticSeverity, ImportCause, ImportReport, SceneValidationError, ScopeAbortCause,
+    SourceObjectKind, SourceScopeEntityKind,
 };
 use common::{
     TestResult, assert_gltf_failure, assert_resource_limit, expected_error, import_assets,
@@ -143,26 +143,6 @@ fn assert_rows(report: &ImportReport, expected: &[(&[u32], &[f32])]) {
     assert!(rows.get(expected.len()).is_none());
 }
 
-fn assert_no_dependency_io(failure: &ImportFailure) {
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(
-            failure.ledger().dimension(dimension).unwrap().attempted(),
-            0
-        );
-    }
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
-}
-
 #[test]
 fn two_sets_preserve_typed_rows_lane_order_and_signed_zero() -> TestResult<()> {
     let (document, binary) = two_set_triangle()?;
@@ -279,12 +259,6 @@ fn three_and_seventeen_sets_retain_all_lanes_in_numeric_set_order() -> TestResul
                 (&expected_joints[2], &expected_weights[2]),
             ],
         );
-        let cells = report
-            .ledger()
-            .dimension(ImportDimension::InfluenceCells)
-            .unwrap();
-        assert_eq!(cells.attempted(), u64::try_from(12 * set_count)?);
-        assert_eq!(cells.attempted(), u64::try_from(12 * set_count)?);
     }
     Ok(())
 }
@@ -582,15 +556,13 @@ fn missing_pairs_and_gaps_fail_before_dependency_io() -> TestResult<()> {
             }
             _ => unreachable!("all pair defects are listed above"),
         }
-        let (result, diagnostics) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty(), "{defect}: {diagnostics:?}");
         let failure = expected_error(result)?;
         assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-        assert_no_dependency_io(&failure);
         assert!(failure.source_scope_record().is_none());
     }
     Ok(())
@@ -636,15 +608,13 @@ fn later_set_count_type_and_normalization_failures_precede_dependency_io() -> Te
     ] {
         let (mut document, _) = two_set_triangle()?;
         document["accessors"][accessor][field] = value;
-        let (result, diagnostics) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_gltf_failure(&failure, code, None)?;
-        assert_no_dependency_io(&failure);
     }
     Ok(())
 }
@@ -683,15 +653,13 @@ fn later_set_layout_failures_precede_dependency_io() -> TestResult<()> {
     ] {
         let (mut document, _) = two_set_triangle()?;
         document[table][index][field] = json!(value);
-        let (result, diagnostics) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_gltf_failure(&failure, code, None)?;
-        assert_no_dependency_io(&failure);
     }
     Ok(())
 }
@@ -756,13 +724,6 @@ fn later_set_negative_and_nonfinite_weights_are_invalid_documents() -> TestResul
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-        let cells = failure
-            .ledger()
-            .dimension(ImportDimension::InfluenceCells)
-            .unwrap();
-        // Two complete eight-lane rows and the third row's first set were appended.
-        assert_eq!(cells.attempted(), 24);
-        assert_eq!(cells.consumed(), 0);
     }
     Ok(())
 }
@@ -1154,6 +1115,7 @@ fn influence_csr_endpoint_overflow_is_rejected_before_dependency_io() -> TestRes
     }
     let mut options = sidecar_options();
     options.limits.max_vertices = usize::try_from(vertex_count)?;
+    options.limits.max_dependency_references = 0;
     options.limits.max_total_vertex_attribute_cells = usize::try_from(vertex_count * 5)?;
     options.limits.max_influence_cells = usize::try_from(vertex_count * 8)?;
     let (result, diagnostics) =
@@ -1162,7 +1124,6 @@ fn influence_csr_endpoint_overflow_is_rejected_before_dependency_io() -> TestRes
     let failure = expected_error(result)?;
     assert!(matches!(failure.cause(), ImportCause::Scope(abort)
         if matches!(abort.cause(), ScopeAbortCause::Allocation { resource: "gltf-influence-endpoint" })));
-    assert_no_dependency_io(&failure);
     Ok(())
 }
 
@@ -1198,12 +1159,12 @@ fn aggregate_influence_cell_budget_counts_definitions_and_all_zero_lanes_once() 
     // Two definitions with 3 vertices and 2/3 sets: 24 + 36 = 60, across two instances.
     let mut options = sidecar_options();
     options.limits.max_influence_cells = 59;
+    options.limits.max_dependency_references = 0;
     let (result, diagnostics) =
         import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
     assert!(diagnostics.is_empty());
     let failure = expected_error(result)?;
     assert_resource_limit(&failure, "max_influence_cells");
-    assert_no_dependency_io(&failure);
 
     let mut options = sidecar_options();
     options.limits.max_influence_cells = 60;
@@ -1215,12 +1176,6 @@ fn aggregate_influence_cell_budget_counts_definitions_and_all_zero_lanes_once() 
     assert!(diagnostics.is_empty());
     assert_eq!(report.scene().mesh_instance_count(), 2);
     assert_eq!(report.scene().primitive_count(), 2);
-    let cells = report
-        .ledger()
-        .dimension(ImportDimension::InfluenceCells)
-        .unwrap();
-    assert_eq!(cells.attempted(), 60);
-    assert_eq!(cells.attempted(), 60);
     let mesh = report.scene().meshes().next().unwrap();
     let widths = mesh
         .primitives()
@@ -1280,12 +1235,6 @@ fn selected_scene_omits_invalid_higher_sets_and_their_missing_external_buffer() 
         assert_eq!(record.counts(kind).selected(), selected);
         assert_eq!(record.counts(kind).omitted(), omitted);
     }
-    let cells = report
-        .ledger()
-        .dimension(ImportDimension::InfluenceCells)
-        .unwrap();
-    assert_eq!(cells.attempted(), 24);
-    assert_eq!(cells.attempted(), 24);
     assert!(
         report
             .resources()

@@ -37,7 +37,7 @@ There is no per-material second pipeline or silent switch to Smooth.
 SourceFormat rejects implicit Flat completion when the primitive has authored tangents,
 declared morph targets (even at zero weights), or a mesh used by a bound-skin instance.
 `NormalPolicyFailure` retains the complete original ImportReport, including Scene, format,
-diagnostics, source identity and ledger; `report()`, `cause()` and `into_parts()` support
+diagnostics, source identity and resource usage; `report()`, `cause()` and `into_parts()` support
 inspection and recovery. Policy-planning allocation errors keep their real allocation cause
 through this same boundary. No postprocess report or success subset is fabricated. The
 registered format, tangent, morph and bound-skin decisions precede the one preparation

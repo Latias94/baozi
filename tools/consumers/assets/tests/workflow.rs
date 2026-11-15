@@ -76,10 +76,6 @@ fn upstream_models_match_source_counts_and_converted_mesh_bounds() -> Result<()>
             );
         }
         assert!(output.import_evidence.loss_evidence().is_empty(), "{name}");
-        assert_eq!(
-            output.metrics.opened_assets,
-            1 + fixture["external_resources"].as_array().unwrap().len() as u64
-        );
         for (draw, expected) in asset
             .draws
             .iter()

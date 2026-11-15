@@ -2,8 +2,8 @@ use crate::{FORMAT_ID, GltfImporter};
 use baozi_core::{AttributeElement, TopologyKind, ValidatedScene};
 use baozi_import::authoring::{MorphDeltaSemantic, Vec3};
 use baozi_import::{
-    CauseOwner, ImportCause, ImportDimension, ImportFailure, ImportOperationControl, ImportPhase,
-    ImportPlan, ImportReport, ImportRequest, ImportTerminalCause, ImportTerminalFailureClass,
+    CauseOwner, ImportCause, ImportFailure, ImportOperationControl, ImportPhase, ImportPlan,
+    ImportReport, ImportRequest, ImportTerminalCause, ImportTerminalFailureClass,
     OptionCompileLimits, RegistryBuildLimits, RegistryBuilder, ScopeAbortCause,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
@@ -16,9 +16,6 @@ type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 const ROW_COUNT: usize = 8_193;
 const CANCEL_AFTER: usize = 257;
 const MAX_FURTHER_ROWS: usize = 256;
-// One definition, one default weight, three scalars per row, and one target row.
-const MORPH_CELLS: u64 = 3 * ROW_COUNT as u64 + 3;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReviewedSite {
     SemanticPair,
@@ -459,19 +456,25 @@ fn assert_success(report: &ImportReport, container: Container) {
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
     assert!(report.evidence().matches_scene(report.scene()));
     assert_scene(report.scene());
-    let ledger = report.ledger();
-    let cells = ledger.dimension(ImportDimension::MorphCells).unwrap();
-    assert_eq!((cells.attempted(), cells.consumed()), (MORPH_CELLS, 0));
-    let dependency = ledger.dimension(ImportDimension::DependencyBytes).unwrap();
+    let dependency_bytes: u64 = report
+        .resources()
+        .acquired()
+        .iter()
+        .filter(|resource| resource.kind() == baozi_import::ResourceKind::Dependency)
+        .map(|resource| resource.byte_length())
+        .sum();
     let expected_bytes = match container {
         Container::Json => (2 * ROW_COUNT * 3 * size_of::<f32>()) as u64,
         Container::Glb => 0,
     };
-    assert_eq!(dependency.consumed(), expected_bytes);
-    assert_eq!(ledger.terminal_cause(), ImportTerminalCause::Success);
+    assert_eq!(dependency_bytes, expected_bytes);
+    assert_eq!(
+        report.resource_usage().terminal_cause(),
+        ImportTerminalCause::Success
+    );
 }
 
-fn assert_cancelled(failure: &ImportFailure, completed_rows: usize) {
+fn assert_cancelled(failure: &ImportFailure) {
     assert_eq!(failure.cause().owner(), CauseOwner::Operation);
     assert!(
         matches!(
@@ -489,27 +492,12 @@ fn assert_cancelled(failure: &ImportFailure, completed_rows: usize) {
         failure.last_completed().phase(),
         ImportPhase::SelectionCompleted
     );
-    let ledger = failure.ledger();
+    let usage = failure.resource_usage();
     assert!(matches!(
-        ledger.terminal_cause(),
+        usage.terminal_cause(),
         ImportTerminalCause::Failure(cause) if cause.class() == ImportTerminalFailureClass::Control
     ));
-    let cells = ledger.dimension(ImportDimension::MorphCells).unwrap();
-    assert_eq!(cells.consumed(), 0);
-    let physically_written = 2 + 3 * completed_rows as u64;
-    assert!(cells.attempted() >= physically_written);
-    assert!(cells.attempted() <= physically_written + 3 * MAX_FURTHER_ROWS as u64);
-    assert!(cells.attempted() < MORPH_CELLS);
-    for dimension in [
-        ImportDimension::MorphCells,
-        ImportDimension::WorkUnits,
-        ImportDimension::PrimaryBytes,
-        ImportDimension::DependencyBytes,
-        ImportDimension::CanonicalOutputBytes,
-    ] {
-        let row = ledger.dimension(dimension).unwrap();
-        assert!(row.consumed() <= row.attempted(), "{dimension:?}");
-    }
+    assert!(usage.consumed_work() <= usage.attempted_work());
 }
 
 fn check_morph_cancellation(container: Container) -> TestResult {
@@ -536,7 +524,7 @@ fn check_morph_cancellation(container: Container) -> TestResult {
     let completed_rows = physical.completed_rows;
     assert!((CANCEL_AFTER..ROW_COUNT).contains(&completed_rows));
     assert_eq!(physical.last_row, [0.0; 3]);
-    assert_cancelled(&failure, completed_rows);
+    assert_cancelled(&failure);
     assert!(retained_evidence.matches_scene(&retained_scene));
     assert_scene(&retained_scene);
 

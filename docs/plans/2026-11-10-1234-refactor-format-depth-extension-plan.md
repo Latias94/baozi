@@ -27,9 +27,24 @@ run or an improvement on selected paths cannot complete that broader goal while
 any required current path still exceeds 3x. Keep the precision, source, control,
 budget and ownership requirements intact. Historical product-priority updates
 below do not turn an unachieved gate into a pass. The latest qualified source below has
-four repeated small-model timing failures against that gate.
+three repeated small-model timing failures against that gate.
 
 **Latest complete qualification, 2026-11-16:** The
+[compact Import result](../reviews/2026-11-16-compact-import-resource-usage.md) deletes full
+dimension snapshots, their compulsory backing and duplicate completion branches. Import and edits
+retain the same original four resource facts, actual live budgets, typed failures, source/precision,
+Validate/DraftBuilt, final control and physical owners. Workspace2,900/six skips,29docs, strict
+workspace/consumer checks, Assets145/one skip, Scene10, fuzz16/bins, ten actual archives/441Rust
+members and937 frozen inputs pass. Two reversed32-path comparisons have zero repeated gains or
+regressions. Both original110 rounds pass all oracles;47/47 exceed1.2x and4/3 exceed3x, with three
+repeated identities: OBJ1 Prepare file/memory and STL1 memory Import. Memory OBJ1 Prepare is
+38.2505/39.6875us versus5.5205/5.7090; STL1 Import88.6665/96.3960 versus18.3545/16.6875;
+Grid128 Pipeline10440.1875/10568.6045 versus8740.5630/8830.2290; GLB32 Import325.1460/337.8330
+versus157.0625/162.3750. Five same-method RSS cases pass3x, with GLB32/STL1024 still above1.2x.
+Keep this interface/ownership reduction without claiming it fixes the principal latency gap.
+The parent goal and timing acceptance remain unfinished.
+
+**Preceding complete qualification, 2026-11-16:** The
 [physical inline attribution repair](../reviews/2026-11-16-physical-inline-attribution.md)
 removes storage admission and attribution only when a closed inline value has no backing or
 shared header. A real zero-backing construction no longer fails by allocating unnecessary

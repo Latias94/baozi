@@ -3842,10 +3842,9 @@ mod resource_work_tests {
     use super::*;
     use baozi_import::{
         DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor,
-        FormatSelection, ImportConfigOverlay, ImportDimension, ImportFailure,
-        ImportOperationControl, ImportRequest, ImportRequestLayer, OptionCompileLimits, Probe,
-        ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuilder, ResourceLimits,
-        ResourceLimitsOverlay,
+        FormatSelection, ImportConfigOverlay, ImportFailure, ImportOperationControl, ImportRequest,
+        ImportRequestLayer, OptionCompileLimits, Probe, ReadConfidence, ReadHint,
+        RegistryBuildLimits, RegistryBuilder, ResourceLimits, ResourceLimitsOverlay,
     };
     use baozi_io::{AssetPath, MemoryAssetIo};
     use std::sync::{
@@ -3952,10 +3951,7 @@ mod resource_work_tests {
     }
 
     fn admitted_work(failure: &ImportFailure) -> u64 {
-        failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .map_or(0, |entry| entry.attempted())
+        failure.resource_usage().attempted_work()
     }
 
     fn inspect_images(

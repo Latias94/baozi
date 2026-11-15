@@ -51,7 +51,7 @@ separately.
 | Cancellation/deadline | Operation coordinator | Typed cancelled/deadline failure | `OperationControl` |
 | Progress | Interactive host | No; semantic sequence is testable but callback delivery is transient | `OperationControl` |
 | Diagnostics | Asset caller/user | Yes, bounded in success and failure outcomes | Owning import or post-process operation |
-| Statistics/resource evidence | Caller/operator | Yes, immutable operation-ledger snapshot | Owning import or post-process operation |
+| Statistics/resource evidence | Caller/operator | Yes, original work/peak facts and terminal cause | Owning import or post-process operation |
 | Tracing spans/events | Operator/profiler | No correctness dependency | Library emits; host subscribes |
 
 No diagnostic or failure is emitted only through logs. No cancellation decision depends on tracing,
@@ -189,15 +189,15 @@ the original Arc, and progress delivery moves the original observer Box through 
 callback catch boundary; these owners are not copied or reallocated by the private wrapper.
 
 An accepted control gate may precede a later generation decision. Work remains ordinary-sealed at
-that point; a rejection can still activate the prequalified finite failure grant. Closing work is a
-later transition after all protected envelopes resolve. Closed work is never reopened, and rollback
-cannot restore ordinary work or ordinary allocation authority. Minimal preadmitted fallback performs
-no new user cancellation or progress callback; it still disposes extension owners and verifies the
-outstanding ownership and physical cleanup conditions.
+that point; closed work is never reopened, and rollback cannot restore ordinary work or allocation
+authority. The consuming operation disposes actual extension owners and verifies outstanding work
+and physical ownership before exposing its result. There is no fallback publication grant.
 
-Generic coordinator finalization returns an `OperationFinishError` with a `PublicationCause` and
-the exact final ledger snapshot when control or accounting prevents clean completion. A remembered
-control failure cannot become a successful finalization merely because storage cleanup completed.
+Completion returns the original work/peak facts and terminal cause, or an original typed local
+completion failure. It creates no full numerical snapshot or fabricated zero summary on failure.
+A remembered control failure cannot become successful finalization merely because storage cleanup
+completed. Later control detail can supplement the first actual failure under the owning domain's
+unchanged precedence rule.
 
 ### Diagnostics
 

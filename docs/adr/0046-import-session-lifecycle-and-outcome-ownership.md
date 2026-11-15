@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-15
+updated: 2026-11-16
 authors:
   - Codex
 decision_type: architecture
@@ -259,7 +259,7 @@ failure report or quarantine independently owned sibling storage.
 Requested semantic rejection is provisional. The first trusted Control, Ledger or ProductGraph
 cause may supersede it; later trusted causes cannot replace that cause. Faults may strengthen
 containment according to their owning ADRs but cannot be hidden by a parser catching an earlier
-error or returning a different value. The terminal ledger evidence is the sole authority for final
+error or returning a different value. The original completion's terminal cause is the sole authority for final
 operation class and code; a parallel runtime classifier is forbidden.
 
 A final control poll can observe cancellation after the operation has already selected a ledger
@@ -273,7 +273,7 @@ an unavailable input. Reject that attempted acquisition with its original ledger
 cache/loss/diagnostic work can obscure it. Acquisition-local per-resource byte/work limits retain
 their separately authorized optional omission and actual typed unavailable observations.
 
-Successful reports own the validated Scene, ledger snapshot, lifecycle evidence, diagnostics, source
+Successful reports own the validated Scene, compact resource facts, lifecycle evidence, diagnostics, source
 scope, loss evidence, and completed `ImportResources` observations. Failures own only evidence that
 was safely finalized. Actual container and path storage moves into these outcomes with its
 allocation-bound attribution. Moving to a terminal draft cannot release a live token while retaining
@@ -306,14 +306,15 @@ admitted separately before it is allocated. Public cause transport therefore sta
 adding per-function large-error exceptions. The candidate and cell allocations both release through
 their actual owners.
 
-The public `ImportLedgerSnapshot` owns `RetainedStorage<LedgerSnapshot>` containing the original
-admitted terminal dimension staging. It projects attempted/completed work and per-dimension peaks,
-plus the invocation peak, with no numerical phase query or second full table. It exposes no frozen
-terminal live/reservation or administrative audit, Scene-publication count or evidence-member count.
-Borrowed reads do not allocate. The snapshot has linear ownership; an implicit `Clone` must not introduce
-unadmitted retained sharing or an unaccounted table copy. Its backing and actual metadata remain
-admitted under ADR 0047. Private current-live, reservation, quiescence and evidence-capacity state
-still enforce admission and cleanup. Published owners retain no strong ledger or control edge.
+The public `ImportResourceUsage` copies only four inline numerical facts from the original
+`StoreResourceUsage`: attempted and host-observed completed work, invocation peak and scratch peak.
+It retains the original terminal cause. Reports and failures expose `resource_usage()`, with no
+per-dimension or phase lookup, terminal backing, allocator effect or implicit shared owner.
+Parser admissions are not observations that an arbitrary parser body completed. Real dimension
+labels remain in detailed typed limit failures. Private current-live, reservation, quiescence and
+evidence-capacity state still enforce admission and cleanup. Published owners retain no strong ledger
+or control edge. Startup and finalization errors retain their original cause without a fabricated
+normal resource result.
 
 ### Stable Lifecycle Phases
 

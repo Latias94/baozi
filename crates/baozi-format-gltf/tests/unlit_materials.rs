@@ -6,8 +6,8 @@ use baozi_core::{
 };
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    ImportDimension, ImportFailure, ImportLossKind, ImportReport, LossPolicy, MetadataOwnerRef,
-    MetadataValueRef, SceneSnapshotLimits, SourceScopeEntityKind,
+    ImportFailure, ImportLossKind, ImportReport, LossPolicy, MetadataOwnerRef, MetadataValueRef,
+    SceneSnapshotLimits, SourceScopeEntityKind,
 };
 use common::{
     TestResult, assert_gltf_failure, assert_resource_limit, expected_error, glb_with_json,
@@ -66,6 +66,7 @@ fn reject_before_dependencies(
     allow_semantic_loss: bool,
 ) -> TestResult<ImportFailure> {
     let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
     if allow_semantic_loss {
         options.loss_policy =
             LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss);
@@ -73,15 +74,6 @@ fn reject_before_dependencies(
     let (result, diagnostics) = import_assets_result(SOURCE, [(SOURCE, document)], options)?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let failure = expected_error(result)?;
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0,
-        "content rejection must precede dependency IO: {failure:?}",
-    );
     assert!(failure.loss_evidence().is_empty());
     Ok(failure)
 }
@@ -871,6 +863,7 @@ fn unlit_extras_key_limit_fails_before_scope_publication_and_dependency_io() -> 
 
     let mut options = sidecar_options();
     options.limits.max_string_bytes = KEY.len() - 1;
+    options.limits.max_dependency_references = 0;
     // Every resource path and authored fixture name fits below the rejected extras key.
     assert!(
         [SOURCE, BINARY, IMAGE_PATHS[0]]
@@ -881,14 +874,6 @@ fn unlit_extras_key_limit_fails_before_scope_publication_and_dependency_io() -> 
     let failure = expected_error(result)?;
     assert_resource_limit(&failure, "max_string_bytes");
     assert!(failure.source_scope_record().is_none());
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0,
-    );
     assert!(failure.loss_evidence().is_empty());
     Ok(())
 }

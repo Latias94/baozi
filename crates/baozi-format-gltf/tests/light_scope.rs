@@ -3,8 +3,8 @@ mod common;
 use baozi_core::{MetadataOwnerRef, MetadataValueRef, SourceObjectKind};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    FormatFailureDetailValue, ImportCause, ImportDimension, ImportLossKind, LossPolicy,
-    ScopeAbortCause, SourceScopeEntityKind,
+    FormatFailureDetailValue, ImportCause, ImportLossKind, LossPolicy, ScopeAbortCause,
+    SourceScopeEntityKind,
 };
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, controlled_import, expected_error,
@@ -146,6 +146,7 @@ fn selected_unsupported_sites_and_bad_references_fail_before_dependency_io_under
         }
         for allow_loss in [false, true] {
             let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
             if allow_loss {
                 options.loss_policy =
                     LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss);
@@ -155,16 +156,9 @@ fn selected_unsupported_sites_and_bad_references_fail_before_dependency_io_under
             let failure = expected_error(result)?;
             if mutation < 10 {
                 assert_gltf_failure(&failure, GltfFailureCode::UnsupportedFeature, None)?;
+            } else {
+                assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
             }
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0,
-                "mutation {mutation}: {failure:?}"
-            );
             assert!(failure.loss_evidence().is_empty());
         }
     }
@@ -374,20 +368,13 @@ fn selected_light_names_are_admitted_together_before_dependency_io() -> TestResu
         (16384, 12000, "max_canonical_string_bytes"),
     ] {
         let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
         options.limits.max_string_bytes = string_limit;
         options.limits.max_canonical_string_bytes = canonical_limit;
         let (result, _) =
             import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&json)?)], options)?;
         let failure = expected_error(result)?;
         common::assert_resource_limit(&failure, expected);
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }
@@ -433,14 +420,6 @@ fn light_inventory_limits_and_cancellation_release_temporary_storage() -> TestRe
             matches!(failure.cause(), ImportCause::Scope(abort)
             if matches!(abort.cause(), ScopeAbortCause::Control(_))),
             "{failure:?}"
-        );
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
         );
     }
     for limit in ["records", "work", "storage"] {

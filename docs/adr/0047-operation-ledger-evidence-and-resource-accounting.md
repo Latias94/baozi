@@ -77,7 +77,7 @@ and postprocess without exposing a generic resource policy to format code.
 
 Every admitted import, standalone canonical construction, and postprocess invocation owns one
 operation ledger. Distinct operations never merge their histories into one ambiguous total. A facade
-may present several snapshots together but cannot conflate their operation histories or units.
+may present several resource summaries together but cannot conflate their operation histories or units.
 
 `baozi-operation` owns the runtime-neutral accounting mechanism. The operation-owning crate defines
 the closed ordinal dimension rows, limits, public interpretation, and typed outcome. Format
@@ -107,7 +107,7 @@ and updates both halves in one joint transaction. Work and storage use the same 
 positions; no dimension directory or reusable work-layout binding accompanies an action.
 
 Private dimension rows track attempted/consumed work and current/peak live bytes. Published
-dimension snapshots retain attempted/consumed work and peak live bytes only.
+resource summaries retain only the original work-role values and invocation/scratch peaks.
 The retired general publication backend supplies no pending, committed, canonical-committed or
 published-evidence dimension quantity. Those columns, their policy axes and zero-only accessors are
 removed. `DimensionPolicy::counter(attempted, consumed)` and
@@ -140,9 +140,9 @@ accepted failure. Raw abandonment and conflicting-borrow faults remain fail-clos
 Numeric work and shared storage guards do not cross allocator entry, extension calls or payload
 destruction. The generic public numerical checkpoint, interim full snapshot, generic finish API
 and its errors, and reservation transition/split/relabel protocols are retired. Bounded action and
-service control polls and domain consuming completion remain. Terminal capture uses the original preadmitted
-dimension staging and actual metadata/backing coverage; it neither copies a full interim snapshot
-nor restores an earlier counter baseline.
+service control polls and domain consuming completion remain. Terminal capture reads scalar facts
+from the original live rows after actual metadata/backing checks; it neither creates dimension
+staging nor restores an earlier counter baseline.
 
 ### Parser Admission and Storage Identity
 
@@ -224,7 +224,7 @@ replenishment preserve the correspondence between pending rows and that producer
 amounts. Resolution clears its complete suffix before closing. A failed or abandoned cleanup
 retains either the open producer or the sticky integrity fault. Exclusive entry therefore checks
 integrity and producer state in constant time, without rescanning every work row. Terminal
-numerical snapshot validation remains unchanged. Private field mutation that forges orphan
+numerical state validation remains unchanged. Private field mutation that forges orphan
 pending work is not a supported raw-state input contract.
 
 Work completion is action-scoped. Normal return consumes the completed unit even when it reports a
@@ -329,28 +329,26 @@ Import's retained admission registers output attribution before allocating its e
 The containing owners keep the same reservations through terminal preparation, so this path does
 not require a second unmetered walk over every diagnostic or resource request at finalization.
 Transient dependency/hash storage still uses ordinary reservations and is destroyed before the
-snapshot. Retained result storage may remain alive after private attribution is retired; there is
+completion. Retained result storage may remain alive after private attribution is retired; there is
 no public terminal-live audit or global retained-memory counter.
 
 ### Terminal Accounting
 
-Ordinary import pre-admits the retained lifetime of its terminal snapshot backing inside the
-caller's hard total. Completion moves the original dense dimension vector into the result; it
-allocates no second snapshot, atomic evidence array or fallback product. The same original operation
+Import and edits complete with four scalar resource facts from the original invocation. Completion
+allocates no dimension snapshot, terminal backing, atomic evidence array or fallback product. The same original operation
 owns execution and completion. After parser scratch and rejected candidates end, final control and
 control-owner disposal precede generation. Numerical Scene completion preserves its local cause
 and retires retained attribution without destroying surviving output storage.
 The numerical ledger is destroyed before any returned storage owner may release its weak
 attribution. A safely finalized rejection keeps its actual error storage and commits zero Scenes.
 
-`LedgerSnapshot` is nongeneric and exposes the invocation peak plus
-`dimension(usize) -> Option<&DimensionSnapshot>`, without keyed enumeration or phase queries.
-Dimension rows expose `attempted()`, `consumed()` and `peak_live_bytes()`.
-`ImportLedgerSnapshot` owns the admitted `RetainedStorage<LedgerSnapshot>`, projecting
-`ImportDimension` to its ordinal position at the private boundary. The vector
-is the original admitted staging, with its actual capacity admitted under `ScratchBytes` before
-callbacks. Ordinary import has no synthetic `LedgerStorage` or `ScenePublications` dimension;
-the actual result owns zero or one Scene. Canonical output bytes retain their real storage attribution.
+`StoreResourceUsage` contains attempted work, host-observed completed work, invocation peak and
+scratch-role peak. `ImportResourceUsage` keeps those same inline facts and the original terminal
+cause. Public results expose no per-dimension lookup or numerical phase query. The live operation
+still owns its real dimension rows and typed policies; detailed limit errors retain their original
+dimension/value/limit. Ordinary import has no synthetic `LedgerStorage` or `ScenePublications`
+dimension; the actual result owns zero or one Scene. Canonical output bytes retain their real
+storage attribution.
 
 Edits use that same direct completion implementation under their own limits. Core's transaction owns
 the actual `&mut ValidatedScene` and one `DirectStoreOperation` from startup through consuming
@@ -381,21 +379,20 @@ including terminal resource-extraction failure, and unchanged success leaves the
 generation in place. Retired storage releases under its actual owner, without reopening the
 completed ledger or revising the frozen observations.
 
-Postprocess retains attempted/completed work, invocation peak and `ScratchBytes` peak from the
-original qualified completion, with no intermediate dimension snapshot. Import retains
-its snapshot because public evidence exposes typed dimension rows and the invocation peak; it has no numerical phase
-query. Postprocess's `peak_staging_bytes()` remains the `ScratchBytes` dimension peak, not a
+Import and Postprocess retain attempted/completed work, invocation peak and `ScratchBytes` peak
+from the original qualified completion, with no intermediate dimension snapshot.
+`peak_staging_bytes()` remains the `ScratchBytes` dimension peak, not a
 Planning-phase observation. Neither path publishes a separate numerical record, reserves protected
 work for a synthetic record, or owns a fallback publication graph.
 
-Public snapshots and resource projections contain no terminal current-live, reservation or
+Public resource observations contain no terminal current-live, reservation or
 administrative audits, Scene-output counters or evidence-member mirrors. Their `Debug` and equality
 describe only surviving work and peak facts. Private current-live, reservation, retained-output,
 metadata-coverage and quiescence state still govern real admission and completion.
 
 The independent evidence-storage byte limit remains hard. It bounds actual ledger rows, progress
-state when observed and actual terminal staging; Import snapshot backing is also admitted inside the
-invocation's live-byte total. Remaining headers and backing capacities still use `CapacityPlan` and
+state when observed and actual error/evidence storage. No numerical terminal staging exists.
+Remaining headers and backing capacities still use `CapacityPlan` and
 actual-capacity reconciliation. Removing public audit fields removes no private evidence ownership,
 limit or cleanup obligation. Exact byte-limit boundaries describe the actual representation, not
 retired metadata. This decision establishes no latency improvement or measured byte saving.
@@ -405,7 +402,7 @@ replaced by the first trusted Control, Ledger or ProductGraph cause; later trust
 replace that first cause. Original typed body detail and detailed final control stay available at
 the owning domain boundary. A handled normal error can request rejection; swallowing a known error,
 leaving work unresolved or unwinding cannot yield successful no-output completion. Startup and
-local completion failures expose original causes and do not fabricate a normal snapshot.
+local completion failures expose original causes and do not fabricate normal resource facts.
 
 Persistent physical accounts, their snapshots and limits, membership, leases and publication-lineage
 IDs are removed under [ADR0044](0044-retained-physical-storage-ownership-and-account-lineage.md).
@@ -494,11 +491,10 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-Only Import exports its actual dimension report. Edit completion reads the four retained
-work/peak facts from the same qualified owner without creating a terminal dimension vector,
-reserving its backing or binding an intermediate snapshot. Real work integrity, row shape,
-live/reservation cleanup, administrative coverage, final control and generation checks are shared
-with full-report completion. Removing report-only storage does not fabricate its former budget
+Import and edit completion read four retained work/peak facts from the same qualified owner
+without creating a terminal dimension vector, reserving its backing or binding an intermediate
+snapshot. Real work integrity, row shape, live/reservation cleanup, administrative coverage,
+final control and generation checks remain. Removing report-only storage does not fabricate its former budget
 failure or retain a dummy reservation; real output/evidence/scratch capacities remain admitted.
 The preparation action contract is `typed-scene-preparation-actions/v34`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
@@ -628,8 +624,8 @@ Negative:
 | A region leaks work or silently closes a forgotten scope | Critical | use higher-ranked region lifetimes and verify outstanding ownership before region success and terminal freeze |
 | Active invocation bytes are refunded while an alias remains reachable | Critical | keep one attribution in the shared allocation; free header and payload before final release |
 | Shared retained storage is charged once per Scene | High | separate operation attribution from ADR 0044 physical ownership |
-| Failure reporting allocates after exhausted work | High | admit actual bounded error/snapshot backing before callbacks and move owning facts at finish |
-| Raw ledger keys become public policy | High | expose only domain-owned dimensions and immutable snapshots |
+| Failure reporting allocates after exhausted work | High | admit actual bounded error backing before callbacks and move scalar facts at finish |
+| Raw ledger keys become public policy | High | expose domain-owned error labels and compact immutable resource facts |
 
 ## Success Metrics
 
@@ -645,16 +641,15 @@ Negative:
 | Parser scope completion | forgotten zero/full scopes and incomplete callbacks cannot yield success | parser work and finalization contract tests |
 | Container lifetime | same-session growth remains admitted; foreign-session growth has no allocation side effects; payload drops before reservation | metered-storage identity, growth, and drop tests |
 | Ownership/evidence separation | aliases share one active attribution; completed output keeps no strong ledger or inherited quota | last-alias, weak-lifetime and multi-generation tests |
-| Terminal availability | every finalizable operation returns its actual requested observations; full reports move admitted backing and local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |
+| Terminal availability | every finalizable operation returns original scalar observations; local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |
 
 ## Acceptance Criteria
 
 - Every admitted operation has one ledger and domain-owned dimension rows in closed ordinal order.
 - Numerical phase accounting and reusable work-layout bindings are absent; lifecycle evidence and
   observer progress retain their actual boundaries and control behavior.
-- Full-report completion moves original admitted staging into a nongeneric snapshot; edit completion
-  retains four scalar observations without that staging. Both preserve private metadata/backing
-  coverage and create no interim snapshot or fallback owner.
+- Import and edit completion retain four scalar observations without dimension staging. They
+  preserve private metadata/backing coverage and create no interim snapshot or fallback owner.
 - Import execution borrows disjoint capabilities from an ordinary admitted state slot, without a
   whole-owner `RefCell`, saved parser host, or second work backend.
 - Direct parser services and retained-storage builders preserve ordered admission, completed prefixes,

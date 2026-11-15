@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use baozi::{
     AssetPath, GltfImportOptions, GltfSceneSelection, ImmutableMemoryAssetIo, ImportCause,
-    ImportConfigOverlay, ImportDimension, ImportEvidence, ImportOperationControl, ImportPlan,
+    ImportConfigOverlay, ImportEvidence, ImportOperationControl, ImportPlan,
     ImportPreset, ImportRequest, ImportRequestLayer, Importer, OptionCompileLimits,
+    ResourceLimitsOverlay,
     SourceObjectKind, SourceScopeEntityKind, SourceScopeSelectionOutcome,
     SourceScopeSelectionRequest, TopologyKind,
 };
@@ -102,13 +103,14 @@ fn import_plan(
     importer: &Importer,
     preset_selection: GltfSceneSelection,
     caller_selection: GltfSceneSelection,
+    caller_config: ImportConfigOverlay,
 ) -> Result<ImportPlan> {
     let preset = ImportPreset::new(ImportConfigOverlay::default()).try_with_format_option(
         GltfImportOptions::default()
             .with_scene_selection(preset_selection)
             .to_envelope()?,
     )?;
-    let caller = ImportRequestLayer::new(ImportConfigOverlay::default()).try_with_format_option(
+    let caller = ImportRequestLayer::new(caller_config).try_with_format_option(
         GltfImportOptions::default()
             .with_scene_selection(caller_selection)
             .to_envelope()?,
@@ -147,19 +149,6 @@ fn assert_scope(
     ] {
         let counts = record.counts(kind);
         assert_eq!((counts.selected(), counts.omitted()), (selected, omitted));
-    }
-    for (dimension, expected) in [
-        (ImportDimension::AssetOpen, 3),
-        (ImportDimension::DependencyReference, 2),
-    ] {
-        let counts = evidence
-            .ledger()
-            .dimension(dimension)
-            .ok_or("missing import accounting")?;
-        assert_eq!(
-            (counts.attempted(), counts.consumed()),
-            (expected, expected)
-        );
     }
     Ok(())
 }
@@ -285,6 +274,7 @@ fn explicit_caller_selection_reuses_a_frozen_request_and_owns_only_its_projectio
             &importer,
             GltfSceneSelection::DocumentDefault,
             GltfSceneSelection::SceneIndex(1),
+            ImportConfigOverlay::default(),
         )?;
         let io = scene_selection_io(Some(1))?;
         let mut outputs = Vec::new();
@@ -323,6 +313,7 @@ fn document_default_caller_overrides_explicit_preset_and_owns_default_projection
             &importer,
             GltfSceneSelection::SceneIndex(1),
             GltfSceneSelection::DocumentDefault,
+            ImportConfigOverlay::default(),
         )?;
         let io = scene_selection_io(Some(0))?;
         let report = import_plan
@@ -344,10 +335,13 @@ fn document_default_caller_overrides_explicit_preset_and_owns_default_projection
 #[test]
 fn out_of_range_selection_is_rejected_before_opening_any_dependency() -> Result<()> {
     let importer = Importer::new()?;
+    let mut limits = ResourceLimitsOverlay::default();
+    limits.max_dependency_references = Some(0);
     let import_plan = import_plan(
         &importer,
         GltfSceneSelection::DocumentDefault,
         GltfSceneSelection::SceneIndex(3),
+        ImportConfigOverlay::default().with_resource_limits(limits),
     )?;
     // All four declared buffers are absent, so dependency IO would mask a late range check.
     let io = scene_selection_io(None)?;
@@ -362,21 +356,8 @@ fn out_of_range_selection_is_rejected_before_opening_any_dependency() -> Result<
     let baozi::Error::Import(failure) = error else {
         panic!("scene selection must retain a complete public import failure");
     };
-    assert!(matches!(failure.cause(), ImportCause::Format(_)));
+    assert!(matches!(failure.cause(), ImportCause::Format(format)
+        if format.code() == "gltf.invalid_reference"));
     assert!(failure.source_scope_record().is_none());
-    for (dimension, expected) in [
-        (ImportDimension::AssetOpen, 1),
-        (ImportDimension::DependencyReference, 0),
-        (ImportDimension::DependencyBytes, 0),
-    ] {
-        let counts = failure
-            .ledger()
-            .dimension(dimension)
-            .ok_or("missing rejected-selection accounting")?;
-        assert_eq!(
-            (counts.attempted(), counts.consumed()),
-            (expected, expected)
-        );
-    }
     Ok(())
 }

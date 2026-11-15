@@ -159,7 +159,7 @@ impl RetainedStoreDimensionState {
     }
 }
 
-/// The original local cause when an operation cannot complete its output or terminal snapshot.
+/// The original local cause when an operation cannot complete its output or resource usage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum StoreCompletionError<D> {

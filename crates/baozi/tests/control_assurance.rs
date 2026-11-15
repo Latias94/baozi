@@ -9,11 +9,11 @@
 use baozi::{
     AssetIo, AssetLength, AssetOpenError, AssetOpenWorkError, AssetPath, AssetReadError,
     AssetReader, AttributeData, AttributeDomain, AttributeSemanticRef, AuthorityDomain,
-    CancellationOrigin, CancellationToken, CauseOwner, ControlCause, ImportCause, ImportDimension,
-    ImportDimensionSnapshot, ImportFailure, ImportLedgerSnapshot, ImportOperationControl,
-    ImportPhase, ImportPlan, ImportProgressPhase, ImportProgressUnit, ImportReport, ImportRunError,
-    ImportTerminalCause, ImportTerminalFailureClass, Importer, OpenedAsset, ProgressDecision,
-    ProgressDeliveryLimits, ProgressEvent, ScopeAbortCause, TopologyKind, ValidatedScene,
+    CancellationOrigin, CancellationToken, CauseOwner, ControlCause, ImportCause, ImportFailure,
+    ImportOperationControl, ImportPhase, ImportPlan, ImportProgressPhase, ImportProgressUnit,
+    ImportReport, ImportResourceUsage, ImportRunError, ImportTerminalCause,
+    ImportTerminalFailureClass, Importer, OpenedAsset, ProgressDecision, ProgressDeliveryLimits,
+    ProgressEvent, ScopeAbortCause, TopologyKind, ValidatedScene,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
@@ -459,44 +459,11 @@ fn assert_no_io(io: &CountedAssetIo, label: &str) {
     }
 }
 
-fn dimension(ledger: &ImportLedgerSnapshot, dimension: ImportDimension) -> ImportDimensionSnapshot {
-    ledger
-        .dimension(dimension)
-        .expect("the public ledger includes this dimension")
-}
-
-fn assert_work_prefixes(ledger: &ImportLedgerSnapshot, label: &str) {
-    for key in [
-        ImportDimension::AssetOpen,
-        ImportDimension::DependencyReference,
-        ImportDimension::PrimaryBytes,
-        ImportDimension::DependencyBytes,
-        ImportDimension::TotalAssetBytes,
-        ImportDimension::DetectionWork,
-        ImportDimension::WorkUnits,
-        ImportDimension::DecodeWork,
-        ImportDimension::Tokens,
-        ImportDimension::Records,
-        ImportDimension::Vertices,
-        ImportDimension::Faces,
-        ImportDimension::TopologyCells,
-        ImportDimension::AttributeCells,
-        ImportDimension::ScratchBytes,
-        ImportDimension::CanonicalOutputBytes,
-    ] {
-        let row = dimension(ledger, key);
-        assert!(
-            row.consumed() <= row.attempted(),
-            "{label}: {key:?}: {row:?}"
-        );
-    }
-}
-
-fn assert_unadmitted_payload(ledger: &ImportLedgerSnapshot, key: ImportDimension, label: &str) {
-    let row = dimension(ledger, key);
-    assert_eq!(row.attempted(), 0, "{label}: {key:?}");
-    assert_eq!(row.consumed(), 0, "{label}: {key:?}");
-    assert_eq!(row.peak_live_bytes(), 0, "{label}: {key:?}");
+fn assert_work_prefixes(usage: &ImportResourceUsage, label: &str) {
+    assert!(
+        usage.consumed_work() <= usage.attempted_work(),
+        "{label}: {usage:?}"
+    );
 }
 
 fn assert_control_failure(
@@ -528,7 +495,7 @@ fn assert_control_failure(
         (phase != ImportPhase::SessionCreated).then_some(fixture.expected.format),
         "{label}"
     );
-    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+    let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause() else {
         panic!("{label}: a control failure cannot retain a success terminal");
     };
     assert_eq!(
@@ -536,7 +503,7 @@ fn assert_control_failure(
         ImportTerminalFailureClass::Control,
         "{label}"
     );
-    assert_work_prefixes(failure.ledger(), label);
+    assert_work_prefixes(failure.resource_usage(), label);
     failure
 }
 
@@ -644,59 +611,29 @@ fn assert_plan_reusable(plan: &ImportPlan, fixture: &Fixture, retained: &ImportR
     assert!(recovered.evidence().matches_scene(recovered.scene()));
 }
 
-fn assert_parser_admission_survives_rollback(
-    ledger: &ImportLedgerSnapshot,
-    baseline: &ImportLedgerSnapshot,
+fn assert_parser_completion_survives_rollback(
+    failure: &ImportFailure,
+    io: &CountedAssetIo,
     fixture: &Fixture,
 ) {
     let label = fixture.expected.label;
-    // Acquired bytes are host-observed work and retain their actual consumption after rollback.
-    for key in [
-        ImportDimension::PrimaryBytes,
-        ImportDimension::DependencyBytes,
-    ] {
-        let actual = dimension(ledger, key);
-        let acquired = dimension(baseline, key);
+    for asset in std::iter::once(&io.primary).chain(io.sidecar.iter()) {
+        assert_eq!(asset.counts.opens.load(Ordering::Relaxed), 1, "{label}");
         assert_eq!(
-            (actual.attempted(), actual.consumed()),
-            (acquired.attempted(), acquired.consumed()),
-            "{label}: acquired {key:?} bytes must survive rollback"
+            asset.counts.bytes.load(Ordering::Relaxed),
+            asset.bytes.len(),
+            "{label}"
         );
+        assert_eq!(asset.counts.drops.load(Ordering::Relaxed), 1, "{label}");
     }
-    // Parser batches record admission; the host does not observe completion of their bodies.
-    for key in [
-        ImportDimension::DecodeWork,
-        ImportDimension::Records,
-        ImportDimension::Vertices,
-        ImportDimension::Faces,
-        ImportDimension::TopologyCells,
-        ImportDimension::AttributeCells,
-    ] {
-        let actual = dimension(ledger, key);
-        let admitted = dimension(baseline, key);
-        assert_eq!(
-            actual.attempted(),
-            admitted.attempted(),
-            "{label}: admitted {key:?} work must survive rollback"
-        );
-    }
-    // Validate and final cancellation follow the same actual completed table owners as success.
-    let output = dimension(ledger, ImportDimension::CanonicalOutputBytes);
-    let built = dimension(baseline, ImportDimension::CanonicalOutputBytes);
-    assert_eq!(output.peak_live_bytes(), built.peak_live_bytes(), "{label}");
+    let usage = failure.resource_usage();
     assert!(
-        output.peak_live_bytes()
+        usage.peak_live_bytes()
             >= (fixture.expected.positions * 3 * std::mem::size_of::<f32>()) as u64,
         "{label}"
     );
-    assert!(
-        dimension(ledger, ImportDimension::Faces).attempted() >= TRIANGLES as u64,
-        "{label}"
-    );
-    assert!(
-        dimension(ledger, ImportDimension::WorkUnits).attempted() > 0,
-        "{label}"
-    );
+    assert!(usage.attempted_work() > 0, "{label}");
+    assert_work_prefixes(usage, label);
 }
 
 fn continuing_progress(events: &EventLog) -> ImportOperationControl {
@@ -806,14 +743,10 @@ fn real_formats_report_monotone_progress_and_detached_output() {
             baozi::DetectionOutcome::Match(_)
         ));
         assert_eq!(
-            report.ledger().terminal_cause(),
+            report.resource_usage().terminal_cause(),
             ImportTerminalCause::Success
         );
-        assert_work_prefixes(report.ledger(), expected.label);
-        assert_eq!(
-            dimension(report.ledger(), ImportDimension::PrimaryBytes).consumed(),
-            fixture.bytes.len() as u64
-        );
+        assert_work_prefixes(report.resource_usage(), expected.label);
         for asset in std::iter::once(&io.primary).chain(io.sidecar.iter()) {
             assert_eq!(
                 asset.counts.bounds.load(Ordering::Relaxed),
@@ -868,10 +801,6 @@ fn real_formats_report_monotone_progress_and_detached_output() {
             );
             assert!(dependencies.iter().all(|event| event.total().is_none()));
             assert_eq!(dependencies.last().unwrap().completed(), bytes.len() as u64);
-            assert_eq!(
-                dimension(report.ledger(), ImportDimension::DependencyBytes).consumed(),
-                bytes.len() as u64
-            );
         }
         let (scene, evidence) = report.into_parts();
         assert!(evidence.matches_scene(&scene));
@@ -888,10 +817,10 @@ fn real_formats_report_monotone_progress_and_detached_output() {
             drop(scene);
             assert_eq!(evidence.format().id().as_str(), expected.format);
             assert_eq!(
-                evidence.ledger().terminal_cause(),
+                evidence.resource_usage().terminal_cause(),
                 ImportTerminalCause::Success
             );
-            assert_work_prefixes(evidence.ledger(), expected.label);
+            assert_work_prefixes(evidence.resource_usage(), expected.label);
             drop(evidence);
         }
     }
@@ -915,23 +844,13 @@ fn pre_cancelled_real_formats_stop_before_primary_io() {
                     ImportOperationControl::default().with_cancellation(token.clone()),
                 )
                 .expect_err("pre-cancellation must stop before IO");
-            let failure = assert_control_failure(
+            let _failure = assert_control_failure(
                 error,
                 ControlCause::Cancelled {
                     origin: CancellationOrigin::Signal,
                 },
                 ImportPhase::SessionCreated,
                 &fixture,
-            );
-            assert_unadmitted_payload(
-                failure.ledger(),
-                ImportDimension::PrimaryBytes,
-                fixture.expected.label,
-            );
-            assert_unadmitted_payload(
-                failure.ledger(),
-                ImportDimension::TotalAssetBytes,
-                fixture.expected.label,
             );
             assert_no_io(&io, fixture.expected.label);
         }
@@ -992,24 +911,14 @@ fn open_return_cancellation_precedes_snapshot_allocation_and_read() {
         assert_eq!(counts.reads.load(Ordering::Relaxed), 0);
         assert_eq!(counts.bytes.load(Ordering::Relaxed), 0);
         assert_eq!(counts.drops.load(Ordering::Relaxed), 1);
-        let work = dimension(failure.ledger(), ImportDimension::WorkUnits);
-        let before_work = dimension(before_open.ledger(), ImportDimension::WorkUnits);
+        let work = failure.resource_usage();
+        let before_work = before_open.resource_usage();
         let bound = open_weight(&fixture.source).get();
-        assert_eq!(work.attempted(), before_work.attempted() + bound);
+        assert_eq!(work.attempted_work(), before_work.attempted_work() + bound);
         assert_eq!(
-            work.consumed(),
-            before_work.consumed() + bound,
+            work.consumed_work(),
+            before_work.consumed_work() + bound,
             "the returned opaque open completed"
-        );
-        assert_unadmitted_payload(
-            failure.ledger(),
-            ImportDimension::PrimaryBytes,
-            fixture.expected.label,
-        );
-        assert_unadmitted_payload(
-            failure.ledger(),
-            ImportDimension::TotalAssetBytes,
-            fixture.expected.label,
         );
         assert_plan_reusable(&plan, &fixture, &retained);
     }
@@ -1031,21 +940,11 @@ fn expired_deadlines_are_preserved_as_control_failures() {
                 ImportOperationControl::default().with_deadline(deadline),
             )
             .expect_err("an already expired deadline must stop at entry");
-        let failure = assert_control_failure(
+        let _failure = assert_control_failure(
             error,
             ControlCause::DeadlineExceeded,
             ImportPhase::SessionCreated,
             &fixture,
-        );
-        assert_unadmitted_payload(
-            failure.ledger(),
-            ImportDimension::PrimaryBytes,
-            fixture.expected.label,
-        );
-        assert_unadmitted_payload(
-            failure.ledger(),
-            ImportDimension::TotalAssetBytes,
-            fixture.expected.label,
         );
         assert_no_io(&io, fixture.expected.label);
         assert_plan_reusable(&plan, &fixture, &retained);
@@ -1088,7 +987,7 @@ fn observer_cancellation_at_validation_preserves_the_completed_parser_output() {
             event.phase() == ImportProgressPhase::Validate
                 && event.unit() == ImportProgressUnit::WorkUnits
         }));
-        assert_parser_admission_survives_rollback(failure.ledger(), retained.ledger(), &fixture);
+        assert_parser_completion_survives_rollback(&failure, &io, &fixture);
         assert_plan_reusable(&plan, &fixture, &retained);
     }
 }
@@ -1134,7 +1033,7 @@ fn final_signal_cancellation_cannot_publish_real_format_output() {
         );
         assert_monotone_progress(&delivered, fixture.expected.label);
         assert_final_event(&delivered, fixture.expected.label);
-        assert_parser_admission_survives_rollback(failure.ledger(), retained.ledger(), &fixture);
+        assert_parser_completion_survives_rollback(&failure, &io, &fixture);
         assert_plan_reusable(&plan, &fixture, &retained);
     }
 }
@@ -1183,7 +1082,7 @@ fn final_observer_cancellation_cannot_publish_real_format_output() {
         );
         assert_monotone_progress(&delivered, fixture.expected.label);
         assert_final_event(&delivered, fixture.expected.label);
-        assert_parser_admission_survives_rollback(failure.ledger(), retained.ledger(), &fixture);
+        assert_parser_completion_survives_rollback(&failure, &io, &fixture);
         assert_plan_reusable(&plan, &fixture, &retained);
     }
 }
@@ -1214,11 +1113,7 @@ fn unknown_primary_lengths_do_not_invent_progress_totals() {
         );
         assert!(io.primary.counts.reads.load(Ordering::Relaxed) > 2);
         assert_eq!(io.primary.counts.drops.load(Ordering::Relaxed), 1);
-        assert_eq!(
-            dimension(report.ledger(), ImportDimension::PrimaryBytes).consumed(),
-            fixture.bytes.len() as u64
-        );
-        assert_work_prefixes(report.ledger(), fixture.expected.label);
+        assert_work_prefixes(report.resource_usage(), fixture.expected.label);
     }
 }
 
@@ -1266,36 +1161,7 @@ fn sidecar_bound_cancellation_precedes_open_and_preserves_real_parser_work() {
         assert_eq!(counts.reads.load(Ordering::Relaxed), 0);
         assert_eq!(counts.bytes.load(Ordering::Relaxed), 0);
         assert_eq!(counts.drops.load(Ordering::Relaxed), 0);
-        assert_unadmitted_payload(
-            failure.ledger(),
-            ImportDimension::DependencyBytes,
-            fixture.expected.label,
-        );
-        assert_eq!(
-            dimension(failure.ledger(), ImportDimension::PrimaryBytes).consumed(),
-            fixture.bytes.len() as u64
-        );
-        assert!(dimension(failure.ledger(), ImportDimension::Records).attempted() > 0);
-        if fixture.expected.format == "org.baozi.obj" {
-            assert_eq!(
-                dimension(failure.ledger(), ImportDimension::Faces).attempted(),
-                TRIANGLES as u64
-            );
-            assert_eq!(
-                dimension(failure.ledger(), ImportDimension::Vertices).attempted(),
-                3
-            );
-            assert_eq!(
-                dimension(failure.ledger(), ImportDimension::TopologyCells).attempted(),
-                CORNERS as u64
-            );
-        } else {
-            assert!(
-                dimension(failure.ledger(), ImportDimension::DecodeWork).attempted()
-                    >= fixture.bytes.len() as u64
-            );
-            assert!(dimension(failure.ledger(), ImportDimension::Tokens).attempted() > 0);
-        }
+        assert!(failure.resource_usage().attempted_work() > 0);
         assert_plan_reusable(&plan, &fixture, &retained);
     }
 }

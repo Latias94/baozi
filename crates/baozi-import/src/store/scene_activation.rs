@@ -7,8 +7,8 @@ use baozi_operation::__retained_store_integration::authority::StoreOutputExecuti
 use baozi_operation::{ControlCause, FinalProgress, StoreCompletionError};
 
 use crate::ledger::{
-    ImportDimension, ImportLedgerSnapshot, ImportOperationOwner, ImportProgressPhase,
-    ImportProgressUnit,
+    ImportDimension, ImportOperationOwner, ImportProgressPhase, ImportProgressUnit,
+    ImportResourceUsage,
 };
 
 use super::{
@@ -215,10 +215,8 @@ pub(crate) fn finish_scene(
             if outcome == ImportParserOutcome::Accepted && !duplicate =>
         {
             let finished = candidate.complete_direct(operation, scene_final_progress())?;
-            let evidence = ImportLedgerSnapshot::from_admitted_snapshot(
-                finished.snapshot,
-                finished.terminal_cause,
-            );
+            let evidence =
+                ImportResourceUsage::from_completed(finished.resources, finished.terminal_cause);
             return Ok(match finished.scene {
                 Some(scene) => ImportStoreTerminalOutcome::Success { scene, evidence },
                 None => ImportStoreTerminalOutcome::Failure {
@@ -252,15 +250,9 @@ pub(crate) fn finish_scene(
             ImportStoreFailureCauseAuthority::OriginalImport,
         ),
     };
-    let finished =
-        operation.finish_output::<(), ()>(None, Some(requested), scene_final_progress(), || {
-            unreachable!("failed imports never reserve a Scene generation")
-        })?;
+    let finished = operation.finish_without_output(Some(requested), scene_final_progress())?;
     Ok(ImportStoreTerminalOutcome::Failure {
-        evidence: ImportLedgerSnapshot::from_admitted_snapshot(
-            finished.resources,
-            finished.terminal_cause,
-        ),
+        evidence: ImportResourceUsage::from_completed(finished.resources, finished.terminal_cause),
         control_cause: control_cause.or(finished.control_cause),
         cause_authority,
     })

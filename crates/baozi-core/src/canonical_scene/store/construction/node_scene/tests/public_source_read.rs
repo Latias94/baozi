@@ -21,7 +21,7 @@ fn direct_origins_are_sparse_borrowed_and_use_canonical_node_mapping() {
         assert_eq!(source.metadata_entries().count(), 1);
     });
     assert_eq!(allocations.count_total, 0);
-    drop((scene, parts.report));
+    drop(scene);
 }
 
 #[test]
@@ -41,5 +41,5 @@ fn origin_lookup_rejects_tokens_from_another_generation_even_when_no_origin_exis
         second_scene.source_origin(first_scene.nodes().nth(1).unwrap().metadata_owner()),
         Err(SourceOriginLookupError::GenerationMismatch { .. })
     ));
-    drop((first_scene, second_scene, first.report, second.report));
+    drop((first_scene, second_scene));
 }

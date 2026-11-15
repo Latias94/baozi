@@ -2,8 +2,7 @@ mod common;
 
 use baozi_import::{
     ImportCause, ImportDimension, ImportFailure, ImportOperationControl, ImportProgressPhase,
-    ImportProgressUnit, LedgerCause, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, ResourceLimits,
-    ScopeAbortCause,
+    ImportProgressUnit, LedgerCause, ResourceLimits, ScopeAbortCause,
 };
 use baozi_operation::{
     CancellationOrigin, CancellationSignal, ControlCause, ProgressDecision, ProgressEvent,
@@ -107,12 +106,18 @@ fn assert_ledger_limit(failure: &ImportFailure, dimension: ImportDimension, limi
     assert_eq!(*actual_limit, limit);
 }
 
-fn attempted(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
-    failure
-        .ledger()
-        .dimension(dimension)
-        .expect("tested STL dimension is configured")
-        .attempted()
+fn limit_value(failure: &ImportFailure, expected_dimension: ImportDimension) -> u64 {
+    let ImportCause::Scope(abort) = failure.cause() else {
+        panic!("expected a scope limit: {failure:?}");
+    };
+    let ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+        dimension, value, ..
+    }) = abort.cause()
+    else {
+        panic!("expected a detailed ledger limit: {failure:?}");
+    };
+    assert_eq!(*dimension, expected_dimension);
+    *value
 }
 
 fn cancelled_failure(source: &str, bytes: &[u8], cancel_on: usize) -> ImportFailure {
@@ -129,29 +134,6 @@ fn cancelled_failure(source: &str, bytes: &[u8], cancel_on: usize) -> ImportFail
     failure
 }
 
-fn first_cancelled_admission_at_least(
-    source: &str,
-    bytes: &[u8],
-    total_polls: usize,
-    dimension: ImportDimension,
-    target_attempted: u64,
-) -> (usize, ImportFailure) {
-    let mut low = 1usize;
-    let mut high = total_polls;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let failure = cancelled_failure(source, bytes, middle);
-        if attempted(&failure, dimension) >= target_attempted {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    let failure = cancelled_failure(source, bytes, low);
-    assert!(attempted(&failure, dimension) >= target_attempted);
-    (low, failure)
-}
-
 #[test]
 fn ascii_decoded_length_budget_is_exact_without_line_index_storage() {
     let document = ascii_triangle("decoded-budget");
@@ -160,12 +142,8 @@ fn ascii_decoded_length_budget_is_exact_without_line_index_storage() {
     let mut exact = ResourceLimits::default();
     exact.max_decoded_utf8_bytes = decoded_bytes;
     exact.max_line_index_bytes = 0;
-    let report = import_bytes_forced_with_limits("decoded-exact.stl", document.as_bytes(), exact)
+    let _report = import_bytes_forced_with_limits("decoded-exact.stl", document.as_bytes(), exact)
         .expect("the exact decoded-text byte limit must admit ASCII STL");
-    report
-        .ledger()
-        .dimension(ImportDimension::DecodedTextBytes)
-        .expect("decoded text dimension is configured");
 
     let limit = decoded_bytes - 1;
     let mut below = ResourceLimits::default();
@@ -189,9 +167,10 @@ fn ascii_text_qualification_requires_the_complete_source_work_budget() {
         import_bytes_forced_with_limits("decode-work-over-limit.stl", document.as_bytes(), below)
             .expect_err("the complete source must qualify before parsing its first record");
     assert_ledger_limit(&failure, ImportDimension::DecodeWork, limit);
-    assert!(attempted(&failure, ImportDimension::DecodeWork) > limit);
-    assert_eq!(attempted(&failure, ImportDimension::Records), 0);
-    assert_eq!(attempted(&failure, ImportDimension::Faces), 0);
+    assert_eq!(
+        limit_value(&failure, ImportDimension::DecodeWork),
+        input_bytes
+    );
 }
 
 #[test]
@@ -230,17 +209,9 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
     limits.max_token_bytes = "endsolid".len();
     limits.max_tokens = document.split_ascii_whitespace().count() as u64;
 
-    let report =
+    let _report =
         import_bytes_forced_with_limits("name-limits.stl", document.as_bytes(), limits.clone())
             .expect("the whole name may exceed the per-word limit within its string budget");
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::Tokens)
-            .expect("token dimension is configured")
-            .attempted(),
-        limits.max_tokens
-    );
 
     let mut below_string = limits.clone();
     below_string.max_string_bytes -= 1;
@@ -248,10 +219,6 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
         import_bytes_forced_with_limits("name-string-limit.stl", document.as_bytes(), below_string)
             .expect_err("the full multiword name must fit the string budget before copying");
     assert_resource_limit(&failure, "string-bytes", name.len() as u64 - 1);
-    assert_eq!(
-        attempted(&failure, ImportDimension::CanonicalStringBytes),
-        0
-    );
 
     let mut below_tokens = limits.clone();
     below_tokens.max_tokens -= 1;
@@ -263,7 +230,7 @@ fn multiword_solid_names_keep_full_string_and_per_word_token_limits() {
     .expect_err("every word of the closing solid name must still admit a token");
     assert_ledger_limit(&failure, ImportDimension::Tokens, limits.max_tokens - 1);
     assert_eq!(
-        attempted(&failure, ImportDimension::Tokens),
+        limit_value(&failure, ImportDimension::Tokens),
         limits.max_tokens
     );
 
@@ -288,15 +255,8 @@ fn binary_stl_does_not_consume_decoded_text_budget() {
     let mut limits = ResourceLimits::default();
     limits.max_decoded_utf8_bytes = 0;
 
-    let report = import_bytes_forced_with_limits("binary-no-text.stl", &bytes, limits)
+    let _report = import_bytes_forced_with_limits("binary-no-text.stl", &bytes, limits)
         .expect("binary STL must not require decoded-text storage");
-    let decoded = report
-        .ledger()
-        .dimension(ImportDimension::DecodedTextBytes)
-        .expect("decoded text dimension is configured");
-    assert_eq!(decoded.attempted(), 0);
-    assert_eq!(decoded.consumed(), 0);
-    assert_eq!(decoded.peak_live_bytes(), 0);
 }
 
 #[test]
@@ -305,16 +265,8 @@ fn binary_stl_does_not_consume_line_index_budget() {
     let mut limits = ResourceLimits::default();
     limits.max_line_index_bytes = 0;
 
-    let report = import_bytes_forced_with_limits("binary-no-line-index.stl", &bytes, limits)
+    let _report = import_bytes_forced_with_limits("binary-no-line-index.stl", &bytes, limits)
         .expect("binary STL must not require text line-index storage");
-    let line_index = report
-        .ledger()
-        .dimension(ImportDimension::LineIndexBytes)
-        .expect("line-index dimension is configured");
-
-    assert_eq!(line_index.attempted(), 0);
-    assert_eq!(line_index.consumed(), 0);
-    assert_eq!(line_index.peak_live_bytes(), 0);
 }
 
 #[test]
@@ -335,183 +287,98 @@ fn ascii_profile_cancellation_is_bounded_by_scan_chunks() {
     let total_polls = calibration_polls.load(Ordering::SeqCst);
     assert!(total_polls > 0);
 
-    let (cancel_on, failure) = first_cancelled_admission_at_least(
-        "profile-cancel.stl",
-        &document,
-        total_polls,
-        ImportDimension::DecodeWork,
-        SCAN_CHUNK_BYTES as u64,
-    );
-    assert_eq!(
-        attempted(&failure, ImportDimension::DecodeWork),
-        SCAN_CHUNK_BYTES as u64
-    );
-    assert_eq!(attempted(&failure, ImportDimension::Records), 0);
-
+    let mut boundaries = Vec::new();
+    for offset in [SCAN_CHUNK_BYTES, document.len() - SCAN_CHUNK_BYTES] {
+        let mut malformed = document.clone();
+        malformed[offset] = u8::MAX;
+        let (control, polls) = controlled_import(None);
+        let failure = import_bytes_forced_with_limits_and_control(
+            "profile-boundary.stl",
+            &malformed,
+            ResourceLimits::default(),
+            control,
+        )
+        .expect_err("invalid UTF-8 must stop the actual scan");
+        let envelope = common::expected_stl_failure(&failure);
+        assert_eq!(envelope.code(), "stl.invalid_utf8");
+        boundaries.push(polls.load(Ordering::SeqCst));
+    }
+    let cancel_on = boundaries[0] + (boundaries[1] - boundaries[0]) / 2;
+    assert!(boundaries[0] < cancel_on && cancel_on < boundaries[1]);
+    assert!(cancel_on < total_polls);
+    cancelled_failure("profile-cancel.stl", &document, cancel_on);
     let mut malformed = document;
     *malformed
         .last_mut()
         .expect("the ASCII cancellation fixture is non-empty") = 0;
-    let malformed_failure =
-        cancelled_failure("profile-malformed-cancel.stl", &malformed, cancel_on);
-    assert_eq!(
-        attempted(&malformed_failure, ImportDimension::DecodeWork),
-        SCAN_CHUNK_BYTES as u64
-    );
-    assert_eq!(attempted(&malformed_failure, ImportDimension::Records), 0);
+    cancelled_failure("profile-malformed-cancel.stl", &malformed, cancel_on);
 }
 
 #[test]
-fn ascii_solid_name_copy_and_comparison_cancellation_are_bounded_by_scan_chunks() {
+fn ascii_solid_name_copy_cancellation_precedes_geometry_admission() {
+    let name = "x".repeat(SCAN_CHUNK_BYTES * 8);
+    let document = ascii_triangle(&name);
+    let mut limits = ResourceLimits::default();
+    limits.max_string_bytes = name.len() - 1;
+    let (control, polls) = controlled_import(None);
+    let failure = import_bytes_forced_with_limits_and_control(
+        "name-copy.stl",
+        document.as_bytes(),
+        limits,
+        control,
+    )
+    .expect_err("the name byte budget must stop before copying");
+    assert_resource_limit(&failure, "string-bytes", name.len() as u64 - 1);
+    let cancel_on = polls.load(Ordering::SeqCst) + 1;
+    let (control, polls) = controlled_import(Some(cancel_on));
+    let mut limits = ResourceLimits::default();
+    limits.max_faces = 0;
+    let failure = import_bytes_forced_with_limits_and_control(
+        "name-copy.stl",
+        document.as_bytes(),
+        limits,
+        control,
+    )
+    .expect_err("name cancellation must win over the first face admission");
+    assert_cancelled(&failure);
+    assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
+}
+
+#[test]
+fn ascii_solid_name_comparison_cancellation_is_between_real_mismatch_boundaries() {
     const NAME_CHUNKS: usize = 8;
 
     let name = format!("{} part one", "x".repeat(SCAN_CHUNK_BYTES * NAME_CHUNKS));
     let document = ascii_triangle(&name);
-    let (calibration_control, calibration_polls) = controlled_import(None);
-    let calibration_failure = import_bytes_forced_with_limits_and_control(
-        "name-calibration.stl",
-        document.as_bytes(),
-        ResourceLimits::default(),
-        calibration_control,
-    )
-    .expect_err("the deliberately overlong canonical name must be rejected after parsing");
-    assert!(
-        attempted(&calibration_failure, ImportDimension::CanonicalStringBytes) >= name.len() as u64
-    );
-    let total_polls = calibration_polls.load(Ordering::SeqCst);
-    assert!(total_polls > 0);
-
-    let (copy_admitted_poll, _) = first_cancelled_admission_at_least(
-        "name-copy-admitted.stl",
-        document.as_bytes(),
-        total_polls,
-        ImportDimension::CanonicalStringBytes,
-        name.len() as u64,
-    );
-    for checkpoint in 0..NAME_CHUNKS {
-        let failure = cancelled_failure(
-            "name-copy-cancel.stl",
-            document.as_bytes(),
-            copy_admitted_poll + checkpoint,
-        );
+    let mut boundaries = Vec::new();
+    for offset in [0, name.len() - 1] {
+        let mut closing = name.as_bytes().to_vec();
+        closing[offset] = b'y';
+        let closing = String::from_utf8(closing).unwrap();
+        let malformed =
+            document.replace(&format!("endsolid {name}"), &format!("endsolid {closing}"));
+        let (control, polls) = controlled_import(None);
+        let failure = import_bytes_forced_with_limits_and_control(
+            "name-mismatch.stl",
+            malformed.as_bytes(),
+            ResourceLimits::default(),
+            control,
+        )
+        .expect_err("different closing names must fail in the actual comparison");
+        let envelope = common::expected_stl_failure(&failure);
+        assert_eq!(envelope.code(), "stl.invalid_structure");
         assert_eq!(
-            attempted(&failure, ImportDimension::CanonicalStringBytes),
-            name.len() as u64
+            common::stl_string_detail(envelope, "reason"),
+            Some("name-mismatch")
         );
-        assert_eq!(attempted(&failure, ImportDimension::Faces), 0);
-        assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
+        boundaries.push((polls.load(Ordering::SeqCst), malformed));
     }
-
-    let total_tokens = document.split_ascii_whitespace().count() as u64;
-    let (closing_tokens_poll, _) = first_cancelled_admission_at_least(
-        "end-name-tokens-cancel.stl",
-        document.as_bytes(),
-        total_polls,
-        ImportDimension::Tokens,
-        total_tokens,
+    let cancel_on = boundaries[0].0 + (boundaries[1].0 - boundaries[0].0) / 2;
+    assert!(boundaries[0].0 < cancel_on && cancel_on < boundaries[1].0);
+    cancelled_failure("name-comparison-cancel.stl", document.as_bytes(), cancel_on);
+    cancelled_failure(
+        "name-mismatch-cancel.stl",
+        boundaries[1].1.as_bytes(),
+        cancel_on,
     );
-    for checkpoint in 0..NAME_CHUNKS {
-        let failure = cancelled_failure(
-            "end-name-comparison-cancel.stl",
-            document.as_bytes(),
-            closing_tokens_poll + checkpoint,
-        );
-        assert_eq!(attempted(&failure, ImportDimension::Tokens), total_tokens);
-        assert_eq!(attempted(&failure, ImportDimension::Faces), 1);
-        assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
-    }
-}
-
-#[test]
-fn binary_facet_cancellation_is_bounded_to_one_admitted_batch() {
-    const FACET_COUNT: usize = 2 * SCAN_CHUNK_BYTES + 1;
-
-    let facets = vec![BinaryFacet::unit_triangle(); FACET_COUNT];
-    let bytes = binary_stl(b"binary", &facets);
-
-    let (calibration_control, calibration_polls) = controlled_import(None);
-    let _report = import_bytes_forced_with_limits_and_control(
-        "facet-calibration.stl",
-        &bytes,
-        ResourceLimits::default(),
-        calibration_control,
-    )
-    .expect("the valid binary facet fixture must complete without cancellation");
-    let total_polls = calibration_polls.load(Ordering::SeqCst);
-    assert!(total_polls > 0);
-
-    let (_, failure) = first_cancelled_admission_at_least(
-        "facet-cancel.stl",
-        &bytes,
-        total_polls,
-        ImportDimension::Records,
-        1,
-    );
-    assert_eq!(
-        attempted(&failure, ImportDimension::Records),
-        MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64
-    );
-    assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
-}
-
-#[test]
-fn binary_color_source_declares_its_complete_field_before_numerical_reads() {
-    const FACET_COUNT: usize = 8193;
-    const SOURCE: &str = "face-color-composition.stl";
-
-    let mut colored = BinaryFacet::unit_triangle();
-    colored.attribute = 0x8000;
-    let facets = vec![colored; FACET_COUNT];
-    let bytes = binary_stl(b"binary", &facets);
-
-    let (calibration_control, calibration_polls) = controlled_import(None);
-    let _report = import_bytes_forced_with_limits_and_control(
-        SOURCE,
-        &bytes,
-        ResourceLimits::default(),
-        calibration_control,
-    )
-    .expect("the valid colored binary fixture must complete without cancellation");
-    let total_polls = calibration_polls.load(Ordering::SeqCst);
-    assert!(total_polls > 0);
-
-    let (decoded_poll, decoded) = first_cancelled_admission_at_least(
-        SOURCE,
-        &bytes,
-        total_polls,
-        ImportDimension::Records,
-        FACET_COUNT as u64,
-    );
-    let decoded_cells = 4 * FACET_COUNT as u64;
-    assert_eq!(
-        attempted(&decoded, ImportDimension::Records),
-        FACET_COUNT as u64
-    );
-    assert_eq!(
-        attempted(&decoded, ImportDimension::AttributeCells),
-        decoded_cells
-    );
-    let work_before_composition = attempted(&decoded, ImportDimension::WorkUnits);
-
-    let (declaration_poll, failure) = first_cancelled_admission_at_least(
-        SOURCE,
-        &bytes,
-        total_polls,
-        ImportDimension::AttributeCells,
-        decoded_cells + 1,
-    );
-    assert!(declaration_poll > decoded_poll);
-    assert_eq!(
-        attempted(&failure, ImportDimension::WorkUnits),
-        work_before_composition
-    );
-    assert_eq!(
-        attempted(&failure, ImportDimension::AttributeCells) - decoded_cells,
-        FACET_COUNT as u64
-    );
-    assert_eq!(
-        attempted(&failure, ImportDimension::Records),
-        FACET_COUNT as u64
-    );
-    assert_eq!(attempted(&failure, ImportDimension::Meshes), 0);
 }

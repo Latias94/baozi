@@ -421,7 +421,6 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
             TopologyKind::TriangleStrip
         );
         drop(input);
-        drop(source.report);
     }
 }
 
@@ -495,7 +494,6 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
         );
     }
     drop(scene);
-    drop(source.report);
     assert_eq!(
         evidence.target(1).unwrap().corner_origins().unwrap(),
         fan.as_flattened()
@@ -557,7 +555,6 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
         );
 
         drop(scene);
-        drop(source.report);
     }
 }
 
@@ -660,7 +657,6 @@ fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload()
     assert_eq!(row.input_target(), target);
     let output_target = row.output_target();
     assert_eq!(output_target.generation(), scene.generation());
-    drop(source.report);
 
     let mesh = scene.meshes().next().unwrap();
     assert_eq!(mesh.morph_target_count(), 0);
@@ -742,7 +738,6 @@ fn selected_unchanged_fan_and_empty_list_keep_topology_and_final_identity() {
     }
     drop(evidence);
     drop(scene);
-    drop(source.report);
 }
 
 #[test]
@@ -782,11 +777,9 @@ fn field_only_evidence_retains_only_the_target_buffer_in_either_scene_drop_order
             drop(evidence);
             assert!(input.primitive(target.rebind(input.generation())).is_ok());
             drop(input);
-            drop(original.report);
         } else {
             let output_generation = input.generation();
             drop(input);
-            drop(original.report);
 
             assert_eq!(
                 evidence.target(0).unwrap().output_target().generation(),
@@ -830,7 +823,6 @@ fn an_empty_lowered_target_keeps_the_real_face_endpoint_without_a_corner_buffer(
     assert_eq!(row.face_offsets(), Some([0].as_slice()));
     assert!(evidence.target(1).is_none());
     drop(input);
-    drop(original.report);
     assert_eq!(
         evidence.target(0).unwrap().face_offsets(),
         Some([0].as_slice())
@@ -926,7 +918,6 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
         work_started.get(),
     );
     drop(input);
-    drop(original.report);
 }
 
 #[test]
@@ -1045,7 +1036,6 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         Err(crate::SceneLookupError::GenerationMismatch { .. })
     ));
     drop(input);
-    drop(original.report);
 }
 
 #[test]
@@ -1145,5 +1135,4 @@ fn final_cancellation_releases_retained_remaps_and_preserves_the_source() {
     drop(completed);
 
     drop(input);
-    drop(original.report);
 }

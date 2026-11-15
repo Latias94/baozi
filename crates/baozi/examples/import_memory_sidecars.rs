@@ -4,9 +4,9 @@
 )]
 
 use baozi::{
-    AssetPath, ImportConfigOverlay, ImportDimension, ImportOperationControl, ImportRequest,
-    ImportRequestLayer, Importer, MemoryAssetIo, ObjImportOptions, OptionCompileLimits,
-    ResourceLimits, ResourceLimitsOverlay, Result,
+    AssetPath, ImportConfigOverlay, ImportOperationControl, ImportRequest, ImportRequestLayer,
+    Importer, MemoryAssetIo, ObjImportOptions, OptionCompileLimits, ResourceLimits,
+    ResourceLimitsOverlay, Result,
 };
 use std::sync::Arc;
 
@@ -75,10 +75,6 @@ map_Kd textures/red.png
     )?;
     let report = plan.read_asset(&io, model_path, ImportOperationControl::default())?;
     let scene = report.scene();
-    let opened_assets = report
-        .ledger()
-        .dimension(ImportDimension::AssetOpen)
-        .map_or(0, |evidence| evidence.consumed());
 
     assert_eq!(report.format().id().as_str(), "org.baozi.obj");
     assert!(report.diagnostics().is_empty());
@@ -93,16 +89,16 @@ map_Kd textures/red.png
     assert_eq!(material.name(), Some("red"));
     let binding = material.bindings().next().expect("one texture binding");
     assert_eq!(binding.texture().image().encoded_bytes(), RED_PNG);
-    assert_eq!(opened_assets, 3);
+    assert!(report.resource_usage().consumed_work() > 0);
 
     println!(
-        "format={} materials={} images={} textures={} bindings={} opened_assets={}",
+        "format={} materials={} images={} textures={} bindings={} consumed_work={}",
         report.format().id(),
         scene.material_count(),
         scene.image_count(),
         scene.texture_count(),
         scene.material_binding_count(),
-        opened_assets
+        report.resource_usage().consumed_work()
     );
     Ok(())
 }

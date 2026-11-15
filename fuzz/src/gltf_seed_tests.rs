@@ -3,7 +3,7 @@ use baozi::{
 };
 use baozi_format_gltf::{FORMAT_ID, GltfImporter};
 use baozi_import::{
-    ImportDimension, ImportOperationControl, SourceScopeEntityKind, SourceScopeSelectionOutcome,
+    ImportOperationControl, SourceScopeEntityKind, SourceScopeSelectionOutcome,
     SourceScopeSelectionRequest,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
@@ -259,20 +259,7 @@ fn implicit_zero_seed_materializes_attributes_and_indices_without_dependencies()
         }
         assert_eq!(attribute.element(3), None);
     }
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(report.ledger().dimension(dimension).unwrap().attempted(), 0);
-    }
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
+    assert!(report.resources().requests().is_empty());
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
     support::assert_validated_snapshot(scene);

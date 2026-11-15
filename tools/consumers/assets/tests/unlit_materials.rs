@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use baozi::{
     AlphaMode, AssetOpenErrorKind, AssetPath, AttributeData, AttributeDomain, AttributeSemanticRef,
-    DiagnosticSeverity, ImmutableMemoryAssetIo, ImportCause, ImportConfigOverlay, ImportDimension,
+    DiagnosticSeverity, ImmutableMemoryAssetIo, ImportCause, ImportConfigOverlay,
     ImportLossKind, ImportOperationControl, ImportRequest, ImportRequestLayer, Importer,
     LossPolicy, MaterialAssignment, OptionCompileLimits, ScopeAbortCause, ShadingModel,
+    ResourceLimitsOverlay,
     SourceObjectKind, SourceScopeEntityKind, TextureRole, TextureTransform, ValidatedScene,
     postprocess::{
         PostProcessControl, PostProcessRunDisposition, SpaceConversionOptions, convert_scene_space,
@@ -428,19 +429,6 @@ fn unlit_lighting_fallback_images_stay_selected_and_required() -> Result<()> {
         let counts = scope.counts(kind);
         assert_eq!((counts.selected(), counts.omitted()), (5, 0));
     }
-    for (dimension, expected) in [
-        (ImportDimension::AssetOpen, 7),
-        (ImportDimension::DependencyReference, 6),
-    ] {
-        let counts = report
-            .ledger()
-            .dimension(dimension)
-            .ok_or("missing dependency accounting")?;
-        assert_eq!(
-            (counts.attempted(), counts.consumed()),
-            (expected, expected)
-        );
-    }
     drop(report);
     for missing in 1..BINDINGS.len() {
         let io = memory_io(&document, Some(missing))?;
@@ -483,9 +471,13 @@ fn unsupported_optional_selected_payload_stays_a_hard_failure_under_loss_opt_in(
         LossPolicy::preserve_or_fail(),
         LossPolicy::preserve_or_fail().allow(ImportLossKind::SourceSemanticLoss),
     ] {
+        let mut limits = ResourceLimitsOverlay::default();
+        limits.max_dependency_references = Some(0);
         let request = importer.plan(
             &ImportRequest::new().with_caller_layer(ImportRequestLayer::new(
-                ImportConfigOverlay::default().with_loss_policy(policy),
+                ImportConfigOverlay::default()
+                    .with_loss_policy(policy)
+                    .with_resource_limits(limits),
             )),
             OptionCompileLimits::default(),
         )?;
@@ -506,14 +498,6 @@ fn unsupported_optional_selected_payload_stays_a_hard_failure_under_loss_opt_in(
         ));
         assert!(failure.diagnostics().is_empty());
         assert!(failure.loss_evidence().is_empty());
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }

@@ -2,7 +2,7 @@ mod common;
 
 use baozi_core::{AttributeElement, TextureRole};
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::{ImportDimension, ImportTerminalCause, ImportTerminalFailureClass};
+use baozi_import::{ImportTerminalCause, ImportTerminalFailureClass};
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, expected_error, glb_with_json, import_assets,
     import_assets_result,
@@ -79,14 +79,7 @@ fn texture_info_additional_fields_stay_site_specific_when_selected_or_omitted() 
                 assert_eq!(report.scene().material_count(), 0);
                 assert_eq!(report.scene().image_count(), 0);
             }
-            assert_eq!(
-                report
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
+            assert!(report.resources().requests().is_empty());
         }
     }
     Ok(())
@@ -140,14 +133,7 @@ fn missing_sparse_offsets_default_to_zero_when_selected_or_omitted() -> TestResu
             } else {
                 assert_eq!(report.scene().mesh_count(), 0);
             }
-            assert_eq!(
-                report
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
+            assert!(report.resources().requests().is_empty());
         }
     }
     Ok(())
@@ -165,14 +151,6 @@ fn explicit_null_sparse_offsets_reject_globally_before_dependencies() -> TestRes
                 assert!(diagnostics.is_empty());
                 let failure = expected_error(result)?;
                 assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-                assert_eq!(
-                    failure
-                        .ledger()
-                        .dimension(ImportDimension::DependencyReference)
-                        .unwrap()
-                        .attempted(),
-                    0
-                );
             }
         }
     }
@@ -198,14 +176,7 @@ fn empty_morph_targets_remain_valid_when_selected_or_omitted() -> TestResult<()>
             } else {
                 assert_eq!(report.scene().mesh_count(), 0);
             }
-            assert_eq!(
-                report
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
+            assert!(report.resources().requests().is_empty());
         }
     }
     Ok(())
@@ -234,17 +205,8 @@ fn known_null_morph_references_reject_globally_before_dependencies() -> TestResu
                     Some("requires an unsigned integer"),
                 )?;
                 assert!(failure.source_scope_record().is_none());
-                for dimension in [
-                    ImportDimension::DependencyReference,
-                    ImportDimension::DependencyBytes,
-                ] {
-                    assert_eq!(
-                        failure.ledger().dimension(dimension).unwrap().attempted(),
-                        0
-                    );
-                }
                 assert!(matches!(
-                    failure.ledger().terminal_cause(),
+                    failure.resource_usage().terminal_cause(),
                     ImportTerminalCause::Failure(terminal)
                         if terminal.class() == ImportTerminalFailureClass::Requested
                 ));
@@ -268,14 +230,7 @@ fn unknown_morph_references_keep_global_indices_and_selected_semantic_rejection(
                 if reference == json!(0) && !selected {
                     let report = result?;
                     assert_eq!(report.scene().mesh_count(), 0);
-                    assert_eq!(
-                        report
-                            .ledger()
-                            .dimension(ImportDimension::DependencyReference)
-                            .unwrap()
-                            .attempted(),
-                        0
-                    );
+                    assert!(report.resources().requests().is_empty());
                 } else {
                     let failure = expected_error(result)?;
                     let code = if reference == json!(0) {
@@ -284,14 +239,6 @@ fn unknown_morph_references_keep_global_indices_and_selected_semantic_rejection(
                         GltfFailureCode::InvalidDocument
                     };
                     assert_gltf_failure(&failure, code, None)?;
-                    assert_eq!(
-                        failure
-                            .ledger()
-                            .dimension(ImportDimension::DependencyReference)
-                            .unwrap()
-                            .attempted(),
-                        0
-                    );
                 }
             }
         }

@@ -2,7 +2,7 @@ mod common;
 
 use baozi_core::{AttributeElement, AttributeSemanticRef};
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::{ImportCause, ImportDimension, ScopeAbortCause};
+use baozi_import::{ImportCause, ScopeAbortCause};
 use common::{
     TestResult, assert_gltf_failure, assert_resource_limit, expected_error, import_assets,
     import_assets_result, sidecar_options,
@@ -110,20 +110,13 @@ fn gaps_invalid_spelling_and_huge_sparse_indices_fail_before_dependency_io() -> 
                 }
             }
             let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
             options.limits.max_live_bytes = 512 * 1024;
             let (result, diagnostics) =
                 import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
             assert!(diagnostics.is_empty());
             let failure = expected_error(result)?;
             assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
         }
     }
     Ok(())
@@ -159,6 +152,7 @@ fn actual_attribute_stream_and_cell_limits_are_checked_before_dependency_io() ->
         ("max_total_vertex_attribute_cells", 56),
     ] {
         let mut options = exact.clone();
+        options.limits.max_dependency_references = 0;
         match resource {
             "max_vertex_attribute_streams_per_mesh" => {
                 options.limits.max_vertex_attribute_streams_per_mesh = 18
@@ -182,23 +176,6 @@ fn actual_attribute_stream_and_cell_limits_are_checked_before_dependency_io() ->
             "{failure:?}"
         );
         assert!(failure.source_scope_record().is_none());
-        for dimension in [
-            ImportDimension::DependencyReference,
-            ImportDimension::DependencyBytes,
-        ] {
-            assert_eq!(
-                failure.ledger().dimension(dimension).unwrap().attempted(),
-                0
-            );
-        }
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::AssetOpen)
-                .unwrap()
-                .consumed(),
-            1
-        );
     }
     Ok(())
 }

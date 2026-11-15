@@ -3,8 +3,8 @@ mod support;
 use baozi::{
     AssetIo, AssetLength, AssetOpenError, AssetOpenWorkError, AssetPath, AuthorityDomain,
     CapabilityStatus, Error, FormatCapability, FormatDescriptor, FormatEncoding, FormatId,
-    ImportCause, ImportDimension, ImportOperationControl, ImportTerminalCause,
-    ImportTerminalFailureClass, Importer, ReadConfidence, SceneSnapshotLimits,
+    ImportCause, ImportOperationControl, ImportTerminalCause, ImportTerminalFailureClass, Importer,
+    ReadConfidence, SceneSnapshotLimits,
 };
 use baozi_import::{
     CompiledOptions, DenyDependencies, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -300,14 +300,6 @@ fn facade_opens_primary_exactly_once_and_reuses_the_bound_snapshot() {
     assert_eq!(io.open_count(), 1);
     assert_eq!(io.bound_lookup_count(), 1);
     assert_eq!(report.format().id().as_str(), ONCE_ID);
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .expect("asset-open evidence")
-            .consumed(),
-        1
-    );
 }
 
 #[test]
@@ -328,7 +320,7 @@ fn facade_forwards_canonical_authoring_rejection_without_reclassification() {
             node_count: 2,
         })
     ));
-    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+    let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause() else {
         panic!("expected canonical authoring terminal rejection");
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);

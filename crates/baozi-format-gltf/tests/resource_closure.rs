@@ -1,7 +1,7 @@
 mod common;
 
 use baozi_import::{
-    ImportCause, ImportDiagnostic, ImportDimension, ImportReport, ImportResult,
+    ImportCause, ImportDiagnostic, ImportDimension, ImportReport, ImportResult, LedgerCause,
     ResourceIdentityStability, ResourceRequestOutcome, SceneSnapshotLimits, ScopeAbortCause,
     SourceObjectKind, SourceObjectLocatorRef, SourceScopeEntityKind,
 };
@@ -20,6 +20,8 @@ fn controlled_resource_closure_result(
     cancel_on: Option<usize>,
 ) -> TestResult<(ImportResult<ImportReport>, Vec<ImportDiagnostic>, usize)> {
     let (control, polls) = controlled_import(cancel_on);
+    let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
     let (result, diagnostics) = import_assets_result_with_control(
         "models/resource-closure-cancel.gltf",
         [
@@ -27,7 +29,7 @@ fn controlled_resource_closure_result(
             ("models/triangle.bin", triangle_bin()),
             ("models/textures/base.png", triangle_png()),
         ],
-        sidecar_options(),
+        options,
         control,
     )?;
     Ok((result, diagnostics, polls.load(Ordering::SeqCst)))
@@ -414,18 +416,17 @@ fn resource_closure_work_budget_fails_before_scope_or_dependency_io() -> TestRes
     // Calibrate the rejected hash admission after actual snapshot-storage setup. Check the
     // complete primary-byte action, so a failure in an earlier open/read is not a valid baseline.
     let mut calibration_options = sidecar_options();
+    calibration_options.limits.max_dependency_references = 0;
     calibration_options.limits.max_work_units = open_work + primary_bytes - 1;
     let (calibration, diagnostics) = execute(calibration_options)?;
     assert!(diagnostics.is_empty());
     let calibration = expected_error(calibration)?;
-    let work = calibration
-        .ledger()
-        .dimension(ImportDimension::WorkUnits)
-        .unwrap();
-    assert!(work.attempted() >= open_work);
-    assert_eq!(work.attempted() - work.consumed(), primary_bytes);
-    let prefix = work.attempted();
+    let work = calibration.resource_usage();
+    assert!(work.attempted_work() >= open_work);
+    assert_eq!(work.attempted_work() - work.consumed_work(), primary_bytes);
+    let prefix = work.attempted_work();
     let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
     // Admit the complete primary prefix, including the hash, without semantic preflight work.
     options.limits.max_work_units = prefix;
     let (result, diagnostics) = execute(options)?;
@@ -435,41 +436,12 @@ fn resource_closure_work_budget_fails_before_scope_or_dependency_io() -> TestRes
     assert!(matches!(
         failure.cause(),
         ImportCause::Scope(abort)
-            if matches!(abort.cause(), ScopeAbortCause::Ledger(_))
+            if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                dimension: ImportDimension::WorkUnits, ..
+            }))
     ));
-    assert!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .attempted()
-            > prefix
-    );
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::PrimaryBytes)
-            .unwrap()
-            .consumed(),
-        primary_bytes
-    );
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
+    assert!(failure.resource_usage().attempted_work() > prefix);
     assert!(failure.source_scope_record().is_none());
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -479,7 +451,12 @@ fn resource_closure_cancellation_precedes_scope_publication_and_dependency_io() 
     let (calibration, diagnostics, total_polls) =
         controlled_resource_closure_result(&document, None)?;
     assert!(diagnostics.is_empty());
-    let _report = calibration?;
+    let calibration = expected_error(calibration)?;
+    // Calibrate against the first real dependency request, whose zero budget is a hard stop.
+    assert!(matches!(calibration.cause(), ImportCause::Scope(abort)
+    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+        dimension: ImportDimension::DependencyReference, limit: 0, ..
+    }))));
     assert!(total_polls > 0);
 
     let mut cancelled_before_scope = None;
@@ -502,17 +479,7 @@ fn resource_closure_cancellation_precedes_scope_publication_and_dependency_io() 
                     })
                 )
         ));
-        let dependency_references = failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured");
-        let work_units = failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .expect("work units are configured");
-        if failure.source_scope_record().is_none()
-            && dependency_references.attempted() == 0
-            && work_units.attempted() > 0
+        if failure.source_scope_record().is_none() && failure.resource_usage().attempted_work() > 0
         {
             cancelled_before_scope = Some(failure);
             break;
@@ -522,14 +489,6 @@ fn resource_closure_cancellation_precedes_scope_publication_and_dependency_io() 
     let failure = cancelled_before_scope
         .expect("a calibrated cancellation must stop after closure work but before scope");
     assert!(failure.source_scope_record().is_none());
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 

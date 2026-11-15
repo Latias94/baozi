@@ -195,8 +195,6 @@ fn with_direct_execution<R>(
         requested.is_some(),
     );
 
-    drop(finished);
-
     result
 }
 

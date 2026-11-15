@@ -297,7 +297,7 @@ fn assert_equivalent(concurrent: &ImportReport, serial: &ImportReport) {
         assert_eq!(concurrent.owner(), serial.owner());
         assert_eq!(concurrent.cache_disposition(), serial.cache_disposition());
     }
-    assert_eq!(concurrent.ledger(), serial.ledger());
+    assert_eq!(concurrent.resource_usage(), serial.resource_usage());
     assert_eq!(concurrent.last_completed(), serial.last_completed());
 
     assert_eq!(concurrent.scene().node_count(), serial.scene().node_count());

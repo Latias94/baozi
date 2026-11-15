@@ -1,5 +1,3 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use baozi_operation::{CancellationToken, StorePreparationFailureClass};
 
 use crate::SceneValidationLimits;
@@ -396,17 +394,6 @@ fn build_obj_scene_with_generation_source(
             .expect("normalized OBJ Scene publication");
         successful_parts(terminal)
     })
-}
-
-fn build_published_obj_scene(projection: &ObjCanonicalProjection<'_>) -> NodeSceneSuccessParts {
-    build_published_obj_scene_with_generation_source(projection, SceneGenerationId::reserve)
-}
-
-fn build_published_obj_scene_with_generation_source(
-    projection: &ObjCanonicalProjection<'_>,
-    reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-) -> NodeSceneSuccessParts {
-    build_obj_scene_with_generation_source(projection, reserve_generation)
 }
 
 pub(in crate::canonical_scene::store) fn collect_obj_capability_vectors_for_probe()
@@ -839,7 +826,7 @@ pub(in crate::canonical_scene::store) fn capture_obj_capability_snapshots_for_pr
 #[test]
 fn normalized_obj_corner_fixture_closes_the_canonical_scene_path() {
     let projection = project_obj_source(obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &OBJ_FACES));
-    let parts = build_published_obj_scene(&projection);
+    let parts = build_obj_scene(&projection);
 
     let canonical_shape = inspect_obj_capability_semantics_for_probe(&parts.scene);
     assert_eq!(canonical_shape.topology, "triangle_list");
@@ -892,42 +879,6 @@ fn normalized_obj_corner_fixture_closes_the_canonical_scene_path() {
     assert!(bounded.preview.items_omitted_by_limit > 0);
 
     drop(parts);
-}
-
-#[test]
-fn obj_scene_and_snapshot_can_release_in_either_order_without_losing_the_survivor() {
-    let projection = project_obj_source(obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &OBJ_FACES));
-    let generations = AtomicU64::new(0);
-    let NodeSceneSuccessParts { scene, report } =
-        build_published_obj_scene_with_generation_source(&projection, || {
-            SceneGenerationId::reserve_from(&generations)
-        });
-    let first_generation = scene.generation();
-
-    drop(report);
-
-    let shape = inspect_obj_capability_semantics_for_probe(&scene);
-    assert_eq!(shape.corner_count, 6);
-    assert_eq!(scene.generation(), first_generation);
-
-    drop(scene);
-
-    let NodeSceneSuccessParts { scene, report } =
-        build_published_obj_scene_with_generation_source(&projection, || {
-            SceneGenerationId::reserve_from(&generations)
-        });
-    assert_ne!(scene.generation(), first_generation);
-    drop(scene);
-
-    assert_eq!(
-        report.terminal_cause,
-        baozi_operation::StoreTerminalCause::Success
-    );
-    let work = report.snapshot.as_ref().dimension(0).unwrap();
-    assert!(work.consumed() > 0);
-    drop(report);
-
-    assert_eq!(generations.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -1021,23 +972,8 @@ fn obj_construction_one_short_work_limit_publishes_only_rejected_scene() {
     let projection = project_obj_source(obj_source(&OBJ_TEXCOORDS, &OBJ_NORMALS, &OBJ_FACES));
 
     let baseline = build_obj_scene(&projection);
-    let successful_work = baseline
-        .report
-        .snapshot
-        .as_ref()
-        .dimension(0)
-        .expect("successful OBJ work evidence")
-        .attempted();
-    assert_eq!(
-        baseline
-            .report
-            .snapshot
-            .as_ref()
-            .dimension(0)
-            .expect("successful OBJ work evidence")
-            .consumed(),
-        successful_work,
-    );
+    let successful_work = baseline.report.resources.attempted_work();
+    assert_eq!(baseline.report.resources.consumed_work(), successful_work,);
     drop(baseline);
 
     let work_limit = successful_work
@@ -1058,14 +994,10 @@ fn obj_construction_one_short_work_limit_publishes_only_rejected_scene() {
                 .complete_for_test()
                 .expect("one-short OBJ work limit must publish a direct rejection"),
         );
-        let work = failure
-            .snapshot
-            .as_ref()
-            .dimension(0)
-            .expect("failed OBJ work evidence");
-        assert_eq!(work.attempted(), successful_work);
+        let resources = failure.resources;
+        assert_eq!(resources.attempted_work(), successful_work);
         assert_eq!(
-            work.consumed(),
+            resources.consumed_work(),
             work_limit,
             "the final mesh-instance deformation relation is one admitted unit"
         );

@@ -27,7 +27,7 @@ fn retained_edit_reports_do_not_reuse_the_import_budget_as_a_lifetime_quota() {
             ImportOperationControl::default(),
         )
         .unwrap();
-    assert!(imported.ledger().peak_live_bytes() <= 32_768);
+    assert!(imported.resource_usage().peak_live_bytes() <= 32_768);
     let (mut scene, evidence) = imported.into_parts();
     drop(evidence);
 

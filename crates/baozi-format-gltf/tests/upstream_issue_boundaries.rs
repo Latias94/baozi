@@ -2,7 +2,6 @@ mod common;
 
 use baozi_core::{AttributeData, AttributeDomain, AttributeSemanticRef};
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::ImportDimension;
 use common::{
     TestResult, assert_gltf_failure, expected_error, glb_with_json, import_assets,
     import_assets_result, sidecar_options, triangle_bin, triangle_gltf, triangle_png,
@@ -80,8 +79,9 @@ fn forbidden_reader_shapes_reject_before_missing_sidecars_can_mask_them() -> Tes
             ("models/issues.gltf", json.clone()),
             ("models/issues.glb", glb_with_json(&json)),
         ] {
-            let (result, diagnostics) =
-                import_assets_result(source, [(source, bytes)], sidecar_options())?;
+            let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
+            let (result, diagnostics) = import_assets_result(source, [(source, bytes)], options)?;
             assert!(diagnostics.is_empty());
             let failure = expected_error(result)?;
             let code = if index == 3 {
@@ -90,14 +90,6 @@ fn forbidden_reader_shapes_reject_before_missing_sidecars_can_mask_them() -> Tes
                 GltfFailureCode::InvalidAccessor
             };
             assert_gltf_failure(&failure, code, Some(reason))?;
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
         }
     }
     Ok(())
@@ -113,8 +105,9 @@ fn aligned_near_u64_max_accessor_offset_rejects_with_checked_range_arithmetic() 
         ("models/issues.gltf", json.clone()),
         ("models/issues.glb", glb_with_json(&json)),
     ] {
-        let (result, diagnostics) =
-            import_assets_result(source, [(source, bytes)], sidecar_options())?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) = import_assets_result(source, [(source, bytes)], options)?;
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_gltf_failure(
@@ -130,14 +123,6 @@ fn aligned_near_u64_max_accessor_offset_rejects_with_checked_range_arithmetic() 
                 "glTF byte length, count or offset exceeds the host index domain"
             }),
         )?;
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }

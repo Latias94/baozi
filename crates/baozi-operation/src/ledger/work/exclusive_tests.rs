@@ -428,11 +428,11 @@ fn work_view_preserves_the_original_rows_header_and_deferred_faults() {
         );
         assert!(matches!(
             view.as_read().ensure_active(),
-            Err(LedgerCause::FinalSnapshotShapeMismatch)
+            Err(LedgerCause::StateShapeMismatch)
         ));
         assert!(matches!(
             view.reborrow().as_read().check_integrity(),
-            Err(LedgerCause::FinalSnapshotShapeMismatch)
+            Err(LedgerCause::StateShapeMismatch)
         ));
         assert_eq!(view.rows[0].state.attempted, 9);
     }
@@ -454,7 +454,7 @@ fn work_position_validation_preserves_bounds_integrity_and_mode_precedence() {
                 let expected = if positions == [9] {
                     Err(LedgerCause::UnknownPosition { position: 9 })
                 } else if integrity_fault {
-                    Err(LedgerCause::FinalSnapshotShapeMismatch)
+                    Err(LedgerCause::StateShapeMismatch)
                 } else {
                     match mode {
                         WorkMode::Ordinary => Ok(()),
@@ -491,7 +491,7 @@ fn frame_cleanup_releases_pending_suffix_after_a_header_integrity_fault() {
         let mut view = state.view();
         assert_eq!(
             view.as_read().check_integrity(),
-            Err(LedgerCause::FinalSnapshotShapeMismatch)
+            Err(LedgerCause::StateShapeMismatch)
         );
         assert_eq!(view.rows[0].state.pending_consumed, 2);
         frame.resolve(&mut view.reborrow(), false).unwrap();
@@ -510,7 +510,7 @@ fn frame_cleanup_releases_pending_suffix_after_a_header_integrity_fault() {
     assert_eq!(state.rows[0].state.pending_consumed, 0);
     assert_eq!(
         state.as_read().check_quiescent(),
-        Err(LedgerCause::FinalSnapshotShapeMismatch)
+        Err(LedgerCause::StateShapeMismatch)
     );
 }
 
@@ -532,7 +532,7 @@ fn frame_cleanup_rejects_a_missing_owned_position_without_indexing_missing_rows(
     assert!(view.header.integrity_fault);
     assert_eq!(
         view.as_read().check_integrity(),
-        Err(LedgerCause::FinalSnapshotShapeMismatch)
+        Err(LedgerCause::StateShapeMismatch)
     );
 }
 

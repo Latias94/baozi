@@ -52,9 +52,9 @@ fn build(
 }
 
 #[test]
-fn direct_typed_success_retains_the_real_payload_and_literal_work_snapshot() {
+fn direct_typed_success_retains_the_real_payload_and_completed_work() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let (mut operation, keys) = direct_operation(OperationControl::default(), 32);
+    let (mut operation, _) = direct_operation(OperationControl::default(), 32);
     let (storage, origin) = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok((build(execution, &drops)?, execution.origin()))
@@ -67,16 +67,11 @@ fn direct_typed_success_retains_the_real_payload_and_literal_work_snapshot() {
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(finished.control_cause, None);
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (3, 3));
+    let work = finished.resources;
+    assert_eq!((work.attempted_work(), work.consumed_work()), (3, 3));
     let (storage, generation) = finished.output.unwrap();
     assert_eq!(generation, 7);
     assert_eq!(storage.as_ref().values, [11, 17, 23]);
-    drop(finished.resources);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(storage);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
@@ -85,7 +80,7 @@ fn direct_typed_success_retains_the_real_payload_and_literal_work_snapshot() {
 #[test]
 fn returned_typed_build_error_stops_later_work_without_an_exit_poll() {
     let polls = Arc::new(AtomicUsize::new(0));
-    let (mut operation, keys) = direct_operation(
+    let (mut operation, _) = direct_operation(
         OperationControl::default().with_cancellation(PollCounter(Arc::clone(&polls))),
         32,
     );
@@ -116,18 +111,13 @@ fn returned_typed_build_error_stops_later_work_without_an_exit_poll() {
     let finished = operation
         .finish_without_output(Some(61), test_final_progress())
         .unwrap();
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (1, 1));
+    let work = finished.resources;
+    assert_eq!((work.attempted_work(), work.consumed_work()), (1, 1));
     assert!(finished.output.is_none());
     assert!(matches!(
         finished.terminal_cause,
         StoreTerminalCause::Failure(_)
     ));
-    drop(finished);
 }
 
 #[test]
@@ -202,12 +192,8 @@ fn returned_build_rejection_can_retain_failure_storage_without_resuming_executio
             );
             assert_eq!(cause.code(), 73);
         }
-        let work = finished
-            .resources
-            .as_ref()
-            .dimension(keys.work_dimension)
-            .unwrap();
-        assert_eq!((work.attempted(), work.consumed()), (1, 1));
+        let work = finished.resources;
+        assert_eq!((work.attempted_work(), work.consumed_work()), (1, 1));
         assert!(finished.output.is_none());
     }
 }
@@ -216,7 +202,7 @@ fn returned_build_rejection_can_retain_failure_storage_without_resuming_executio
 fn final_cancellation_drops_the_real_candidate_before_any_generation_callback() {
     let drops = Arc::new(AtomicUsize::new(0));
     let token = CancellationToken::new();
-    let (mut operation, keys) = direct_operation(
+    let (mut operation, _) = direct_operation(
         OperationControl::default().with_cancellation(token.clone()),
         32,
     );
@@ -243,12 +229,8 @@ fn final_cancellation_drops_the_real_candidate_before_any_generation_callback() 
         matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
         if cause.class() == StorePreparationFailureClass::Control)
     );
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (3, 3));
+    let work = finished.resources;
+    assert_eq!((work.attempted_work(), work.consumed_work()), (3, 3));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     drop(finished);
 }
@@ -256,7 +238,7 @@ fn final_cancellation_drops_the_real_candidate_before_any_generation_callback() 
 #[test]
 fn generation_rejection_releases_the_real_candidate_and_retains_its_work() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let (mut operation, keys) = direct_operation(OperationControl::default(), 32);
+    let (mut operation, _) = direct_operation(OperationControl::default(), 32);
     let (storage, origin) = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok((build(execution, &drops)?, execution.origin()))
@@ -272,12 +254,8 @@ fn generation_rejection_releases_the_real_candidate_and_retains_its_work() {
         matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
         if cause.class() == StorePreparationFailureClass::Requested && cause.code() == 97)
     );
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (3, 3));
+    let work = finished.resources;
+    assert_eq!((work.attempted_work(), work.consumed_work()), (3, 3));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     drop(finished);
 }
@@ -297,7 +275,6 @@ fn generation_panic_unwinds_the_candidate_and_keeps_its_shared_source_usable() {
         })
         .unwrap();
     let (storage, _) = source.output.unwrap();
-    drop(source.resources);
     let (mut target, _) = direct_operation(OperationControl::default(), 32);
     let (candidate, origin) = target
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -338,12 +315,8 @@ fn generation_panic_unwinds_the_candidate_and_keeps_its_shared_source_usable() {
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(finished.control_cause, None);
     assert!(finished.output.is_some());
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (0, 0));
+    let work = finished.resources;
+    assert_eq!((work.attempted_work(), work.consumed_work()), (0, 0));
     drop(finished);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     drop(storage);
@@ -353,7 +326,7 @@ fn generation_panic_unwinds_the_candidate_and_keeps_its_shared_source_usable() {
 #[test]
 fn foreign_candidate_is_rejected_between_invocations_with_identical_labels() {
     let drops = Arc::new(AtomicUsize::new(0));
-    let (mut source, keys) = direct_operation(OperationControl::default(), 32);
+    let (mut source, _) = direct_operation(OperationControl::default(), 32);
     let (storage, origin, foreign_origin) = source
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             Ok((
@@ -390,23 +363,21 @@ fn foreign_candidate_is_rejected_between_invocations_with_identical_labels() {
         matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
         if cause.class() == StorePreparationFailureClass::ProductGraph)
     );
-    let source_work = source
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    let target_work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    assert_eq!((source_work.attempted(), source_work.consumed()), (3, 3));
-    assert_eq!((target_work.attempted(), target_work.consumed()), (0, 0));
+    let source_work = source.resources;
+    let target_work = finished.resources;
+    assert_eq!(
+        (source_work.attempted_work(), source_work.consumed_work()),
+        (3, 3)
+    );
+    assert_eq!(
+        (target_work.attempted_work(), target_work.consumed_work()),
+        (0, 0)
+    );
 }
 
 #[test]
-fn shared_typed_owner_survives_the_source_result_and_snapshot() {
-    for target_snapshot_first in [false, true] {
+fn shared_typed_owner_keeps_the_payload_until_the_last_actual_owner_drops() {
+    for source_first in [false, true] {
         let drops = Arc::new(AtomicUsize::new(0));
         let (mut operation, _) = direct_operation(OperationControl::default(), 32);
         let (storage, origin) = operation
@@ -420,7 +391,7 @@ fn shared_typed_owner_survives_the_source_result_and_snapshot() {
             })
             .unwrap();
         let (storage, _) = source.output.unwrap();
-        let (mut target, keys) = direct_operation(OperationControl::default(), 32);
+        let (mut target, _) = direct_operation(OperationControl::default(), 32);
         let (shared, origin) = target
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 Ok((execution.try_share_storage(&storage)?, execution.origin()))
@@ -435,25 +406,20 @@ fn shared_typed_owner_survives_the_source_result_and_snapshot() {
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         let (shared, generation) = finished.output.unwrap();
         assert_eq!(generation, 8);
-        drop((source.resources, storage));
         assert_eq!(shared.as_ref().values, [11, 17, 23]);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        if target_snapshot_first {
-            drop(finished.resources);
+        if source_first {
+            drop(storage);
             assert_eq!(drops.load(Ordering::SeqCst), 0);
             drop(shared);
         } else {
             drop(shared);
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            let work = finished
-                .resources
-                .as_ref()
-                .dimension(keys.work_dimension)
-                .unwrap();
-            assert_eq!((work.attempted(), work.consumed()), (0, 0));
-            drop(finished.resources);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            drop(storage);
         }
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+        let work = finished.resources;
+        assert_eq!((work.attempted_work(), work.consumed_work()), (0, 0));
     }
 }
 
@@ -488,12 +454,8 @@ fn conservative_copy_cost_counts_one_action_and_ordinary_scratch_can_grow() {
         .finish_without_output(None, test_final_progress())
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (3, 3));
+    let work = finished.resources;
+    assert_eq!((work.attempted_work(), work.consumed_work()), (3, 3));
 }
 
 #[test]
@@ -587,6 +549,13 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
             .current_live_bytes(),
         limit
     );
+    assert_eq!(
+        operation
+            .dimension(keys.retained_dimension)
+            .unwrap()
+            .peak_live_bytes(),
+        limit
+    );
     assert_eq!(first.as_ref(), &[1, 2, 3]);
     assert_eq!(second.as_ref(), &[9]);
     drop((first, second));
@@ -601,12 +570,7 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
         .finish_without_output(None, test_final_progress())
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
-    let retained = finished
-        .resources
-        .as_ref()
-        .dimension(keys.retained_dimension)
-        .unwrap();
-    assert_eq!(retained.peak_live_bytes(), limit);
+    assert_eq!(finished.resources.peak_live_bytes(), limit);
 }
 
 #[test]
@@ -686,13 +650,12 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
         let finished = operation
             .finish_without_output(None, test_final_progress())
             .unwrap();
-        let work = finished
-            .resources
-            .as_ref()
-            .dimension(keys.work_dimension)
-            .unwrap();
+        let work = finished.resources;
         let expected = if configured { 8 } else { 4 };
-        assert_eq!((work.attempted(), work.consumed()), (expected, expected));
+        assert_eq!(
+            (work.attempted_work(), work.consumed_work()),
+            (expected, expected)
+        );
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     }
 }
@@ -739,15 +702,10 @@ fn retained_names_budget_rejects_before_storage_admission_and_prepare() {
     let finished = operation
         .finish_without_output(None, test_final_progress())
         .unwrap();
-    let work = finished
-        .resources
-        .as_ref()
-        .dimension(keys.work_dimension)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (4, 0));
+    let work = finished.resources;
+    assert_eq!((work.attempted_work(), work.consumed_work()), (4, 0));
     assert!(
         matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
         if cause.class() == StorePreparationFailureClass::Ledger)
     );
-    drop(finished);
 }

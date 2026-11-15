@@ -1,9 +1,10 @@
 mod common;
 
 use baozi_core::{LightKindCategory, LocalAxes, Vec3};
-use baozi_import::{ImportDimension, ImportReport};
+use baozi_format_gltf::GltfFailureCode;
+use baozi_import::{ImportCause, ImportReport, ScopeAbortCause};
 use common::{
-    GltfTestOptions, TestResult, expected_error, glb_with_json, import_assets,
+    GltfTestOptions, TestResult, assert_gltf_failure, expected_error, glb_with_json, import_assets,
     import_assets_result, sidecar_options, triangle_bin, triangle_gltf, triangle_png,
 };
 use serde_json::{Value, json};
@@ -22,14 +23,7 @@ fn import_lights(bytes: Vec<u8>) -> TestResult<ImportReport> {
         import_assets(SOURCE, [(SOURCE, bytes)], GltfTestOptions::memory())?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(report.loss_evidence().is_empty());
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .unwrap()
-            .attempted(),
-        0,
-    );
+    assert!(report.resources().requests().is_empty());
     Ok(report)
 }
 
@@ -170,17 +164,11 @@ fn malformed_source_domains_and_cone_narrowing_fail_before_io() -> TestResult<()
         let bytes = serde_json::to_string(&document)?
             .replacen("\"lights\":[{}]", &format!("\"lights\":[{payload}]"), 1)
             .into_bytes();
-        let (result, _) = import_assets_result(SOURCE, [(SOURCE, bytes)], sidecar_options())?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, _) = import_assets_result(SOURCE, [(SOURCE, bytes)], options)?;
         let failure = expected_error(result)?;
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0,
-            "{payload}: {failure:?}"
-        );
+        assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
     }
     Ok(())
 }
@@ -275,14 +263,8 @@ fn dependency_failure_after_light_preparation_publishes_no_scene_and_releases_st
         sidecar_options(),
     )?;
     let failure = expected_error(result)?;
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .unwrap()
-            .attempted(),
-        1
-    );
+    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+        if matches!(abort.cause(), ScopeAbortCause::AssetOpen(_))));
     assert_eq!(
         failure
             .source_scope_record()

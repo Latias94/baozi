@@ -688,8 +688,6 @@ mod tests {
         assert_eq!(actual.space, crate::SceneSpace::STANDARD_TARGET);
         drop(first_scene);
         drop(second_scene);
-        drop(first.report);
-        drop(second.report);
     }
 
     #[test]
@@ -740,7 +738,6 @@ mod tests {
         assert_eq!(facts.assumed_mask, 31);
         assert!(!facts.reverse_winding);
         drop(scene);
-        drop(source.report);
     }
 
     #[test]
@@ -807,6 +804,5 @@ mod tests {
             scene.as_node_scene().tables.spatial.as_ref().lights
         );
         drop(scene);
-        drop(source.report);
     }
 }

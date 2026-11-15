@@ -1,7 +1,7 @@
 mod common;
 
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::{FormatFailureDetailValue, ImportDimension, SceneSnapshotLimits};
+use baozi_import::{FormatFailureDetailValue, SceneSnapshotLimits};
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, expected_error, glb_with_json, gltf_failure,
     import_assets, import_assets_result,
@@ -52,14 +52,6 @@ fn rejected_payload_ranges_preserve_raw_unicode_escapes_and_glb_offsets() -> Tes
         assert_eq!(
             unsigned_detail(failure, "byte_length"),
             Some(value.len() as u64)
-        );
-        assert_eq!(
-            error
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
         );
     }
     Ok(())

@@ -170,6 +170,8 @@ pub(crate) fn parse<'input>(
             has_facet_colors |= has_color;
             has_fallback_facets |= !has_color;
         }
+        #[cfg(test)]
+        crate::control_tests::facet_scan_completed(faces);
     }
     context.poll()?;
     let colors = if has_facet_colors {

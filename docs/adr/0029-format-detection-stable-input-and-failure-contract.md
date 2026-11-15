@@ -148,7 +148,7 @@ actual detail; they do not own a transcript of unsuccessful detectors. The old s
 `detection_evidence()` accessor is removed rather than reinterpreted as a one-row transcript.
 
 An import failure after detection retains the source identity, last completed lifecycle phase,
-selected format when any, original candidate outcomes, bounded diagnostics and ledger snapshot.
+selected format when any, original candidate outcomes, bounded diagnostics and compact resource facts.
 `ImportFailure::detection_evidence()` remains the failure diagnostic view. The parser cannot replace
 that evidence, and removing the success transcript does not weaken forced-format contradiction,
 ambiguity or detector-fault classification.

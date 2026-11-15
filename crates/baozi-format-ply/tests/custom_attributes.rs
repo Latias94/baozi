@@ -159,7 +159,8 @@ fn custom_f64_attribute_budgets_are_checked_before_payload_reads() -> TestResult
             let failure = expected_error(result)?;
 
             assert_resource_limit(&failure, resource);
-            let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+            let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause()
+            else {
                 panic!("resource rejection must publish a failure terminal")
             };
             let expected_class = match failure.cause() {

@@ -90,31 +90,14 @@ fn operation_failure(result: ImportResult<ImportReport>) -> ImportFailure {
         .expect("root entry fixture must initialize and retain terminal evidence")
 }
 
-fn assert_counters(
-    failure: &ImportFailure,
-    dimension: ImportDimension,
-    attempted: u64,
-    consumed: u64,
-) {
-    let snapshot = failure
-        .ledger()
-        .dimension(dimension)
-        .expect("import dimension is present");
-    assert_eq!(snapshot.attempted(), attempted, "{dimension:?}");
-    assert_eq!(snapshot.consumed(), consumed, "{dimension:?}");
-}
-
 fn assert_stopped_before_parser(failure: &ImportFailure, parse_calls: &AtomicUsize) {
     assert_eq!(parse_calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         failure.last_completed().phase(),
         ImportPhase::SessionCreated
     );
-    let work = failure
-        .ledger()
-        .dimension(ImportDimension::WorkUnits)
-        .expect("the general work row remains in the terminal ledger");
-    assert_eq!(work.attempted(), work.consumed());
+    let work = failure.resource_usage();
+    assert_eq!(work.attempted_work(), work.consumed_work());
 }
 
 struct CountingCancellation {
@@ -206,21 +189,10 @@ fn primary_byte_limit_preserves_original_ledger_failure_and_attempted_prefix() {
         })
     ));
     assert!(matches!(
-        failure.ledger().terminal_cause(),
+        failure.resource_usage().terminal_cause(),
         ImportTerminalCause::Failure(terminal)
             if terminal.class() == ImportTerminalFailureClass::Ledger
     ));
-    assert_counters(&failure, ImportDimension::PrimaryBytes, 9, 0);
-    assert_counters(&failure, ImportDimension::TotalAssetBytes, 0, 0);
-    assert_counters(&failure, ImportDimension::AssetOpen, 0, 0);
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::PrimaryBytes)
-            .expect("primary byte dimension")
-            .peak_live_bytes(),
-        0
-    );
     assert_stopped_before_parser(&failure, &parse_calls);
 
     let next = operation_failure(request.clone().read_bytes(
@@ -241,9 +213,20 @@ fn primary_byte_limit_preserves_original_ledger_failure_and_attempted_prefix() {
                 })
             )
     ));
-    assert_counters(&next, ImportDimension::PrimaryBytes, 5, 0);
     assert_stopped_before_parser(&next, &parse_calls);
-    assert_counters(&failure, ImportDimension::PrimaryBytes, 9, 0);
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort)
+            if matches!(
+                abort.cause(),
+                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::PrimaryBytes,
+                    value: 9,
+                    limit: 3,
+                    ..
+                })
+            )
+    ));
 }
 
 #[test]
@@ -279,8 +262,6 @@ fn ordinary_root_entry_preserves_io_poll_frontier_and_returned_error_work() {
     assert!(frontier[0].1 > 0);
     assert!(frontier[1].1 > frontier[0].1);
     assert!(frontier[2].1 > frontier[1].1);
-    assert_counters(&failure, ImportDimension::AssetOpen, 1, 0);
-    assert_counters(&failure, ImportDimension::PrimaryBytes, 0, 0);
     assert_stopped_before_parser(&failure, &parse_calls);
 }
 
@@ -320,7 +301,5 @@ fn cancellation_after_boundary_preserves_open_attempt_before_observed_poll() {
     assert_eq!(frontier[1].0, "bound");
     assert!(frontier[1].1 > frontier[0].1);
     assert!(checks.load(Ordering::SeqCst) > frontier[1].1);
-    assert_counters(&failure, ImportDimension::AssetOpen, 1, 0);
-    assert_counters(&failure, ImportDimension::PrimaryBytes, 0, 0);
     assert_stopped_before_parser(&failure, &parse_calls);
 }

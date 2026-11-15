@@ -863,7 +863,7 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
 
 fn zero_live_storage_plan() -> RuntimePlan {
     RuntimePlan {
-        limits: LedgerLimits::for_resource_usage(
+        limits: LedgerLimits::with_evidence_byte_limit(
             0,
             MAX_BYTES,
             [

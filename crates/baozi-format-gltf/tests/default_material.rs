@@ -4,7 +4,7 @@ use baozi_core::{
     AlphaMode, MaterialAssignment, MaterialRef, MetadataOwnerRef, SceneSnapshotLimits,
     ShadingModel, SourceObjectKind, ValidatedScene,
 };
-use baozi_import::{ImportDimension, SourceScopeEntityKind};
+use baozi_import::SourceScopeEntityKind;
 use common::{
     GltfTestOptions, TestResult, assert_resource_limit, expected_error, glb_with_json,
     import_assets, import_assets_result, source_coordinates, structural_locator,
@@ -120,14 +120,7 @@ fn missing_bindings_share_one_default_only_within_selected_geometry() -> TestRes
                     snapshot.profile_source_count(),
                     scene.source_identity_count()
                 );
-                assert_eq!(
-                    report
-                        .ledger()
-                        .dimension(ImportDimension::DependencyReference)
-                        .unwrap()
-                        .attempted(),
-                    0
-                );
+                assert!(report.resources().requests().is_empty());
             }
         }
     }
@@ -219,7 +212,7 @@ fn generated_material_storage_and_semantics_fit_the_exact_live_memory_budget() -
         GltfTestOptions::memory(),
     )?;
     assert!(diagnostics.is_empty());
-    let peak = report.ledger().peak_live_bytes();
+    let peak = report.resource_usage().peak_live_bytes();
     assert_generated_default(report.scene(), report.scene().materials().next().unwrap())?;
     drop(report);
 
@@ -227,7 +220,7 @@ fn generated_material_storage_and_semantics_fit_the_exact_live_memory_budget() -
     options.limits.max_live_bytes = peak;
     let (report, diagnostics) = import_assets(SOURCE, [(SOURCE, document.clone())], options)?;
     assert!(diagnostics.is_empty());
-    assert_eq!(report.ledger().peak_live_bytes(), peak);
+    assert_eq!(report.resource_usage().peak_live_bytes(), peak);
     drop(report);
 
     let mut options = GltfTestOptions::memory();

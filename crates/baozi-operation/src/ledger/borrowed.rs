@@ -99,7 +99,7 @@ impl<O, D: Copy> LedgerReadView<'_, O, D> {
             .view()
             .dimensions
             .get(position)
-            .ok_or(LedgerCause::FinalSnapshotShapeMismatch)?;
+            .ok_or(LedgerCause::StateShapeMismatch)?;
         Ok(DimensionState::join(row.state, stored.state))
     }
 
@@ -109,11 +109,10 @@ impl<O, D: Copy> LedgerReadView<'_, O, D> {
             .check_integrity()
             .err()
             .or_else(|| {
-                snapshot::validate_rows(
+                validate_rows(
                     self.work.rows,
                     self.work.header,
                     state.view().dimensions.len(),
-                    state.snapshot_staging_len(),
                 )
                 .err()
             })

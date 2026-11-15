@@ -7,9 +7,9 @@ use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreExecutionPolicy, StoreOutputExecution,
 };
 use baozi_operation::{
-    CancellationOrigin, ControlCause, DimensionPolicy, LedgerLimits, LedgerSnapshot,
+    CancellationOrigin, ControlCause, DimensionPolicy, LedgerLimits,
     MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, OperationControl, ProgressDecision, ProgressEvent,
-    StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause,
+    StorePreparationFailureClass, StoreResourceUsage, StoreRuntimeError, StoreTerminalCause,
 };
 
 use super::{CancelOnSignalPoll, profile_fixture, single_trs_batch};
@@ -369,8 +369,6 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
     assert_eq!(failure.class(), StorePreparationFailureClass::Requested);
     assert_eq!(failure.code(), 0x5343_1110);
     assert!(completed.output.is_none());
-
-    drop(completed);
 }
 
 #[test]
@@ -622,8 +620,6 @@ fn direct_source_reads_stop_at_the_original_cancellation_frontier() {
             .unwrap();
         assert_eq!(completed.control_cause.as_ref(), rejection.control_cause());
         assert!(completed.output.is_none());
-
-        drop(completed);
     }
 }
 
@@ -707,18 +703,16 @@ fn with_skinned_points<R>(
     ))
 }
 
-fn assert_failed_snapshot(snapshot: &LedgerSnapshot, terminal_cause: StoreTerminalCause) {
+fn assert_failed_resources(resources: &StoreResourceUsage, terminal_cause: StoreTerminalCause) {
     assert!(matches!(terminal_cause, StoreTerminalCause::Failure(_)));
-    assert!(snapshot.peak_live_bytes() > 0);
-    let work = snapshot.dimension(Dimension::Work as usize).unwrap();
-    assert!(work.attempted() >= work.consumed());
+    assert!(resources.attempted_work() >= resources.consumed_work());
 }
 
 #[test]
-fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners() {
+fn direct_completion_keeps_actual_tables_sources_generation_and_resources() {
     let generations = AtomicU64::new(0);
     let mut previous_generation = None;
-    for drop_scene_first in [true, false] {
+    for _ in 0..2 {
         let mut operation = operation(OperationControl::default());
         let candidate = materialize(&mut operation).unwrap();
         let nodes = candidate.candidate.tables.nodes.as_ref().nodes.as_ptr();
@@ -730,6 +724,8 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         assert!(completed.control_cause.is_none());
         assert!(completed.scene.is_some());
         assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+        assert!(completed.resources.peak_live_bytes() > 0);
+        assert!(completed.resources.consumed_work() > 0);
         let scene = completed
             .scene
             .expect("healthy direct completion owns one Scene");
@@ -743,34 +739,7 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_snapshot_owners(
         assert_eq!(source.format(), "org.baozi.fixture");
         assert_eq!(source.resource().identity(), "fixtures/node-scene/input");
         assert_eq!(source.generation(), scene.generation());
-        let snapshot = completed.snapshot;
-
-        assert!(
-            snapshot
-                .as_ref()
-                .dimension(Dimension::RetainedBytes as usize)
-                .unwrap()
-                .peak_live_bytes()
-                > 0
-        );
-        if drop_scene_first {
-            drop(scene);
-
-            assert!(
-                snapshot
-                    .as_ref()
-                    .dimension(Dimension::Work as usize)
-                    .unwrap()
-                    .consumed()
-                    > 0
-            );
-            drop(snapshot);
-        } else {
-            drop(snapshot);
-
-            assert_eq!(scene.source_identity_count(), 1);
-            drop(scene);
-        }
+        drop(scene);
     }
     assert_eq!(generations.load(Ordering::Relaxed), 2);
 }
@@ -789,7 +758,6 @@ fn direct_generation_callback_panic_keeps_original_payload_and_burns_generation(
         })
         .unwrap();
     let scene = source.scene.unwrap();
-    drop(source.snapshot);
     let source_generation = scene.generation();
 
     let mut derived = sibling_operation();
@@ -844,7 +812,6 @@ fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
         })
         .unwrap();
     let scene = source.scene.unwrap();
-    drop(source.snapshot);
     let source_generation = scene.generation();
 
     let mut operation = sibling_operation();
@@ -857,19 +824,17 @@ fn direct_generation_exhaustion_returns_terminal_numbers_without_a_fallback() {
         .unwrap();
     assert!(completed.scene.is_none());
     assert!(completed.control_cause.is_none());
-    assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+    assert_failed_resources(&completed.resources, completed.terminal_cause);
     let StoreTerminalCause::Failure(cause) = completed.terminal_cause else {
         unreachable!()
     };
     assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
     assert_eq!(cause.code(), GENERATION_EXHAUSTED_CODE);
-    let work = completed
-        .snapshot
-        .as_ref()
-        .dimension(Dimension::Work as usize)
-        .unwrap();
-    assert!(work.consumed() > 0);
-    assert_eq!(work.attempted(), work.consumed());
+    assert!(completed.resources.consumed_work() > 0);
+    assert_eq!(
+        completed.resources.attempted_work(),
+        completed.resources.consumed_work()
+    );
     assert_eq!(generations.load(Ordering::Relaxed), u64::MAX);
 
     drop(completed);
@@ -919,7 +884,7 @@ fn direct_final_cancellation_precedes_generation_and_returns_typed_control() {
             origin: CancellationOrigin::Observer,
         }),
     );
-    assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+    assert_failed_resources(&completed.resources, completed.terminal_cause);
     drop(completed);
 }
 
@@ -935,14 +900,15 @@ fn direct_foreign_operation_rejects_the_candidate_before_generation() {
         .unwrap();
     assert!(completed.scene.is_none());
     assert!(completed.control_cause.is_none());
-    assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+    assert_eq!(completed.resources.peak_live_bytes(), 0);
+    assert_failed_resources(&completed.resources, completed.terminal_cause);
     let local = local
         .finish_output::<(), ()>(None, Some(7), final_progress(), || {
             panic!("a rejected invocation has no generation to reserve")
         })
         .unwrap();
     assert!(local.output.is_none());
-    assert_failed_snapshot(local.resources.as_ref(), local.terminal_cause);
+    assert_failed_resources(&local.resources, local.terminal_cause);
     drop((completed, local));
 }
 
@@ -1012,8 +978,7 @@ fn direct_validate_cancellation_keeps_draft_built_and_original_control() {
             completed.control_cause,
             Some(ControlCause::Cancelled { origin }),
         );
-        assert_failed_snapshot(completed.resources.as_ref(), completed.terminal_cause);
-        drop(completed);
+        assert_failed_resources(&completed.resources, completed.terminal_cause);
     }
 }
 
@@ -1100,17 +1065,7 @@ fn invalid_direct_origin_releases_previously_built_geometry() {
         )
         .unwrap();
     assert!(finished.output.is_none());
-    assert!(
-        finished
-            .resources
-            .as_ref()
-            .dimension(Dimension::RetainedBytes as usize)
-            .unwrap()
-            .peak_live_bytes()
-            > 0
-    );
-    assert_failed_snapshot(finished.resources.as_ref(), finished.terminal_cause);
-    drop(finished);
+    assert_failed_resources(&finished.resources, finished.terminal_cause);
 }
 
 #[test]
@@ -1187,8 +1142,7 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
         )
         .unwrap();
     assert!(finished.output.is_none());
-    assert_failed_snapshot(finished.resources.as_ref(), finished.terminal_cause);
-    drop(finished);
+    assert_failed_resources(&finished.resources, finished.terminal_cause);
 }
 
 fn declared_construction_work(
@@ -1405,8 +1359,7 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                 assert!(completed.output.is_none());
                 assert!(completed.control_cause.is_none());
                 assert_eq!(generations.load(Ordering::Relaxed), 0);
-                assert_failed_snapshot(completed.resources.as_ref(), completed.terminal_cause);
-                drop(completed);
+                assert_failed_resources(&completed.resources, completed.terminal_cause);
             }
         }
     });
@@ -1527,8 +1480,7 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                 Some(ControlCause::Cancelled { origin })
             );
             assert_eq!(generations.load(Ordering::Relaxed), 0);
-            assert_failed_snapshot(completed.resources.as_ref(), completed.terminal_cause);
-            drop(completed);
+            assert_failed_resources(&completed.resources, completed.terminal_cause);
         }
     });
 }
@@ -1633,7 +1585,6 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
         assert!(completed.output.is_none());
         assert!(completed.control_cause.is_none());
         assert_eq!(generations.load(Ordering::Relaxed), 0);
-        assert_failed_snapshot(completed.resources.as_ref(), completed.terminal_cause);
-        drop(completed);
+        assert_failed_resources(&completed.resources, completed.terminal_cause);
     });
 }

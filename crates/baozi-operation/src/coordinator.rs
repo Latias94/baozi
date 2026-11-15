@@ -5,8 +5,7 @@ use crate::control::{
     discard_untrusted_panic_payload,
 };
 use crate::ledger::{
-    ExclusiveStorage, Ledger, LedgerCause, LedgerLimits, LedgerSnapshot, LedgerView,
-    StoreResourceUsage,
+    ExclusiveStorage, Ledger, LedgerCause, LedgerLimits, LedgerView, StoreResourceUsage,
 };
 use std::fmt;
 use std::panic::catch_unwind;
@@ -544,23 +543,6 @@ where
         &mut self.ledger
     }
 
-    pub(crate) fn take_terminal_snapshot(
-        &mut self,
-    ) -> Result<(LedgerSnapshot, Option<LedgerCause<D>>), LedgerCause<D>> {
-        let actual_progress_bytes = crate::ledger::capacity_bytes(&self.progress).ok();
-        let progress_covered = actual_progress_bytes == Some(self.progress_evidence_bytes);
-        let (snapshot, cause) = self.ledger.take_terminal_snapshot(
-            actual_progress_bytes.unwrap_or(self.progress_evidence_bytes),
-        )?;
-        if !progress_covered {
-            return Ok((
-                snapshot,
-                cause.or(Some(LedgerCause::FinalSnapshotShapeMismatch)),
-            ));
-        }
-        Ok((snapshot, cause))
-    }
-
     pub(crate) fn take_terminal_resource_usage(
         &self,
         work_dimension: usize,
@@ -574,10 +556,7 @@ where
             scratch_dimension,
         )?;
         if !progress_covered {
-            return Ok((
-                usage,
-                cause.or(Some(LedgerCause::FinalSnapshotShapeMismatch)),
-            ));
+            return Ok((usage, cause.or(Some(LedgerCause::StateShapeMismatch))));
         }
         Ok((usage, cause))
     }

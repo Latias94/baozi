@@ -22,7 +22,11 @@ impl ProgressUnit for Progress {
 #[test]
 fn terminal_capture_rejects_progress_credit_that_disagrees_with_its_actual_buffer() {
     for overcounted in [false, true] {
-        let limits = LedgerLimits::<u8>::new(0, [].into_iter()).unwrap();
+        let limits = LedgerLimits::new(
+            0,
+            [(0_u8, crate::DimensionPolicy::counter(1, 1))].into_iter(),
+        )
+        .unwrap();
         let mut coordinator = OperationCoordinator::<Owner, Progress, Progress, u8>::try_new(
             OperationControl::default().with_progress_observer(|_| ProgressDecision::Continue),
             limits,
@@ -46,11 +50,11 @@ fn terminal_capture_rejects_progress_credit_that_disagrees_with_its_actual_buffe
         assert_eq!(coordinator.progress_evidence_bytes, actual);
         let expected_administration = coordinator.known_administrative_bytes().unwrap();
         coordinator.progress_evidence_bytes = if overcounted { actual + 1 } else { actual - 1 };
-        let (snapshot, cause) = coordinator.take_terminal_snapshot().unwrap();
-        assert_eq!(cause, Some(LedgerCause::FinalSnapshotShapeMismatch));
+        let (_, cause) = coordinator.take_terminal_resource_usage(0, 0).unwrap();
+        assert_eq!(cause, Some(LedgerCause::StateShapeMismatch));
         assert_eq!(
             coordinator.ledger.known_administrative_bytes(actual),
-            Some(expected_administration - snapshot.owned_backing_capacity().unwrap())
+            Some(expected_administration)
         );
     }
 }

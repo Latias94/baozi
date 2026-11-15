@@ -28,6 +28,13 @@ impl<'op, O, D> ExclusiveStorage<'op, O, D> {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_shared_probe(&self) -> Option<LedgerTestProbe<D>> {
+        self.state.shared().map(|state| LedgerTestProbe {
+            state: Arc::downgrade(state),
+        })
+    }
+
     pub(crate) fn try_grow_progress<T>(
         &mut self,
         values: &mut Vec<T>,

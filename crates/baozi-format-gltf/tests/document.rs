@@ -1,7 +1,7 @@
 mod common;
 
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::{ImportCause, ImportDimension, MetadataValueRef, ScopeAbortCause};
+use baozi_import::{ImportCause, MetadataValueRef, ScopeAbortCause};
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, assert_resource_limit, controlled_import,
@@ -125,7 +125,7 @@ fn document_and_escaped_string_storage_obey_the_measured_live_boundary() -> Test
         GltfTestOptions::memory(),
     )?;
     assert!(diagnostics.is_empty());
-    let peak = report.ledger().peak_live_bytes();
+    let peak = report.resource_usage().peak_live_bytes();
     assert!(peak > document.len() as u64);
     drop(report);
 
@@ -133,7 +133,7 @@ fn document_and_escaped_string_storage_obey_the_measured_live_boundary() -> Test
     exact.limits.max_live_bytes = peak;
     let (report, diagnostics) = import_assets(SOURCE, [(SOURCE, document.clone())], exact)?;
     assert!(diagnostics.is_empty());
-    assert_eq!(report.ledger().peak_live_bytes(), peak);
+    assert_eq!(report.resource_usage().peak_live_bytes(), peak);
     drop(report);
 
     let mut below = GltfTestOptions::memory();
@@ -206,14 +206,6 @@ fn omitted_core_rows_still_validate_references_hooks_and_unused_samplers() -> Te
                 GltfFailureCode::InvalidDocument
             };
             assert_gltf_failure(&failure, code, None)?;
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .expect("dependency dimension")
-                    .attempted(),
-                0
-            );
         }
     }
     Ok(())

@@ -931,7 +931,6 @@ fn attribute_profile_sources_and_snapshots_use_canonical_primitive_rows_across_m
         "cb03d003cb05d20100000000000000cb06d5010000000000f03f",
     )));
     let scene = crate::ValidatedScene::from_node_scene(parts.scene);
-    drop(parts.report);
     let primitive = scene.meshes().nth(1).unwrap().primitives().next().unwrap();
     assert_eq!(primitive.id().local(), 0);
     let field = primitive

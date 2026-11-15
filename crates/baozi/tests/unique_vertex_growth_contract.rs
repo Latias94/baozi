@@ -3,8 +3,8 @@
 use std::fmt::Write;
 
 use baozi::{
-    AttributeData, AttributeDomain, AttributeSemanticRef, ImportDimension, ImportTerminalCause,
-    Importer, TopologyKind,
+    AttributeData, AttributeDomain, AttributeSemanticRef, ImportTerminalCause, Importer,
+    TopologyKind,
 };
 
 fn unique_triangles_obj(triangle_count: usize) -> String {
@@ -84,32 +84,14 @@ fn obj_unique_vertices_preserve_typed_geometry_and_bound_metered_work_growth() {
             );
         }
 
-        let ledger = report.ledger();
-        assert_eq!(ledger.terminal_cause(), ImportTerminalCause::Success);
-        assert!(ledger.peak_live_bytes() > 0);
-        for (dimension, expected) in [
-            (ImportDimension::PrimaryBytes, document.len() as u64),
-            // Both parsing source positions and materializing canonical positions are metered.
-            (ImportDimension::Vertices, 2 * vertex_count as u64),
-            (ImportDimension::Faces, triangle_count as u64),
-            (ImportDimension::TopologyCells, 2 * vertex_count as u64),
-        ] {
-            let evidence = ledger.dimension(dimension).expect("metered OBJ dimension");
-            assert_eq!(evidence.attempted(), expected, "{dimension:?} attempted");
-            assert!(evidence.consumed() <= evidence.attempted(), "{dimension:?}");
-        }
-        let evidence = ledger
-            .dimension(ImportDimension::WorkUnits)
-            .expect("real import pipeline work evidence");
+        let resource_usage = report.resource_usage();
         assert_eq!(
-            ledger
-                .dimension(ImportDimension::PrimaryBytes)
-                .unwrap()
-                .consumed(),
-            document.len() as u64,
-            "host input acquisition records actual consumed bytes",
+            resource_usage.terminal_cause(),
+            ImportTerminalCause::Success
         );
-        let work = evidence.attempted();
+        assert!(resource_usage.peak_live_bytes() > 0);
+        assert!(resource_usage.consumed_work() <= resource_usage.attempted_work());
+        let work = resource_usage.attempted_work();
         // The dense normalizer charges its source-map initialization, corner discovery, and
         // position writes once per vertex in this input. Raw input bytes have no mandatory hash.
         // Canonical construction and relation work are additional to these three walks.
@@ -121,7 +103,7 @@ fn obj_unique_vertices_preserve_typed_geometry_and_bound_metered_work_growth() {
             "Unique vertices: triangles={triangle_count}, vertices={vertex_count}, \
              input_bytes={}, attempted_work={work}, peak_declared_bytes={}",
             document.len(),
-            ledger.peak_live_bytes()
+            resource_usage.peak_live_bytes()
         );
 
         if let Some(previous) = previous_work {

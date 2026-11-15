@@ -42,26 +42,6 @@ fn string_detail<'failure>(
     })
 }
 
-fn dimension_attempted(
-    ledger: &baozi_import::ImportLedgerSnapshot,
-    dimension: ImportDimension,
-) -> u64 {
-    ledger
-        .dimension(dimension)
-        .expect("tested glTF dimension must be configured")
-        .attempted()
-}
-
-fn dimension_admitted(
-    ledger: &baozi_import::ImportLedgerSnapshot,
-    dimension: ImportDimension,
-) -> u64 {
-    ledger
-        .dimension(dimension)
-        .expect("tested glTF dimension must be configured")
-        .attempted()
-}
-
 fn assert_format_range(
     failure: &baozi_import::ImportFailure,
     subject: &str,
@@ -268,8 +248,8 @@ fn ordered_object_keys_use_actual_reduced_comparison_work() -> TestResult<()> {
         GltfTestOptions::memory(),
     )?;
     assert!(ordered_diagnostics.is_empty() && permuted_diagnostics.is_empty());
-    let ordered_work = dimension_attempted(ordered_report.ledger(), ImportDimension::WorkUnits);
-    let permuted_work = dimension_attempted(permuted_report.ledger(), ImportDimension::WorkUnits);
+    let ordered_work = ordered_report.resource_usage().attempted_work();
+    let permuted_work = permuted_report.resource_usage().attempted_work();
     assert!(ordered_work < permuted_work);
     let mut options = GltfTestOptions::memory();
     options.limits.max_work_units = ordered_work;
@@ -277,7 +257,7 @@ fn ordered_object_keys_use_actual_reduced_comparison_work() -> TestResult<()> {
     let failure = expected_error(result)?;
     assert!(diagnostics.is_empty());
     assert_ledger_limit(&failure, ImportDimension::WorkUnits, ordered_work);
-    assert!(dimension_attempted(failure.ledger(), ImportDimension::WorkUnits) > ordered_work);
+    assert!(failure.resource_usage().attempted_work() > ordered_work);
     Ok(())
 }
 
@@ -303,7 +283,7 @@ fn extension_declaration_sort_obeys_the_work_budget() -> TestResult<()> {
         gltf_failure(&calibration_failure)?.code(),
         GltfFailureCode::InvalidDocument.as_str()
     );
-    let attempted = dimension_attempted(calibration_failure.ledger(), ImportDimension::WorkUnits);
+    let attempted = calibration_failure.resource_usage().attempted_work();
     let limit = attempted
         .checked_sub(1)
         .expect("extension validation must attempt bounded work");
@@ -315,10 +295,7 @@ fn extension_declaration_sort_obeys_the_work_budget() -> TestResult<()> {
 
     assert!(diagnostics.is_empty());
     assert_ledger_limit(&failure, ImportDimension::WorkUnits, limit);
-    assert_eq!(
-        dimension_attempted(failure.ledger(), ImportDimension::WorkUnits),
-        attempted
-    );
+    assert_eq!(failure.resource_usage().attempted_work(), attempted);
     assert!(failure.source_scope_record().is_none());
     Ok(())
 }
@@ -353,18 +330,8 @@ fn duplicate_keys_fail_when_their_actual_object_closes() -> TestResult<()> {
             .is_some_and(|reason| reason.contains("duplicate"))
     );
 
-    assert_eq!(
-        dimension_attempted(failure.ledger(), ImportDimension::Tokens),
-        20,
-        "syntax accounting stops at the duplicate object's closing brace"
-    );
-    assert_eq!(
-        dimension_attempted(failure.ledger(), ImportDimension::Records),
-        3
-    );
-
     assert!(
-        dimension_attempted(failure.ledger(), ImportDimension::ScratchBytes) < 32 * 1024,
+        failure.resource_usage().peak_staging_bytes() < 32 * 1024,
         "duplicate-key admission must stay within its configured live budget"
     );
 
@@ -595,27 +562,20 @@ fn glb_bin_bytes_do_not_expand_document_storage() -> TestResult<()> {
     )?;
     assert!(glb_diagnostics.is_empty());
 
-    let json_scratch = json_report
-        .ledger()
-        .dimension(ImportDimension::ScratchBytes)
-        .expect("scratch bytes are configured");
-    let glb_scratch = glb_report
-        .ledger()
-        .dimension(ImportDimension::ScratchBytes)
-        .expect("scratch bytes are configured");
-    assert_eq!(glb_scratch.attempted(), json_scratch.attempted());
-    assert_eq!(glb_scratch.consumed(), json_scratch.consumed());
-
-    let json_primary = json_report
-        .ledger()
-        .dimension(ImportDimension::PrimaryBytes)
-        .expect("primary bytes are configured");
-    let glb_primary = glb_report
-        .ledger()
-        .dimension(ImportDimension::PrimaryBytes)
-        .expect("primary bytes are configured");
     assert_eq!(
-        glb_primary.consumed() - json_primary.consumed(),
+        glb_report.resource_usage().peak_staging_bytes(),
+        json_report.resource_usage().peak_staging_bytes()
+    );
+    let json_primary = json_report
+        .resources()
+        .resource(json_report.resources().primary())
+        .unwrap();
+    let glb_primary = glb_report
+        .resources()
+        .resource(glb_report.resources().primary())
+        .unwrap();
+    assert_eq!(
+        glb_primary.byte_length() - json_primary.byte_length(),
         primary_growth
     );
     Ok(())
@@ -627,6 +587,7 @@ fn json_token_and_container_limits_bound_the_actual_reader() -> TestResult<()> {
 
     let mut token_options = GltfTestOptions::memory();
     token_options.limits.max_tokens = 8;
+    token_options.limits.max_decode_work = minimal.len() as u64;
     let (result, diagnostics) = import_assets_result(
         "token-limit.gltf",
         [("token-limit.gltf", minimal.clone())],
@@ -636,13 +597,14 @@ fn json_token_and_container_limits_bound_the_actual_reader() -> TestResult<()> {
     assert!(diagnostics.is_empty());
     assert_ledger_limit(&token_failure, ImportDimension::Tokens, 8);
 
-    assert!(
-        dimension_admitted(token_failure.ledger(), ImportDimension::DecodeWork)
-            <= minimal.len() as u64
-    );
+    assert!(matches!(token_failure.cause(), ImportCause::Scope(abort)
+    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+        dimension: ImportDimension::Tokens, value: 9, limit: 8, ..
+    }))));
 
     let mut container_options = GltfTestOptions::memory();
     container_options.limits.max_records = 1;
+    container_options.limits.max_decode_work = minimal.len() as u64;
     let (result, diagnostics) = import_assets_result(
         "object-limit.gltf",
         [("object-limit.gltf", minimal.clone())],
@@ -652,10 +614,10 @@ fn json_token_and_container_limits_bound_the_actual_reader() -> TestResult<()> {
     assert!(diagnostics.is_empty());
     assert_ledger_limit(&object_failure, ImportDimension::Records, 1);
 
-    assert!(
-        dimension_admitted(object_failure.ledger(), ImportDimension::DecodeWork)
-            <= minimal.len() as u64
-    );
+    assert!(matches!(object_failure.cause(), ImportCause::Scope(abort)
+    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+        dimension: ImportDimension::Records, value: 2, limit: 1, ..
+    }))));
 
     let mut array_options = GltfTestOptions::memory();
     array_options.limits.max_records = 1;
@@ -745,10 +707,6 @@ fn syntax_valid_schema_rejection_remains_fail_closed() -> TestResult<()> {
             gltf_failure(&failure)?.code(),
             GltfFailureCode::InvalidDocument.as_str()
         );
-        assert_eq!(
-            dimension_attempted(failure.ledger(), ImportDimension::DependencyReference),
-            0
-        );
     }
     Ok(())
 }
@@ -817,7 +775,6 @@ fn missing_fields_references_and_selected_issues_wait_until_they_are_known() -> 
             let failure = expected_error(result)?;
             assert!(diagnostics.is_empty());
             assert_format_range(&failure, "json-number", base + offset, 1)?;
-            assert_eq!(dimension_attempted(failure.ledger(), ImportDimension::DependencyReference), 0);
         }
     }
     let document = br#"{"asset":{"version":"2.0"},"textures":[{}],"vendor":01}"#.to_vec();

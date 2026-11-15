@@ -4,11 +4,11 @@ use baozi_core::{FormatId, SCENE_VALIDATION_POLL_INTERVAL};
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DependencyRequirement, DependencyRoleId,
     DetectionAbort, DetectionFaultCode, DetectionOutcome, DetectionResult, DetectionScope, Format,
-    FormatCapability, FormatDescriptor, FormatEncoding, ImportCause, ImportDimension,
-    ImportFailure, ImportOperationControl, ImportPhase, ImportPlan, ImportProgressPhase,
-    ImportProgressUnit, ImportReport, ImportRequest, ImportResult, NoFormatOptions,
-    OptionCompileError, OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint,
-    RegistryBuildLimits, RegistryBuildScope, RegistryBuilder, ScopeAbortCause,
+    FormatCapability, FormatDescriptor, FormatEncoding, ImportCause, ImportFailure,
+    ImportOperationControl, ImportPhase, ImportPlan, ImportProgressPhase, ImportProgressUnit,
+    ImportReport, ImportRequest, ImportResult, NoFormatOptions, OptionCompileError,
+    OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
+    RegistryBuildScope, RegistryBuilder, ScopeAbortCause,
 };
 use baozi_io::{
     AssetIo, AssetLength, AssetOpenError, AssetOpenWorkError, AssetPath, AssetReadError,
@@ -337,6 +337,7 @@ thread_local! {
 struct DetectorContractImporter {
     violation: DetectorContractViolation,
     detect_calls: AtomicUsize,
+    work_callbacks: Arc<AtomicUsize>,
     parse_calls: Arc<AtomicUsize>,
 }
 
@@ -381,14 +382,20 @@ impl Format for DetectorContractImporter {
             DetectorContractViolation::ZeroWork => {
                 assert!(
                     scope
-                        .with_work(0, || Ok(DetectionOutcome::NoMatch))
+                        .with_work(0, || {
+                            self.work_callbacks.fetch_add(1, Ordering::AcqRel);
+                            Ok(DetectionOutcome::NoMatch)
+                        })
                         .is_err()
                 );
             }
             DetectorContractViolation::CallbackError => {
                 if self.detect_calls.fetch_add(1, Ordering::AcqRel) == 0 {
                     let stale = scope
-                        .with_work(u64::MAX, || Ok(DetectionOutcome::NoMatch))
+                        .with_work(u64::MAX, || {
+                            self.work_callbacks.fetch_add(1, Ordering::AcqRel);
+                            Ok(DetectionOutcome::NoMatch)
+                        })
                         .expect_err("the originating scope rejects oversized work");
                     STALE_DETECTION_ABORT.with(|slot| {
                         *slot.borrow_mut() = Some(stale);
@@ -399,12 +406,18 @@ impl Format for DetectorContractImporter {
                             .take()
                             .expect("the originating scope supplied a real abort")
                     });
-                    return scope.with_work(1, || Err(stale));
+                    return scope.with_work(1, || {
+                        self.work_callbacks.fetch_add(1, Ordering::AcqRel);
+                        Err(stale)
+                    });
                 }
             }
             DetectorContractViolation::ReplayAbort => {
                 if self.detect_calls.fetch_add(1, Ordering::AcqRel) == 0 {
-                    let stale = match scope.with_work(u64::MAX, || Ok(DetectionOutcome::NoMatch)) {
+                    let stale = match scope.with_work(u64::MAX, || {
+                        self.work_callbacks.fetch_add(1, Ordering::AcqRel);
+                        Ok(DetectionOutcome::NoMatch)
+                    }) {
                         Ok(_) => panic!("oversized detector work must be rejected"),
                         Err(abort) => abort,
                     };
@@ -477,6 +490,7 @@ impl Format for RecoveringDetectorCancellationImporter {
 struct CancelAfterFirstChunkReader {
     cancellation: CancellationToken,
     calls: Arc<AtomicUsize>,
+    bytes_read: Arc<AtomicUsize>,
     offset: usize,
 }
 
@@ -486,6 +500,7 @@ impl AssetReader for CancelAfterFirstChunkReader {
         let count = (MULTI_CHUNK_BYTES - self.offset).min(buffer.len());
         buffer[..count].fill(0x5a);
         self.offset += count;
+        self.bytes_read.fetch_add(count, Ordering::AcqRel);
         if call == 1 {
             self.cancellation.cancel();
         }
@@ -507,6 +522,7 @@ struct CancelDuringReadIo {
     cancellation: CancellationToken,
     opens: AtomicUsize,
     reader_calls: Arc<AtomicUsize>,
+    reader_bytes: Arc<AtomicUsize>,
 }
 
 impl AssetIo for CancelDuringReadIo {
@@ -532,6 +548,7 @@ impl AssetIo for CancelDuringReadIo {
                 CancelAfterFirstChunkReader {
                     cancellation: self.cancellation.clone(),
                     calls: Arc::clone(&self.reader_calls),
+                    bytes_read: Arc::clone(&self.reader_bytes),
                     offset: 0,
                 },
                 None,
@@ -594,12 +611,7 @@ fn assert_signal_cancellation(failure: &ImportFailure) {
     assert_eq!(failure.cause().owner(), CauseOwner::Operation);
 }
 
-fn assert_detector_contract_failure(
-    failure: &ImportFailure,
-    expected_code: &str,
-    attempted_work: u64,
-    consumed_work: u64,
-) {
+fn assert_detector_contract_failure(failure: &ImportFailure, expected_code: &str) {
     let ImportCause::Scope(abort) = failure.cause() else {
         panic!("expected a detector descriptor contract failure")
     };
@@ -611,12 +623,6 @@ fn assert_detector_contract_failure(
     assert_eq!(failure.last_completed().phase(), ImportPhase::PrimaryBound);
     assert!(failure.selected_format().is_none());
     assert!(failure.detection_evidence().is_empty());
-    let detection_work = failure
-        .ledger()
-        .dimension(ImportDimension::DetectionWork)
-        .expect("detector work evidence");
-    assert_eq!(detection_work.attempted(), attempted_work);
-    assert_eq!(detection_work.consumed(), consumed_work);
 }
 
 #[test]
@@ -648,12 +654,6 @@ fn detector_scan_cancellation_stops_before_the_second_work_chunk() {
     assert_eq!(parse_calls.load(Ordering::Acquire), 0);
     assert_eq!(failure.last_completed().phase(), ImportPhase::PrimaryBound);
     assert!(failure.selected_format().is_none());
-    let detection_work = failure
-        .ledger()
-        .dimension(ImportDimension::DetectionWork)
-        .expect("detector work evidence");
-    assert_eq!(detection_work.attempted(), DETECTOR_WORK_CHUNK_BYTES as u64);
-    assert_eq!(detection_work.consumed(), DETECTOR_WORK_CHUNK_BYTES as u64);
 }
 
 #[test]
@@ -738,9 +738,11 @@ fn detector_panic_cannot_replace_latched_cancellation_and_poisons_registration()
 #[test]
 fn detector_cannot_admit_zero_sized_work() {
     let parse_calls = Arc::new(AtomicUsize::new(0));
+    let work_callbacks = Arc::new(AtomicUsize::new(0));
     let request = request_for(DetectorContractImporter {
         violation: DetectorContractViolation::ZeroWork,
         detect_calls: AtomicUsize::new(0),
+        work_callbacks: Arc::clone(&work_callbacks),
         parse_calls: Arc::clone(&parse_calls),
     });
 
@@ -752,19 +754,22 @@ fn detector_cannot_admit_zero_sized_work() {
     )
     .expect_err("zero-sized detector work must terminate the session");
 
-    assert_detector_contract_failure(&failure, "detector-work-zero-amount", 0, 0);
+    assert_detector_contract_failure(&failure, "detector-work-zero-amount");
+    assert_eq!(work_callbacks.load(Ordering::Acquire), 0);
     assert_eq!(parse_calls.load(Ordering::Acquire), 0);
 }
 
 #[test]
-fn detector_callback_error_preserves_attempted_without_consumed_work() {
+fn detector_callback_error_stays_terminal_after_one_real_callback() {
     STALE_DETECTION_ABORT.with(|slot| {
         let _ = slot.borrow_mut().take();
     });
     let parse_calls = Arc::new(AtomicUsize::new(0));
+    let work_callbacks = Arc::new(AtomicUsize::new(0));
     let request = request_for(DetectorContractImporter {
         violation: DetectorContractViolation::CallbackError,
         detect_calls: AtomicUsize::new(0),
+        work_callbacks: Arc::clone(&work_callbacks),
         parse_calls: Arc::clone(&parse_calls),
     });
 
@@ -777,7 +782,8 @@ fn detector_callback_error_preserves_attempted_without_consumed_work() {
         ImportOperationControl::default(),
     )
     .expect_err("the first scope must create a real abort before callback replay");
-    assert_detector_contract_failure(&originating, "detector-work-quantum-exceeded", 0, 0);
+    assert_detector_contract_failure(&originating, "detector-work-quantum-exceeded");
+    assert_eq!(work_callbacks.load(Ordering::Acquire), 0);
 
     let failure = read_bytes(
         &request,
@@ -787,7 +793,8 @@ fn detector_callback_error_preserves_attempted_without_consumed_work() {
     )
     .expect_err("a detector callback error must terminate the session");
 
-    assert_detector_contract_failure(&failure, "detection-abort-without-terminal-cause", 1, 0);
+    assert_detector_contract_failure(&failure, "detection-abort-without-terminal-cause");
+    assert_eq!(work_callbacks.load(Ordering::Acquire), 1);
     assert_eq!(parse_calls.load(Ordering::Acquire), 0);
 }
 
@@ -797,9 +804,11 @@ fn detector_abort_token_cannot_be_replayed_across_scopes() {
         let _ = slot.borrow_mut().take();
     });
     let parse_calls = Arc::new(AtomicUsize::new(0));
+    let work_callbacks = Arc::new(AtomicUsize::new(0));
     let request = request_for(DetectorContractImporter {
         violation: DetectorContractViolation::ReplayAbort,
         detect_calls: AtomicUsize::new(0),
+        work_callbacks: Arc::clone(&work_callbacks),
         parse_calls: Arc::clone(&parse_calls),
     });
     let source =
@@ -812,7 +821,7 @@ fn detector_abort_token_cannot_be_replayed_across_scopes() {
         ImportOperationControl::default(),
     )
     .expect_err("the originating scope must retain the oversized-work failure");
-    assert_detector_contract_failure(&first, "detector-work-quantum-exceeded", 0, 0);
+    assert_detector_contract_failure(&first, "detector-work-quantum-exceeded");
 
     let replay = read_bytes(
         &request,
@@ -821,7 +830,8 @@ fn detector_abort_token_cannot_be_replayed_across_scopes() {
         ImportOperationControl::default(),
     )
     .expect_err("an abort token without this scope's latch must be rejected");
-    assert_detector_contract_failure(&replay, "detection-abort-without-terminal-cause", 0, 0);
+    assert_detector_contract_failure(&replay, "detection-abort-without-terminal-cause");
+    assert_eq!(work_callbacks.load(Ordering::Acquire), 0);
     assert_eq!(parse_calls.load(Ordering::Acquire), 0);
 }
 
@@ -831,6 +841,7 @@ fn primary_multichunk_read_polls_cancellation_before_the_second_chunk() {
         .expect("valid primary read cancellation source");
     let cancellation = CancellationToken::new();
     let reader_calls = Arc::new(AtomicUsize::new(0));
+    let reader_bytes = Arc::new(AtomicUsize::new(0));
     let io = CancelDuringReadIo {
         domain: AuthorityDomain::new(),
         primary: source.clone(),
@@ -839,6 +850,7 @@ fn primary_multichunk_read_polls_cancellation_before_the_second_chunk() {
         cancellation: cancellation.clone(),
         opens: AtomicUsize::new(0),
         reader_calls: Arc::clone(&reader_calls),
+        reader_bytes: Arc::clone(&reader_bytes),
     };
     let request = request_for(EmptyImporter {
         id: "dev.baozi.test.primary-read-cancellation",
@@ -857,12 +869,7 @@ fn primary_multichunk_read_polls_cancellation_before_the_second_chunk() {
     );
     assert_eq!(io.opens.load(Ordering::Acquire), 1);
     assert_eq!(reader_calls.load(Ordering::Acquire), 1);
-    let primary = failure
-        .ledger()
-        .dimension(ImportDimension::PrimaryBytes)
-        .expect("primary byte evidence");
-    assert_eq!(primary.attempted(), READ_CHUNK_BYTES as u64);
-    assert_eq!(primary.consumed(), READ_CHUNK_BYTES as u64);
+    assert_eq!(reader_bytes.load(Ordering::Acquire), READ_CHUNK_BYTES);
 }
 
 #[test]
@@ -872,6 +879,7 @@ fn dependency_multichunk_read_polls_cancellation_before_the_second_chunk() {
     let dependency = AssetPath::new("sidecar.bin").expect("valid dependency path");
     let cancellation = CancellationToken::new();
     let reader_calls = Arc::new(AtomicUsize::new(0));
+    let reader_bytes = Arc::new(AtomicUsize::new(0));
     let role = DependencyRoleId::new("buffer.required").expect("valid required dependency role");
     let io = CancelDuringReadIo {
         domain: AuthorityDomain::new(),
@@ -881,6 +889,7 @@ fn dependency_multichunk_read_polls_cancellation_before_the_second_chunk() {
         cancellation: cancellation.clone(),
         opens: AtomicUsize::new(0),
         reader_calls: Arc::clone(&reader_calls),
+        reader_bytes: Arc::clone(&reader_bytes),
     };
     let request = request_for(RequiredDependencyImporter { role });
     let control = ImportOperationControl::default().with_cancellation(cancellation);
@@ -895,18 +904,7 @@ fn dependency_multichunk_read_polls_cancellation_before_the_second_chunk() {
     );
     assert_eq!(io.opens.load(Ordering::Acquire), 2);
     assert_eq!(reader_calls.load(Ordering::Acquire), 1);
-    let dependency = failure
-        .ledger()
-        .dimension(ImportDimension::DependencyBytes)
-        .expect("dependency byte evidence");
-    assert_eq!(dependency.attempted(), READ_CHUNK_BYTES as u64);
-    assert_eq!(dependency.consumed(), READ_CHUNK_BYTES as u64);
-    let references = failure
-        .ledger()
-        .dimension(ImportDimension::DependencyReference)
-        .expect("dependency reference evidence");
-    assert_eq!(references.attempted(), 1);
-    assert_eq!(references.consumed(), 1);
+    assert_eq!(reader_bytes.load(Ordering::Acquire), READ_CHUNK_BYTES);
 }
 
 #[test]
@@ -954,11 +952,7 @@ fn import_validation_cancellation_preserves_draft_stage_and_releases_validation_
     );
     assert_eq!(validation_events.load(Ordering::Acquire), 1);
     assert_eq!(failure.last_completed().phase(), ImportPhase::DraftBuilt);
-    let validation_scratch = failure
-        .ledger()
-        .dimension(ImportDimension::ScratchBytes)
-        .expect("validation scratch evidence");
-    assert!(validation_scratch.peak_live_bytes() > 0);
+    assert!(failure.resource_usage().peak_staging_bytes() > 0);
 }
 
 #[test]
@@ -1034,9 +1028,5 @@ fn final_progress_can_trigger_signal_cancellation_at_the_last_publication_checkp
     assert_signal_cancellation(&failure);
     assert_eq!(final_events.load(Ordering::Acquire), 1);
     assert_eq!(failure.last_completed().phase(), ImportPhase::Validated);
-    let output = failure
-        .ledger()
-        .dimension(ImportDimension::CanonicalOutputBytes)
-        .expect("canonical output evidence");
-    assert!(output.peak_live_bytes() > 0);
+    assert!(failure.resource_usage().peak_live_bytes() > 0);
 }

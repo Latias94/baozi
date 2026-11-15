@@ -19,8 +19,8 @@ use baozi_operation::{
 use crate::error::ScopeAbortCause;
 use crate::ledger::ImportOperationControl;
 use crate::ledger::{
-    ImportDimension, ImportLedgerSnapshot, ImportOperationOwner, ImportProgressPhase,
-    ImportProgressUnit,
+    ImportDimension, ImportOperationOwner, ImportProgressPhase, ImportProgressUnit,
+    ImportResourceUsage,
 };
 use crate::limits::ResourceLimits;
 use crate::metered_storage::AccountedVec;
@@ -53,10 +53,10 @@ pub(crate) enum ImportStoreFailureCauseAuthority {
 pub(crate) enum ImportStoreTerminalOutcome {
     Success {
         scene: CanonicalValidatedScene,
-        evidence: ImportLedgerSnapshot,
+        evidence: ImportResourceUsage,
     },
     Failure {
-        evidence: ImportLedgerSnapshot,
+        evidence: ImportResourceUsage,
         control_cause: Option<ControlCause>,
         cause_authority: ImportStoreFailureCauseAuthority,
     },
@@ -64,7 +64,7 @@ pub(crate) enum ImportStoreTerminalOutcome {
 
 #[cfg(test)]
 impl ImportStoreTerminalOutcome {
-    fn evidence(&self) -> &ImportLedgerSnapshot {
+    fn evidence(&self) -> &ImportResourceUsage {
         match self {
             Self::Success { evidence, .. } | Self::Failure { evidence, .. } => evidence,
         }
@@ -480,7 +480,7 @@ mod tests {
         ImportTerminalFailureClass,
     };
 
-    pub(super) fn terminal_failure(evidence: &ImportLedgerSnapshot) -> ImportTerminalFailure {
+    pub(super) fn terminal_failure(evidence: &ImportResourceUsage) -> ImportTerminalFailure {
         match evidence.terminal_cause() {
             ImportTerminalCause::Failure(failure) => failure,
             ImportTerminalCause::Success => {
@@ -676,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_backing_is_admitted_against_the_real_scratch_budget_before_callbacks() {
+    fn session_state_is_admitted_against_the_real_scratch_budget_before_callbacks() {
         let limits = ResourceLimits {
             max_live_bytes: 0,
             ..ResourceLimits::default()
@@ -693,7 +693,7 @@ mod tests {
             ImportStoreSessionOwner::try_new(control, try_import_store_plan(&limits).unwrap());
         assert!(matches!(
             result,
-            Err(ImportStoreSessionStartError::Start(StoreRuntimeError::Ledger(
+            Err(ImportStoreSessionStartError::Storage(ScopeAbortCause::Ledger(
                 LedgerCause::LimitExceeded {
                     class: baozi_operation::CounterClass::Live,
                     dimension: ImportDimension::ScratchBytes,
@@ -713,9 +713,11 @@ mod tests {
             ImportParserOutcome::Accepted,
             |owner| {
                 with_root(owner, |exec| {
-                    let group = [ImportDimension::DetectionWork];
+                    let group = [ImportDimension::WorkUnits];
                     exec.run_fallible_action(group, [1], || Ok::<_, ()>(()))?
                         .expect("the producer detection unit must complete");
+                    let work = exec.dimension_state(ImportDimension::WorkUnits)?;
+                    assert_eq!((work.attempted(), work.consumed()), (1, 1));
                     Ok(())
                 })
                 .expect("producer work must remain on the sole import ledger");
@@ -730,25 +732,10 @@ mod tests {
         let evidence = terminal.evidence();
         assert!(terminal.is_success(), "NodeScene terminal: {evidence:?}");
         assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
-        let detection = evidence
-            .dimension(ImportDimension::DetectionWork)
-            .expect("the terminal ledger retains producer work before Scene submission");
-        assert_eq!(detection.attempted(), 1);
-        assert_eq!(detection.consumed(), 1);
-        let work = evidence
-            .dimension(ImportDimension::WorkUnits)
-            .expect("the terminal ledger retains canonical work");
-        assert!(work.attempted() > 0);
-        assert_eq!(work.attempted(), work.consumed());
-        let canonical = evidence
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .expect("the terminal ledger retains the actual output byte attribution");
-        assert!(canonical.peak_live_bytes() > 0);
-
-        let scratch = evidence
-            .dimension(ImportDimension::ScratchBytes)
-            .expect("snapshot backing is admitted through the real scratch byte row");
-        assert!(scratch.peak_live_bytes() > 0);
+        assert!(evidence.attempted_work() > 1);
+        assert_eq!(evidence.attempted_work(), evidence.consumed_work());
+        assert!(evidence.peak_live_bytes() > 0);
+        assert!(evidence.peak_staging_bytes() > 0);
 
         drop(terminal);
     }
@@ -805,7 +792,6 @@ mod tests {
         drop(scene);
         assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
         assert!(evidence.peak_live_bytes() > 0);
-        drop(evidence);
     }
 
     #[test]
@@ -876,7 +862,7 @@ mod tests {
             ImportParserOutcome::Accepted,
             |owner| {
                 with_root(owner, |exec| {
-                    let group = [ImportDimension::DetectionWork];
+                    let group = [ImportDimension::WorkUnits];
                     exec.run_fallible_action(group, [1], || Ok::<_, ()>(()))?
                         .expect("the producer detection unit must complete");
                     Ok(())
@@ -902,11 +888,8 @@ mod tests {
             terminal_failure(evidence).code(),
             IMPORT_SCENE_NOT_SUBMITTED_CODE
         );
-        let detection = evidence
-            .dimension(ImportDimension::DetectionWork)
-            .expect("the terminal must retain pre-activation producer work");
-        assert_eq!(detection.attempted(), 1);
-        assert_eq!(detection.consumed(), 1);
+        assert_eq!(evidence.attempted_work(), 1);
+        assert_eq!(evidence.consumed_work(), 1);
 
         drop(terminal);
     }
@@ -954,28 +937,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_snapshot_contains_the_complete_fixed_rows_without_a_second_directory() {
-        let prepared = run_scene_body(
-            ResourceLimits::default(),
-            ImportOperationControl::default(),
-            ImportParserOutcome::Accepted,
-            |owner| submit_two_node(owner).unwrap(),
-        );
-        let terminal = prepared.unwrap();
-        let evidence = terminal.evidence();
-        let snapshot = evidence.snapshot();
-        assert_eq!(evidence.terminal_cause(), ImportTerminalCause::Success);
-        for dimension in ImportDimension::ALL {
-            snapshot
-                .dimension(dimension as usize)
-                .expect("every import dimension retains its ordinal terminal row");
-        }
-        assert!(snapshot.dimension(ImportDimension::ALL.len()).is_none());
-        drop(terminal);
-    }
-
-    #[test]
-    fn terminal_snapshot_preserves_original_cause_authority_for_a_rejected_parser() {
+    fn terminal_completion_preserves_original_cause_authority_for_a_rejected_parser() {
         let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
@@ -1002,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_snapshot_reads_requested_cause_from_authoring_rejection() {
+    fn terminal_completion_reads_requested_cause_from_authoring_rejection() {
         let prepared = run_scene_body(
             ResourceLimits::default(),
             ImportOperationControl::default(),
@@ -1045,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_snapshot_reads_control_cause_from_cancelled_scene_terminal() {
+    fn terminal_completion_reads_control_cause_from_cancelled_scene_terminal() {
         let cancellation = CancelOnSignalPoll::new();
         let control = ImportOperationControl::default().with_cancellation(cancellation.clone());
 
@@ -1082,7 +1044,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_snapshot_reads_ledger_cause_from_exhausted_scene_work() {
+    fn terminal_completion_reads_ledger_cause_from_exhausted_scene_work() {
         let limits = ResourceLimits {
             max_work_units: 10,
             ..ResourceLimits::default()
@@ -1147,11 +1109,6 @@ mod tests {
             terminal_failure(evidence).class(),
             ImportTerminalFailureClass::Ledger
         );
-        let output = evidence
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .unwrap();
-        assert_eq!(output.peak_live_bytes(), 0);
-
         assert!(matches!(
             &terminal,
             ImportStoreTerminalOutcome::Failure {
@@ -1184,10 +1141,7 @@ mod tests {
             ImportTerminalCause::Failure(_)
         ));
         let evidence = terminal.evidence();
-        let canonical = evidence
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .expect("the rejected candidate retains its actual byte row");
-        assert!(canonical.peak_live_bytes() > 0);
+        assert!(evidence.peak_live_bytes() > 0);
 
         drop(terminal);
     }
@@ -1195,7 +1149,7 @@ mod tests {
     #[test]
     fn independent_parser_outcomes_do_not_cross_pending_candidates() {
         let prepare = |owner: &mut ImportStoreSessionOwner, amount| {
-            charge_observed_prefix(owner, ImportDimension::DetectionWork, amount);
+            charge_observed_prefix(owner, ImportDimension::WorkUnits, amount);
             submit_two_node(owner).expect("each owner must retain its own validated candidate");
         };
         let left = request_scene_body(
@@ -1224,23 +1178,23 @@ mod tests {
                 ..
             }
         ));
-        for (terminal, amount) in [(&left_terminal, 1), (&right_terminal, 2)] {
-            let detection = terminal
-                .evidence()
-                .dimension(ImportDimension::DetectionWork)
-                .expect("each terminal must retain its own producer prefix");
-            assert_eq!(detection.attempted(), amount);
-            assert_eq!(detection.consumed(), amount);
+        for terminal in [&left_terminal, &right_terminal] {
+            let usage = terminal.evidence();
+            assert_eq!(usage.attempted_work(), usage.consumed_work());
         }
+        assert_eq!(
+            right_terminal.evidence().consumed_work(),
+            left_terminal.evidence().consumed_work() + 1
+        );
 
         drop(left_terminal);
         drop(right_terminal);
     }
 
     #[test]
-    fn sibling_scenes_keep_their_publication_and_ledger_inseparable() {
+    fn sibling_scenes_keep_their_publication_and_work_facts_independent() {
         let prepare = |owner: &mut ImportStoreSessionOwner, amount| {
-            charge_observed_prefix(owner, ImportDimension::DetectionWork, amount);
+            charge_observed_prefix(owner, ImportDimension::WorkUnits, amount);
         };
         let left = request_scene_body(
             ResourceLimits::default(),
@@ -1279,18 +1233,20 @@ mod tests {
             panic!("the right publication must retain its successful Scene")
         };
         assert_ne!(left_scene.generation(), right_scene.generation());
-        for (terminal, amount) in [(&left, 3), (&right, 7)] {
-            let detection = terminal
-                .evidence()
-                .dimension(ImportDimension::DetectionWork)
-                .unwrap();
-            assert_eq!(detection.attempted(), amount);
-            assert_eq!(detection.consumed(), amount);
+        for terminal in [&left, &right] {
+            assert_eq!(
+                terminal.evidence().attempted_work(),
+                terminal.evidence().consumed_work()
+            );
             assert_eq!(
                 terminal.evidence().terminal_cause(),
                 ImportTerminalCause::Success
             );
         }
+        assert_eq!(
+            right.evidence().consumed_work(),
+            left.evidence().consumed_work() + 4
+        );
         drop((left, right));
     }
 

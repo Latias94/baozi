@@ -11,7 +11,7 @@ fn progress_observers_can_release_same_ledger_storage_without_blocking() {
     let mut operation = direct_operation(control);
     let payload = direct_storage(&mut operation, 4);
     *slot.lock().unwrap() = Some(payload);
-    let snapshot = run_with_timeout(move || {
+    let resources = run_with_timeout(move || {
         direct_progress(&mut operation, ObserverPhase::Work, 1, 1);
         assert_eq!(
             operation
@@ -32,14 +32,7 @@ fn progress_observers_can_release_same_ledger_storage_without_blocking() {
             .resources
     });
     assert!(slot.lock().unwrap().is_none());
-    assert_eq!(
-        snapshot
-            .as_ref()
-            .dimension(Dimension::OutputBytes as usize)
-            .unwrap()
-            .peak_live_bytes(),
-        4
-    );
+    assert_eq!(resources.peak_live_bytes(), 4);
 }
 
 #[test]
@@ -51,7 +44,7 @@ fn cancellation_callback_can_release_same_ledger_storage_without_blocking() {
     let mut operation = direct_operation(control);
     let payload = direct_storage(&mut operation, 4);
     *slot.lock().unwrap() = Some(payload);
-    let snapshot = run_with_timeout(move || {
+    let resources = run_with_timeout(move || {
         operation.poll().expect("cancellation poll");
         assert_eq!(
             operation
@@ -72,14 +65,7 @@ fn cancellation_callback_can_release_same_ledger_storage_without_blocking() {
             .resources
     });
     assert!(slot.lock().unwrap().is_none());
-    assert_eq!(
-        snapshot
-            .as_ref()
-            .dimension(Dimension::OutputBytes as usize)
-            .unwrap()
-            .peak_live_bytes(),
-        4
-    );
+    assert_eq!(resources.peak_live_bytes(), 4);
 }
 
 #[test]
@@ -109,7 +95,7 @@ fn final_observer_can_release_the_same_direct_ledger_storage_without_blocking() 
             actions.work_counters(Dimension::Records as usize)
         })
         .unwrap();
-    let snapshot = run_with_timeout(move || {
+    let resources = run_with_timeout(move || {
         operation
             .finish_without_output(
                 None,
@@ -119,20 +105,9 @@ fn final_observer_can_release_the_same_direct_ledger_storage_without_blocking() 
             .resources
     });
     assert!(slot.lock().unwrap().is_none());
+    assert_eq!(resources.peak_live_bytes(), admitted_bytes);
     assert_eq!(
-        snapshot
-            .as_ref()
-            .dimension(Dimension::OutputBytes as usize)
-            .unwrap()
-            .peak_live_bytes(),
-        admitted_bytes,
-    );
-    let records = snapshot
-        .as_ref()
-        .dimension(Dimension::Records as usize)
-        .unwrap();
-    assert_eq!(
-        (records.attempted(), records.consumed()),
+        (resources.attempted_work(), resources.consumed_work()),
         (work_before_finish.0, work_before_finish.1),
     );
     assert_eq!(work_before_finish.2, 0);
@@ -182,17 +157,10 @@ fn assert_final_control_failure(
         StoreTerminalCause::Failure(_)
     ));
     assert!(finished.output.is_none());
-    let snapshot = finished.resources.as_ref();
+    let resources = finished.resources;
+    assert_eq!(resources.peak_live_bytes(), admitted_bytes);
     assert_eq!(
-        snapshot
-            .dimension(Dimension::OutputBytes as usize)
-            .unwrap()
-            .peak_live_bytes(),
-        admitted_bytes,
-    );
-    let records = snapshot.dimension(Dimension::Records as usize).unwrap();
-    assert_eq!(
-        (records.attempted(), records.consumed()),
+        (resources.attempted_work(), resources.consumed_work()),
         (work_before_finish.0, work_before_finish.1),
     );
     assert_eq!(work_before_finish.2, 0);

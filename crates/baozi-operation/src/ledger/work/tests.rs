@@ -589,7 +589,7 @@ fn corrupt_unrepresentable_group_completion_changes_no_counter_or_remaining() {
     );
     assert_eq!(
         view.as_read().check_quiescent(),
-        Err(LedgerCause::FinalSnapshotShapeMismatch)
+        Err(LedgerCause::StateShapeMismatch)
     );
 }
 
@@ -831,7 +831,7 @@ fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_complet
     assert!(!view.header.producer_open);
     assert_eq!(
         view.as_read().check_quiescent(),
-        Err(LedgerCause::FinalSnapshotShapeMismatch)
+        Err(LedgerCause::StateShapeMismatch)
     );
 
     let mut work = owner([(1, 10, 10)]);
@@ -846,7 +846,7 @@ fn abandoned_resolution_releases_only_pending_and_faults_even_after_full_complet
     assert_eq!(row_counters(view.rows), [(2, 2, 0)]);
     assert_eq!(
         view.as_read().check_quiescent(),
-        Err(LedgerCause::FinalSnapshotShapeMismatch)
+        Err(LedgerCause::StateShapeMismatch)
     );
 }
 
@@ -876,18 +876,12 @@ fn work_integrity_retains_header_fault_after_pending_cleanup() {
     let positions = [0];
     let mut frame = work.view().admit_observed(positions, [3]).unwrap();
     work.header.integrity_fault = true;
-    assert_eq!(
-        work.check_integrity(),
-        Err(LedgerCause::FinalSnapshotShapeMismatch)
-    );
+    assert_eq!(work.check_integrity(), Err(LedgerCause::StateShapeMismatch));
     frame.resolve(&mut work.view(), false).unwrap();
     assert!(!frame.active);
     assert_eq!(counters(&work), [(3, 0, 0)]);
     assert!(!work.header.producer_open);
-    assert_eq!(
-        work.check_integrity(),
-        Err(LedgerCause::FinalSnapshotShapeMismatch)
-    );
+    assert_eq!(work.check_integrity(), Err(LedgerCause::StateShapeMismatch));
 }
 
 #[test]

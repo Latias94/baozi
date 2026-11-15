@@ -2550,23 +2550,8 @@ fn gltf_semantic_failures_are_attributed_to_the_owning_domain() {
 #[test]
 fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
     let baseline = build_gltf_scene(GltfCapabilityMutation::Baseline);
-    let successful_work = baseline
-        .report
-        .snapshot
-        .as_ref()
-        .dimension(0)
-        .expect("successful glTF work evidence")
-        .attempted();
-    assert_eq!(
-        baseline
-            .report
-            .snapshot
-            .as_ref()
-            .dimension(0)
-            .expect("successful glTF work evidence")
-            .consumed(),
-        successful_work,
-    );
+    let successful_work = baseline.report.resources.attempted_work();
+    assert_eq!(baseline.report.resources.consumed_work(), successful_work,);
     drop(baseline);
 
     let work_limit = successful_work
@@ -2590,14 +2575,10 @@ fn gltf_construction_one_short_work_limit_publishes_only_rejected_scene() {
                     .complete_for_test()
                     .expect("one-short glTF work limit must publish a direct rejection"),
             );
-            let work = failure
-                .snapshot
-                .as_ref()
-                .dimension(0)
-                .expect("failed glTF work evidence");
-            assert_eq!(work.attempted(), successful_work);
+            let resources = failure.resources;
+            assert_eq!(resources.attempted_work(), successful_work);
             assert_eq!(
-                work.consumed(),
+                resources.consumed_work(),
                 work_limit,
                 "the final profile relation is one admitted unit"
             );
@@ -2718,7 +2699,7 @@ fn full_gltf_invocation_byte_limit_preserves_generation_until_success() {
             .complete_for_test()
             .unwrap();
             let baseline = successful_parts(baseline);
-            let peak = baseline.report.snapshot.as_ref().peak_live_bytes();
+            let peak = baseline.report.resources.peak_live_bytes();
             drop(baseline);
             for maximum in [peak - 1, peak] {
                 let generations = AtomicU64::new(0);

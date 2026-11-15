@@ -6,12 +6,11 @@ use baozi_import::{
     DependencyCacheDisposition, DependencyPolicyError, DependencyReference, DependencyRequirement,
     DependencyResolver, DependencyRoleId, DetectionOutcome, DetectionResult, DetectionScope,
     Format, FormatCapability, FormatDescriptor, FormatEncoding, ImportCause, ImportConfigOverlay,
-    ImportDimension, ImportFailure, ImportLedgerSnapshot, ImportLossKind, ImportOperationControl,
-    ImportPlan, ImportReport, ImportRequest, ImportRequestLayer, ImportResult, LossPolicy,
-    NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult,
-    ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope, RegistryBuilder,
-    ResourceIdentityStability, ResourceReference, ResourceRequestOutcome, ResourceUnavailableClass,
-    ScopeAbortCause,
+    ImportFailure, ImportLossKind, ImportOperationControl, ImportPlan, ImportReport, ImportRequest,
+    ImportRequestLayer, ImportResult, LossPolicy, NoFormatOptions, OptionCompileError,
+    OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
+    RegistryBuildScope, RegistryBuilder, ResourceIdentityStability, ResourceReference,
+    ResourceRequestOutcome, ResourceUnavailableClass, ScopeAbortCause,
 };
 use baozi_io::{
     AssetIo, AssetOpenError, AssetOpenWorkError, AssetPath, AuthorityDomain, MemoryAssetIo,
@@ -514,19 +513,6 @@ fn observations(log: &Arc<Mutex<Vec<SnapshotObservation>>>) -> Vec<SnapshotObser
         .clone()
 }
 
-fn assert_dimension(
-    ledger: &ImportLedgerSnapshot,
-    dimension: ImportDimension,
-    attempted: u64,
-    consumed: u64,
-) {
-    let evidence = ledger
-        .dimension(dimension)
-        .expect("test dimension must be present");
-    assert_eq!(evidence.attempted(), attempted, "{dimension:?} attempted");
-    assert_eq!(evidence.consumed(), consumed, "{dimension:?} consumed");
-}
-
 #[test]
 fn same_logical_path_in_distinct_authority_domains_has_distinct_snapshots() {
     let source = AssetPath::new("models/asset.authority-domains").unwrap();
@@ -573,9 +559,6 @@ fn same_logical_path_in_distinct_authority_domains_has_distinct_snapshots() {
     assert_eq!(resolver.call_count(), 2);
     assert_eq!(resolver.backend_open_count(0), 1);
     assert_eq!(resolver.backend_open_count(1), 1);
-    assert_dimension(report.ledger(), ImportDimension::DependencyReference, 2, 2);
-    assert_dimension(report.ledger(), ImportDimension::AssetOpen, 3, 3);
-    assert_dimension(report.ledger(), ImportDimension::DependencyBytes, 22, 22);
     let observations = report.resources();
     assert_eq!(observations.acquired().len(), 3);
     assert_eq!(observations.requests().len(), 2);
@@ -767,18 +750,8 @@ fn distinct_resolver_namespaces_do_not_share_snapshots_between_sessions() {
     assert_eq!(second_resolver.call_count(), 1);
     assert_eq!(first_resolver.backend_open_count(0), 1);
     assert_eq!(second_resolver.backend_open_count(0), 1);
-    assert_dimension(
-        first_report.ledger(),
-        ImportDimension::DependencyReference,
-        1,
-        1,
-    );
-    assert_dimension(
-        second_report.ledger(),
-        ImportDimension::DependencyReference,
-        1,
-        1,
-    );
+    assert_eq!(first_report.resources().requests().len(), 1);
+    assert_eq!(second_report.resources().requests().len(), 1);
 }
 
 #[test]
@@ -840,9 +813,7 @@ fn denied_alias_is_authorized_before_an_allowed_cache_entry_can_be_reused() {
         "both aliases require authorization"
     );
     assert_eq!(resolver.backend_open_count(0), 1);
-    assert_dimension(report.ledger(), ImportDimension::DependencyReference, 2, 2);
-    assert_dimension(report.ledger(), ImportDimension::AssetOpen, 2, 2);
-    assert_dimension(report.ledger(), ImportDimension::DependencyBytes, 7, 7);
+    assert_eq!(report.resources().requests().len(), 2);
 }
 
 #[test]
@@ -926,7 +897,7 @@ fn normalization_rejection_redacts_unsafe_text_for_required_and_optional_request
 }
 
 #[test]
-fn requiredness_and_loss_disposition_share_one_physical_failure_but_bill_each_reference() {
+fn requiredness_and_loss_disposition_share_one_physical_failure_but_authorize_each_reference() {
     let source = AssetPath::new("models/asset.requiredness").unwrap();
     let dependency_path = source.resolve_from_file("shared.bin").unwrap();
     let optional_role = role("material.optional");
@@ -991,9 +962,6 @@ fn requiredness_and_loss_disposition_share_one_physical_failure_but_bill_each_re
         optional_failure.cache_disposition(),
         DependencyCacheDisposition::Fresh
     );
-    assert_dimension(failure.ledger(), ImportDimension::DependencyReference, 2, 2);
-    assert_dimension(failure.ledger(), ImportDimension::AssetOpen, 2, 1);
-    assert_dimension(failure.ledger(), ImportDimension::DependencyBytes, 0, 0);
 }
 
 #[test]

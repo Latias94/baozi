@@ -219,7 +219,7 @@ fn assert_recovery_evidence(
 }
 
 #[test]
-fn authorized_recovery_is_published_with_ordered_diagnostic_and_ledger_evidence() {
+fn authorized_recovery_is_published_with_ordered_diagnostic_and_loss_evidence() {
     let report = run(
         RecoveryExit::Success,
         None,
@@ -236,24 +236,6 @@ fn authorized_recovery_is_published_with_ordered_diagnostic_and_ledger_evidence(
         report.diagnostics()[0].byte_range(),
         Some(DiagnosticByteRange::new(1, 4).unwrap())
     );
-    let recovery_count = report
-        .ledger()
-        .dimension(ImportDimension::RecoveryCount)
-        .unwrap();
-    assert_eq!(recovery_count.attempted(), 1);
-    assert_eq!(recovery_count.consumed(), 1);
-    let raw_bytes = report
-        .ledger()
-        .dimension(ImportDimension::RecoveryRawBytes)
-        .unwrap();
-    assert_eq!(raw_bytes.attempted(), 3);
-    assert_eq!(raw_bytes.consumed(), 3);
-    let evidence_count = report
-        .ledger()
-        .dimension(ImportDimension::LossEvidenceCount)
-        .unwrap();
-    assert_eq!(evidence_count.attempted(), 1);
-    assert_eq!(evidence_count.consumed(), 1);
 }
 
 #[test]
@@ -289,11 +271,7 @@ fn final_observer_cancellation_rolls_back_output_and_retains_recovery_evidence()
     assert_recovery_evidence(failure.loss_evidence(), ImportLossDisposition::Applied);
     assert_eq!(failure.diagnostics().len(), 1);
     assert_eq!(failure.diagnostics()[0].code().as_str(), RECOVERY_CODE);
-    let output = failure
-        .ledger()
-        .dimension(ImportDimension::CanonicalOutputBytes)
-        .unwrap();
-    assert!(output.peak_live_bytes() > 0);
+    assert!(failure.resource_usage().peak_live_bytes() > 0);
 }
 
 #[test]
@@ -371,7 +349,8 @@ fn later_format_authoring_rejection_and_cancellation_retain_recovery_evidence() 
                     node_count: 2,
                 }),
             ) => {
-                let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause()
+                let ImportTerminalCause::Failure(terminal) =
+                    failure.resource_usage().terminal_cause()
                 else {
                     panic!("canonical authoring rejection must retain terminal failure evidence");
                 };
@@ -384,19 +363,44 @@ fn later_format_authoring_rejection_and_cancellation_retain_recovery_evidence() 
 
 #[test]
 fn recovery_and_loss_evidence_limits_accept_exact_values_and_reject_excess() {
-    let baseline = run(
-        RecoveryExit::Success,
-        None,
-        ConformancePolicy::AllowDeclaredRecovery,
-        recovery_loss_policy(),
-        ResourceLimits::default(),
-    )
-    .unwrap();
-    let exact_evidence_bytes = baseline
-        .ledger()
-        .dimension(ImportDimension::LossEvidenceBytes)
-        .unwrap()
-        .consumed();
+    let mut admitted_bytes = 0;
+    let mut exact_evidence_bytes = None;
+    for _ in 0..4 {
+        let mut limits = ResourceLimits::default();
+        limits.max_loss_evidence_bytes = admitted_bytes;
+        match run(
+            RecoveryExit::Success,
+            None,
+            ConformancePolicy::AllowDeclaredRecovery,
+            recovery_loss_policy(),
+            limits,
+        ) {
+            Ok(report) => {
+                assert_recovery_evidence(report.loss_evidence(), ImportLossDisposition::Applied);
+                exact_evidence_bytes = Some(admitted_bytes);
+                break;
+            }
+            Err(failure) => {
+                let ImportCause::Scope(abort) = failure.cause() else {
+                    panic!("expected evidence byte admission failure: {failure:?}");
+                };
+                let ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::LossEvidenceBytes,
+                    value,
+                    limit,
+                    ..
+                }) = abort.cause()
+                else {
+                    panic!("expected original evidence byte limit: {failure:?}");
+                };
+                assert_eq!(*limit, admitted_bytes);
+                assert!(*value > admitted_bytes);
+                admitted_bytes = *value;
+            }
+        }
+    }
+    let exact_evidence_bytes =
+        exact_evidence_bytes.expect("one recovery has bounded source and evidence admissions");
     assert!(exact_evidence_bytes > 0);
 
     let mut exact = ResourceLimits::default();
@@ -426,14 +430,24 @@ fn recovery_and_loss_evidence_limits_accept_exact_values_and_reject_excess() {
         Excess::StoredBytes,
     ] {
         let mut excess = exact.clone();
-        match excess_kind {
-            Excess::AttemptedCount => excess.max_attempted_recoveries = 0,
-            Excess::StoredCount => excess.max_loss_evidence = 0,
-            Excess::RawBytes => excess.max_attempted_recovery_bytes = 2,
+        let (dimension, expected_limit) = match excess_kind {
+            Excess::AttemptedCount => {
+                excess.max_attempted_recoveries = 0;
+                (ImportDimension::RecoveryCount, 0)
+            }
+            Excess::StoredCount => {
+                excess.max_loss_evidence = 0;
+                (ImportDimension::LossEvidenceCount, 0)
+            }
+            Excess::RawBytes => {
+                excess.max_attempted_recovery_bytes = 2;
+                (ImportDimension::RecoveryRawBytes, 2)
+            }
             Excess::StoredBytes => {
                 excess.max_loss_evidence_bytes = exact_evidence_bytes - 1;
+                (ImportDimension::LossEvidenceBytes, exact_evidence_bytes - 1)
             }
-        }
+        };
         let failure = run(
             RecoveryExit::Success,
             None,
@@ -442,6 +456,18 @@ fn recovery_and_loss_evidence_limits_accept_exact_values_and_reject_excess() {
             excess,
         )
         .expect_err("one recovery or evidence unit beyond the limit must fail");
-        assert!(matches!(failure.cause(), ImportCause::Scope(_)));
+        assert!(matches!(
+            failure.cause(),
+            ImportCause::Scope(abort)
+                if matches!(
+                    abort.cause(),
+                    ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                        dimension: rejected,
+                        value,
+                        limit,
+                        ..
+                    }) if *rejected == dimension && *limit == expected_limit && *value > *limit
+                )
+        ));
     }
 }

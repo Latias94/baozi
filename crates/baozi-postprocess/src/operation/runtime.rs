@@ -114,7 +114,7 @@ pub(crate) fn plan_selected_runtime(
             DimensionPolicy::reservable_bytes(0, 0, budgets.storage_bytes),
         ),
     ];
-    let limits = match LedgerLimits::for_resource_usage(
+    let limits = match LedgerLimits::with_evidence_byte_limit(
         budgets.storage_bytes,
         budgets.storage_bytes,
         policies.into_iter(),

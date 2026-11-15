@@ -6,8 +6,7 @@ use baozi_core::{AttributeData, AttributeElement, AttributeSemanticRef, Topology
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, MorphDeltaSemantic, Vec3};
 use baozi_import::{
-    FormatFailureDetailValue, ImportCause, ImportDimension, ScopeAbortCause, SourceObjectKind,
-    SourceScopeEntityKind,
+    FormatFailureDetailValue, ImportCause, ScopeAbortCause, SourceObjectKind, SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
@@ -87,25 +86,16 @@ fn float_bounds_order_and_extrema_use_the_accessor_component_rounding() -> TestR
         }
         // A genuinely reversed F32 pair must still fail before missing IO.
         document["accessors"][selected]["min"] = json!([1.0000002, 0, 0]);
-        let (result, _) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, _) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         let failure = expected_error(result)?;
         assert_gltf_failure(
             &failure,
             GltfFailureCode::InvalidAccessor,
             Some("ordered min <= max"),
         )?;
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }
@@ -770,11 +760,10 @@ fn declarations_are_global_and_used_only_is_invalid_even_for_float_geometry() ->
                     document[name] = value;
                 }
             }
-            let (result, _) = import_assets_result(
-                SOURCE,
-                [(SOURCE, serde_json::to_vec(&document)?)],
-                sidecar_options(),
-            )?;
+            let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
+            let (result, _) =
+                import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
             let failure = expected_error(result)?;
             assert_gltf_failure(
                 &failure,
@@ -786,14 +775,6 @@ fn declarations_are_global_and_used_only_is_invalid_even_for_float_geometry() ->
                 None,
             )?;
             assert!(failure.source_scope_record().is_none());
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
         }
     }
     // JSON escapes cannot conceal a duplicate declaration name.
@@ -801,18 +782,11 @@ fn declarations_are_global_and_used_only_is_invalid_even_for_float_geometry() ->
     document["extensionsUsed"] = json!([QUANTIZATION, "escaped-name"]);
     let primary =
         serde_json::to_string(&document)?.replace("escaped-name", r"KHR_mesh_\u0071uantization");
-    let (result, _) =
-        import_assets_result(SOURCE, [(SOURCE, primary.into_bytes())], sidecar_options())?;
+    let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
+    let (result, _) = import_assets_result(SOURCE, [(SOURCE, primary.into_bytes())], options)?;
     let failure = expected_error(result)?;
     assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .unwrap()
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -828,11 +802,10 @@ fn omitted_quantized_mesh_needs_declarations_but_never_opens_its_buffer() -> Tes
                 .unwrap()
                 .remove("extensionsRequired");
         }
-        let (result, _) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, _) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         if declared {
             let report = result?;
             assert_eq!(report.scene().mesh_count(), 0);
@@ -840,25 +813,10 @@ fn omitted_quantized_mesh_needs_declarations_but_never_opens_its_buffer() -> Tes
             assert_eq!(scope.counts(SourceScopeEntityKind::Mesh).omitted(), 1);
             assert_eq!(scope.counts(SourceScopeEntityKind::Buffer).selected(), 0);
             assert_eq!(scope.counts(SourceScopeEntityKind::Buffer).omitted(), 1);
-            assert_eq!(
-                report
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
+            assert!(report.resources().requests().is_empty());
         } else {
             let failure = expected_error(result)?;
             assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
         }
     }
     // An unused accessor row does not establish extension use by itself.
@@ -969,8 +927,9 @@ fn declaration_support_does_not_admit_a_fake_object_payload_or_lose_its_raw_rang
                     20,
                 ),
             ] {
-                let (result, _) =
-                    import_assets_result(source, [(source, bytes)], sidecar_options())?;
+                let mut options = sidecar_options();
+                options.limits.max_dependency_references = 0;
+                let (result, _) = import_assets_result(source, [(source, bytes)], options)?;
                 let failure = expected_error(result)?;
                 assert_gltf_failure(&failure, GltfFailureCode::UnsupportedFeature, None)?;
                 let details = gltf_failure(&failure)?.details();
@@ -984,14 +943,6 @@ fn declaration_support_does_not_admit_a_fake_object_payload_or_lose_its_raw_rang
                 assert_eq!(
                     &primary.as_bytes()[key_offset..key_offset + key.len()],
                     key.as_bytes()
-                );
-                assert_eq!(
-                    failure
-                        .ledger()
-                        .dimension(ImportDimension::DependencyReference)
-                        .unwrap()
-                        .attempted(),
-                    0
                 );
             }
         }
@@ -1056,11 +1007,10 @@ fn wrong_mesh_encodings_still_fail_with_the_extension_enabled() -> TestResult<()
         } else {
             document["meshes"][0]["primitives"][0]["attributes"][semantic] = json!(4);
         }
-        let (result, _) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, _) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         let failure = expected_error(result)?;
         assert_gltf_failure(&failure, GltfFailureCode::InvalidAccessor, None)?;
         assert!(
@@ -1069,14 +1019,6 @@ fn wrong_mesh_encodings_still_fail_with_the_extension_enabled() -> TestResult<()
                 .iter()
                 .any(|detail| detail.key() == "index"
                     && matches!(detail.value(), FormatFailureDetailValue::Unsigned(4)))
-        );
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
         );
     }
     Ok(())
@@ -1154,11 +1096,10 @@ fn short_component_stride_alignment_and_ranges_are_checked_before_io() -> TestRe
             document["bufferViews"][4]["byteStride"] = json!(stride);
         }
         document["accessors"][4]["byteOffset"] = json!(accessor_offset);
-        let (result, _) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, _) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         let failure = expected_error(result)?;
         // The decoder checks the schema range for every bufferView, before a
         // selected accessor owns the remaining layout checks.
@@ -1168,14 +1109,6 @@ fn short_component_stride_alignment_and_ranges_are_checked_before_io() -> TestRe
             GltfFailureCode::InvalidAccessor
         };
         assert_gltf_failure(&failure, code, None)?;
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
-        );
     }
     // No trailing padding after the last element; view-relative alignment remains authoritative.
     for (case, count, view_offset, view_length, expected_ok) in [
@@ -1195,10 +1128,14 @@ fn short_component_stride_alignment_and_ranges_are_checked_before_io() -> TestRe
         document["buffers"][0]["byteLength"] = json!(binary.len());
         document["bufferViews"][4]["byteOffset"] = json!(view_offset);
         document["bufferViews"][4]["byteLength"] = json!(view_length);
+        let mut options = sidecar_options();
+        if !expected_ok {
+            options.limits.max_dependency_references = 0;
+        }
         let (result, _) = import_assets_result(
             SOURCE,
             [(SOURCE, serde_json::to_vec(&document)?), (BINARY, binary)],
-            sidecar_options(),
+            options,
         )?;
         if expected_ok {
             let report = result?;
@@ -1214,14 +1151,6 @@ fn short_component_stride_alignment_and_ranges_are_checked_before_io() -> TestRe
         } else {
             let failure = expected_error(result)?;
             assert_gltf_failure(&failure, GltfFailureCode::InvalidAccessor, None)?;
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
         }
     }
     Ok(())
@@ -1263,10 +1192,14 @@ fn normalized_position_bounds_remain_exact_source_integers_for_base_and_morph() 
                     .remove("min");
             }
             document["accessors"][4]["max"] = max;
+            let mut options = sidecar_options();
+            if metadata_failure {
+                options.limits.max_dependency_references = 0;
+            }
             let (result, _) = import_assets_result(
                 SOURCE,
                 [(SOURCE, serde_json::to_vec(&document)?), (BINARY, binary)],
-                sidecar_options(),
+                options,
             )?;
             if accepted {
                 let report = result?;
@@ -1299,12 +1232,6 @@ fn normalized_position_bounds_remain_exact_source_integers_for_base_and_morph() 
             } else {
                 let failure = expected_error(result)?;
                 assert_gltf_failure(&failure, GltfFailureCode::InvalidAccessor, None)?;
-                let attempted = failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted();
-                assert_eq!(attempted, if metadata_failure { 0 } else { 1 });
             }
         }
     }
@@ -1420,22 +1347,13 @@ fn valid_uv_morphs_have_a_named_unsupported_profile_failure() -> TestResult<()> 
         document["buffers"][0]["byteLength"] = json!(168);
         document["accessors"][4] = json!({"bufferView": 4, "componentType": component,
             "normalized": normalized, "count": 3, "type": "VEC2"});
-        let (result, _) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, _) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         let failure = expected_error(result)?;
         assert_gltf_failure(&failure, GltfFailureCode::UnsupportedFeature, None)?;
         assert!(gltf_failure_reason(&failure)?.contains("TEXCOORD_0"));
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }
@@ -1446,6 +1364,9 @@ fn quantized_logical_vertex_limits_do_not_shrink_with_the_source_scalar_width() 
     for limit in [3, 2] {
         let mut options = sidecar_options();
         options.limits.max_vertices = limit;
+        if limit < 3 {
+            options.limits.max_dependency_references = 0;
+        }
         let (result, _) = import_assets_result(
             SOURCE,
             [
@@ -1481,14 +1402,6 @@ fn quantized_logical_vertex_limits_do_not_shrink_with_the_source_scalar_width() 
                 ))
             );
             assert!(failure.source_scope_record().is_none());
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::DependencyReference)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
         }
     }
     Ok(())

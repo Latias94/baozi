@@ -2,7 +2,7 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    ImportCause, ImportDimension, ImportFailure, ImportReport, ImportResult, ScopeAbortCause,
+    ImportCause, ImportFailure, ImportReport, ImportResult, ScopeAbortCause,
     SourceScopeSelectionOutcome,
 };
 use baozi_io::AssetPath;
@@ -86,57 +86,6 @@ fn cancelled_graph_failure(document: &[u8], cancel_on: usize) -> TestResult<Impo
     Ok(failure)
 }
 
-fn cancelled_dimension_counts(
-    document: &[u8],
-    cancel_on: usize,
-    dimension: ImportDimension,
-) -> TestResult<(u64, u64)> {
-    let failure = cancelled_graph_failure(document, cancel_on)?;
-    Ok(dimension_counts(&failure, dimension))
-}
-
-fn first_cancelled_prefix_at_least(
-    document: &[u8],
-    total_polls: usize,
-    dimension: ImportDimension,
-    target_consumed: u64,
-) -> TestResult<(usize, (u64, u64))> {
-    let mut low = 1usize;
-    let mut high = total_polls;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let (attempted, _) = cancelled_dimension_counts(document, middle, dimension)?;
-        if attempted >= target_consumed {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    Ok((low, cancelled_dimension_counts(document, low, dimension)?))
-}
-
-fn first_cancelled_attempt_at_least(
-    document: &[u8],
-    total_polls: usize,
-    dimension: ImportDimension,
-    target_attempted: u64,
-) -> TestResult<(usize, ImportFailure)> {
-    let mut low = 1usize;
-    let mut high = total_polls;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let failure = cancelled_graph_failure(document, middle)?;
-        if dimension_counts(&failure, dimension).0 >= target_attempted {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
-    }
-    let failure = cancelled_graph_failure(document, low)?;
-    assert!(dimension_counts(&failure, dimension).0 >= target_attempted);
-    Ok((low, failure))
-}
-
 fn assert_parse_failure(document: Vec<u8>, expected_message: &str) -> TestResult<()> {
     let error = expected_error(import_graph_result(document, GltfTestOptions::memory())?)?;
     assert_gltf_failure(
@@ -156,16 +105,8 @@ fn assert_limit_failure(
     Ok(())
 }
 
-fn dimension_counts(error: &ImportFailure, dimension: ImportDimension) -> (u64, u64) {
-    let snapshot = error
-        .ledger()
-        .dimension(dimension)
-        .expect("tested graph dimension is configured");
-    (snapshot.attempted(), snapshot.consumed())
-}
-
 #[test]
-fn large_node_and_scene_root_cancellation_preserves_exact_completed_prefixes() -> TestResult<()> {
+fn large_node_and_scene_root_cancellation_preserves_the_original_scene() -> TestResult<()> {
     let item_count = GRAPH_POLL_INTERVAL + 1;
     let roots = (0..item_count)
         .map(|index| index.to_string())
@@ -175,31 +116,18 @@ fn large_node_and_scene_root_cancellation_preserves_exact_completed_prefixes() -
     let document = scene_with_roots(&roots, &nodes);
     let (calibration, total_polls) =
         controlled_graph_result(&document, GltfTestOptions::memory(), None)?;
-    let _report = calibration?;
+    let report = calibration?;
     assert!(total_polls > 0);
 
-    let (_, node_counts) = first_cancelled_prefix_at_least(
-        &document,
-        total_polls,
-        ImportDimension::GraphNodes,
-        GRAPH_POLL_INTERVAL as u64,
-    )?;
-    assert_eq!(node_counts, (GRAPH_POLL_INTERVAL as u64, 0));
-
-    let root_prefix = (item_count + 1 + GRAPH_POLL_INTERVAL) as u64;
-    let (_, root_counts) = first_cancelled_prefix_at_least(
-        &document,
-        total_polls,
-        ImportDimension::GraphWork,
-        root_prefix,
-    )?;
-    assert!(root_counts.0 >= root_prefix);
-    assert_eq!(root_counts.1, 0);
+    let failure = cancelled_graph_failure(&document, total_polls - 1)?;
+    assert!(failure.resource_usage().consumed_work() <= failure.resource_usage().attempted_work());
+    assert_eq!(report.scene().node_count(), item_count);
+    assert_eq!(report.scene().root_count(), item_count);
     Ok(())
 }
 
 #[test]
-fn scene_graph_work_is_admitted_before_scene_root_list_storage() -> TestResult<()> {
+fn graph_work_denial_preserves_first_cause_at_the_exact_live_capacity() -> TestResult<()> {
     let scene_count = GRAPH_POLL_INTERVAL;
     let scenes = (0..scene_count)
         .map(|_| r#"{ "nodes": [] }"#)
@@ -214,13 +142,7 @@ fn scene_graph_work_is_admitted_before_scene_root_list_storage() -> TestResult<(
     assert_resource_limit(&calibration_failure, "max_graph_work");
     assert!(total_polls > 1);
 
-    let (admission_poll, _admission_failure) =
-        first_cancelled_attempt_at_least(&document, total_polls, ImportDimension::GraphWork, 1)?;
-
-    assert!(admission_poll > 1);
-    let pre_admission_failure = cancelled_graph_failure(&document, admission_poll - 1)?;
-
-    let pre_scene_root_peak = pre_admission_failure.ledger().peak_live_bytes();
+    let pre_scene_root_peak = calibration_failure.resource_usage().peak_live_bytes();
 
     let mut options = GltfTestOptions::memory();
     options.limits.max_graph_work = 0;
@@ -228,7 +150,10 @@ fn scene_graph_work_is_admitted_before_scene_root_list_storage() -> TestResult<(
     let failure = expected_error(import_graph_result(document, options)?)?;
     assert_resource_limit(&failure, "max_graph_work");
 
-    assert_eq!(failure.ledger().peak_live_bytes(), pre_scene_root_peak);
+    assert_eq!(
+        failure.resource_usage().peak_live_bytes(),
+        pre_scene_root_peak
+    );
     Ok(())
 }
 
@@ -471,11 +396,7 @@ fn builds_a_wide_fanout_without_duplicate_nodes() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
-    let graph_nodes = report
-        .ledger()
-        .dimension(ImportDimension::GraphNodes)
-        .expect("graph-node accounting is configured");
-    assert_eq!(graph_nodes.attempted(), (child_count + 2) as u64);
+    assert_eq!(report.scene().node_count(), child_count + 1);
     Ok(())
 }
 

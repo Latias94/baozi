@@ -213,16 +213,13 @@ fn primary_and_dependency_open_weights_complete_and_cache_hits_do_not_repeat_the
         let second = TestIo::new(dependency, DEFAULT_WEIGHT + 13, Behavior::Return);
         let first_report = run(dependency, &first, ImportOperationControl::default()).unwrap();
         let second_report = run(dependency, &second, ImportOperationControl::default()).unwrap();
-        let first_work = first_report
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap();
-        let second_work = second_report
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap();
-        assert_eq!(second_work.attempted() - first_work.attempted(), 13);
-        assert_eq!(second_work.consumed() - first_work.consumed(), 13);
+        let first_work = first_report.resource_usage();
+        let second_work = second_report.resource_usage();
+        assert_eq!(
+            second_work.attempted_work() - first_work.attempted_work(),
+            13
+        );
+        assert_eq!(second_work.consumed_work() - first_work.consumed_work(), 13);
         for io in [&first, &second] {
             assert_eq!(io.calls_for("bound", io.selected_path), 1);
             assert_eq!(io.calls_for("open", io.selected_path), 1);
@@ -248,18 +245,10 @@ fn open_work_is_admitted_before_either_backend_entry() {
                 ..
             })
         ));
-        let opens = failure
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap();
-        assert_eq!(opens.attempted(), if dependency { 2 } else { 1 });
-        assert_eq!(opens.consumed(), u64::from(dependency));
-        let work = failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap();
-        assert!(work.attempted() >= 1_000_000_000);
-        assert!(work.consumed() < 1_000_000_000);
+        assert_eq!(io.calls_for("open", PRIMARY), usize::from(dependency));
+        let work = failure.resource_usage();
+        assert!(work.attempted_work() >= 1_000_000_000);
+        assert!(work.consumed_work() < 1_000_000_000);
     }
 }
 
@@ -284,14 +273,11 @@ fn normal_open_errors_complete_work_and_panics_leave_only_attempted_work() {
             }
         );
         for (failure, completed) in [(&returned, true), (&panicked, false)] {
-            let work = failure
-                .ledger()
-                .dimension(ImportDimension::WorkUnits)
-                .unwrap();
+            let work = failure.resource_usage();
             if completed {
-                assert_eq!(work.attempted(), work.consumed());
+                assert_eq!(work.attempted_work(), work.consumed_work());
             } else {
-                assert_eq!(work.attempted() - work.consumed(), 701);
+                assert_eq!(work.attempted_work() - work.consumed_work(), 701);
             }
         }
     }
@@ -362,15 +348,8 @@ fn returned_object_identity_is_checked_after_completing_opaque_open_work() {
                 "primary-open-identity-mismatch"
             }
         );
-        let work = failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap();
-        assert_eq!(work.attempted(), work.consumed());
-        let opens = failure
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap();
-        assert_eq!(opens.consumed(), u64::from(dependency));
+        let work = failure.resource_usage();
+        assert_eq!(work.attempted_work(), work.consumed_work());
+        assert_eq!(io.calls_for("open", io.selected_path), 1);
     }
 }

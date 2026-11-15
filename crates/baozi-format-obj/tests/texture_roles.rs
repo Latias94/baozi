@@ -6,9 +6,9 @@ use baozi_core::{
 };
 use baozi_format_obj::{FORMAT_ID, ObjFailureCode, ObjImporter};
 use baozi_import::{
-    ConformancePolicy, FormatSelection, ImportCause, ImportConfigOverlay, ImportDimension,
-    ImportLossKind, ImportOperationControl, ImportRequest, ImportRequestLayer, LossPolicy,
-    OptionCompileLimits, RegistryBuildLimits, RegistryBuilder, ResourceLimits,
+    ConformancePolicy, FormatSelection, ImportCause, ImportConfigOverlay, ImportLossKind,
+    ImportOperationControl, ImportRequest, ImportRequestLayer, LossPolicy, OptionCompileLimits,
+    RegistryBuildLimits, RegistryBuilder, ResourceLimits,
 };
 use baozi_io::{
     AssetIo, AssetOpenError, AssetOpenWorkError, AssetPath, AuthorityDomain, MemoryAssetIo,
@@ -304,14 +304,6 @@ fn shared_image_is_opened_and_retained_once_across_materials_and_roles() -> Test
     assert_eq!(io.image_opens.load(Ordering::Relaxed), 1);
     assert_eq!(report.scene().image_count(), 1);
     assert_eq!(report.scene().material_binding_count(), 4);
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        3
-    );
     assert_eq!(
         report.scene().images().next().unwrap().encoded_bytes(),
         IMAGE

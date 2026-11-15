@@ -1,7 +1,7 @@
 mod common;
 
 use baozi_format_ply::PlyFailureCode;
-use baozi_import::{FormatFailureEvidence, ImportDimension, ResourceLimits};
+use baozi_import::{FormatFailureEvidence, ResourceLimits};
 use common::{
     TestResult, assert_requested_terminal_failure, assert_scope_resource_limit, binary_triangle,
     expected_error, expected_ply_failure, expected_report, import_bytes_forced_result,
@@ -129,12 +129,6 @@ fn trailing_invalid_utf8_preserves_inert_evidence_offset_and_admitted_record_acc
         failure.source_identity().as_str(),
         "trailing-invalid-utf8.ply"
     );
-    let records = failure
-        .ledger()
-        .dimension(ImportDimension::Records)
-        .expect("record accounting is configured");
-    assert_eq!(records.attempted(), 1);
-    assert_eq!(records.consumed(), 0);
     assert_requested_terminal_failure(&failure);
     Ok(())
 }
@@ -154,11 +148,6 @@ fn forbidden_bom_is_terminal_at_raw_offset_zero() -> TestResult<()> {
     assert_eq!(ply_string_detail(envelope, "context"), Some("header-bom"));
     assert_eq!(ply_unsigned_detail(envelope, "byte_offset"), Some(0));
     assert_eq!(failure.source_identity().as_str(), "bom.ply");
-    let decode = failure
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .expect("forbidden BOM classification must publish bounded decode work");
-    assert_eq!((decode.attempted(), decode.consumed()), (3, 0));
     Ok(())
 }
 
@@ -327,7 +316,6 @@ fn binary_payload_boundaries_preserve_first_bytes_and_text_storage() -> TestResu
     const CRLF_HEADER: &[u8] = b"ply\r\nformat binary_little_endian 1.0\r\nelement vertex 1\r\nproperty uchar x\r\nproperty uchar y\r\nproperty uchar z\r\nend_header\r\n";
 
     for (newline, header) in [("lf", LF_HEADER), ("crlf", CRLF_HEADER)] {
-        let mut expected_text_evidence = None;
         for marker in [b'\n', b'\r', b' ', 0x00, 0xff] {
             let mut bytes = header.to_vec();
             bytes.extend_from_slice(&[marker, 0, 0]);
@@ -336,45 +324,16 @@ fn binary_payload_boundaries_preserve_first_bytes_and_text_storage() -> TestResu
                 bytes.extend_from_slice(b"\r\0\xef\xbb\xbf");
             }
             let source = format!("binary-{newline}-first-{marker:02x}.ply");
-            let report = expected_report(import_bytes_forced_result(
-                &source,
-                &bytes,
-                ResourceLimits::default(),
-            )?)?;
+            let mut limits = ResourceLimits::default();
+            limits.max_decoded_utf8_bytes = header.len() as u64;
+            limits.max_line_index_bytes = 0;
+            let report = expected_report(import_bytes_forced_result(&source, &bytes, limits)?)?;
             let snapshot = scene_snapshot(&report)?;
             let expected_position = format!(
                 "values(present,total=3)=[0x{:08x},0x00000000,0x00000000]",
                 f32::from(marker).to_bits()
             );
             assert!(snapshot_line(&snapshot, "attribute[0]").contains(&expected_position));
-
-            let decode = report
-                .ledger()
-                .dimension(ImportDimension::DecodeWork)
-                .expect("binary header must publish decode work");
-            let decoded = report
-                .ledger()
-                .dimension(ImportDimension::DecodedTextBytes)
-                .expect("binary header must publish decoded storage");
-            let line_index = report
-                .ledger()
-                .dimension(ImportDimension::LineIndexBytes)
-                .expect("binary header must publish line-index storage");
-            assert!(decode.attempted() >= decode.consumed());
-            let text_storage = (decoded.peak_live_bytes(), line_index.peak_live_bytes());
-            match expected_text_evidence {
-                Some((baseline_work, expected_storage)) => {
-                    assert_eq!(text_storage, expected_storage);
-                    // Record scanning admits a fixed byte block before looking for its newline.
-                    // A longer binary suffix may enlarge that envelope without becoming text.
-                    let record_count = header.iter().filter(|&&byte| byte == b'\n').count();
-                    assert!(
-                        decode.attempted()
-                            <= baseline_work + (record_count * SCAN_CHUNK_BYTES) as u64
-                    );
-                }
-                None => expected_text_evidence = Some((decode.attempted(), text_storage)),
-            }
         }
     }
     Ok(())
@@ -588,12 +547,6 @@ fn ascii_numeric_literals_enforce_the_4096_byte_format_boundary() -> TestResult<
         failure.source_identity().as_str(),
         "numeric-literal-4097.ply"
     );
-    let records = failure
-        .ledger()
-        .dimension(ImportDimension::Records)
-        .expect("record accounting is configured");
-    assert_eq!(records.attempted(), 1);
-    assert_eq!(records.consumed(), 0);
     assert_requested_terminal_failure(&failure);
     Ok(())
 }
@@ -631,12 +584,6 @@ fn header_element_counts_enforce_the_4096_byte_format_boundary() -> TestResult<(
         Some(PREFIX.len() as u64)
     );
     assert_eq!(failure.source_identity().as_str(), "element-count-4097.ply");
-    let records = failure
-        .ledger()
-        .dimension(ImportDimension::Records)
-        .expect("record accounting is configured");
-    assert_eq!(records.attempted(), 0);
-    assert_eq!(records.consumed(), 0);
     assert_requested_terminal_failure(&failure);
     Ok(())
 }

@@ -48,8 +48,8 @@ pub use control::{
 };
 pub use coordinator::{FinalProgress, PublicationCause};
 pub use ledger::{
-    CounterClass, DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT, DimensionPolicy, DimensionSnapshot,
-    LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError,
-    LedgerSnapshot, StoreResourceUsage,
+    CounterClass, DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT, DimensionPolicy, LedgerCause,
+    LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError,
+    StoreResourceUsage,
 };
 pub use owner::OperationOwner;

@@ -24,9 +24,9 @@ use baozi_import::authoring::{
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
     DetectionScope, Format, FormatCapability, FormatDescriptor, FormatEncoding, ImportCause,
-    ImportConfigOverlay, ImportDimension, ImportOperationControl, ImportReport, ImportRequest,
-    ImportRequestLayer, ImportResult, NoFormatOptions, OptionCompileError, OptionCompileLimits,
-    ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
+    ImportConfigOverlay, ImportOperationControl, ImportReport, ImportRequest, ImportRequestLayer,
+    ImportResult, NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext,
+    ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
     RegistryBuilder, ResourceLimitsOverlay, SceneValidationDomain, SceneValidationError,
     SceneValidationLimit,
 };
@@ -688,16 +688,8 @@ fn empty_profile_records_actual_primary_length_without_payload_work() {
         assert_eq!(report.scene().source_identity_count(), 0);
     }
     assert_eq!(
-        larger
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .consumed(),
-        automatic
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .consumed(),
+        larger.resource_usage().consumed_work(),
+        automatic.resource_usage().consumed_work(),
         "resource observation must not scan bytes the format does not consume",
     );
     let changed = import_with(

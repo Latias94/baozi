@@ -234,7 +234,6 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
             panic!("tangent width")
         };
         assert_eq!(&values[..], TANGENTS.as_flattened());
-        drop(source.report);
         assert_eq!(input.source_identity_count(), 1);
         assert!(profile.state.as_ref().source_origins.is_empty());
         let generation = input.generation();

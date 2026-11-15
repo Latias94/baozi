@@ -31,7 +31,7 @@ fn check_direct_output_state<D: Copy>(
     work: &WorkState<D>,
 ) -> Result<(), LedgerCause<D>> {
     work.check_integrity()?;
-    validate_final_snapshot_shape(state, work)?;
+    validate_rows(&work.rows, &work.header, state.dimensions.len())?;
     match state.publication {
         PublicationState::Open | PublicationState::Closing => {}
         PublicationState::Published => return Err(LedgerCause::PublicationAlreadyCompleted),
@@ -39,7 +39,7 @@ fn check_direct_output_state<D: Copy>(
     let temporary_bytes = state
         .current_live_bytes
         .checked_sub(state.retained_output_bytes)
-        .ok_or(LedgerCause::FinalSnapshotShapeMismatch)?;
+        .ok_or(LedgerCause::StateShapeMismatch)?;
     if temporary_bytes != 0 {
         return Err(LedgerCause::LiveReservationsRemain {
             bytes: temporary_bytes,
@@ -48,7 +48,7 @@ fn check_direct_output_state<D: Copy>(
     let temporary_reservations = state
         .active_reservations
         .checked_sub(state.retained_output_reservations)
-        .ok_or(LedgerCause::FinalSnapshotShapeMismatch)?;
+        .ok_or(LedgerCause::StateShapeMismatch)?;
     if temporary_reservations != 0 {
         return Err(LedgerCause::ActiveReservationsRemain {
             count: temporary_reservations,
@@ -56,7 +56,7 @@ fn check_direct_output_state<D: Copy>(
     }
     for entry in &state.dimensions {
         if entry.state.current_live_bytes != entry.state.retained_output_bytes {
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
+            return Err(LedgerCause::StateShapeMismatch);
         }
     }
     Ok(())
@@ -77,22 +77,6 @@ mod tests {
     fn ledger() -> Ledger<Owner, usize> {
         Ledger::try_new(
             LedgerLimits::new(
-                4096,
-                [
-                    (BYTES, DimensionPolicy::reservable_bytes(8, 8, 4096)),
-                    (WORK, DimensionPolicy::counter(8, 8)),
-                ]
-                .into_iter(),
-            )
-            .unwrap(),
-        )
-        .unwrap()
-    }
-
-    fn usage_ledger() -> Ledger<Owner, usize> {
-        Ledger::try_new(
-            LedgerLimits::for_resource_usage(
-                4096,
                 4096,
                 [
                     (BYTES, DimensionPolicy::reservable_bytes(8, 8, 4096)),
@@ -173,12 +157,12 @@ mod tests {
         assert_eq!(output.as_ref(), &[42; 7]);
         assert_eq!(probe.current_live_bytes(), 0);
         assert_eq!(probe.active_reservations(), 0);
-        let (snapshot, cause) = ledger.take_terminal_snapshot(0).unwrap();
+        let (usage, cause) = ledger.take_terminal_resource_usage(0, WORK, BYTES).unwrap();
         assert_eq!(cause, None);
-        let work = snapshot.dimension(WORK).unwrap();
-        assert_eq!(work.attempted(), 2);
-        assert_eq!(work.consumed(), 2);
-        assert_eq!(snapshot.peak_live_bytes(), 7);
+        assert_eq!(usage.attempted_work(), 2);
+        assert_eq!(usage.consumed_work(), 2);
+        assert_eq!(usage.peak_live_bytes(), 7);
+        assert_eq!(usage.peak_staging_bytes(), 7);
         drop(ledger);
         drop(output);
     }
@@ -222,23 +206,14 @@ mod tests {
     }
 
     #[test]
-    fn discarded_snapshot_backing_does_not_survive_with_shared_scratch_attribution() {
+    fn shared_scratch_releases_its_original_rows_after_ledger_drop() {
         let mut ledger = ledger();
         let scratch = ledger.reserve(BYTES, 7).unwrap();
         let strong_probe = Arc::clone(ledger.state.shared().unwrap());
-        let bytes = ledger
-            .terminal_snapshot_backing_capacity()
-            .unwrap()
-            .unwrap();
-        assert!(bytes > 0);
-
-        ledger.discard_terminal_snapshot_backing();
-        assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(None));
         drop(ledger);
 
         {
             let state = lock(&strong_probe);
-            assert_eq!(state.dimension_snapshot_staging, None);
             assert_eq!(state.dimensions.len(), 2);
             assert_eq!(state.current_live_bytes, 7);
             assert_eq!(state.active_reservations, 1);
@@ -247,7 +222,7 @@ mod tests {
         let state = lock(&strong_probe);
         assert_eq!(state.current_live_bytes, 0);
         assert_eq!(state.active_reservations, 0);
-        assert_eq!(state.dimensions[0].state.current_live_bytes, 0);
+        assert_eq!(state.dimensions[BYTES].state.current_live_bytes, 0);
     }
 
     #[test]
@@ -265,83 +240,9 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_measurement_tracks_actual_spare_capacity_and_moves_the_same_backing() {
-        let mut ledger = ledger();
-        {
-            let mut state = ledger.state.write();
-            let staging = state.dimension_snapshot_staging.as_mut().unwrap();
-            let before = capacity_bytes(staging).unwrap();
-            staging.reserve_exact(5);
-            let after = capacity_bytes(staging).unwrap();
-            state.current_administrative_bytes += after - before;
-        }
-        let (expected_bytes, pointer) = {
-            let state = ledger.state.read();
-            let staging = state.dimension_snapshot_staging.as_ref().unwrap();
-            assert!(staging.capacity() > state.dimensions.len());
-            (capacity_bytes(staging).unwrap(), staging.as_ptr())
-        };
-        let expected = expected_bytes;
-        let administrative = ledger.known_administrative_bytes(0);
-        assert_eq!(
-            ledger.terminal_snapshot_backing_capacity(),
-            Ok(Some(expected))
-        );
-        assert_eq!(ledger.known_administrative_bytes(0), administrative);
-        ledger.finish_direct_output().unwrap();
-        let (snapshot, cause) = ledger.take_terminal_snapshot(0).unwrap();
-        assert_eq!(cause, None);
-        assert_eq!(snapshot.owned_backing_capacity(), Ok(expected));
-        assert_eq!(snapshot.dimension(BYTES).unwrap() as *const _, pointer);
-        assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(None));
-    }
-
-    #[test]
-    fn snapshot_backing_measures_empty_and_nonempty_rows() {
-        for dimensions in [false, true] {
-            let mut ledger = Ledger::<Owner, usize>::try_new(
-                LedgerLimits::new(
-                    0,
-                    dimensions
-                        .then_some((WORK, DimensionPolicy::counter(1, 1)))
-                        .into_iter(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-            let before = ledger
-                .terminal_snapshot_backing_capacity()
-                .unwrap()
-                .unwrap();
-            assert_eq!(before == 0, !dimensions);
-            ledger.finish_direct_output().unwrap();
-            let (snapshot, cause) = ledger.take_terminal_snapshot(0).unwrap();
-            assert_eq!(cause, None);
-            assert_eq!(snapshot.owned_backing_capacity(), Ok(before));
-
-            let mut usage = Ledger::<Owner, usize>::try_new(
-                LedgerLimits::for_resource_usage(
-                    0,
-                    4096,
-                    dimensions
-                        .then_some((WORK, DimensionPolicy::counter(1, 1)))
-                        .into_iter(),
-                )
-                .unwrap(),
-            )
-            .unwrap();
-            assert_eq!(usage.terminal_snapshot_backing_capacity(), Ok(None));
-            assert_eq!(
-                usage.take_terminal_snapshot(0),
-                Err(LedgerCause::FinalSnapshotShapeMismatch)
-            );
-        }
-    }
-
-    #[test]
-    fn resource_usage_capture_checks_actual_administrative_coverage_without_snapshot_backing() {
+    fn resource_usage_capture_checks_actual_administrative_coverage() {
         assert!(matches!(
-            LedgerLimits::for_resource_usage(
+            LedgerLimits::with_evidence_byte_limit(
                 4096,
                 0,
                 [(WORK, DimensionPolicy::counter(8, 8))].into_iter(),
@@ -355,23 +256,26 @@ mod tests {
             })
         ));
         for overcounted in [false, true] {
-            let mut ledger = usage_ledger();
-            let reservation = ledger.reserve(BYTES, 0).unwrap();
-            drop(reservation);
+            let mut ledger = ledger();
+            let output = retained_output(&mut ledger);
+            ledger.finish_direct_output().unwrap();
             let actual = ledger.known_administrative_bytes(0).unwrap();
             ledger.state.write().current_administrative_bytes =
                 if overcounted { actual + 1 } else { actual - 1 };
-            let (_, cause) = ledger.take_terminal_resource_usage(0, WORK, BYTES).unwrap();
-            assert_eq!(cause, Some(LedgerCause::FinalSnapshotShapeMismatch));
+            let (usage, cause) = ledger.take_terminal_resource_usage(0, WORK, BYTES).unwrap();
+            assert_eq!(cause, Some(LedgerCause::StateShapeMismatch));
             assert_eq!(ledger.known_administrative_bytes(0), Some(actual));
-            assert_eq!(ledger.terminal_snapshot_backing_capacity(), Ok(None));
+            assert_eq!(usage.peak_live_bytes(), 7);
+            assert_eq!(output.as_ref(), &[42; 7]);
+            drop(ledger);
+            drop(output);
         }
     }
 
     #[test]
-    fn resource_usage_completion_rejects_incomplete_real_rows_without_snapshot_backing() {
+    fn resource_usage_completion_rejects_incomplete_real_rows() {
         for missing_work in [false, true] {
-            let mut ledger = usage_ledger();
+            let mut ledger = ledger();
             if missing_work {
                 ledger.work.rows.pop();
             } else {
@@ -380,16 +284,16 @@ mod tests {
             let before = format!("{:?}", *ledger.state.read());
             assert_eq!(
                 ledger.check_direct_output(),
-                Err(LedgerCause::FinalSnapshotShapeMismatch)
+                Err(LedgerCause::StateShapeMismatch)
             );
             assert_eq!(
                 ledger.finish_direct_output(),
-                Err(LedgerCause::FinalSnapshotShapeMismatch)
+                Err(LedgerCause::StateShapeMismatch)
             );
             let (_, cause) = ledger
                 .take_terminal_resource_usage(0, BYTES, BYTES)
                 .unwrap();
-            assert_eq!(cause, Some(LedgerCause::FinalSnapshotShapeMismatch));
+            assert_eq!(cause, Some(LedgerCause::StateShapeMismatch));
             assert_eq!(format!("{:?}", *ledger.state.read()), before);
         }
     }

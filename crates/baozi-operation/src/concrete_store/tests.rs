@@ -108,7 +108,7 @@ pub(super) fn test_final_progress() -> FinalProgress<TestProgress, TestUnit> {
 }
 
 #[test]
-fn direct_operation_and_finished_snapshot_can_move_between_threads() {
+fn direct_operation_and_finished_resource_usage_can_move_between_threads() {
     fn assert_send<T: Send>() {}
     assert_send::<TestOperation>();
     let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
@@ -128,12 +128,13 @@ fn direct_operation_and_finished_snapshot_can_move_between_threads() {
     .map(|finished| {
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         assert!(finished.output.is_none());
-        let work = finished
-            .resources
-            .as_ref()
-            .dimension(keys.work_dimension)
-            .unwrap();
-        assert_eq!((work.attempted(), work.consumed()), (2, 2));
+        assert_eq!(
+            (
+                finished.resources.attempted_work(),
+                finished.resources.consumed_work(),
+            ),
+            (2, 2)
+        );
     })
     .unwrap();
 }

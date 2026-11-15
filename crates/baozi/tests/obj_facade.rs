@@ -7,10 +7,10 @@
 mod common;
 
 use baozi::{
-    AssetPath, CapabilityStatus, FormatCapability, ImportConfigOverlay, ImportDimension,
-    ImportLossKind, ImportOperationControl, ImportRequest, ImportRequestLayer, ImportTerminalCause,
-    ImportTerminalFailureClass, Importer, LossPolicy, MemoryAssetIo, OptionCompileLimits,
-    ResourceLimits, ResourceLimitsOverlay, Result,
+    AssetPath, CapabilityStatus, FormatCapability, ImportCause, ImportConfigOverlay,
+    ImportDimension, ImportLossKind, ImportOperationControl, ImportRequest, ImportRequestLayer,
+    ImportTerminalCause, ImportTerminalFailureClass, Importer, LossPolicy, MemoryAssetIo,
+    OptionCompileLimits, ResourceLimits, ResourceLimitsOverlay, Result, ScopeAbortCause,
 };
 use common::{scene_snapshot, snapshot_line};
 use std::sync::Arc;
@@ -165,39 +165,21 @@ fn repeated_oversized_mtl_references_stop_at_the_hard_total_byte_limit() -> Resu
     let baozi::Error::Import(failure) = error else {
         panic!("aggregate-byte exhaustion must retain a complete import failure")
     };
-    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
+    let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause() else {
         panic!("aggregate-byte exhaustion cannot publish a successful terminal")
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Ledger);
     assert_eq!(terminal.code(), 1);
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .expect("asset-open accounting should exist")
-            .consumed(),
-        2
-    );
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency-reference accounting should exist")
-            .consumed(),
-        1
-    );
-    let dependency_bytes = failure
-        .ledger()
-        .dimension(ImportDimension::DependencyBytes)
-        .expect("dependency-byte accounting should exist");
-    assert_eq!(dependency_bytes.attempted(), mtl.len() as u64);
-    assert_eq!(dependency_bytes.consumed(), 0);
-    let total_bytes = failure
-        .ledger()
-        .dimension(ImportDimension::TotalAssetBytes)
-        .expect("aggregate-byte accounting should exist");
-    assert_eq!(total_bytes.attempted(), (obj.len() + mtl.len()) as u64);
-    assert_eq!(total_bytes.consumed(), obj.len() as u64);
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort) if matches!(
+            abort.cause(),
+            ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                dimension: ImportDimension::TotalAssetBytes, value, limit, ..
+            }) if *value == (obj.len() + mtl.len()) as u64
+                && *limit == obj.len() as u64 + 4
+        )
+    ));
     assert!(failure.optional_dependency_evidence().is_empty());
     assert!(failure.diagnostics().is_empty());
     Ok(())
@@ -234,12 +216,6 @@ fn repeated_oversized_mtl_references_remain_optional_within_the_total_budget() -
 
     assert_eq!(scene_snapshot(&report).logical_mesh_count(), 1);
     assert_eq!(report.optional_dependency_evidence().len(), 2);
-    let total_bytes = report
-        .ledger()
-        .dimension(ImportDimension::TotalAssetBytes)
-        .expect("aggregate-byte accounting should exist");
-    assert_eq!(total_bytes.attempted(), (obj.len() + mtl.len()) as u64);
-    assert_eq!(total_bytes.consumed(), obj.len() as u64);
     assert_eq!(
         report
             .diagnostics()

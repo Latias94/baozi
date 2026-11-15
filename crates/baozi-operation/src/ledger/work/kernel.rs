@@ -20,7 +20,7 @@ pub(crate) struct WorkReadView<'a, D> {
 impl<D> WorkReadView<'_, D> {
     pub(in crate::ledger) fn check_integrity(&self) -> Result<(), LedgerCause<D>> {
         if self.header.integrity_fault {
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
+            return Err(LedgerCause::StateShapeMismatch);
         }
         Ok(())
     }
@@ -442,7 +442,7 @@ impl<const N: usize> WorkFrame<N> {
         {
             state.header.integrity_fault = true;
             self.active = false;
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
+            return Err(LedgerCause::StateShapeMismatch);
         }
         for (index, amount) in totals.into_iter().enumerate() {
             if amount != 0 {
@@ -484,7 +484,7 @@ impl WorkFrame<1> {
         if counters.pending_consumed < self.remaining[0] {
             state.header.integrity_fault = true;
             self.faulted = true;
-            return Err(LedgerCause::FinalSnapshotShapeMismatch);
+            return Err(LedgerCause::StateShapeMismatch);
         }
         Ok(ReservedProducerRow {
             row: &mut state.rows[position],

@@ -6,8 +6,7 @@ use baozi_core::{
 };
 use baozi_format_obj::ObjFailureCode;
 use baozi_import::{
-    FormatFailureDetailValue, ImportCause, ImportDimension, ImportLossKind, ImportReport,
-    LossPolicy, ResourceLimits,
+    FormatFailureDetailValue, ImportCause, ImportLossKind, ImportReport, LossPolicy, ResourceLimits,
 };
 use common::{
     TestResult, expected_failure, expected_success, import_assets_result, import_bytes,
@@ -183,15 +182,6 @@ fn homogeneous_vertices_are_divided_without_losing_source_positions() -> TestRes
         primitive.positions().unwrap(),
         3,
         &[1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 0.0, 4.0, 0.0],
-    );
-    // Three source positions and three canonical positions; equal coordinates do not merge IDs.
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::Vertices)
-            .unwrap()
-            .attempted(),
-        6
     );
     Ok(())
 }

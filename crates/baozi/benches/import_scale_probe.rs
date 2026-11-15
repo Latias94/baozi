@@ -1,6 +1,4 @@
-use baozi::{
-    Error as BaoziError, ImportDimension, Importer, SceneSnapshotError, SceneSnapshotLimits,
-};
+use baozi::{Error as BaoziError, Importer, SceneSnapshotError, SceneSnapshotLimits};
 use baozi_test_support::{ObjScale, ObjScaleFixture, ObjScaleFixtureError};
 use std::error::Error;
 use std::fmt;
@@ -14,7 +12,6 @@ enum ProbeError {
     Fixture(ObjScaleFixtureError),
     Import(Box<BaoziError>),
     Snapshot(SceneSnapshotError),
-    MissingDimension(ImportDimension),
     TerminalInvariant(&'static str),
     PeakEnvelope { observed: u64, limit: u64 },
     SceneShape,
@@ -28,11 +25,11 @@ impl fmt::Display for ProbeError {
             Self::Fixture(source) => fmt::Display::fmt(source, formatter),
             Self::Import(source) => fmt::Display::fmt(source, formatter),
             Self::Snapshot(source) => fmt::Display::fmt(source, formatter),
-            Self::MissingDimension(dimension) => {
-                write!(formatter, "missing ledger dimension: {dimension:?}")
-            }
             Self::TerminalInvariant(invariant) => {
-                write!(formatter, "terminal ledger invariant failed: {invariant}")
+                write!(
+                    formatter,
+                    "terminal resource usage invariant failed: {invariant}"
+                )
             }
             Self::PeakEnvelope { observed, limit } => write!(
                 formatter,
@@ -105,30 +102,18 @@ fn run() -> Result<(), ProbeError> {
         .ok_or_else(|| ProbeError::UnsupportedScale(requested.clone()))?;
     let fixture = ObjScaleFixture::try_new(scale)?;
     let report = importer.read_bytes("scale.obj", fixture.bytes())?;
-    let ledger = report.ledger();
+    let resource_usage = report.resource_usage();
     let snapshot_limits = SceneSnapshotLimits::try_new(64 * 1024, 1 << 12, 4_000_000)?;
     let snapshot = report.scene().capture_snapshot(snapshot_limits)?;
 
-    let dimension = |key| {
-        ledger
-            .dimension(key)
-            .ok_or(ProbeError::MissingDimension(key))
-    };
-    let primary = dimension(ImportDimension::PrimaryBytes)?;
-    let records = dimension(ImportDimension::Records)?;
-    let tokens = dimension(ImportDimension::Tokens)?;
-    let faces = dimension(ImportDimension::Faces)?;
-    let canonical_output = dimension(ImportDimension::CanonicalOutputBytes)?;
-    for evidence in [primary, records, tokens, faces, canonical_output] {
-        if evidence.consumed() > evidence.attempted() {
-            return Err(ProbeError::TerminalInvariant("consumed_above_attempted"));
-        }
+    if resource_usage.consumed_work() > resource_usage.attempted_work() {
+        return Err(ProbeError::TerminalInvariant("consumed_above_attempted"));
     }
 
     let reviewed_peak = fixture.reviewed_peak_live_envelope();
-    if ledger.peak_live_bytes() > reviewed_peak {
+    if resource_usage.peak_live_bytes() > reviewed_peak {
         return Err(ProbeError::PeakEnvelope {
-            observed: ledger.peak_live_bytes(),
+            observed: resource_usage.peak_live_bytes(),
             limit: reviewed_peak,
         });
     }
@@ -152,15 +137,12 @@ fn run() -> Result<(), ProbeError> {
     println!("input_bytes={}", fixture.bytes().len());
     println!("scene_meshes={}", snapshot.logical_mesh_count());
     println!("scene_indices={}", snapshot.primitive_index_count());
-    println!("ledger_peak_live_bytes={}", ledger.peak_live_bytes());
+    println!(
+        "import_peak_live_bytes={}",
+        resource_usage.peak_live_bytes()
+    );
     println!("reviewed_peak_live_envelope_bytes={reviewed_peak}");
-    println!("primary_bytes_attempted={}", primary.attempted());
-    println!("primary_bytes_consumed={}", primary.consumed());
-    println!("records_attempted={}", records.attempted());
-    println!("records_consumed={}", records.consumed());
-    println!("tokens_attempted={}", tokens.attempted());
-    println!("tokens_consumed={}", tokens.consumed());
-    println!("faces_attempted={}", faces.attempted());
-    println!("faces_consumed={}", faces.consumed());
+    println!("attempted_work={}", resource_usage.attempted_work());
+    println!("consumed_work={}", resource_usage.consumed_work());
     Ok(())
 }

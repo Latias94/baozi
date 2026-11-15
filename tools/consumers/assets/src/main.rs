@@ -164,7 +164,7 @@ fn run() -> Result<()> {
             "postprocess_work_action_contract": metrics.postprocess_work_action_contract,
             "import_peak_live_bytes": metrics.import_peak_live_bytes,
             "max_postprocess_peak_live_bytes": metrics.max_postprocess_peak_live_bytes,
-            "opened_assets": metrics.opened_assets, "changed_operations": metrics.changed_operations,
+            "changed_operations": metrics.changed_operations,
             "selected_geometry_reconstructions": metrics.selected_geometry_reconstructions,
         "allocations": allocations,
             "target": "left-handed Y-up centimeters; counter-clockwise fronts",

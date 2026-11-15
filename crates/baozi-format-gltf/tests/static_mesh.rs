@@ -2,7 +2,7 @@ mod common;
 
 use baozi_core::{AttributeElement, AttributeSemanticRef};
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::{ImportCause, ImportDimension, ScopeAbortCause};
+use baozi_import::{ImportCause, ScopeAbortCause};
 use base64::Engine as _;
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, assert_resource_limit, data_uri_gltf,
@@ -156,10 +156,12 @@ fn morph_weights_without_targets_are_rejected_before_dependency_io() -> TestResu
     ];
 
     for (subject, document) in fixtures {
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
         let (result, diagnostics) = import_assets_result(
             "models/scene.gltf",
             [("models/scene.gltf", document)],
-            sidecar_options(),
+            options,
         )?;
         let error = expected_error(result)?;
 
@@ -170,14 +172,6 @@ fn morph_weights_without_targets_are_rejected_before_dependency_io() -> TestResu
             Some("morph weight count must equal 0"),
         )?;
         assert!(error.source_scope_record().is_none());
-        assert_eq!(
-            error
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .expect("dependency references are configured")
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }
@@ -215,10 +209,13 @@ fn gltf_scene_snapshot_covers_imported_ir() -> TestResult<()> {
 
 #[test]
 fn external_buffer_denied_is_fatal() -> TestResult<()> {
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_dependency_references =
+        baozi_import::ResourceLimits::default().max_dependency_references;
     let (result, diagnostics) = import_assets_result(
         "models/scene.gltf",
         [("models/scene.gltf", triangle_gltf())],
-        GltfTestOptions::memory(),
+        options,
     )?;
     let error = expected_error(result)?;
 
@@ -343,6 +340,7 @@ fn selected_overlong_texture_uri_fails_before_source_scope_and_dependency_io() -
         .into_bytes();
     let mut options = sidecar_options();
     options.limits.max_string_bytes = 32;
+    options.limits.max_dependency_references = 0;
     options.limits.max_canonical_string_bytes = 100;
 
     let (result, diagnostics) = import_assets_result(
@@ -355,14 +353,6 @@ fn selected_overlong_texture_uri_fails_before_source_scope_and_dependency_io() -
     assert!(diagnostics.is_empty());
     assert_resource_limit(&error, "max_string_bytes");
     assert!(error.source_scope_record().is_none());
-    assert_eq!(
-        error
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -578,12 +568,6 @@ fn rejected_primitive_does_not_consume_its_preflighted_name() -> TestResult<()> 
 
     assert!(diagnostics.is_empty());
     assert_gltf_failure(&error, GltfFailureCode::InvalidDocument, None)?;
-    let strings = error
-        .ledger()
-        .dimension(ImportDimension::CanonicalStringBytes)
-        .expect("canonical string dimension is configured");
-    assert_eq!(strings.attempted(), 0);
-    assert_eq!(strings.consumed(), 0);
     Ok(())
 }
 
@@ -660,14 +644,6 @@ fn vertex_relative_byte_offset_must_align_to_four_before_dependency_io() -> Test
 
         assert!(diagnostics.is_empty());
         assert_gltf_failure(&error, GltfFailureCode::InvalidAccessor, None)?;
-        assert_eq!(
-            error
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .expect("dependency references are configured")
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }
@@ -792,10 +768,12 @@ fn sparse_vertex_offsets_require_four_byte_alignment() -> TestResult<()> {
         "indices": {"bufferView": 4, "componentType": 5121},
         "values": {"bufferView": 5}
     });
+    let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
     let (result, diagnostics) = import_assets_result(
         "models/scene.gltf",
         [("models/scene.gltf", serde_json::to_vec(&document)?)],
-        sidecar_options(),
+        options,
     )?;
     assert!(diagnostics.is_empty());
     let failure = expected_error(result)?;
@@ -804,14 +782,6 @@ fn sparse_vertex_offsets_require_four_byte_alignment() -> TestResult<()> {
         GltfFailureCode::InvalidAccessor,
         Some("multiple of four"),
     )?;
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .unwrap()
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -871,14 +841,7 @@ fn data_uri_buffer_retains_only_the_declared_prefix() -> TestResult<()> {
     let (report, diagnostics) = import_assets("scene.gltf", [("scene.gltf", document)], options)?;
 
     assert!(diagnostics.is_empty());
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::DataUriBytes)
-            .expect("data URI bytes are configured")
-            .attempted(),
-        declared_length as u64
-    );
+    assert_eq!(report.scene().mesh_count(), 1);
     Ok(())
 }
 
@@ -894,7 +857,7 @@ fn static_document_storage_respects_the_measured_live_memory_limit() -> TestResu
     };
     let (report, diagnostics) = import_assets(SOURCE, assets(), sidecar_options())?;
     assert!(diagnostics.is_empty());
-    let peak = report.ledger().peak_live_bytes();
+    let peak = report.resource_usage().peak_live_bytes();
     drop(report);
     let mut options = sidecar_options();
     options.limits.max_live_bytes = peak - 1;

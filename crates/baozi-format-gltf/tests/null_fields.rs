@@ -2,8 +2,8 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    ImportDimension, ImportFailure, ImportLedgerSnapshot, ImportTerminalCause,
-    ImportTerminalFailureClass, MetadataValueRef,
+    ImportFailure, ImportResources, ImportTerminalCause, ImportTerminalFailureClass,
+    MetadataValueRef,
 };
 use base64::Engine as _;
 use common::{
@@ -18,29 +18,16 @@ fn encodings(document: &Value) -> TestResult<[(&'static str, Vec<u8>); 2]> {
     Ok([("null-fields.gltf", json), ("null-fields.glb", glb)])
 }
 
-fn assert_no_dependencies(ledger: &ImportLedgerSnapshot) {
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(ledger.dimension(dimension).unwrap().attempted(), 0);
-    }
-    assert_eq!(
-        ledger
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
+fn assert_no_dependencies(resources: &ImportResources) {
+    assert!(resources.requests().is_empty());
 }
 
 fn assert_invalid_before_dependencies(failure: &ImportFailure) -> TestResult<()> {
     assert_gltf_failure(failure, GltfFailureCode::InvalidDocument, None)?;
     assert!(failure.diagnostics().is_empty());
     assert!(failure.source_scope_record().is_none());
-    assert_no_dependencies(failure.ledger());
     assert!(matches!(
-        failure.ledger().terminal_cause(),
+        failure.resource_usage().terminal_cause(),
         ImportTerminalCause::Failure(terminal)
             if terminal.class() == ImportTerminalFailureClass::Requested
     ));
@@ -182,7 +169,7 @@ fn core_null_fields_reject_selected_and_omitted_rows_before_io() -> TestResult<(
             assert_eq!(report.scene().mesh_count(), usize::from(selected));
             assert_eq!(report.scene().camera_count(), if selected { 2 } else { 0 });
             assert!(report.loss_evidence().is_empty());
-            assert_no_dependencies(report.ledger());
+            assert_no_dependencies(report.resources());
         }
         for pointer in fields {
             let mut document = baseline.clone();
@@ -266,7 +253,7 @@ fn absent_optional_core_fields_keep_valid_defaults() -> TestResult<()> {
             assert!(diagnostics.is_empty());
             assert_eq!(report.scene().mesh_count(), usize::from(selected));
             assert!(report.loss_evidence().is_empty());
-            assert_no_dependencies(report.ledger());
+            assert_no_dependencies(report.resources());
         }
     }
     Ok(())
@@ -294,7 +281,7 @@ fn source_free_accessor_null_fields_never_become_absent() -> TestResult<()> {
                 import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
             assert!(diagnostics.is_empty());
             assert_eq!(report.scene().mesh_count(), usize::from(selected));
-            assert_no_dependencies(report.ledger());
+            assert_no_dependencies(report.resources());
         }
         for field in ["byteOffset", "bufferView", "sparse"] {
             let mut document = baseline.clone();
@@ -337,7 +324,7 @@ fn extras_null_remains_an_exact_raw_payload_in_json_and_glb() -> TestResult<()> 
                 assert_eq!(media_type, "application/json");
                 assert_eq!(payload, b"null");
             }
-            assert_no_dependencies(report.ledger());
+            assert_no_dependencies(report.resources());
         }
     }
     Ok(())

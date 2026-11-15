@@ -127,10 +127,9 @@ fn record_measurement(
     allocations: AllocationInfo,
 ) -> u64 {
     assert_eq!(report.terminal_cause, StoreTerminalCause::Success);
-    let snapshot = report.snapshot.as_ref();
-    let work = snapshot.dimension(0).expect("scale work dimension");
-    assert!(work.attempted() >= work.consumed());
-    assert!(work.consumed() > 0);
+    let resources = report.resources;
+    assert!(resources.attempted_work() >= resources.consumed_work());
+    assert!(resources.consumed_work() > 0);
     assert!(allocations.count_total > 0);
     eprintln!(
         "{label}: requested_allocations={}, requested_bytes_total={}, requested_bytes_peak={}, requested_bytes_net={}, ledger_peak_bytes={}, attempted_work={}, consumed_work={}",
@@ -138,11 +137,11 @@ fn record_measurement(
         allocations.bytes_total,
         allocations.bytes_max,
         allocations.bytes_current,
-        snapshot.peak_live_bytes(),
-        work.attempted(),
-        work.consumed(),
+        resources.peak_live_bytes(),
+        resources.attempted_work(),
+        resources.consumed_work(),
     );
-    work.consumed()
+    resources.consumed_work()
 }
 
 fn record_edit_measurement(
@@ -250,10 +249,17 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
         input,
         SceneValidationLimits::default(),
     )
-    .map_err(crate::canonical_scene::store::construction::SceneConstructionError::from)
-    .and_then(|operation| operation.finish_draft());
-    assert!(denied.is_err(), "zero-byte operation admission must fail");
-    drop(denied);
+    .expect("an invocation needs no terminal storage")
+    .finish_draft()
+    .expect("real zero-byte construction rejection retains its outcome");
+    let denied = rejected_scene(denied.complete_for_test().unwrap());
+    assert_eq!(
+        terminal_failure_class(denied.terminal_cause),
+        StorePreparationFailureClass::Ledger
+    );
+    assert_eq!(denied.resources.peak_live_bytes(), 0);
+    assert!(denied.scene.is_none());
+    assert_released(denied);
 
     let build = NodeSceneTestTransaction::try_new(
         test_limits_with_work(10),
@@ -268,14 +274,16 @@ fn storage_scale_pipeline_preserves_admission_budget_and_cancellation() {
             .complete_for_test()
             .expect("budget failure publication"),
     );
-    let work = failure.snapshot.as_ref().dimension(0).unwrap();
+    let resources = failure.resources;
     assert_eq!(
         terminal_failure_class(failure.terminal_cause),
         StorePreparationFailureClass::Ledger
     );
-    assert!(work.attempted() > 10);
-    assert!(work.consumed() <= 10);
-    assert!(10 - work.consumed() < work.attempted() - work.consumed());
+    assert!(resources.attempted_work() > 10);
+    assert!(resources.consumed_work() <= 10);
+    assert!(
+        10 - resources.consumed_work() < resources.attempted_work() - resources.consumed_work()
+    );
     assert!(failure.scene.is_none());
     assert_released(failure);
 
@@ -397,7 +405,6 @@ fn independent_indexed_primitive_buffers_scale() {
         assert_eq!(index_addresses.len(), count);
         assert_eq!(position_addresses.len(), count);
         drop(scene);
-        drop(parts.report);
     }
 }
 
@@ -498,8 +505,6 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
             );
             assert_ne!(source.generation(), generation);
             assert_eq!(edited.evidence.input_generation(), generation);
-            inspect(&source);
-            drop(parts.report);
             inspect(&source);
             let generation = source.generation();
             drop(source);
@@ -691,7 +696,6 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
                 );
             }
         }
-        drop(parts.report);
         assert_eq!(positions(&source).last(), Some(&9.75));
         let generation = source.generation();
         drop(source);
@@ -788,7 +792,6 @@ fn shared_encoded_image_payload_space_edit_scale() {
                 .authored_transform()
                 .has_same_authored_bits(AuthoredTransform::identity_trs())
         );
-        drop(parts.report);
         let bytes = source.images().next().unwrap().encoded_bytes();
         assert_eq!(bytes.len(), image_size);
         assert!(
@@ -1014,7 +1017,6 @@ fn influence_and_metadata_validation_scale() {
                     .authored_transform()
                     .has_same_authored_bits(AuthoredTransform::identity_trs())
             );
-            drop(parts.report);
             assert_eq!(metadata_bytes(&source).len(), metadata_size);
             let rows = source
                 .meshes()

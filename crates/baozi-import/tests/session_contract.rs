@@ -1252,6 +1252,8 @@ struct SequencedIo {
     domain: AuthorityDomain,
     assets: BTreeMap<AssetPath, Vec<Arc<[u8]>>>,
     opens: AtomicUsize,
+    requests: Arc<Mutex<Vec<usize>>>,
+    observed: Arc<AtomicUsize>,
 }
 
 impl SequencedIo {
@@ -1260,6 +1262,8 @@ impl SequencedIo {
             domain: AuthorityDomain::new(),
             assets: BTreeMap::from([(path, versions.into_iter().collect())]),
             opens: AtomicUsize::new(0),
+            requests: Arc::new(Mutex::new(Vec::new())),
+            observed: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -1301,7 +1305,13 @@ impl AssetIo for SequencedIo {
         Ok(OpenedAsset::new(
             self.domain.clone(),
             path.clone(),
-            Cursor::new(Arc::clone(&bytes)),
+            RecordingReader {
+                bytes: Arc::clone(&bytes),
+                offset: 0,
+                max_chunk: usize::MAX,
+                requests: Arc::clone(&self.requests),
+                observed: Arc::clone(&self.observed),
+            },
             Some(AssetLength::Exact(bytes.len() as u64)),
         ))
     }
@@ -1309,10 +1319,13 @@ impl AssetIo for SequencedIo {
 
 struct PartialThenInvalidReader {
     returned_prefix: bool,
+    requests: Arc<Mutex<Vec<usize>>>,
+    observed: Arc<AtomicUsize>,
 }
 
 impl AssetReader for PartialThenInvalidReader {
     fn read_chunk(&mut self, buffer: &mut [u8]) -> Result<usize, AssetReadError> {
+        self.requests.lock().unwrap().push(buffer.len());
         if self.returned_prefix {
             return Err(AssetReadError::new(AssetReadErrorKind::InvalidData));
         }
@@ -1320,6 +1333,7 @@ impl AssetReader for PartialThenInvalidReader {
         let prefix = b"old";
         buffer[..prefix.len()].copy_from_slice(prefix);
         self.returned_prefix = true;
+        self.observed.fetch_add(prefix.len(), Ordering::AcqRel);
         Ok(prefix.len())
     }
 }
@@ -1330,6 +1344,8 @@ struct PartialDependencyReadIo {
     dependency: AssetPath,
     opens: AtomicUsize,
     dependency_opens: AtomicUsize,
+    requests: Arc<Mutex<Vec<usize>>>,
+    observed: Arc<AtomicUsize>,
 }
 
 impl PartialDependencyReadIo {
@@ -1367,6 +1383,8 @@ impl AssetIo for PartialDependencyReadIo {
                 self.dependency.clone(),
                 PartialThenInvalidReader {
                     returned_prefix: false,
+                    requests: Arc::clone(&self.requests),
+                    observed: Arc::clone(&self.observed),
                 },
                 Some(AssetLength::Exact(8)),
             ))
@@ -1753,10 +1771,7 @@ fn variable_length_reads_are_admitted_before_backend_entry_and_retain_consumptio
             .expect_err("the exact declaration must exceed the byte limit before reading");
             assert!(baseline_io.requests.lock().unwrap().is_empty());
             assert_eq!(baseline_io.observed.load(Ordering::Acquire), 0);
-            let baseline_work = baseline
-                .ledger()
-                .dimension(ImportDimension::WorkUnits)
-                .unwrap();
+            let baseline_work = baseline.resource_usage();
 
             let failure = read_asset(&request, &io, source, ImportOperationControl::default())
                 .expect_err("the bounded variable-length resource must fail closed at its limit");
@@ -1765,32 +1780,32 @@ fn variable_length_reads_are_admitted_before_backend_entry_and_retain_consumptio
             assert!(!requests.is_empty());
             assert_eq!(*requests, [4, 1], "payload read followed by one EOF probe");
             assert_eq!(io.observed.load(Ordering::Acquire), 5);
-            let primary = failure
-                .ledger()
-                .dimension(ImportDimension::PrimaryBytes)
-                .unwrap();
-            assert_eq!(primary.attempted(), 5, "includes the observed excess byte");
-            assert_eq!(primary.consumed(), 4);
-            let total = failure
-                .ledger()
-                .dimension(ImportDimension::TotalAssetBytes)
-                .unwrap();
+            let rejected_dimension = if max_primary_asset_bytes == 4 {
+                ImportDimension::PrimaryBytes
+            } else {
+                ImportDimension::TotalAssetBytes
+            };
+            assert!(matches!(
+                failure.cause(),
+                ImportCause::Scope(abort)
+                    if matches!(
+                        abort.cause(),
+                        ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                            dimension,
+                            value: 5,
+                            limit: 4,
+                            ..
+                        }) if *dimension == rejected_dimension
+                    )
+            ));
+            let work = failure.resource_usage();
             assert_eq!(
-                total.attempted(),
-                if max_primary_asset_bytes == 4 { 4 } else { 5 }
-            );
-            assert_eq!(total.consumed(), 4);
-            let work = failure
-                .ledger()
-                .dimension(ImportDimension::WorkUnits)
-                .unwrap();
-            assert_eq!(
-                work.attempted() - baseline_work.attempted(),
+                work.attempted_work() - baseline_work.attempted_work(),
                 2,
                 "admit exactly the payload read and EOF probe"
             );
             assert_eq!(
-                work.consumed() - baseline_work.consumed(),
+                work.consumed_work() - baseline_work.consumed_work(),
                 2,
                 "retain exactly the two completed backend calls"
             );
@@ -1819,19 +1834,10 @@ fn short_reads_reuse_byte_allowance_and_share_the_complete_snapshot() {
                 .expect("legal short reads must retain unused byte admission");
 
             assert_eq!(*views.lock().unwrap(), [payload.to_vec(), payload.to_vec()]);
-            let primary = report
-                .ledger()
-                .dimension(ImportDimension::PrimaryBytes)
-                .unwrap();
             assert_eq!(
-                primary.attempted(),
-                if length == Some(AssetLength::Exact(32)) {
-                    32
-                } else {
-                    33
-                }
+                report.resources().acquired()[0].byte_length(),
+                payload.len() as u64
             );
-            assert_eq!(primary.consumed(), 32);
             let requests = io.requests.lock().unwrap();
             assert_eq!(requests.len(), if max_chunk == 1 { 33 } else { 2 });
             assert_eq!(requests.last(), Some(&1));
@@ -1869,14 +1875,10 @@ fn variable_length_primary_aggregate_and_backend_limits_accept_eof_and_reject_ex
                 if payload.len() <= 4 {
                     let report = result.expect("below-limit and exact-limit EOF must succeed");
                     assert_eq!(*views.lock().unwrap(), [payload.to_vec(), payload.to_vec()]);
-                    for dimension in [
-                        ImportDimension::PrimaryBytes,
-                        ImportDimension::TotalAssetBytes,
-                    ] {
-                        let evidence = report.ledger().dimension(dimension).unwrap();
-                        assert_eq!(evidence.attempted(), 4);
-                        assert_eq!(evidence.consumed(), payload.len() as u64);
-                    }
+                    assert_eq!(
+                        report.resources().acquired()[0].byte_length(),
+                        payload.len() as u64
+                    );
                 } else {
                     let failure =
                         result.expect_err("a positive EOF probe must reject excess bytes");
@@ -1891,6 +1893,7 @@ fn variable_length_primary_aggregate_and_backend_limits_accept_eof_and_reject_ex
                         } | ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
                             dimension: ImportDimension::PrimaryBytes
                                 | ImportDimension::TotalAssetBytes,
+                            value: 5,
                             limit: 4,
                             ..
                         })
@@ -1901,15 +1904,6 @@ fn variable_length_primary_aggregate_and_backend_limits_accept_eof_and_reject_ex
                     );
                     assert_eq!(io.observed.load(Ordering::Acquire), 5);
                     assert_eq!(*io.requests.lock().unwrap(), [4, 1]);
-                    let primary = failure
-                        .ledger()
-                        .dimension(ImportDimension::PrimaryBytes)
-                        .unwrap();
-                    assert_eq!(primary.attempted(), 5);
-                    assert_eq!(
-                        primary.consumed(),
-                        if backend_limit.is_some() { 5 } else { 4 }
-                    );
                 }
             }
         }
@@ -1946,23 +1940,6 @@ fn direct_bytes_borrows_the_callers_snapshot_and_one_plan_retains_1026_scenes() 
     assert_eq!(primary.id(), observations.primary());
     assert_eq!(primary.identity().value(), &source);
     assert_eq!(primary.byte_length(), input_length);
-    for dimension in [
-        ImportDimension::PrimaryBytes,
-        ImportDimension::TotalAssetBytes,
-    ] {
-        let evidence = report.ledger().dimension(dimension).unwrap();
-        assert_eq!(evidence.attempted(), input_length);
-        assert_eq!(evidence.consumed(), input_length);
-        assert_eq!(evidence.peak_live_bytes(), 0);
-    }
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .attempted(),
-        0
-    );
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
 
     let (scene, evidence) = report.into_parts();
@@ -1977,7 +1954,7 @@ fn direct_bytes_borrows_the_callers_snapshot_and_one_plan_retains_1026_scenes() 
         )
         .unwrap_or_else(|error| panic!("retained Scene {} failed: {error:?}", index + 1));
         assert_eq!(
-            report.ledger().terminal_cause(),
+            report.resource_usage().terminal_cause(),
             ImportTerminalCause::Success
         );
         let (scene, evidence) = report.into_parts();
@@ -2023,38 +2000,10 @@ fn direct_bytes_rejects_logical_byte_limits_before_input_work() {
                 failure.cause(),
                 ImportCause::Scope(abort)
                     if matches!(abort.cause(), ScopeAbortCause::Ledger(
-                        LedgerCause::LimitExceeded { dimension: rejected, .. }
-                    ) if *rejected == dimension)
+                        LedgerCause::LimitExceeded { dimension: rejected, value, limit, .. }
+                    ) if *rejected == dimension && *value == input_length && *limit == input_length - 1)
             ));
             assert!(addresses.lock().unwrap().is_empty());
-            let primary = failure
-                .ledger()
-                .dimension(ImportDimension::PrimaryBytes)
-                .unwrap();
-            assert_eq!(primary.attempted(), input_length);
-            assert_eq!(primary.consumed(), 0);
-            assert_eq!(primary.peak_live_bytes(), 0);
-            let total = failure
-                .ledger()
-                .dimension(ImportDimension::TotalAssetBytes)
-                .unwrap();
-            assert_eq!(
-                total.attempted(),
-                if dimension == ImportDimension::PrimaryBytes {
-                    0
-                } else {
-                    input_length
-                }
-            );
-            assert_eq!(total.consumed(), 0);
-            assert_eq!(
-                failure
-                    .ledger()
-                    .dimension(ImportDimension::ResourceGraphNodes)
-                    .unwrap()
-                    .attempted(),
-                0
-            );
             assert_eq!(
                 failure.last_completed().phase(),
                 ImportPhase::SessionCreated
@@ -2097,20 +2046,11 @@ fn direct_bytes_above_live_budget_reaches_a_bounded_parser_without_publishing() 
         FormatFailureDetailValue::Unsigned(7)
     ));
     assert_eq!(visits.load(Ordering::Acquire), 1);
-    for dimension in [
-        ImportDimension::PrimaryBytes,
-        ImportDimension::TotalAssetBytes,
-    ] {
-        let evidence = failure.ledger().dimension(dimension).unwrap();
-        assert_eq!(evidence.attempted(), input_length);
-        assert_eq!(evidence.consumed(), input_length);
-        assert_eq!(evidence.peak_live_bytes(), 0);
-    }
     assert_eq!(
         failure.last_completed().phase(),
         ImportPhase::SelectionCompleted
     );
-    assert!(failure.ledger().peak_live_bytes() < input_length);
+    assert!(failure.resource_usage().peak_live_bytes() < input_length);
 }
 
 #[test]
@@ -2187,10 +2127,7 @@ fn terminal_latch_rejects_every_late_capability_without_side_effects() {
             ImportPhase::SelectionCompleted,
             "{trigger:?}: the baseline must reach the trigger"
         );
-        let baseline_work = baseline
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap();
+        let baseline_work = baseline.resource_usage();
         let request = lossy_request_for(importer);
         let io = SequencedIo::new(source.clone(), [Arc::from(&b"primary"[..])]);
 
@@ -2243,25 +2180,16 @@ fn terminal_latch_rejects_every_late_capability_without_side_effects() {
         let expected_references = usize::from(matches!(
             trigger,
             TerminalLatchTrigger::MissingRequiredDependency
-        )) as u64;
-        let references = failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .unwrap();
-        assert_eq!(references.attempted(), expected_references, "{trigger:?}");
-        assert_eq!(references.consumed(), expected_references, "{trigger:?}");
-        let work = failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap();
+        ));
+        let work = failure.resource_usage();
         assert_eq!(
-            work.attempted(),
-            baseline_work.attempted(),
+            work.attempted_work(),
+            baseline_work.attempted_work(),
             "late capabilities must not attempt any work; {trigger:?}"
         );
         assert_eq!(
-            work.consumed(),
-            baseline_work.consumed(),
+            work.consumed_work(),
+            baseline_work.consumed_work(),
             "late capabilities must not consume any work; {trigger:?}"
         );
         let expected_opens = if expected_references == 0 { 1 } else { 2 };
@@ -2282,9 +2210,6 @@ fn dependency_normalization_is_admitted_before_path_growth_or_resolver_entry() {
     };
     let mut limits = ResourceLimits::default();
     assert!(raw_reference.len() < limits.max_path_length);
-    // The session state and ledger snapshot backing are live before parser scratch is admitted.
-    // Keep enough room to start the session while remaining below this fixture's 68 KiB
-    // normalization envelope.
     limits.max_live_bytes = 64 * 1024;
     let request = request_for_with_limits(importer, limits);
     let io = SequencedIo::new(source.clone(), [Arc::from(&b"primary"[..])]);
@@ -2312,17 +2237,7 @@ fn dependency_normalization_is_admitted_before_path_growth_or_resolver_entry() {
     };
     assert_eq!(resolver.call_count(), 0);
     assert_eq!(io.open_count(), 1, "only the primary resource may open");
-    let references = failure
-        .ledger()
-        .dimension(ImportDimension::DependencyReference)
-        .unwrap();
-    assert_eq!(references.attempted(), 1);
-    assert_eq!(references.consumed(), 1);
-    let scratch = failure
-        .ledger()
-        .dimension(ImportDimension::ScratchBytes)
-        .unwrap();
-    assert!(scratch.peak_live_bytes() < rejected_live_bytes);
+    assert!(failure.resource_usage().peak_staging_bytes() < rejected_live_bytes);
     assert_eq!(
         failure.last_completed().phase(),
         ImportPhase::SelectionCompleted
@@ -2330,7 +2245,7 @@ fn dependency_normalization_is_admitted_before_path_growth_or_resolver_entry() {
 }
 
 #[test]
-fn optional_failure_is_cached_once_but_charged_for_each_logical_reference() {
+fn optional_failure_is_cached_once_but_retains_each_logical_reference() {
     let source = AssetPath::new("asset.opt").unwrap();
     let role = DependencyRoleId::new("material.library").unwrap();
     let importer = RecordingImporter::plain("dev.baozi.test.optional", "opt").with_dependency(
@@ -2348,12 +2263,6 @@ fn optional_failure_is_cached_once_but_charged_for_each_logical_reference() {
         2,
         "primary plus one cached dependency attempt"
     );
-    let references = report
-        .ledger()
-        .dimension(ImportDimension::DependencyReference)
-        .unwrap();
-    assert_eq!(references.attempted(), 2);
-    assert_eq!(references.consumed(), 2);
     assert_eq!(report.diagnostic_summary().stored_count(), 2);
     assert_eq!(report.optional_dependency_evidence().len(), 2);
     assert_eq!(
@@ -2378,18 +2287,6 @@ fn optional_failure_is_cached_once_but_charged_for_each_logical_reference() {
             .count(),
         2
     );
-    let graph_nodes = report
-        .ledger()
-        .dimension(ImportDimension::ResourceGraphNodes)
-        .unwrap();
-    assert_eq!(graph_nodes.attempted(), 3);
-    assert_eq!(graph_nodes.consumed(), 1);
-    let graph_relations = report
-        .ledger()
-        .dimension(ImportDimension::ResourceGraphRelations)
-        .unwrap();
-    assert_eq!(graph_relations.attempted(), 2);
-    assert_eq!(graph_relations.consumed(), 2);
 }
 
 #[test]
@@ -2508,49 +2405,6 @@ impl OptionalStructuralGraphLimitCase {
             )),
         }
     }
-
-    fn assert_ledger(self, failure: &ImportFailure) {
-        match self {
-            Self::Node => {
-                let graph_nodes = failure
-                    .ledger()
-                    .dimension(ImportDimension::ResourceGraphNodes)
-                    .unwrap();
-                assert_eq!(graph_nodes.attempted(), 1);
-                assert_eq!(graph_nodes.consumed(), 1);
-                let graph_relations = failure
-                    .ledger()
-                    .dimension(ImportDimension::ResourceGraphRelations)
-                    .unwrap();
-                assert_eq!(graph_relations.attempted(), 1);
-                assert_eq!(graph_relations.consumed(), 1);
-            }
-            Self::Relation => {
-                let graph_relations = failure
-                    .ledger()
-                    .dimension(ImportDimension::ResourceGraphRelations)
-                    .unwrap();
-                assert_eq!(graph_relations.attempted(), 0);
-                assert_eq!(graph_relations.consumed(), 0);
-            }
-            Self::Depth => {
-                let graph_relations = failure
-                    .ledger()
-                    .dimension(ImportDimension::ResourceGraphRelations)
-                    .unwrap();
-                assert_eq!(graph_relations.attempted(), 1);
-                assert_eq!(graph_relations.consumed(), 1);
-            }
-            Self::Work => {
-                let graph_work = failure
-                    .ledger()
-                    .dimension(ImportDimension::ResourceGraphWork)
-                    .unwrap();
-                assert_eq!(graph_work.attempted(), 1);
-                assert_eq!(graph_work.consumed(), 0);
-            }
-        }
-    }
 }
 
 #[test]
@@ -2585,7 +2439,6 @@ fn optional_dependency_cannot_suppress_structural_resource_graph_limits() {
             1,
             "the dependency backend must not open for {case:?}"
         );
-        case.assert_ledger(&failure);
     }
 }
 
@@ -2663,12 +2516,7 @@ fn optional_dependency_byte_budget_exhaustion_is_session_dependent_omission() {
         } if code.as_str() == "resource-limit"
             && identity.value().as_str() == "missing.bin"
     ));
-    let dependency_bytes = report
-        .ledger()
-        .dimension(ImportDimension::DependencyBytes)
-        .unwrap();
-    assert_eq!(dependency_bytes.attempted(), 10);
-    assert_eq!(dependency_bytes.consumed(), 0);
+    assert_eq!(io.observed.load(Ordering::Acquire), b"primary".len());
 }
 
 #[test]
@@ -2745,18 +2593,7 @@ fn optional_dependency_work_budget_exhaustion_is_session_dependent_omission() {
         } if code.as_str() == "resource-limit"
             && identity.value().as_str() == "missing.bin"
     ));
-    let dependency_work = report
-        .ledger()
-        .dimension(ImportDimension::DependencyAcquisitionWork)
-        .unwrap();
-    assert_eq!(dependency_work.attempted(), 1);
-    assert_eq!(dependency_work.consumed(), 0);
-    let dependency_bytes = report
-        .ledger()
-        .dimension(ImportDimension::DependencyBytes)
-        .unwrap();
-    assert_eq!(dependency_bytes.attempted(), 0);
-    assert_eq!(dependency_bytes.consumed(), 0);
+    assert_eq!(io.observed.load(Ordering::Acquire), b"primary".len());
 }
 
 #[test]
@@ -2800,17 +2637,6 @@ fn successful_dependency_snapshot_is_shared_and_reused_without_reopening() {
             baozi_import::DependencyCacheDisposition::Reused,
         ]
     );
-    let references = report
-        .ledger()
-        .dimension(ImportDimension::DependencyReference)
-        .unwrap();
-    assert_eq!(references.attempted(), 2);
-    assert_eq!(references.consumed(), 2);
-    let dependency = report
-        .ledger()
-        .dimension(ImportDimension::DependencyBytes)
-        .unwrap();
-    assert_eq!(dependency.consumed(), 64 * 1024);
     let observations = report.resources();
     assert_eq!(observations.acquired().len(), 2);
     assert_eq!(observations.requests().len(), 2);
@@ -2834,6 +2660,10 @@ fn successful_dependency_snapshot_is_shared_and_reused_without_reopening() {
         })
         .expect("the built-in resolver must publish its registered resource identity");
     assert_eq!(stable_dependency.identity().value().as_str(), "missing.bin");
+    assert_eq!(
+        stable_dependency.byte_length(),
+        dependency_bytes.len() as u64
+    );
     assert!(matches!(
         stable_dependency.identity().stability(),
         ResourceIdentityStability::Stable {
@@ -2859,22 +2689,10 @@ fn successful_dependency_snapshot_is_shared_and_reused_without_reopening() {
             version: 1,
         }
     ));
-    let graph_nodes = report
-        .ledger()
-        .dimension(ImportDimension::ResourceGraphNodes)
-        .unwrap();
-    assert_eq!(graph_nodes.attempted(), 2);
-    assert_eq!(graph_nodes.consumed(), 2);
-    let graph_relations = report
-        .ledger()
-        .dimension(ImportDimension::ResourceGraphRelations)
-        .unwrap();
-    assert_eq!(graph_relations.attempted(), 2);
-    assert_eq!(graph_relations.consumed(), 2);
 }
 
 #[test]
-fn optional_partial_read_failure_is_cached_with_physical_byte_accounting() {
+fn optional_partial_read_failure_is_cached_with_the_observed_input_prefix() {
     let source = AssetPath::new("asset.optional-partial-read").unwrap();
     let dependency = AssetPath::new("missing.bin").unwrap();
     let role = DependencyRoleId::new("material.library").unwrap();
@@ -2894,6 +2712,8 @@ fn optional_partial_read_failure_is_cached_with_physical_byte_accounting() {
         dependency,
         opens: AtomicUsize::new(0),
         dependency_opens: AtomicUsize::new(0),
+        requests: Arc::new(Mutex::new(Vec::new())),
+        observed: Arc::new(AtomicUsize::new(0)),
     };
 
     let report = read_asset(&request, &io, source, ImportOperationControl::default())
@@ -2909,18 +2729,10 @@ fn optional_partial_read_failure_is_cached_with_physical_byte_accounting() {
         report.optional_dependency_evidence()[1].cache_disposition(),
         baozi_import::DependencyCacheDisposition::Reused
     );
-    let references = report
-        .ledger()
-        .dimension(ImportDimension::DependencyReference)
-        .unwrap();
-    assert_eq!(references.attempted(), 2);
-    assert_eq!(references.consumed(), 2);
-    let dependency_bytes = report
-        .ledger()
-        .dimension(ImportDimension::DependencyBytes)
-        .unwrap();
-    assert_eq!(dependency_bytes.attempted(), 8);
-    assert_eq!(dependency_bytes.consumed(), 3);
+    assert_eq!(*io.requests.lock().unwrap(), [8, 5]);
+    assert_eq!(io.observed.load(Ordering::Acquire), 3);
+    assert_eq!(report.resources().requests().len(), 2);
+    assert_eq!(report.resources().acquired().len(), 1);
 }
 
 #[test]
@@ -3260,7 +3072,7 @@ fn format_failure_storage_is_admitted_before_trusted_callbacks() {
 
         let mut limits = ResourceLimits::default();
         limits.max_live_bytes = baseline
-            .ledger()
+            .resource_usage()
             .peak_live_bytes()
             .checked_sub(1)
             .expect("format failure admission raises the live peak");
@@ -3291,7 +3103,7 @@ fn format_failure_storage_is_admitted_before_trusted_callbacks() {
                     if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded { .. }))
             ));
             assert!(matches!(
-                rejected.ledger().terminal_cause(),
+                rejected.resource_usage().terminal_cause(),
                 ImportTerminalCause::Failure(cause)
                     if cause.class() == ImportTerminalFailureClass::Ledger
             ));
@@ -3430,7 +3242,7 @@ fn finalize_cancellation_overrides_a_pre_scene_format_failure() {
     };
     assert!(matches!(abort.cause(), ScopeAbortCause::Control(_)));
     assert!(matches!(
-        failure.ledger().terminal_cause(),
+        failure.resource_usage().terminal_cause(),
         ImportTerminalCause::Failure(terminal)
             if terminal.class() == ImportTerminalFailureClass::Control
     ));
@@ -3637,40 +3449,65 @@ fn text_diagnostic_locations_do_not_require_a_line_directory() {
         .line_column()
         .expect("the diagnostic must retain its text location");
     assert_eq!((location.line(), location.column()), (2, 1));
-    if let Some(evidence) = report.ledger().dimension(ImportDimension::LineIndexBytes) {
-        assert_eq!(evidence.peak_live_bytes(), 0);
-    }
 }
 
 #[test]
-fn publication_peak_includes_output_and_retained_diagnostic_payload() {
+fn publication_with_retained_diagnostics_obeys_the_aggregate_live_budget() {
     let source = AssetPath::new("asset.diagnostic-peak").unwrap();
     let request = request_for(StructuredDiagnosticImporter::new(1));
     let io = SequencedIo::new(source.clone(), [Arc::from(&b"a\nprimary"[..])]);
 
-    let report = read_asset(&request, &io, source, ImportOperationControl::default()).unwrap();
-    let canonical_output = report
-        .ledger()
-        .dimension(ImportDimension::CanonicalOutputBytes)
-        .unwrap()
-        .peak_live_bytes();
-    let diagnostic_payload = report
-        .ledger()
-        .dimension(ImportDimension::DiagnosticBytes)
-        .unwrap()
-        .peak_live_bytes();
+    let report = read_asset(
+        &request,
+        &io,
+        source.clone(),
+        ImportOperationControl::default(),
+    )
+    .unwrap();
+    let peak = report.resource_usage().peak_live_bytes();
     let retained_diagnostic_payload = report.diagnostic_summary().stored_bytes();
 
-    assert!(canonical_output > 0);
-    assert!(diagnostic_payload > 0);
     assert!(retained_diagnostic_payload > 0);
-    assert!(diagnostic_payload >= retained_diagnostic_payload);
-    assert!(
-        report.ledger().peak_live_bytes()
-            >= canonical_output
-                .checked_add(retained_diagnostic_payload)
-                .expect("bounded retained payload accounting")
+    assert!(peak > retained_diagnostic_payload);
+    assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
+
+    let mut limits = ResourceLimits::default();
+    limits.max_live_bytes = peak;
+    let exact = read_asset(
+        &request_for_with_limits(StructuredDiagnosticImporter::new(1), limits.clone()),
+        &io,
+        source.clone(),
+        ImportOperationControl::default(),
+    )
+    .expect("the observed aggregate peak must admit both output and retained diagnostics");
+    assert_eq!(exact.resource_usage().peak_live_bytes(), peak);
+    assert_eq!(exact.diagnostics().len(), 1);
+    assert_eq!(
+        exact.diagnostic_summary().stored_bytes(),
+        retained_diagnostic_payload
     );
+
+    limits.max_live_bytes = peak - 1;
+    let failure = read_asset(
+        &request_for_with_limits(StructuredDiagnosticImporter::new(1), limits),
+        &io,
+        source,
+        ImportOperationControl::default(),
+    )
+    .expect_err("one byte below the aggregate peak must reject capacity admission");
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort)
+            if matches!(
+                abort.cause(),
+                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                    class: baozi_operation::CounterClass::Live,
+                    value,
+                    limit,
+                    ..
+                }) if *value == peak && *limit == peak - 1
+            )
+    ));
 }
 
 #[test]
@@ -4086,11 +3923,7 @@ fn final_observer_cancellation_rolls_back_publication_exactly_once() {
     let failure = read_asset(&request, &io, source, control)
         .expect_err("final observer cancellation must roll back publication");
 
-    let output = failure
-        .ledger()
-        .dimension(ImportDimension::CanonicalOutputBytes)
-        .unwrap();
-    assert!(output.peak_live_bytes() > 0);
+    assert!(failure.resource_usage().peak_live_bytes() > 0);
     assert_eq!(final_events.load(Ordering::Acquire), 1);
     assert_eq!(failure.last_completed().phase(), ImportPhase::Validated);
 }
@@ -4132,19 +3965,10 @@ fn complete_batch_activation_transitions_to_committed_output() {
     let io = SequencedIo::new(source.clone(), [Arc::from(&b"primary"[..])]);
 
     let report = read_asset(&request, &io, source, ImportOperationControl::default()).unwrap();
-    let output = report
-        .ledger()
-        .dimension(ImportDimension::CanonicalOutputBytes)
-        .expect("canonical output accounting");
-    let canonical_strings = report
-        .ledger()
-        .dimension(ImportDimension::CanonicalStringBytes)
-        .expect("canonical string accounting");
-
-    assert!(output.peak_live_bytes() > 0);
-
+    assert!(report.resource_usage().peak_live_bytes() > 0);
+    assert_eq!(report.scene().node_count(), 1);
     assert_eq!(
-        (canonical_strings.attempted(), canonical_strings.consumed()),
-        (SCENE_NAME.len() as u64, SCENE_NAME.len() as u64)
+        report.scene().nodes().next().unwrap().name(),
+        Some(SCENE_NAME)
     );
 }

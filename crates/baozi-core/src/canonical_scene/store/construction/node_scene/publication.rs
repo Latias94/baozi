@@ -8,11 +8,11 @@
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, RetainedStorage, StoreOutputOrigin,
+    DirectStoreOperation, StoreOutputOrigin,
 };
 use baozi_operation::{
-    ControlCause, FinalProgress, LedgerSnapshot, OperationOwner, ProgressPhase, ProgressUnit,
-    StoreCompletionError, StoreTerminalCause,
+    ControlCause, FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, StoreCompletionError,
+    StoreResourceUsage, StoreTerminalCause,
 };
 
 use crate::canonical_scene::store::api::scene::ValidatedScene;
@@ -68,7 +68,7 @@ impl SceneCandidate {
         });
         Ok(SceneDirectCompletion {
             scene,
-            snapshot: finished.resources,
+            resources: finished.resources,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
         })
@@ -79,7 +79,7 @@ impl SceneCandidate {
 #[must_use = "the completed Scene and its terminal evidence must be transferred together"]
 pub struct SceneDirectCompletion {
     pub scene: Option<ValidatedScene>,
-    pub snapshot: RetainedStorage<LedgerSnapshot>,
+    pub resources: StoreResourceUsage,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
 }

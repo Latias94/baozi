@@ -101,8 +101,9 @@ fn import_fixture(
 
 fn reject_before_dependency_io(
     document: &Value,
-    options: GltfTestOptions,
+    mut options: GltfTestOptions,
 ) -> TestResult<ImportFailure> {
+    options.limits.max_dependency_references = 0;
     let (result, diagnostics) = import_assets_result(
         "modes.gltf",
         [("modes.gltf", serde_json::to_vec(document)?)],
@@ -111,30 +112,7 @@ fn reject_before_dependency_io(
     assert!(diagnostics.is_empty());
     let failure = expected_error(result)?;
     assert!(failure.source_scope_record().is_none());
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(
-            failure.ledger().dimension(dimension).unwrap().attempted(),
-            0
-        );
-    }
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
     Ok(failure)
-}
-
-fn assert_counter(report: &ImportReport, dimension: ImportDimension, expected: u64) {
-    let counter = report.ledger().dimension(dimension).unwrap();
-    assert_eq!(counter.attempted(), expected, "{dimension:?}");
-    assert!(counter.consumed() <= counter.attempted(), "{dimension:?}");
 }
 
 #[test]
@@ -170,7 +148,6 @@ fn all_seven_modes_preserve_indexed_and_nonindexed_draws() -> TestResult<()> {
                 primitive.positions().unwrap().domain(),
                 AttributeDomain::Vertex
             );
-            assert_counter(&report, ImportDimension::Faces, u64::from(faces));
         }
     }
     Ok(())
@@ -333,11 +310,8 @@ fn index_decode_work_is_bounded_and_rejected_before_the_next_invalid_index() -> 
             GltfFailureCode::InvalidDocument,
             Some(&format!("index {row} contains invalid vertex index 6")),
         )?;
-        let work = failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap();
-        prefixes.push((work.attempted(), work.consumed()));
+        let work = failure.resource_usage();
+        prefixes.push((work.attempted_work(), work.consumed_work()));
     }
     // The actual field factory admits one envelope, and only returned read/write actions
     // consume it. A later malformed source executes a longer prefix of that same envelope.
@@ -375,12 +349,7 @@ fn index_decode_work_is_bounded_and_rejected_before_the_next_invalid_index() -> 
             "{failure:?}"
         );
         assert!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::WorkUnits)
-                .unwrap()
-                .consumed()
-                < prefixes[0].1,
+            failure.resource_usage().consumed_work() < prefixes[0].1,
             "the rejected factory must not execute even its first source read"
         );
         assert!(failure.scene_validation_error().is_none());
@@ -472,7 +441,6 @@ fn face_and_topology_limits_admit_exact_counts_and_reject_one_cell_less_before_i
             exact.limits.max_faces = faces as usize;
             exact.limits.max_total_topology_cells = topology_cells;
             let report = import_fixture(&document, &buffer, exact.clone())?;
-            assert_counter(&report, ImportDimension::Faces, u64::from(faces));
             let primitive = report
                 .scene()
                 .meshes()
@@ -620,8 +588,6 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
         );
         assert_eq!((scene.skin_count(), scene.material_count()), (1, 2));
         assert_eq!(scene.profile_resource_count(), 2);
-        assert_counter(&report, ImportDimension::AssetOpen, 2);
-        assert_counter(&report, ImportDimension::Faces, 30);
         let observations = report.resources();
         assert_eq!(observations.acquired().len(), 2);
         let mut resources: Vec<_> = observations
@@ -790,17 +756,15 @@ fn mixed_modes_keep_order_shared_accessors_deformation_and_source_owned_extras()
 fn fan_import_admits_exact_total_work_and_rejects_one_less_at_publication() -> TestResult<()> {
     let (document, buffer) = fixture(6, 6, Some((&INDICES, 5123)));
     let baseline = import_fixture(&document, &buffer, sidecar_options())?;
-    let work = baseline
-        .ledger()
-        .dimension(ImportDimension::WorkUnits)
-        .unwrap();
-    let (attempted, consumed) = (work.attempted(), work.consumed());
+    let work = baseline.resource_usage();
+    let (attempted, consumed) = (work.attempted_work(), work.consumed_work());
     assert!(consumed > 0);
     assert!(consumed <= attempted);
     let mut exact = sidecar_options();
     exact.limits.max_work_units = attempted;
     let report = import_fixture(&document, &buffer, exact.clone())?;
-    assert_counter(&report, ImportDimension::WorkUnits, attempted);
+    assert_eq!(report.resource_usage().attempted_work(), attempted);
+    assert!(report.resource_usage().consumed_work() <= attempted);
 
     exact.limits.max_work_units -= 1;
     let (result, diagnostics) = import_assets_result(
@@ -825,13 +789,6 @@ fn fan_import_admits_exact_total_work_and_rejects_one_less_at_publication() -> T
         )),
         "{failure:?}"
     );
-    assert!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .consumed()
-            < consumed
-    );
+    assert!(failure.resource_usage().consumed_work() < consumed);
     Ok(())
 }

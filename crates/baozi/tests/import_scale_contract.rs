@@ -2,35 +2,9 @@
 
 mod common;
 
-use baozi::{ImportDimension, ImportLedgerSnapshot, ImportReport, Importer};
+use baozi::Importer;
 use baozi_test_support::{ObjScale, ObjScaleFixture};
 use common::{scene_snapshot_with_limits, snapshot_line};
-
-fn assert_admission(report: &ImportReport, dimension: ImportDimension, expected: u64) {
-    let evidence = report
-        .ledger()
-        .dimension(dimension)
-        .expect("scale contract dimension should exist");
-    assert_eq!(evidence.attempted(), expected, "{dimension:?} attempted");
-}
-
-fn assert_work_prefixes(ledger: &ImportLedgerSnapshot) {
-    for dimension in [
-        ImportDimension::PrimaryBytes,
-        ImportDimension::Records,
-        ImportDimension::Tokens,
-        ImportDimension::Faces,
-        ImportDimension::CanonicalOutputBytes,
-    ] {
-        let evidence = ledger
-            .dimension(dimension)
-            .expect("reviewed scale dimension must exist");
-        assert!(
-            evidence.consumed() <= evidence.attempted(),
-            "{dimension:?} consumed work must not exceed attempted work"
-        );
-    }
-}
 
 #[test]
 fn obj_scale_work_is_affine_and_declared_live_memory_stays_inside_reviewed_envelope() {
@@ -61,38 +35,15 @@ fn obj_scale_work_is_affine_and_declared_live_memory_stays_inside_reviewed_envel
             "normalization=none payload=dense elements=3"
         )));
 
-        assert_admission(
-            &report,
-            ImportDimension::PrimaryBytes,
-            fixture.bytes().len() as u64,
-        );
-        assert_eq!(
-            report
-                .ledger()
-                .dimension(ImportDimension::PrimaryBytes)
-                .unwrap()
-                .consumed(),
-            fixture.bytes().len() as u64,
-            "host input acquisition records actual consumed bytes",
-        );
-        assert_admission(
-            &report,
-            ImportDimension::Records,
-            fixture.expected_record_count(),
-        );
-        assert_admission(
-            &report,
-            ImportDimension::Tokens,
-            fixture.expected_token_count(),
-        );
-        assert_admission(&report, ImportDimension::Faces, fixture.face_count() as u64);
-        assert_work_prefixes(report.ledger());
-        assert!(report.ledger().peak_live_bytes() > 0);
+        let resource_usage = report.resource_usage();
+        assert!(resource_usage.consumed_work() > 0);
+        assert!(resource_usage.consumed_work() <= resource_usage.attempted_work());
+        assert!(resource_usage.peak_live_bytes() > 0);
         assert!(
-            report.ledger().peak_live_bytes() <= fixture.reviewed_peak_live_envelope(),
+            resource_usage.peak_live_bytes() <= fixture.reviewed_peak_live_envelope(),
             "{} observed {} declared peak bytes above reviewed affine envelope {}",
             scale.label(),
-            report.ledger().peak_live_bytes(),
+            resource_usage.peak_live_bytes(),
             fixture.reviewed_peak_live_envelope()
         );
     }

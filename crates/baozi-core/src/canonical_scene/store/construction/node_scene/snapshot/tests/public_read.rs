@@ -147,7 +147,6 @@ fn material_factor_presence_and_strength_have_independent_complete_snapshot_fram
         );
         assert_eq!(actual.sheen(), factors.sheen());
         drop(scene);
-        drop(parts.report);
     }
 }
 
@@ -372,7 +371,6 @@ fn assert_dense_f64_builtin_bits(semantic: AttributeSemantic, domain: AttributeD
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
-    drop(parts.report);
 
     authored[..scalar_count].copy_from_slice(expected);
     authored[0] = 16_777_216.0;
@@ -566,7 +564,6 @@ fn precision_contract_sparse_f64_builtins_preserve_bits_defaults_and_public_borr
         assert_eq!(allocations.count_total, 0);
         assert_eq!(allocations.bytes_total, 0);
         drop(scene);
-        drop(parts.report);
     }
 }
 
@@ -729,7 +726,6 @@ fn borrowed_readers_preserve_dense_sparse_and_presence_without_allocation() {
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
-    drop(parts.report);
 }
 
 #[test]
@@ -804,7 +800,6 @@ fn material_assignment_public_reads_and_snapshot_preserve_source_presence() {
         assert_eq!(allocations.count_total, 0);
         assert_eq!(allocations.bytes_total, 0);
         drop(scene);
-        drop(parts.report);
     }
 }
 
@@ -945,7 +940,6 @@ fn attribute_lookup_matches_semantic_and_domain_without_allocation() {
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
-    drop(parts.report);
 }
 
 #[test]
@@ -957,7 +951,6 @@ fn index_absence_and_authored_emptiness_are_distinct_in_public_views() {
         assert_eq!(primitive.indices(), present.then_some(&[][..]));
         assert_eq!(primitive.vertex_count(), 1);
         drop(scene);
-        drop(parts.report);
     }
 }
 
@@ -1053,7 +1046,6 @@ fn spatial_readers_follow_node_attachments_and_preserve_unknowns() {
     assert_eq!(conventions.basis, crate::TangentBasisRef::Unknown);
     assert_eq!(conventions.encoding, crate::TangentEncodingRef::Unknown);
     drop(scene);
-    drop(parts.report);
 }
 
 #[test]
@@ -1186,5 +1178,4 @@ fn spatial_and_tangent_readers_borrow_retained_values_after_authoring_storage_is
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
-    drop(parts.report);
 }

@@ -210,7 +210,6 @@ mod tests {
     fn storage() -> Arc<Mutex<Option<LedgerState<()>>>> {
         Arc::new(Mutex::new(Some(LedgerState {
             dimensions: Vec::new(),
-            dimension_snapshot_staging: Some(Vec::new()),
             header: super::super::LedgerHeader {
                 current_live_bytes: 0,
                 peak_live_bytes: 0,

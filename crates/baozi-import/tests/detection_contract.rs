@@ -772,7 +772,8 @@ fn ordered_detection_evidence_survives_every_post_selection_terminal_failure() {
                         node_count: 2,
                     })
                 ));
-                let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause()
+                let ImportTerminalCause::Failure(terminal) =
+                    failure.resource_usage().terminal_cause()
                 else {
                     panic!("canonical authoring rejection must retain terminal failure evidence");
                 };

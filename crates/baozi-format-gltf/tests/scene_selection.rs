@@ -7,10 +7,11 @@ use baozi_format_gltf::{
 use baozi_import::authoring::FormatId;
 use baozi_import::{
     AnimationTarget, FormatFailureDetailValue, FormatSelection, ImportCause, ImportConfigOverlay,
-    ImportDimension, ImportFailure, ImportLossDisposition, ImportLossKind, ImportLossSubject,
+    ImportFailure, ImportLossDisposition, ImportLossKind, ImportLossSubject,
     ImportOperationControl, ImportReport, ImportRequest, ImportRequestLayer, ImportResult,
-    LossPolicy, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder, ScopeAbortCause,
-    SourceScopeEntityKind, SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
+    LossPolicy, OptionCompileLimits, RegistryBuildLimits, RegistryBuilder, ResourceLimitsOverlay,
+    ScopeAbortCause, SourceScopeEntityKind, SourceScopeSelectionOutcome,
+    SourceScopeSelectionRequest,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
 use common::{
@@ -92,24 +93,23 @@ fn assert_scope_counts(report: &ImportReport, expected: &[(SourceScopeEntityKind
     }
 }
 
-fn assert_before_dependency_io(failure: &ImportFailure) {
+fn reject_before_dependency_io(
+    document: &Value,
+    selection: GltfSceneSelection,
+) -> TestResult<ImportFailure> {
+    let mut limits = ResourceLimitsOverlay::default();
+    limits.max_dependency_references = Some(0);
+    let failure = expected_error(import_with_config(
+        document,
+        selection,
+        [],
+        ImportConfigOverlay::default()
+            .with_loss_policy(LossPolicy::preserve_or_fail())
+            .with_resource_limits(limits),
+    )?)?;
+    // A request would produce a ledger error instead of the caller's specific semantic cause.
     assert!(failure.source_scope_record().is_none());
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(
-            failure.ledger().dimension(dimension).unwrap().attempted(),
-            0,
-            "unexpected {dimension:?} before selection validation",
-        );
-    }
-    let opens = failure
-        .ledger()
-        .dimension(ImportDimension::AssetOpen)
-        .unwrap();
-    assert_eq!(opens.attempted(), 1);
-    assert_eq!(opens.consumed(), 1);
+    Ok(failure)
 }
 
 fn assert_invalid_scene(failure: &ImportFailure, index: u32) -> TestResult<()> {
@@ -130,7 +130,7 @@ fn assert_invalid_scene(failure: &ImportFailure, index: u32) -> TestResult<()> {
                 if value == u64::from(index))
     }));
     assert!(failure.diagnostics().is_empty());
-    assert_before_dependency_io(failure);
+    assert!(failure.source_scope_record().is_none());
     Ok(())
 }
 
@@ -219,11 +219,7 @@ fn explicit_indices_resolve_both_scenes_without_a_declared_default() -> TestResu
         "scenes": [{"nodes": [1]}, {"nodes": [0]}],
         "nodes": [{"name": "Second"}, {"name": "First"}]
     });
-    let failure = expected_error(import_scene(
-        &document,
-        GltfSceneSelection::DocumentDefault,
-        [],
-    )?)?;
+    let failure = reject_before_dependency_io(&document, GltfSceneSelection::DocumentDefault)?;
     assert_gltf_failure(
         &failure,
         GltfFailureCode::SceneSelectionRequired,
@@ -235,7 +231,6 @@ fn explicit_indices_resolve_both_scenes_without_a_declared_default() -> TestResu
                 if value.as_str() == "scene-selection")
     }));
     assert!(failure.diagnostics().is_empty());
-    assert_before_dependency_io(&failure);
     for (index, name) in [(0, "First"), (1, "Second")] {
         let report = import_scene(&document, GltfSceneSelection::SceneIndex(index), [])??;
         assert!(report.diagnostics().is_empty());
@@ -273,11 +268,7 @@ fn explicit_zero_never_falls_back_to_parentless_nodes_without_scenes() -> TestRe
         if empty_array {
             document["scenes"] = json!([]);
         }
-        let failure = expected_error(import_scene(
-            &document,
-            GltfSceneSelection::SceneIndex(0),
-            [],
-        )?)?;
+        let failure = reject_before_dependency_io(&document, GltfSceneSelection::SceneIndex(0))?;
         assert_invalid_scene(&failure, 0)?;
     }
     Ok(())
@@ -287,11 +278,8 @@ fn explicit_zero_never_falls_back_to_parentless_nodes_without_scenes() -> TestRe
 fn explicit_scene_at_length_or_u32_max_is_rejected_before_dependencies() -> TestResult<()> {
     let document = resource_document();
     for index in [2, u32::MAX] {
-        let failure = expected_error(import_scene(
-            &document,
-            GltfSceneSelection::SceneIndex(index),
-            [],
-        )?)?;
+        let failure =
+            reject_before_dependency_io(&document, GltfSceneSelection::SceneIndex(index))?;
         assert_invalid_scene(&failure, index)?;
     }
     Ok(())
@@ -392,14 +380,9 @@ fn structural_errors_in_an_omitted_scene_still_reject_the_document() -> TestResu
             document["nodes"][0]["children"] = json!([0]);
             "cycle"
         };
-        let failure = expected_error(import_scene(
-            &document,
-            GltfSceneSelection::SceneIndex(1),
-            [],
-        )?)?;
+        let failure = reject_before_dependency_io(&document, GltfSceneSelection::SceneIndex(1))?;
         assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, Some(reason))?;
         assert!(failure.diagnostics().is_empty());
-        assert_before_dependency_io(&failure);
     }
     Ok(())
 }
@@ -502,14 +485,6 @@ fn explicit_scene_acquires_only_its_mesh_material_texture_and_buffer_closure() -
         ["models/chosen.bin", "models/chosen.png", SOURCE]
     );
     assert_eq!(observations.requests().len(), 2);
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        3
-    );
     Ok(())
 }
 
@@ -542,14 +517,6 @@ fn selection_request_and_counts_survive_dependency_failure() -> TestResult<()> {
     }
     assert!(failure.diagnostics().is_empty());
     assert!(failure.loss_evidence().is_empty());
-    assert!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .unwrap()
-            .attempted()
-            > 0
-    );
     Ok(())
 }
 
@@ -573,14 +540,9 @@ fn explicit_skin_rejects_joints_and_skeletons_outside_the_selected_closure() -> 
         } else {
             "joint node 3 outside the imported scene"
         };
-        let failure = expected_error(import_scene(
-            &document,
-            GltfSceneSelection::SceneIndex(1),
-            [],
-        )?)?;
+        let failure = reject_before_dependency_io(&document, GltfSceneSelection::SceneIndex(1))?;
         assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, Some(reason))?;
         assert!(failure.diagnostics().is_empty());
-        assert_before_dependency_io(&failure);
     }
     Ok(())
 }
@@ -661,12 +623,8 @@ fn animation_document() -> Value {
 
 #[test]
 fn explicit_mixed_animation_requires_source_semantic_loss_permission() -> TestResult<()> {
-    let failure = expected_error(import_scene(
-        &animation_document(),
-        GltfSceneSelection::SceneIndex(1),
-        [],
-    )?)?;
-    assert_before_dependency_io(&failure);
+    let failure =
+        reject_before_dependency_io(&animation_document(), GltfSceneSelection::SceneIndex(1))?;
     assert!(matches!(failure.cause(), ImportCause::Scope(abort)
         if matches!(abort.cause(), ScopeAbortCause::SourceSemanticLossRejectedByLossPolicy { code }
             if code.as_str() == CHANNEL_OMITTED)));
@@ -686,14 +644,6 @@ fn explicit_mixed_animation_requires_source_semantic_loss_permission() -> TestRe
     assert_eq!(
         loss.disposition(),
         ImportLossDisposition::RejectedByLossPolicy
-    );
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .unwrap()
-            .attempted(),
-        0
     );
     Ok(())
 }

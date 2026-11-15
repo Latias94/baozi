@@ -1,10 +1,10 @@
 use super::{BuiltGeometryStreams, dense};
 use baozi_core::{AttributeData, AttributeDomain, AttributeRef};
 use baozi_import::{
-    ImportCause, ImportConfigOverlay, ImportDimension, ImportFailure, ImportOperationControl,
-    ImportReport, ImportRequest, ImportRequestLayer, ImportTerminalFailureClass,
-    OptionCompileLimits, ParseContext, ParseResult, RegistryBuildLimits, RegistryBuilder,
-    ResourceLimits, ResourceLimitsOverlay, ScopeAbortCause,
+    ImportCause, ImportConfigOverlay, ImportFailure, ImportOperationControl, ImportReport,
+    ImportRequest, ImportRequestLayer, ImportTerminalFailureClass, OptionCompileLimits,
+    ParseContext, ParseResult, RegistryBuildLimits, RegistryBuilder, ResourceLimits,
+    ResourceLimitsOverlay, ScopeAbortCause,
 };
 use baozi_io::AssetPath;
 use baozi_operation::{CancellationToken, ControlCause};
@@ -222,11 +222,8 @@ fn failed_pass(
 }
 
 fn counts(failure: &ImportFailure) -> (u64, u64) {
-    let row = failure
-        .ledger()
-        .dimension(ImportDimension::WorkUnits)
-        .unwrap();
-    (row.attempted(), row.consumed())
+    let usage = failure.resource_usage();
+    (usage.attempted_work(), usage.consumed_work())
 }
 
 fn assert_cancelled(failure: &ImportFailure) {
@@ -411,11 +408,6 @@ fn dense_and_sparse_segments_choose_independently_and_do_not_alias() {
             &normals,
         );
     }
-    let vertices = report
-        .ledger()
-        .dimension(ImportDimension::Vertices)
-        .unwrap();
-    assert_eq!((vertices.attempted(), vertices.consumed()), (17, 0));
 }
 
 #[test]

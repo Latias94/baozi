@@ -3,7 +3,7 @@ use std::sync::Arc;
 use baozi::{
     AnimationTarget, AssetPath, AttributeData, AttributeDomain, AttributeElement,
     AttributeSemanticRef, Axis, DiagnosticSeverity, EntityMetadataOwner, FrontFaceWinding,
-    GltfImportOptions, GltfSceneSelection, Handedness, ImportConfigOverlay, ImportDimension,
+    GltfImportOptions, GltfSceneSelection, Handedness, ImportConfigOverlay,
     ImportOperationControl, ImportRequest, ImportRequestLayer, Importer, Mat4, MaterialAssignment,
     MemoryAssetIo, MorphDeltaSemantic, OptionCompileLimits, SourceIdentityRef, SourceObjectKind,
     SourceObjectLocatorRef, SourceScopeSelectionOutcome, SourceScopeSelectionRequest, TargetSpace,
@@ -798,14 +798,6 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
     assert_eq!(
         scope.selection_outcome(),
         &SourceScopeSelectionOutcome::declared_scene(AssetPath::new("bound-seams.gltf")?, 1)
-    );
-    assert_eq!(
-        evidence
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        4
     );
     assert_eq!(evidence.resources().acquired().len(), 4);
     drop(evidence);

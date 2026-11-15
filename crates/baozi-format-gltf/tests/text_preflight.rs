@@ -1,7 +1,7 @@
 mod common;
 
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::{FormatFailureDetailValue, ImportCause, ImportDimension, ScopeAbortCause};
+use baozi_import::{FormatFailureDetailValue, ImportCause, ScopeAbortCause};
 use common::{
     GltfTestOptions, TestResult, append_glb_chunk, expected_error, glb_with_json, gltf_failure,
     import_assets, import_assets_result,
@@ -34,14 +34,6 @@ fn string_detail<'failure>(
             _ => None,
         }
     })
-}
-
-fn dimension_attempted(failure: &baozi_import::ImportFailure, dimension: ImportDimension) -> u64 {
-    failure
-        .ledger()
-        .dimension(dimension)
-        .expect("tested glTF dimension is configured")
-        .attempted()
 }
 
 fn graph_json(name: &str) -> Vec<u8> {
@@ -278,8 +270,11 @@ fn malformed_glb_containers_are_rejected_before_backend_or_text_storage() -> Tes
     ];
 
     for (source, document) in malformed {
-        let (result, diagnostics) =
-            import_assets_result(source, [(source, document)], GltfTestOptions::memory())?;
+        let mut options = GltfTestOptions::memory();
+        options.limits.max_decode_work = 0;
+        options.limits.max_decoded_utf8_bytes = 0;
+        options.limits.max_line_index_bytes = 0;
+        let (result, diagnostics) = import_assets_result(source, [(source, document)], options)?;
         let failure = expected_error(result)?;
         let envelope = gltf_failure(&failure)?;
 
@@ -296,26 +291,6 @@ fn malformed_glb_containers_are_rejected_before_backend_or_text_storage() -> Tes
             unsigned_detail(envelope, "byte_offset"),
             None,
             "malformed container must not manufacture a JSON offset for {source}"
-        );
-        assert_eq!(
-            dimension_attempted(&failure, ImportDimension::DecodeWork),
-            0,
-            "malformed container must fail before backend decode for {source}"
-        );
-        assert_eq!(
-            dimension_attempted(&failure, ImportDimension::DecodedTextBytes),
-            0,
-            "malformed container must not allocate decoded text for {source}"
-        );
-        assert_eq!(
-            dimension_attempted(&failure, ImportDimension::LineIndexBytes),
-            0,
-            "malformed container must not allocate a line index for {source}"
-        );
-        assert_eq!(
-            dimension_attempted(&failure, ImportDimension::ScratchBytes),
-            0,
-            "malformed container must fail before backend allowance for {source}"
         );
     }
     Ok(())

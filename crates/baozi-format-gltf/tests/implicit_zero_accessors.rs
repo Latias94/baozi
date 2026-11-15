@@ -36,20 +36,7 @@ fn containers(document: &Value) -> TestResult<[(&'static str, Vec<u8>); 2]> {
 }
 
 fn assert_no_dependencies(report: &ImportReport) {
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(report.ledger().dimension(dimension).unwrap().attempted(), 0);
-    }
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
+    assert!(report.resources().requests().is_empty());
 }
 
 #[test]
@@ -232,14 +219,6 @@ fn authored_byte_offset_is_invalid_without_a_view_even_for_unused_or_sparse_acce
                         GltfFailureCode::InvalidAccessor,
                         Some("without bufferView must not define byteOffset"),
                     )?;
-                    assert_eq!(
-                        failure
-                            .ledger()
-                            .dimension(ImportDimension::DependencyReference)
-                            .unwrap()
-                            .attempted(),
-                        0
-                    );
                 }
             }
         }
@@ -629,15 +608,6 @@ fn implicit_logical_counts_are_admitted_before_any_vertex_materialization() -> T
             ))
         );
         assert!(failure.source_scope_record().is_none());
-        for dimension in [
-            ImportDimension::DependencyReference,
-            ImportDimension::DependencyBytes,
-        ] {
-            assert_eq!(
-                failure.ledger().dimension(dimension).unwrap().attempted(),
-                0
-            );
-        }
     }
 
     let count = (usize::MAX as u64) / 12 + 1;
@@ -684,12 +654,8 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
     let (report, diagnostics) =
         import_assets(SOURCE, [(SOURCE, bytes.clone())], GltfTestOptions::memory())?;
     assert!(diagnostics.is_empty());
-    let peak = report.ledger().peak_live_bytes();
-    let work = report
-        .ledger()
-        .dimension(ImportDimension::WorkUnits)
-        .unwrap()
-        .attempted();
+    let peak = report.resource_usage().peak_live_bytes();
+    let work = report.resource_usage().attempted_work();
     assert!(peak > 0 && work > 0);
     drop(report);
 
@@ -697,7 +663,7 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
     exact.limits.max_live_bytes = peak;
     let (report, diagnostics) = import_assets(SOURCE, [(SOURCE, bytes.clone())], exact.clone())?;
     assert!(diagnostics.is_empty());
-    assert_eq!(report.ledger().peak_live_bytes(), peak);
+    assert_eq!(report.resource_usage().peak_live_bytes(), peak);
     drop(report);
 
     exact.limits.max_live_bytes = peak - 1;
@@ -716,20 +682,13 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
         )),
         "{failure:?}"
     );
-    assert!(failure.ledger().peak_live_bytes() < peak);
+    assert!(failure.resource_usage().peak_live_bytes() < peak);
 
     let mut exact_work = GltfTestOptions::memory();
     exact_work.limits.max_work_units = work;
     let (report, diagnostics) = import_assets(SOURCE, [(SOURCE, bytes.clone())], exact_work)?;
     assert!(diagnostics.is_empty());
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .attempted(),
-        work
-    );
+    assert_eq!(report.resource_usage().attempted_work(), work);
 
     let mut below_work = GltfTestOptions::memory();
     below_work.limits.max_work_units = work - 1;
@@ -748,14 +707,7 @@ fn zero_materialization_obeys_live_storage_and_work_limits_and_releases_failure_
         )),
         "{failure:?}"
     );
-    assert!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .attempted()
-            >= work
-    );
+    assert!(failure.resource_usage().attempted_work() >= work);
     Ok(())
 }
 

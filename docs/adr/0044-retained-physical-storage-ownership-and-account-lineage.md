@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-27
-updated: 2026-11-15
+updated: 2026-11-16
 authors:
   - Codex
 decision_type: architecture
@@ -152,7 +152,7 @@ allocation, without refunding live bytes. Pre-completion rollback upgrades that 
 after actual destruction. Direct completion checks private work/storage quiescence, retires retained
 attribution and destroys the original ledger before exposing returned owners. Published storage keeps
 no strong ledger or control edge. Its later destruction frees actual storage without revising the
-completed snapshot or charging a later invocation.
+completed resource observations or charging a later invocation.
 
 Attribution erases producer labels only; its private Arc/Weak coercion adds no allocation or header.
 Reservations still belong to their original ledger. Published Scene tables acquire no
@@ -160,9 +160,9 @@ Import/Postprocess accounting parameters. Leaked live storage cannot recover act
 budget merely by losing its original handle; there is no promise of global tracking after completion.
 Panic hooks, double panic, abort, process exit and OOM remain process-level boundaries.
 
-The originally admitted dense terminal snapshot moves into `RetainedStorage<LedgerSnapshot>`;
-Import retains that backing with its report, while Postprocess copies work and peak facts and promptly
-releases it. Target/Corner/Face buffers retain their own storage owners; Space facts remain inline.
+Both Import and Postprocess retain only the original invocation's work and peak scalars. Completion
+creates no dimension snapshot, terminal backing or physical attribution for those inline facts.
+Target/Corner/Face buffers retain their own storage owners; Space facts remain inline.
 Either Scene/report drop order preserves readable surviving owners and the same release order.
 
 ### Local Completion and Identity
@@ -175,12 +175,11 @@ source nor execution borrows escape into candidates or completion. Build does no
 independently pairable Scene or raw operation. Generation-qualified targets and actual domain
 relationships remain checked without duplicate pointer certificates or `BoundSourceSeal`.
 
-The concrete operation directly owns its coordinator, lifecycle cells and terminal-storage
-reservation. There is no intervening raw owning aggregate or raw finished-result handoff.
-Execution parts borrow that same state. On consuming failure, unwind or abandonment, the owner
-discards unused snapshot backing, destroys coordinator ownership, then releases terminal storage.
-Successful completion destroys the coordinator before exposing output and binds the same admitted
-terminal storage to the extracted snapshot.
+The concrete operation directly owns its coordinator and lifecycle cells. There is no intervening
+raw owning aggregate, raw finished-result handoff or terminal-snapshot reservation. Execution parts
+borrow that same state. Failure, unwind and abandonment destroy actual owned payloads with their
+original attribution. Successful completion extracts the scalar facts and destroys the coordinator
+before exposing returned storage owners.
 
 The private candidate origin retains the original `LedgerIdentity`; another invocation cannot finish
 it, even for the same source. Its checked identity sequence never wraps. Core separately owns sealed

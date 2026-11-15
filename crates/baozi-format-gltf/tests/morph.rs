@@ -2,7 +2,7 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{MorphDeltaSemantic, Vec3};
-use baozi_import::{ImportCause, ImportDimension, ImportReport, ScopeAbortCause};
+use baozi_import::{ImportCause, ImportReport, ScopeAbortCause};
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
     GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, assert_resource_limit,
@@ -148,12 +148,6 @@ fn assert_morphs(report: &ImportReport) {
     assert_eq!(instances.len(), 2);
     assert_eq!(instances[0].morph_weights(), Some([0.75, 0.5].as_slice()));
     assert_eq!(instances[1].morph_weights(), None);
-    let cells = report
-        .ledger()
-        .dimension(ImportDimension::MorphCells)
-        .unwrap();
-    assert_eq!(cells.attempted(), MORPH_CELLS as u64);
-    assert_eq!(cells.attempted(), MORPH_CELLS as u64);
 }
 
 #[test]
@@ -236,10 +230,12 @@ fn malformed_morph_contracts_fail_before_sidecar_io() -> TestResult<()> {
         let (mut document, _) = fixture();
         document["buffers"][0]["uri"] = json!("unavailable.bin");
         mutate(&mut document);
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
         let (result, _) = import_assets_result(
             "morph.gltf",
             [("morph.gltf", serde_json::to_vec(&document)?)],
-            sidecar_options(),
+            options,
         )?;
         let error = expected_error(result)?;
         let code = if (5..=7).contains(&case) {
@@ -248,14 +244,6 @@ fn malformed_morph_contracts_fail_before_sidecar_io() -> TestResult<()> {
             GltfFailureCode::InvalidDocument
         };
         assert_gltf_failure(&error, code, None)?;
-        assert_eq!(
-            error
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .unwrap()
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }
@@ -266,6 +254,7 @@ fn morph_cells_over_limit_fail_before_sidecar_io() -> TestResult<()> {
     document["buffers"][0]["uri"] = json!("unavailable.bin");
     let mut options = sidecar_options();
     options.limits.max_morph_cells = MORPH_CELLS - 1;
+    options.limits.max_dependency_references = 0;
     let (result, _) = import_assets_result(
         "morph.gltf",
         [("morph.gltf", serde_json::to_vec(&document)?)],
@@ -273,14 +262,6 @@ fn morph_cells_over_limit_fail_before_sidecar_io() -> TestResult<()> {
     )?;
     let error = expected_error(result)?;
     assert_resource_limit(&error, "max_morph_cells");
-    assert_eq!(
-        error
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .unwrap()
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -357,7 +338,7 @@ fn unselected_morph_payloads_do_not_enter_resource_closure() -> TestResult<()> {
 }
 
 #[test]
-fn cancellation_keeps_the_completed_morph_prefix() -> TestResult<()> {
+fn cancellation_after_morph_selection_preserves_the_original_scene() -> TestResult<()> {
     let (document, binary) = fixture();
     let bytes = glb(&document, &binary);
     let (control, polls) = controlled_import(None);
@@ -367,12 +348,10 @@ fn cancellation_keeps_the_completed_morph_prefix() -> TestResult<()> {
         GltfTestOptions::memory(),
         control,
     )?;
-    result?;
-    let mut low = 1;
-    let mut high = polls.load(Ordering::SeqCst);
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let (control, _) = controlled_import(Some(middle));
+    let retained = result?;
+    let mut cancelled = None;
+    for cancel_on in 1..=polls.load(Ordering::SeqCst) {
+        let (control, _) = controlled_import(Some(cancel_on));
         let (result, _) = import_assets_result_with_control(
             "morph.glb",
             [("morph.glb", bytes.clone())],
@@ -380,34 +359,15 @@ fn cancellation_keeps_the_completed_morph_prefix() -> TestResult<()> {
             control,
         )?;
         let error = expected_error(result)?;
-        if error
-            .ledger()
-            .dimension(ImportDimension::MorphCells)
-            .unwrap()
-            .attempted()
-            >= 15
-        {
-            high = middle;
-        } else {
-            low = middle + 1;
+        if error.source_scope_record().is_some() {
+            cancelled = Some(error);
+            break;
         }
     }
-    let (control, _) = controlled_import(Some(low));
-    let (result, _) = import_assets_result_with_control(
-        "morph.glb",
-        [("morph.glb", bytes)],
-        GltfTestOptions::memory(),
-        control,
-    )?;
-    let error = expected_error(result)?;
+    let error = cancelled.expect("cancellation after source selection");
     assert!(
         matches!(error.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::Control(ControlCause::Cancelled { origin: CancellationOrigin::Signal })))
     );
-    let cells = error
-        .ledger()
-        .dimension(ImportDimension::MorphCells)
-        .unwrap();
-
-    assert!((15..(MORPH_CELLS - 2) as u64).contains(&cells.attempted()));
+    assert_morphs(&retained);
     Ok(())
 }

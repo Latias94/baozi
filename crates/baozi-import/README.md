@@ -22,8 +22,10 @@ Each execution of an `ImportPlan` applies its own limits. Published Scenes and e
 their immutable storage without retaining an operation, control observer or persistent quota
 account. A plan has no retained-result count limit. Multiple completed results can together
 exceed any one invocation's storage budget; aggregate application retention is outside this
-contract. Terminal ledgers retain invocation peaks, per-dimension attempted and consumed work,
-and the original terminal cause.
+contract. `resource_usage()` retains the invocation/scratch peaks, attempted and host-observed
+completed general work, and the original terminal cause. Parser admissions do not claim that an
+arbitrary parser body completed. No full numerical report is allocated or retained; actual
+dimension/value/limit details remain in typed budget failures.
 
 `ImportRunError::Finalization` retains the original `StoreCompletionError<ImportDimension>`:
 `Ledger(LedgerCause<ImportDimension>)`. The complete typed Ledger cause remains available through

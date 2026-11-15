@@ -25,10 +25,9 @@ use baozi_import::authoring::{
 use baozi_import::{
     CauseOwner, CompiledOptions, DependencyRequirement, DependencyRoleId, DetectionOutcome,
     DetectionResult, DetectionScope, Format, FormatDescriptor, FormatEncoding, ImportCause,
-    ImportDimension, ImportOperationControl, ImportReport, ImportRequest, ImportResult,
-    NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult,
-    ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope, RegistryBuilder,
-    ScopeAbortCause,
+    ImportOperationControl, ImportReport, ImportRequest, ImportResult, NoFormatOptions,
+    OptionCompileError, OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint,
+    RegistryBuildLimits, RegistryBuildScope, RegistryBuilder, ScopeAbortCause,
 };
 use baozi_io::{
     AssetIo, AssetOpenError, AssetOpenWorkError, AssetPath, AuthorityDomain,
@@ -453,15 +452,8 @@ fn repeated_registration_reuses_one_resource_identity_and_snapshot() {
     );
     assert_eq!(repeated.scene().profile_resource_count(), 3);
     assert_eq!(
-        repeated
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .consumed(),
-        once.ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .consumed(),
+        repeated.resource_usage().consumed_work(),
+        once.resource_usage().consumed_work(),
         "registration reuses the acquired snapshot without additional parser work"
     );
 }

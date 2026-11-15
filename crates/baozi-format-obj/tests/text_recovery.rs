@@ -278,22 +278,7 @@ fn all_recovery_gates_apply_ordered_primary_evidence() -> TestResult<()> {
         ImportLossDisposition::Applied
     );
     assert_eq!(report.loss_evidence()[0].source().as_str(), "recovered.obj");
-    assert!(
-        report
-            .ledger()
-            .dimension(ImportDimension::DecodedTextBytes)
-            .expect("decoded text dimension is configured")
-            .peak_live_bytes()
-            > 0
-    );
-    assert!(
-        report
-            .ledger()
-            .dimension(ImportDimension::LineIndexBytes)
-            .expect("replacement metadata dimension is configured")
-            .peak_live_bytes()
-            > 0
-    );
+    assert!(report.resource_usage().peak_live_bytes() > 0);
     Ok(())
 }
 
@@ -521,14 +506,6 @@ fn comments_drop_invalid_bytes_without_false_loss() -> TestResult<()> {
     let report = import_recovered_obj(&bytes)?;
     assert!(report.loss_evidence().is_empty());
     assert!(report.diagnostics().is_empty());
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::RecoveryCount)
-            .expect("recovery count dimension is configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -670,17 +647,6 @@ fn recovery_remains_strict_in_obj_keyword_numeric_smoothing_and_face_syntax() ->
         assert_invalid_utf8(&failure, *offset);
         assert!(failure.diagnostics().is_empty());
         assert!(failure.loss_evidence().is_empty());
-        for dimension in [
-            ImportDimension::RecoveryCount,
-            ImportDimension::RecoveryRawBytes,
-        ] {
-            let recovery = failure
-                .ledger()
-                .dimension(dimension)
-                .expect("recovery evidence remains queryable");
-            assert_eq!(recovery.attempted(), 0);
-            assert_eq!(recovery.consumed(), 0);
-        }
     }
     Ok(())
 }

@@ -29,21 +29,13 @@ fn limits() -> LedgerLimits<Dimension> {
 fn test_ledger(limits: LedgerLimits<Dimension>) -> Ledger<Owner, Dimension> {
     Ledger::try_new(limits).unwrap()
 }
-fn storage_backings<D>(storage: &DynamicStorage<D>) -> [(usize, usize, usize); 2] {
+fn storage_backing<D>(storage: &DynamicStorage<D>) -> (usize, usize, usize) {
     let state = storage.read();
-    [
-        (
-            state.dimensions.as_ptr() as usize,
-            state.dimensions.len(),
-            state.dimensions.capacity(),
-        ),
-        state
-            .dimension_snapshot_staging
-            .as_ref()
-            .map_or((0, 0, 0), |staging| {
-                (staging.as_ptr() as usize, staging.len(), staging.capacity())
-            }),
-    ]
+    (
+        state.dimensions.as_ptr() as usize,
+        state.dimensions.len(),
+        state.dimensions.capacity(),
+    )
 }
 
 #[test]
@@ -66,7 +58,7 @@ fn ledger_owner_identities_stop_at_exhaustion_without_reuse() {
 fn zero_byte_tokens_admit_one_shared_payload_and_preserve_existing_backing() {
     let mut ledger = test_ledger(limits());
     let before = ledger.state.read().current_administrative_bytes;
-    let backings = storage_backings(&ledger.state);
+    let backing = storage_backing(&ledger.state);
     let shared_bytes = size_of::<Mutex<Option<LedgerState<Dimension>>>>() as u64;
     ledger.state.write().evidence_byte_limit = before + shared_bytes - 1;
     assert_eq!(
@@ -80,7 +72,7 @@ fn zero_byte_tokens_admit_one_shared_payload_and_preserve_existing_backing() {
         }
     );
     assert!(matches!(ledger.state, DynamicStorage::Inline(Some(_))));
-    assert_eq!(storage_backings(&ledger.state), backings);
+    assert_eq!(storage_backing(&ledger.state), backing);
     assert_eq!(ledger.state.read().current_administrative_bytes, before);
     assert_eq!(ledger.state.read().active_reservations, 0);
 
@@ -96,7 +88,7 @@ fn zero_byte_tokens_admit_one_shared_payload_and_preserve_existing_backing() {
         ledger.state.shared().unwrap(),
         first.core.owner.as_ref().unwrap()
     ));
-    assert_eq!(storage_backings(&ledger.state), backings);
+    assert_eq!(storage_backing(&ledger.state), backing);
     assert_eq!(ledger.state.read().current_live_bytes, 0);
     assert_eq!(ledger.state.read().active_reservations, 2);
     assert_eq!(
@@ -451,14 +443,14 @@ fn reservation_resize_is_atomic_at_both_live_limits_and_keeps_original_owner() {
 #[test]
 fn invalid_storage_position_has_no_promotion_or_numeric_effects() {
     let mut ledger = test_ledger(limits());
-    let before = storage_backings(&ledger.state);
+    let before = storage_backing(&ledger.state);
     let administrative = ledger.known_administrative_bytes(0);
     assert!(matches!(
         ledger.reserve(2, 0),
         Err(LedgerCause::UnknownPosition { position: 2 })
     ));
     assert!(matches!(ledger.state, DynamicStorage::Inline(_)));
-    assert_eq!(storage_backings(&ledger.state), before);
+    assert_eq!(storage_backing(&ledger.state), before);
     assert_eq!(ledger.known_administrative_bytes(0), administrative);
     assert_eq!(ledger.state.read().active_reservations, 0);
     assert!(matches!(
@@ -525,11 +517,12 @@ fn finalization_never_enters_the_evidence_allocator() {
             ledger.dimension_state(BYTES).unwrap().current_live_bytes(),
             u64::from(retain)
         );
-        let (snapshot, cause) = ledger.take_terminal_snapshot(0).unwrap();
-        assert_eq!(
-            ledger.known_administrative_bytes(0),
-            Some(expected - snapshot.owned_backing_capacity().unwrap())
-        );
+        let (usage, cause) = ledger
+            .take_terminal_resource_usage(0, RECORDS, BYTES)
+            .unwrap();
+        assert_eq!(usage.peak_live_bytes(), 1);
+        assert_eq!(usage.peak_staging_bytes(), 1);
+        assert_eq!(ledger.known_administrative_bytes(0), Some(expected));
         assert!(test_evidence_allocation_failure_is_armed());
         assert_eq!(cause.is_some(), retain);
         test_set_evidence_allocation_failure(false);
@@ -630,7 +623,9 @@ fn actual_progress_growth_failure_restores_owned_capacity_and_latches_control() 
         }
         assert_eq!(coordinator.poll(), Err(error));
         assert_eq!(coordinator.known_administrative_bytes(), Some(before));
-        let (_snapshot, cause) = coordinator.take_terminal_snapshot().unwrap();
+        let (_, cause) = coordinator
+            .take_terminal_resource_usage(RECORDS, BYTES)
+            .unwrap();
         assert!(cause.is_none());
     }
 }

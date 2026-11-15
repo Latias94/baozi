@@ -3,9 +3,9 @@ mod common;
 use baozi_core::AnimationExtrapolation;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    AnimationInterpolation, AnimationTarget, ImportCause, ImportDiagnostic, ImportDimension,
-    ImportFailure, ImportLossDisposition, ImportLossKind, ImportReport, ImportResult, LossPolicy,
-    ScopeAbortCause, SourceScopeEntityKind,
+    AnimationInterpolation, AnimationTarget, ImportCause, ImportDiagnostic, ImportFailure,
+    ImportLossDisposition, ImportLossKind, ImportReport, ImportResult, LossPolicy, ScopeAbortCause,
+    SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
@@ -84,15 +84,6 @@ fn glb(document: &Value, binary: &[u8]) -> Vec<u8> {
     )
 }
 
-fn assert_cells(report: &ImportReport, expected: u64) {
-    let cells = report
-        .ledger()
-        .dimension(ImportDimension::AnimationCells)
-        .unwrap();
-    assert_eq!(cells.attempted(), expected);
-    assert_eq!(cells.attempted(), expected);
-}
-
 #[test]
 fn shared_mesh_channels_target_distinct_instances_in_source_channel_order() -> TestResult<()> {
     let (mut document, binary) = fixture("LINEAR", &WEIGHTS);
@@ -109,7 +100,6 @@ fn shared_mesh_channels_target_distinct_instances_in_source_channel_order() -> T
     )?;
     assert!(diagnostics.is_empty());
     assert!(report.loss_evidence().is_empty());
-    assert_cells(&report, 12);
     let scene = report.scene();
     let instances = scene.mesh_instances().collect::<Vec<_>>();
     assert_eq!(instances.len(), 2);
@@ -160,7 +150,6 @@ fn step_weights_allow_matrix_nodes_and_ignore_static_default_values() -> TestRes
         GltfTestOptions::memory(),
     )?;
     assert!(diagnostics.is_empty());
-    assert_cells(&report, ANIMATION_CELLS);
     let scene = report.scene();
     assert_eq!(
         scene.meshes().next().unwrap().default_morph_weights(),
@@ -184,7 +173,6 @@ fn cubic_weights_split_complete_width_two_triplets() -> TestResult<()> {
         GltfTestOptions::memory(),
     )?;
     assert!(diagnostics.is_empty());
-    assert_cells(&report, CUBIC_ANIMATION_CELLS);
     let channel = report
         .scene()
         .animation_clips()
@@ -309,7 +297,6 @@ fn normalized_integer_weights_support_the_exact_khronos_component_profile() -> T
             .unwrap();
         assert_eq!(channel.values(), &expected, "component {component}");
         assert_eq!(channel.value_width(), 2);
-        assert_cells(&report, ANIMATION_CELLS);
     }
     Ok(())
 }
@@ -350,22 +337,16 @@ fn malformed_weights_fail_before_external_output_io_or_cell_admission() -> TestR
         let (mut document, _) = fixture("LINEAR", &WEIGHTS);
         document["buffers"][0]["uri"] = json!("unavailable.bin");
         mutate(&mut document);
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
         let (result, diagnostics) = import_assets_result(
             "weights.gltf",
             [("weights.gltf", serde_json::to_vec(&document)?)],
-            sidecar_options(),
+            options,
         )?;
         let failure = expected_error(result)?;
         assert!(diagnostics.is_empty(), "mutation {index}");
         assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::AnimationCells)
-                .unwrap()
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }
@@ -390,14 +371,6 @@ fn duplicate_weights_reject_but_translation_and_weights_can_share_a_node() -> Te
         GltfFailureCode::InvalidDocument,
         Some("duplicate animation target"),
     )?;
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .unwrap()
-            .attempted(),
-        0
-    );
 
     let (mut document, mut binary) = fixture("LINEAR", &WEIGHTS);
     let offset = binary.len();
@@ -445,7 +418,7 @@ fn duplicate_weights_reject_but_translation_and_weights_can_share_a_node() -> Te
 }
 
 #[test]
-fn nonfinite_weights_and_cubic_tangents_preserve_consumed_prefixes() -> TestResult<()> {
+fn nonfinite_weights_and_cubic_tangents_preserve_typed_payload_failures() -> TestResult<()> {
     for (interpolation, output, scalar, invalid, reason, _expected_prefix) in [
         (
             "LINEAR",
@@ -499,10 +472,6 @@ fn nonfinite_weights_and_cubic_tangents_preserve_consumed_prefixes() -> TestResu
         let failure = expected_error(result)?;
         assert!(diagnostics.is_empty());
         assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, Some(reason))?;
-        let _cells = failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .unwrap();
     }
     Ok(())
 }
@@ -524,10 +493,10 @@ fn weights_animation_budget_admits_all_scalar_cells_before_reading() -> TestResu
         let failure = expected_error(result)?;
         assert!(diagnostics.is_empty());
         assert_resource_limit(&failure, "max_animation_cells");
-        let _cells = failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .unwrap();
+        assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+            if matches!(abort.cause(), ScopeAbortCause::ResourceLimit {
+                resource: "max_animation_cells", limit
+            } if *limit == total - 1)));
     }
     Ok(())
 }
@@ -595,7 +564,6 @@ fn selected_weights_keep_external_outputs_and_omitted_input_duration_closure() -
         report.loss_evidence()[0].disposition(),
         ImportLossDisposition::Applied
     );
-    assert_cells(&report, 8);
     let scene = report.scene();
     let clip = scene.animation_clips().next().unwrap();
     assert_eq!(clip.duration(), 3.0);
@@ -645,7 +613,6 @@ fn entirely_omitted_weights_do_not_load_output_buffers_or_publish_clips() -> Tes
     assert!(diagnostics.is_empty());
     assert!(report.loss_evidence().is_empty());
     assert_eq!(report.scene().animation_clip_count(), 0);
-    assert_cells(&report, 0);
     let record = report.source_scope_record().unwrap();
     assert_eq!(
         record.counts(SourceScopeEntityKind::Animation).selected(),
@@ -685,7 +652,7 @@ fn assert_signal_cancelled(failure: &ImportFailure) {
 }
 
 #[test]
-fn weight_materialization_cancellation_keeps_prefix_and_releases_all_storage() -> TestResult<()> {
+fn weight_materialization_cancellation_is_between_real_output_errors() -> TestResult<()> {
     // More than one poll interval ensures cancellation can occur inside a weight vector stream.
     let output = [0.25_f32, -0.5].repeat(4_097);
     let (mut document, mut binary) = fixture("LINEAR", &output);
@@ -706,28 +673,39 @@ fn weight_materialization_cancellation_keeps_prefix_and_releases_all_storage() -
     let (calibration, diagnostics, total_polls) = controlled_weights_result(&bytes, None)?;
     assert!(diagnostics.is_empty());
     let report = calibration?;
-    assert_cells(&report, 12_291);
-    drop(report);
-    let mut cancelled = None;
-    for cancel_on in 1..=total_polls {
-        let (result, diagnostics, polls) = controlled_weights_result(&bytes, Some(cancel_on))?;
+    let mut boundaries = Vec::new();
+    for offset in [output_offset, binary.len() - 4] {
+        let mut malformed_binary = binary.clone();
+        malformed_binary[offset..offset + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        let malformed = glb(&document, &malformed_binary);
+        let (result, diagnostics, polls) = controlled_weights_result(&malformed, None)?;
         assert!(diagnostics.is_empty());
-        let failure = match result {
-            Ok(_) => continue,
-            Err(error) => error.into_operation_failure()?,
-        };
-        assert_eq!(polls, cancel_on);
-        assert_signal_cancelled(&failure);
-        let cells = failure
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .unwrap();
-        if cells.attempted() > 4_097 && cells.attempted() < 12_291 {
-            cancelled = Some(failure);
-            break;
-        }
+        assert_gltf_failure(
+            &expected_error(result)?,
+            GltfFailureCode::InvalidDocument,
+            Some("non-finite animation value"),
+        )?;
+        boundaries.push((polls, malformed));
     }
-    let failure = cancelled.expect("a calibrated poll cancels within scalar weight output");
-    assert!(failure.source_scope_record().is_some());
+    let cancel_on = boundaries[0].0 + (boundaries[1].0 - boundaries[0].0) / 2;
+    assert!(boundaries[0].0 < cancel_on && cancel_on < boundaries[1].0);
+    assert!(cancel_on < total_polls);
+    for document in [&bytes, &boundaries[1].1] {
+        let (result, diagnostics, polls) = controlled_weights_result(document, Some(cancel_on))?;
+        assert!(diagnostics.is_empty());
+        assert_eq!(polls, cancel_on);
+        let failure = expected_error(result)?;
+        assert_signal_cancelled(&failure);
+        assert!(failure.source_scope_record().is_some());
+    }
+    let channel = report
+        .scene()
+        .animation_clips()
+        .next()
+        .unwrap()
+        .channel(0)
+        .unwrap();
+    assert_eq!(channel.key_times().len(), 4_097);
+    assert_eq!(channel.values().len(), 2 * 4_097);
     Ok(())
 }

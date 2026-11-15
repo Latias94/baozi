@@ -88,13 +88,10 @@ pub(super) fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
             .all(|attribute| attribute.semantic() != AttributeSemanticRef::Texcoord(0))
     );
     drop(scene);
-    let work: baozi::ImportDimensionSnapshot = evidence
-        .ledger()
-        .dimension(baozi::ImportDimension::WorkUnits)
-        .expect("successful import retains its resource report");
-    assert!(work.consumed() > 0);
+    let resource_usage: &baozi::ImportResourceUsage = evidence.resource_usage();
+    assert!(resource_usage.consumed_work() > 0);
     // Parser admission counts attempts; host-observed IO and canonical work complete separately.
-    assert!(work.attempted() > work.consumed());
+    assert!(resource_usage.attempted_work() > resource_usage.consumed_work());
     assert_loss(
         evidence.loss_evidence(),
         evidence.diagnostics(),

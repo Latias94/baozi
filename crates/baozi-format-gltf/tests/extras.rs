@@ -364,13 +364,5 @@ fn oversized_selected_extras_fail_before_any_dependency_reference() -> TestResul
     )?;
     let error = expected_error(result)?;
     common::assert_resource_limit(&error, "max_canonical_string_bytes");
-    assert_eq!(
-        error
-            .ledger()
-            .dimension(baozi_import::ImportDimension::DependencyReference)
-            .unwrap()
-            .attempted(),
-        0
-    );
     Ok(())
 }

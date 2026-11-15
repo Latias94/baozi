@@ -152,6 +152,7 @@ impl Format for WorkImporter {
                     context.charge_batch([
                         (ImportWorkClass::Records, 1),
                         (ImportWorkClass::Tokens, chunk.len() as u64),
+                        (ImportWorkClass::WorkUnits, chunk.len() as u64),
                     ])?;
                     context.extend(&mut decoded, chunk)?;
                     self.observation.writes.fetch_add(1, Ordering::SeqCst);
@@ -238,6 +239,7 @@ impl Format for WorkImporter {
                     context.charge_batch([
                         (ImportWorkClass::Records, 2),
                         (ImportWorkClass::Tokens, 6),
+                        (ImportWorkClass::WorkUnits, 6),
                     ])?;
                 } else {
                     context.charge(ImportWorkClass::Tokens, 1)?;
@@ -363,17 +365,20 @@ fn assert_released(observation: &Observation) {
 
 #[test]
 fn bounded_batches_use_direct_storage_and_publish_owned_output() {
-    let (report, observation) = run(Case::Batches, ResourceLimits::default());
+    let mut limits = ResourceLimits::default();
+    limits.max_tokens = 6;
+    limits.max_records = 3;
+    let (report, observation) = run(Case::Batches, limits);
     let report = report.unwrap();
     assert_eq!(observation.writes.load(Ordering::SeqCst), 3);
     assert_eq!(observation.owned_drops.load(Ordering::SeqCst), 1);
     assert_eq!(observation.submitted.load(Ordering::SeqCst), 1);
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
-    for (dimension, expected) in [(ImportDimension::Tokens, 6), (ImportDimension::Records, 3)] {
-        let evidence = report.ledger().dimension(dimension).unwrap();
-        assert_eq!(evidence.attempted(), expected);
-        assert_eq!(evidence.consumed(), 0, "parser admission is not completion");
-    }
+    assert_eq!(
+        report.resource_usage().attempted_work() - report.resource_usage().consumed_work(),
+        6,
+        "admitting source batches must not claim their unobserved parser bodies completed"
+    );
     let (scene, _) = report.into_parts();
     assert_eq!(scene.nodes().count(), 0);
     assert!(scene.roots().next().is_none());
@@ -381,11 +386,14 @@ fn bounded_batches_use_direct_storage_and_publish_owned_output() {
 
 #[test]
 fn zero_batch_charges_do_not_invent_source_elements() {
-    let (report, _) = run(Case::Zero, ResourceLimits::default());
+    let mut limits = ResourceLimits::default();
+    limits.max_tokens = 0;
+    limits.max_records = 0;
+    let (report, observation) = run(Case::Zero, limits);
     let report = report.unwrap();
-    for dimension in [ImportDimension::Tokens, ImportDimension::Records] {
-        assert_eq!(report.ledger().dimension(dimension).unwrap().attempted(), 0);
-    }
+    assert_eq!(observation.writes.load(Ordering::SeqCst), 0);
+    assert_eq!(observation.submitted.load(Ordering::SeqCst), 1);
+    assert_eq!(report.scene().node_count(), 0);
 }
 
 #[test]
@@ -393,17 +401,9 @@ fn exact_batch_budget_succeeds_and_one_less_stops_before_the_next_write() {
     let mut limits = ResourceLimits::default();
     limits.max_tokens = 6;
     let (report, observation) = run(Case::Batches, limits.clone());
-    let report = report.expect("six tokens admit all three bounded source batches");
+    report.expect("six tokens admit all three bounded source batches");
     assert_eq!(observation.writes.load(Ordering::SeqCst), 3);
     assert_eq!(observation.submitted.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::Tokens)
-            .unwrap()
-            .attempted(),
-        6
-    );
 
     limits.max_tokens = 5;
     let (failure, observation) = run(Case::Batches, limits);
@@ -412,21 +412,17 @@ fn exact_batch_budget_succeeds_and_one_less_stops_before_the_next_write() {
     assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
     assert!(matches!(failure.cause(), ImportCause::Scope(abort)
     if matches!(abort.cause(), ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
-        dimension: ImportDimension::Tokens, limit: 5, ..
+        dimension: ImportDimension::Tokens, value: 6, limit: 5, ..
     }))));
-    let tokens = failure.ledger().dimension(ImportDimension::Tokens).unwrap();
-    assert_eq!(tokens.attempted(), 6);
-    assert_eq!(
-        tokens.consumed(),
-        0,
-        "admission must not fabricate parser completion"
-    );
     assert_released(&observation);
 }
 
 #[test]
 fn syntax_failure_inside_an_admitted_batch_does_not_claim_body_completion() {
-    let (failure, observation) = run(Case::SyntaxError, ResourceLimits::default());
+    let mut limits = ResourceLimits::default();
+    limits.max_tokens = 6;
+    limits.max_records = 2;
+    let (failure, observation) = run(Case::SyntaxError, limits);
     let failure = failure.unwrap_err();
     assert_eq!(observation.writes.load(Ordering::SeqCst), 1);
     assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
@@ -434,15 +430,11 @@ fn syntax_failure_inside_an_admitted_batch_does_not_claim_body_completion() {
         panic!("the original syntax failure must remain format-owned");
     };
     assert_eq!(envelope.code(), "test.direct_format");
-    for (dimension, admitted) in [(ImportDimension::Tokens, 6), (ImportDimension::Records, 2)] {
-        let evidence = failure.ledger().dimension(dimension).unwrap();
-        assert_eq!(evidence.attempted(), admitted);
-        assert_eq!(
-            evidence.consumed(),
-            0,
-            "an admitted batch can fail after one source action"
-        );
-    }
+    assert_eq!(
+        failure.resource_usage().attempted_work() - failure.resource_usage().consumed_work(),
+        6,
+        "the admitted source batch must remain uncompleted after its first action fails"
+    );
     assert_released(&observation);
 }
 
@@ -460,6 +452,20 @@ fn admission_rejects_before_source_work_and_swallowed_failures_stay_terminal() {
             assert!(
                 matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::ResourceLimit { resource: "line-bytes", .. }))
             );
+        } else {
+            assert!(matches!(
+                failure.cause(),
+                ImportCause::Scope(abort)
+                    if matches!(
+                        abort.cause(),
+                        ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                            dimension: ImportDimension::Tokens,
+                            value: 2,
+                            limit: 1,
+                            ..
+                        })
+                    )
+            ));
         }
         assert_released(&observation);
     }
@@ -475,14 +481,6 @@ fn cancellation_between_batches_blocks_later_work_and_submission() {
         matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::Control(_)))
     );
     assert_eq!(failure.cause().owner(), CauseOwner::Operation);
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::Tokens)
-            .unwrap()
-            .attempted(),
-        1
-    );
     assert_released(&observation);
 }
 
@@ -492,14 +490,6 @@ fn progress_reports_survive_without_execution_frames() {
     let report = report.unwrap();
     assert_eq!(*observation.progress.lock().unwrap(), [0, 1, 2]);
     assert_eq!(observation.writes.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::Tokens)
-            .unwrap()
-            .attempted(),
-        2
-    );
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
 }
 
@@ -523,14 +513,6 @@ fn observer_cancellation_and_panic_stop_reuse_without_publishing() {
             matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::Control(cause) if cause == &expected))
         );
         assert_eq!(failure.cause().owner(), CauseOwner::Operation);
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::Tokens)
-                .unwrap()
-                .attempted(),
-            1
-        );
         assert_released(&observation);
     }
 }

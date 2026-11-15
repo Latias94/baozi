@@ -240,8 +240,8 @@ pub fn snapshot_line_containing<'snapshot>(
 }
 
 pub fn assert_requested_terminal_failure(failure: &ImportFailure) {
-    let ImportTerminalCause::Failure(terminal) = failure.ledger().terminal_cause() else {
-        panic!("failed import published a successful ledger terminal cause")
+    let ImportTerminalCause::Failure(terminal) = failure.resource_usage().terminal_cause() else {
+        panic!("failed import published a successful resource usage terminal cause")
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Requested);
 }

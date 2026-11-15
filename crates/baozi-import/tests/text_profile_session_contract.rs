@@ -238,18 +238,6 @@ fn assert_conformance_gate(failure: &ImportFailure) {
         failure.last_completed().phase(),
         ImportPhase::SelectionCompleted
     );
-    for dimension in [
-        ImportDimension::RecoveryCount,
-        ImportDimension::LossEvidenceCount,
-        ImportDimension::DiagnosticCount,
-    ] {
-        let evidence = failure
-            .ledger()
-            .dimension(dimension)
-            .expect("recovery evidence dimension must exist");
-        assert_eq!(evidence.attempted(), 1);
-        assert_eq!(evidence.consumed(), 1);
-    }
 }
 
 fn assert_recovery_disposition(
@@ -420,17 +408,11 @@ fn selected_text_profile_freezes_per_dimension_minima_without_raising_request_li
             .expect("a cloned plan must start a fresh ledger before selected-limit tightening");
 
         assert_eq!(parse_calls.load(Ordering::Acquire), 2);
-        let first_primary = first
-            .ledger()
-            .dimension(ImportDimension::PrimaryBytes)
-            .expect("first primary byte dimension");
-        let second_primary = second
-            .ledger()
-            .dimension(ImportDimension::PrimaryBytes)
-            .expect("second primary byte dimension");
-        assert_eq!(first_primary.attempted(), SOURCE_BYTES.len() as u64);
-        assert_eq!(second_primary.attempted(), first_primary.attempted());
-        assert_eq!(second_primary.consumed(), first_primary.consumed());
+        assert_eq!(
+            first.resources().acquired()[0].byte_length(),
+            SOURCE_BYTES.len() as u64
+        );
+        assert_eq!(first.resource_usage(), second.resource_usage());
         let effective = captured_limits
             .lock()
             .expect("captured-limit mutex must remain available")
@@ -481,12 +463,6 @@ fn primary_bytes_over_text_profile_raw_cap_fail_before_parser_entry() {
         failure.last_completed().phase(),
         ImportPhase::SelectionCompleted
     );
-    let primary = failure
-        .ledger()
-        .dimension(ImportDimension::PrimaryBytes)
-        .expect("primary byte dimension must exist");
-    assert_eq!(primary.attempted(), SOURCE_BYTES.len() as u64);
-    assert_eq!(primary.consumed(), SOURCE_BYTES.len() as u64);
 }
 
 struct CountingReader {
@@ -592,12 +568,10 @@ fn successful_primary_bind_freezes_backend_hard_cap_into_parse_scope_limits() {
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
-    let primary = report
-        .ledger()
-        .dimension(ImportDimension::PrimaryBytes)
-        .expect("primary byte dimension must exist");
-    assert_eq!(primary.attempted(), SOURCE_BYTES.len() as u64);
-    assert_eq!(primary.consumed(), SOURCE_BYTES.len() as u64);
+    assert_eq!(
+        report.resources().acquired()[0].byte_length(),
+        SOURCE_BYTES.len() as u64
+    );
 }
 
 #[test]
@@ -648,11 +622,4 @@ fn lower_backend_hard_cap_wins_on_primary_open_before_read_or_parse() {
         failure.last_completed().phase(),
         ImportPhase::SessionCreated
     );
-    let primary = failure
-        .ledger()
-        .dimension(ImportDimension::PrimaryBytes)
-        .expect("primary byte dimension must exist");
-    assert_eq!(primary.attempted(), SOURCE_BYTES.len() as u64);
-    assert_eq!(primary.consumed(), 0);
-    assert_eq!(primary.peak_live_bytes(), 0);
 }

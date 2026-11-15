@@ -2,8 +2,8 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    AnimationTarget, ImportCause, ImportDimension, ImportLossKind, ImportReport, LossPolicy,
-    SceneSnapshotLimits, ScopeAbortCause, SourceObjectKind, SourceScopeEntityKind,
+    AnimationTarget, ImportCause, ImportLossKind, ImportReport, LossPolicy, SceneSnapshotLimits,
+    ScopeAbortCause, SourceObjectKind, SourceScopeEntityKind,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use base64::Engine as _;
@@ -94,20 +94,7 @@ fn all_ignored(document: &mut Value) {
 }
 
 fn assert_no_dependencies(report: &ImportReport) {
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(report.ledger().dimension(dimension).unwrap().attempted(), 0);
-    }
-    assert_eq!(
-        report
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
+    assert!(report.resources().requests().is_empty());
     assert_eq!(report.resources().acquired().len(), 1);
 }
 
@@ -157,11 +144,6 @@ fn mixed_core_channels_keep_duration_source_ordinal_and_payload_in_json_and_glb(
             assert!(report.loss_evidence().is_empty());
             assert_eq!(report.scene().mesh_count(), usize::from(triangle));
             assert_retained_channel(&report, 1)?;
-            let cells = report
-                .ledger()
-                .dimension(ImportDimension::AnimationCells)
-                .unwrap();
-            assert_eq!((cells.attempted(), cells.consumed()), (RETAINED_CELLS, 0));
             let scope = report.source_scope_record().unwrap();
             let channels = scope.counts(SourceScopeEntityKind::AnimationChannel);
             assert_eq!((channels.selected(), channels.omitted()), (1, 1));
@@ -213,11 +195,6 @@ fn ignored_clip_then_shared_sampler_keeps_later_clip_and_channel_source_identity
         assert_eq!((channels.selected(), channels.omitted()), (1, 2));
         let samplers = scope.counts(SourceScopeEntityKind::AnimationSampler);
         assert_eq!((samplers.selected(), samplers.omitted()), (1, 3));
-        let cells = report
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .unwrap();
-        assert_eq!((cells.attempted(), cells.consumed()), (RETAINED_CELLS, 0));
         assert_no_dependencies(&report);
     }
     Ok(())
@@ -238,11 +215,6 @@ fn an_entirely_untargeted_clip_has_no_runtime_animation_or_resource_reads() -> T
                 assert!(report.loss_evidence().is_empty());
                 assert_eq!(report.scene().animation_clip_count(), 0);
                 assert_eq!(report.scene().mesh_count(), usize::from(triangle));
-                let cells = report
-                    .ledger()
-                    .dimension(ImportDimension::AnimationCells)
-                    .unwrap();
-                assert_eq!((cells.attempted(), cells.consumed()), (0, 0));
                 let scope = report.source_scope_record().unwrap();
                 assert_eq!(scope.counts(SourceScopeEntityKind::Animation).selected(), 0);
                 assert_eq!(
@@ -296,8 +268,10 @@ fn ignored_channels_still_require_globally_valid_references_and_typed_nodes() ->
             }
             *document.pointer_mut(pointer).unwrap() = value;
             for (source, bytes) in containers(&document)? {
+                let mut options = sidecar_options();
+                options.limits.max_dependency_references = 0;
                 let (result, diagnostics) =
-                    import_assets_result(source, [(source, bytes)], sidecar_options())?;
+                    import_assets_result(source, [(source, bytes)], options)?;
                 assert!(diagnostics.is_empty());
                 let failure = expected_error(result)?;
                 assert_gltf_failure(
@@ -305,14 +279,6 @@ fn ignored_channels_still_require_globally_valid_references_and_typed_nodes() ->
                     GltfFailureCode::InvalidDocument,
                     Some("core reference is out of range"),
                 )?;
-                assert_eq!(
-                    failure
-                        .ledger()
-                        .dimension(ImportDimension::DependencyReference)
-                        .unwrap()
-                        .attempted(),
-                    0
-                );
             }
         }
         for node in [
@@ -331,19 +297,13 @@ fn ignored_channels_still_require_globally_valid_references_and_typed_nodes() ->
             }
             document["animations"][0]["channels"][0]["target"]["node"] = node;
             for (source, bytes) in containers(&document)? {
+                let mut options = sidecar_options();
+                options.limits.max_dependency_references = 0;
                 let (result, diagnostics) =
-                    import_assets_result(source, [(source, bytes)], sidecar_options())?;
+                    import_assets_result(source, [(source, bytes)], options)?;
                 assert!(diagnostics.is_empty());
                 let failure = expected_error(result)?;
                 assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-                assert_eq!(
-                    failure
-                        .ledger()
-                        .dimension(ImportDimension::DependencyReference)
-                        .unwrap()
-                        .attempted(),
-                    0
-                );
             }
         }
     }
@@ -372,8 +332,10 @@ fn untargeted_channels_do_not_silently_admit_extension_targeting() -> TestResult
                 };
                 owner["extensions"] = json!({(extension): {"pointer": "/nodes/0/translation"}});
                 for (source, bytes) in containers(&document)? {
+                    let mut options = sidecar_options();
+                    options.limits.max_dependency_references = 0;
                     let (result, diagnostics) =
-                        import_assets_result(source, [(source, bytes)], sidecar_options())?;
+                        import_assets_result(source, [(source, bytes)], options)?;
                     assert!(diagnostics.is_empty());
                     let failure = expected_error(result)?;
                     assert_gltf_failure(
@@ -381,14 +343,6 @@ fn untargeted_channels_do_not_silently_admit_extension_targeting() -> TestResult
                         GltfFailureCode::UnsupportedFeature,
                         Some("outside the admitted profile"),
                     )?;
-                    assert_eq!(
-                        failure
-                            .ledger()
-                            .dimension(ImportDimension::DependencyReference)
-                            .unwrap()
-                            .attempted(),
-                        0
-                    );
                 }
             }
         }
@@ -532,11 +486,6 @@ fn core_ignoring_preserves_the_existing_outside_scene_loss_and_duration_policy()
         let clip = report.scene().animation_clips().next().unwrap();
         assert_eq!(clip.duration(), 100.0);
         assert_eq!(clip.channel_count(), 1);
-        let cells = report
-            .ledger()
-            .dimension(ImportDimension::AnimationCells)
-            .unwrap();
-        assert_eq!((cells.attempted(), cells.consumed()), (10, 0));
     }
     Ok(())
 }

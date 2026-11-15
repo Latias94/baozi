@@ -107,7 +107,7 @@ fn assert_original_source(input: &ValidatedScene, generation: SceneGenerationId)
 }
 
 #[test]
-fn inline_space_facts_survive_scene_and_source_report() {
+fn inline_space_facts_survive_scene() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let input_generation = input.generation();
@@ -124,7 +124,6 @@ fn inline_space_facts_survive_scene_and_source_report() {
     assert_ne!(input_generation, output_generation);
 
     drop(input);
-    drop(original.report);
 
     assert!(completed.resources.consumed_work() > 0);
 
@@ -177,7 +176,6 @@ fn foreign_direct_completion_discards_the_candidate_before_generation_reservatio
 
     assert_original_source(&input, generation);
     drop(input);
-    drop(original.report);
 }
 
 #[test]
@@ -257,7 +255,6 @@ fn cancellation_after_build_keeps_source_and_prevents_generation_reservation() {
     drop(completed);
 
     drop(input);
-    drop(original.report);
 }
 
 #[test]
@@ -442,7 +439,6 @@ fn generation_exhaustion_returns_the_typed_code_and_releases_the_unpublished_can
     );
 
     drop(input);
-    drop(original.report);
 }
 
 #[test]
@@ -487,7 +483,6 @@ fn generation_callback_panic_preserves_source_and_burns_only_its_actual_reservat
     assert_eq!(generations.load(Ordering::Relaxed), 3);
     drop(completed);
     drop(input);
-    drop(original.report);
 }
 
 #[test]
@@ -565,7 +560,6 @@ fn generation_capture_drop_panic_burns_once_and_unwind_adds_no_control_polls() {
     assert_eq!(polls.load(Ordering::Relaxed), polls_at_drop.get());
     drop(completed);
     drop(input);
-    drop(original.report);
 }
 
 #[test]
@@ -615,7 +609,6 @@ fn dropping_a_candidate_or_completion_preserves_the_actual_source_owner() {
             assert_original_source(&input, generation);
         }
         drop(input);
-        drop(original.report);
     }
 }
 
@@ -654,5 +647,4 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
     assert!(completed.resources.consumed_work() <= maximum);
     drop(completed);
     drop(input);
-    drop(original.report);
 }

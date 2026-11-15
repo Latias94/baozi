@@ -1,7 +1,6 @@
 mod common;
 
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::ImportDimension;
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, expected_error, glb_with_json,
     import_assets_result,
@@ -20,29 +19,7 @@ fn assert_import_rejection(source: &'static str, document: Vec<u8>) -> TestResul
     let failure = expected_error(result)?;
     assert!(diagnostics.is_empty());
     assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-        ImportDimension::AnimationCells,
-    ] {
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(dimension)
-                .map_or(0, |row| row.consumed()),
-            0,
-            "malformed metadata must fail before {dimension:?}"
-        );
-    }
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .expect("the output storage dimension is present")
-            .peak_live_bytes(),
-        0,
-        "malformed metadata must fail before retaining Scene storage"
-    );
+    assert!(failure.source_scope_record().is_none());
     Ok(())
 }
 

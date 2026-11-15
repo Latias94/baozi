@@ -1,11 +1,9 @@
-//! Core fixtures use the same direct operation and owned terminal snapshot as import.
+//! Core fixtures use the same direct operation and compact resource facts as import.
 
-use baozi_operation::__retained_store_integration::authority::{
-    RetainedStorage, StoreExecutionPolicy,
-};
+use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
 use baozi_operation::{
-    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreResourceUsage,
-    StoreRuntimeError, StoreTerminalCause,
+    DimensionPolicy, LedgerLimits, OperationControl, StoreResourceUsage, StoreRuntimeError,
+    StoreTerminalCause,
 };
 
 use crate::SceneValidationLimits;
@@ -144,7 +142,7 @@ impl<'input> NodeSceneTestTransaction<'input> {
                     authoring_rejection,
                     completed: SceneDirectCompletion {
                         scene: None,
-                        snapshot: finished.resources,
+                        resources: finished.resources,
                         terminal_cause: finished.terminal_cause,
                         control_cause: finished.control_cause,
                     },
@@ -240,7 +238,7 @@ impl NodeSceneDraftBuild {
 }
 
 pub(in crate::canonical_scene::store) struct NodeSceneSuccessReport {
-    pub(in crate::canonical_scene::store) snapshot: RetainedStorage<LedgerSnapshot>,
+    pub(in crate::canonical_scene::store) resources: StoreResourceUsage,
     pub(in crate::canonical_scene::store) terminal_cause: StoreTerminalCause,
 }
 
@@ -262,7 +260,7 @@ impl NodeSceneConstructionTerminal {
     pub(super) fn from_completion(completed: SceneDirectCompletion) -> Self {
         let SceneDirectCompletion {
             scene,
-            snapshot,
+            resources,
             terminal_cause,
             control_cause,
         } = completed;
@@ -270,13 +268,13 @@ impl NodeSceneConstructionTerminal {
             Some(scene) => Self::Success(NodeSceneSuccessParts {
                 scene: scene.into_node_scene(),
                 report: NodeSceneSuccessReport {
-                    snapshot,
+                    resources,
                     terminal_cause,
                 },
             }),
             None => Self::Rejected(SceneDirectCompletion {
                 scene: None,
-                snapshot,
+                resources,
                 terminal_cause,
                 control_cause,
             }),
@@ -305,7 +303,7 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
         attempted_work: u64::MAX,
         consumed_work: u64::MAX,
     };
-    let ledger = LedgerLimits::for_resource_usage(
+    let ledger = LedgerLimits::with_evidence_byte_limit(
         limits.operation_live_bytes,
         baozi_operation::DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT,
         [(

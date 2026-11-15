@@ -608,17 +608,13 @@ fn candidate_format_failure_yields_to_freeze_first_control() {
                 ));
                 assert_eq!(failure.cause().owner(), crate::CauseOwner::Operation);
                 assert!(matches!(
-                    failure.ledger().terminal_cause(),
+                    failure.resource_usage().terminal_cause(),
                     ImportTerminalCause::Failure(terminal)
                         if terminal.class() == crate::ImportTerminalFailureClass::Control
                 ));
             }
         }
-        let output = failure
-            .ledger()
-            .dimension(ImportDimension::CanonicalOutputBytes)
-            .unwrap();
-        assert!(output.peak_live_bytes() > 0, "{mode:?}");
+        assert!(failure.resource_usage().peak_live_bytes() > 0, "{mode:?}");
         drop(failure);
     }
 }

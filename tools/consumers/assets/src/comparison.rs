@@ -205,10 +205,7 @@ fn measure_inner(
     };
     let import_ns = import_started.elapsed().as_nanos();
     let (mut scene, evidence) = report.into_parts();
-    let import_work = evidence
-        .ledger()
-        .dimension(baozi::ImportDimension::WorkUnits)
-        .map_or(0, |entry| entry.consumed());
+    let import_work = evidence.resource_usage().consumed_work();
     *phase = "observe";
     let scalar_bytes = if options.stage == Stage::Pipeline {
         None

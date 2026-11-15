@@ -4,7 +4,7 @@ use crate::diagnostic::RetainedDiagnostics;
 use crate::diagnostic::{DiagnosticSummary, ImportDiagnostic};
 use crate::error::ImportCause;
 use crate::format::DetectionOutcome;
-use crate::ledger::{ImportDimension, ImportLedgerSnapshot};
+use crate::ledger::{ImportDimension, ImportResourceUsage};
 use crate::loss::ImportLossEvidence;
 use crate::metered_storage::AccountedVec;
 use crate::resource_graph::ImportResources;
@@ -217,9 +217,9 @@ pub struct ImportReport {
 /// Import evidence retained independently from the published Scene owner.
 ///
 /// The value keeps the success publication, source identity, diagnostics, losses,
-/// dependency evidence, and terminal ledger coupled after a caller moves the Scene
+/// dependency evidence, and resource observations coupled after a caller moves the Scene
 /// into a later owning pipeline.
-#[must_use = "import evidence retains the successful publication and terminal ledger"]
+#[must_use = "import evidence retains the successful publication and resource observations"]
 pub struct ImportEvidence {
     scene_generation: SceneGenerationId,
     source: AssetPath,
@@ -231,7 +231,7 @@ pub struct ImportEvidence {
     loss_evidence: AccountedVec<ImportLossEvidence>,
     source_scope_record: Option<SourceScopeRecord>,
     resources: ImportResources,
-    ledger: ImportLedgerSnapshot,
+    resource_usage: ImportResourceUsage,
     last_completed: ImportPhaseEvidence,
 }
 
@@ -246,7 +246,7 @@ pub(crate) struct ImportReportParts {
     pub loss_evidence: AccountedVec<ImportLossEvidence>,
     pub source_scope_record: Option<SourceScopeRecord>,
     pub resources: ImportResources,
-    pub ledger: ImportLedgerSnapshot,
+    pub resource_usage: ImportResourceUsage,
     pub last_completed: ImportPhaseEvidence,
 }
 
@@ -271,7 +271,7 @@ impl ImportReport {
                 loss_evidence: parts.loss_evidence,
                 source_scope_record: parts.source_scope_record,
                 resources: parts.resources,
-                ledger: parts.ledger,
+                resource_usage: parts.resource_usage,
                 last_completed: parts.last_completed,
             },
         }
@@ -328,8 +328,8 @@ impl ImportReport {
         self.evidence.resources()
     }
 
-    pub const fn ledger(&self) -> &ImportLedgerSnapshot {
-        self.evidence.ledger()
+    pub const fn resource_usage(&self) -> &ImportResourceUsage {
+        self.evidence.resource_usage()
     }
 
     pub const fn last_completed(&self) -> ImportPhaseEvidence {
@@ -393,9 +393,9 @@ impl ImportEvidence {
         &self.resources
     }
 
-    /// Returns immutable terminal ledger evidence.
-    pub const fn ledger(&self) -> &ImportLedgerSnapshot {
-        &self.ledger
+    /// Returns resource observations frozen by the original invocation.
+    pub const fn resource_usage(&self) -> &ImportResourceUsage {
+        &self.resource_usage
     }
 
     /// Returns the final completed import lifecycle phase.
@@ -430,7 +430,7 @@ impl fmt::Debug for ImportEvidence {
             .field("loss_evidence", &self.loss_evidence)
             .field("source_scope_record", &self.source_scope_record)
             .field("resources", &self.resources)
-            .field("ledger", &self.ledger)
+            .field("resource_usage", &self.resource_usage)
             .field("last_completed", &self.last_completed)
             .finish_non_exhaustive()
     }
@@ -490,7 +490,7 @@ pub struct ImportFailure {
     optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
     loss_evidence: AccountedVec<ImportLossEvidence>,
     source_scope_record: Option<SourceScopeRecord>,
-    ledger: ImportLedgerSnapshot,
+    resource_usage: ImportResourceUsage,
     last_completed: ImportPhaseEvidence,
 }
 
@@ -505,7 +505,7 @@ pub(crate) struct ImportFailureParts {
     pub optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
     pub loss_evidence: AccountedVec<ImportLossEvidence>,
     pub source_scope_record: Option<SourceScopeRecord>,
-    pub ledger: ImportLedgerSnapshot,
+    pub resource_usage: ImportResourceUsage,
     pub last_completed: ImportPhaseEvidence,
 }
 
@@ -522,7 +522,7 @@ impl ImportFailure {
             optional_dependency_evidence: parts.optional_dependency_evidence,
             loss_evidence: parts.loss_evidence,
             source_scope_record: parts.source_scope_record,
-            ledger: parts.ledger,
+            resource_usage: parts.resource_usage,
             last_completed: parts.last_completed,
         }
     }
@@ -575,8 +575,8 @@ impl ImportFailure {
         self.source_scope_record.as_ref()
     }
 
-    pub const fn ledger(&self) -> &ImportLedgerSnapshot {
-        &self.ledger
+    pub const fn resource_usage(&self) -> &ImportResourceUsage {
+        &self.resource_usage
     }
 
     pub const fn last_completed(&self) -> ImportPhaseEvidence {
@@ -601,7 +601,7 @@ impl fmt::Debug for ImportFailure {
             )
             .field("loss_evidence", &self.loss_evidence)
             .field("source_scope_record", &self.source_scope_record)
-            .field("ledger", &self.ledger)
+            .field("resource_usage", &self.resource_usage)
             .field("last_completed", &self.last_completed)
             .finish()
     }

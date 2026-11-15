@@ -57,27 +57,33 @@ fn cancelled_failure(
     Ok((failure, observed_polls))
 }
 
-fn first_cancelled_prefix_at_least(
+fn utf8_preflight_cancel_poll(
     source: &'static str,
     document: &[u8],
-    total_polls: usize,
-    dimension: ImportDimension,
-    target_admitted: u64,
-) -> TestResult<(usize, ImportFailure)> {
-    let mut low = 1usize;
-    let mut high = total_polls;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let (failure, _) = cancelled_failure(source, document, middle)?;
-        if dimension_admitted(&failure, dimension) >= target_admitted {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
+    json_start: usize,
+    json_length: usize,
+) -> TestResult<usize> {
+    let mut boundaries = Vec::new();
+    for offset in [
+        json_start + SCAN_CHUNK_BYTES,
+        json_start + json_length - SCAN_CHUNK_BYTES,
+    ] {
+        let mut malformed = document.to_vec();
+        malformed[offset] = u8::MAX;
+        let (control, polls) = controlled_import(None);
+        let (result, diagnostics) = import_assets_result_with_control(
+            source,
+            [(source, malformed)],
+            GltfTestOptions::memory(),
+            control,
+        )?;
+        assert!(diagnostics.is_empty());
+        assert_gltf_failure(&expected_error(result)?, GltfFailureCode::InvalidUtf8, None)?;
+        boundaries.push(polls.load(Ordering::SeqCst));
     }
-    let (failure, _) = cancelled_failure(source, document, low)?;
-    assert!(dimension_admitted(&failure, dimension) >= target_admitted);
-    Ok((low, failure))
+    let cancel_on = boundaries[0] + (boundaries[1] - boundaries[0]) / 2;
+    assert!(boundaries[0] < cancel_on && cancel_on < boundaries[1]);
+    Ok(cancel_on)
 }
 
 fn assert_ledger_limit(
@@ -117,22 +123,6 @@ fn assert_scope_limit(
         ScopeAbortCause::ResourceLimit { resource, limit }
             if *resource == expected_resource && *limit == expected_limit
     ));
-}
-
-fn dimension_attempted(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
-    failure
-        .ledger()
-        .dimension(dimension)
-        .expect("tested glTF dimension is configured")
-        .attempted()
-}
-
-fn dimension_admitted(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
-    failure
-        .ledger()
-        .dimension(dimension)
-        .expect("tested glTF dimension is configured")
-        .attempted()
 }
 
 fn encoded_payload_with_chunks(chunks: usize) -> String {
@@ -189,7 +179,7 @@ fn degenerate_triangle_document(uri: &str, byte_length: usize) -> Vec<u8> {
 #[test]
 fn whole_json_utf8_preflight_cancellation_is_bounded_by_scan_chunks() -> TestResult<()> {
     let document = json_document_with_scan_chunks(CANCELLATION_FIXTURE_CHUNKS);
-    let _document_bytes = document.len();
+    let document_bytes = document.len();
     let (calibration_control, calibration_polls) = controlled_import(None);
     let (calibration_result, calibration_diagnostics) = import_assets_result_with_control(
         "utf8-preflight-calibration.gltf",
@@ -201,16 +191,14 @@ fn whole_json_utf8_preflight_cancellation_is_bounded_by_scan_chunks() -> TestRes
     let _report = calibration_result?;
     let total_polls = calibration_polls.load(Ordering::SeqCst);
     assert!(total_polls > 0);
-    let (cancel_on, _failure) = first_cancelled_prefix_at_least(
-        "utf8-preflight-cancel.gltf",
-        &document,
-        total_polls,
-        ImportDimension::DecodeWork,
-        SCAN_CHUNK_BYTES as u64,
-    )?;
+    let cancel_on =
+        utf8_preflight_cancel_poll("utf8-preflight-cancel.gltf", &document, 0, document_bytes)?;
+    assert!(cancel_on < total_polls);
+    let (_failure, _) = cancelled_failure("utf8-preflight-cancel.gltf", &document, cancel_on)?;
 
     let mut malformed = document;
-    malformed[SCAN_CHUNK_BYTES] = u8::MAX;
+    let invalid_offset = malformed.len() - 2;
+    malformed[invalid_offset] = u8::MAX;
     let (_malformed_failure, _) = cancelled_failure(
         "utf8-preflight-malformed-cancel.gltf",
         &malformed,
@@ -223,7 +211,7 @@ fn whole_json_utf8_preflight_cancellation_is_bounded_by_scan_chunks() -> TestRes
 #[test]
 fn glb_json_surface_cancellation_is_bounded_by_scan_chunks() -> TestResult<()> {
     let json = json_document_with_scan_chunks(CANCELLATION_FIXTURE_CHUNKS);
-    let _json_bytes = u64::try_from(json.len())?;
+    let json_bytes = json.len();
     let document = glb_with_json(&json);
     let (calibration_control, calibration_polls) = controlled_import(None);
     let (calibration_result, calibration_diagnostics) = import_assets_result_with_control(
@@ -236,13 +224,10 @@ fn glb_json_surface_cancellation_is_bounded_by_scan_chunks() -> TestResult<()> {
     let _report = calibration_result?;
 
     let total_polls = calibration_polls.load(Ordering::SeqCst);
-    let (_cancel_on, _failure) = first_cancelled_prefix_at_least(
-        "glb-utf8-preflight-cancel.glb",
-        &document,
-        total_polls,
-        ImportDimension::DecodeWork,
-        SCAN_CHUNK_BYTES as u64,
-    )?;
+    let cancel_on =
+        utf8_preflight_cancel_poll("glb-utf8-preflight-cancel.glb", &document, 20, json_bytes)?;
+    assert!(cancel_on < total_polls);
+    let (_failure, _) = cancelled_failure("glb-utf8-preflight-cancel.glb", &document, cancel_on)?;
 
     Ok(())
 }
@@ -269,7 +254,7 @@ fn glb_container_chunk_scan_respects_the_work_budget() -> TestResult<()> {
     assert!(baseline_diagnostics.is_empty());
     let baseline = expected_error(baseline)?;
     assert_gltf_failure(&baseline, GltfFailureCode::InvalidDocument, None)?;
-    let prefix = dimension_admitted(&baseline, ImportDimension::WorkUnits);
+    let prefix = baseline.resource_usage().attempted_work();
 
     let mut options = GltfTestOptions::memory();
     options.limits.max_work_units = prefix + 3;
@@ -284,9 +269,6 @@ fn glb_container_chunk_scan_respects_the_work_budget() -> TestResult<()> {
 
     assert!(diagnostics.is_empty());
     assert_ledger_limit(&failure, ImportDimension::WorkUnits, prefix + 3);
-    // Terminal failure ownership also performs handle work. The absent DecodeWork admission
-    // proves the exhausted budget stopped container scanning before JSON processing began.
-
     Ok(())
 }
 
@@ -404,7 +386,6 @@ fn data_uri_base64_decode_cancellation_is_bounded_by_decode_chunks() -> TestResu
     assert_eq!(encoded.len(), encoded_bytes);
     let uri = data_uri(&encoded);
     let document = degenerate_triangle_document(&uri, decoded_bytes);
-    let _document_decode_work = document.len() as u64;
     let (calibration_control, calibration_polls) = controlled_import(None);
     let (calibration_result, calibration_diagnostics) = import_assets_result_with_control(
         "base64-decode-calibration.gltf",
@@ -416,27 +397,35 @@ fn data_uri_base64_decode_cancellation_is_bounded_by_decode_chunks() -> TestResu
     let _report = calibration_result?;
     let total_polls = calibration_polls.load(Ordering::SeqCst);
     assert!(total_polls > 0);
-    let decoded_chunk_bytes = base64::decoded_len_estimate(SCAN_CHUNK_BYTES) as u64;
-    let (cancel_on, failure) = first_cancelled_prefix_at_least(
-        "base64-decode-cancel.gltf",
-        &document,
-        total_polls,
-        ImportDimension::DataUriBytes,
-        decoded_chunk_bytes,
-    )?;
-
-    let admitted_decoded = dimension_admitted(&failure, ImportDimension::DataUriBytes);
-    assert_eq!(admitted_decoded, decoded_chunk_bytes);
-
-    let mut malformed_encoded = encoded.into_bytes();
-    malformed_encoded[SCAN_CHUNK_BYTES] = b'@';
-    let malformed_encoded =
-        String::from_utf8(malformed_encoded).expect("base64 decode fixture must remain ASCII");
-    let malformed_document =
-        triangle_gltf_with_buffer_uri(&data_uri(&malformed_encoded), decoded_bytes);
+    let mut boundaries = Vec::new();
+    for offset in [0, encoded.len() - SCAN_CHUNK_BYTES] {
+        let mut malformed_encoded = encoded.as_bytes().to_vec();
+        malformed_encoded[offset] = b'@';
+        let malformed_encoded = String::from_utf8(malformed_encoded)?;
+        let malformed_document =
+            triangle_gltf_with_buffer_uri(&data_uri(&malformed_encoded), decoded_bytes);
+        let (control, polls) = controlled_import(None);
+        let (result, diagnostics) = import_assets_result_with_control(
+            "base64-decode-boundary.gltf",
+            [("base64-decode-boundary.gltf", malformed_document.clone())],
+            GltfTestOptions::memory(),
+            control,
+        )?;
+        assert!(diagnostics.is_empty());
+        assert_gltf_failure(
+            &expected_error(result)?,
+            GltfFailureCode::InvalidReference,
+            None,
+        )?;
+        boundaries.push((polls.load(Ordering::SeqCst), malformed_document));
+    }
+    let cancel_on = boundaries[0].0 + (boundaries[1].0 - boundaries[0].0) / 2;
+    assert!(boundaries[0].0 < cancel_on && cancel_on < boundaries[1].0);
+    assert!(cancel_on < total_polls);
+    cancelled_failure("base64-decode-cancel.gltf", &document, cancel_on)?;
     let (_malformed_failure, _) = cancelled_failure(
         "base64-decode-malformed-cancel.gltf",
-        &malformed_document,
+        &boundaries[1].1,
         cancel_on,
     )?;
 
@@ -465,7 +454,7 @@ fn data_uri_work_admission_precedes_decode_buffer_allocation() -> TestResult<()>
         ImportDimension::DecodeWork,
         decode_limit,
     );
-    let pre_buffer_peak = calibration_failure.ledger().peak_live_bytes();
+    let pre_buffer_peak = calibration_failure.resource_usage().peak_live_bytes();
     assert!(pre_buffer_peak > 0);
 
     let mut options = GltfTestOptions::memory();
@@ -482,24 +471,11 @@ fn data_uri_work_admission_precedes_decode_buffer_allocation() -> TestResult<()>
     assert!(diagnostics.is_empty());
     assert_ledger_limit(&failure, ImportDimension::DecodeWork, decode_limit);
     let first_chunk = encoded.len().min(SCAN_CHUNK_BYTES);
-    assert_eq!(
-        dimension_attempted(&failure, ImportDimension::DataUriBytes),
-        base64::decoded_len_estimate(first_chunk) as u64
-    );
-    assert_eq!(
-        dimension_admitted(&failure, ImportDimension::DataUriBytes),
-        base64::decoded_len_estimate(first_chunk) as u64
-    );
-    assert_eq!(
-        dimension_attempted(&failure, ImportDimension::DecodeWork),
-        decode_limit + first_chunk as u64
-    );
-    assert_eq!(
-        dimension_admitted(&failure, ImportDimension::DecodeWork),
-        decode_limit + first_chunk as u64
-    );
-
-    assert_eq!(failure.ledger().peak_live_bytes(), pre_buffer_peak);
+    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+        if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+            dimension: ImportDimension::DecodeWork, value, limit, ..
+        }) if *value == decode_limit + first_chunk as u64 && *limit == decode_limit)));
+    assert_eq!(failure.resource_usage().peak_live_bytes(), pre_buffer_peak);
     Ok(())
 }
 
@@ -511,6 +487,8 @@ fn external_buffer_snapshot_size_does_not_add_copy_decode_work() -> TestResult<(
     let small_document = degenerate_triangle_document("payload.bin", SMALL_BUFFER_BYTES);
     let large_document = degenerate_triangle_document("payload.bin", LARGE_BUFFER_BYTES);
     assert_eq!(small_document.len(), large_document.len());
+    let mut options = sidecar_options();
+    options.limits.max_decode_work = small_document.len() as u64;
 
     let (small_result, small_diagnostics) = import_assets_result_with_control(
         "external-borrowed-small.gltf",
@@ -521,7 +499,7 @@ fn external_buffer_snapshot_size_does_not_add_copy_decode_work() -> TestResult<(
                 degenerate_triangle_payload(SMALL_BUFFER_BYTES),
             ),
         ],
-        sidecar_options(),
+        options.clone(),
         ImportOperationControl::default(),
     )?;
     let (large_result, large_diagnostics) = import_assets_result_with_control(
@@ -533,7 +511,7 @@ fn external_buffer_snapshot_size_does_not_add_copy_decode_work() -> TestResult<(
                 degenerate_triangle_payload(LARGE_BUFFER_BYTES),
             ),
         ],
-        sidecar_options(),
+        options,
         ImportOperationControl::default(),
     )?;
     let small_report = small_result?;
@@ -541,27 +519,6 @@ fn external_buffer_snapshot_size_does_not_add_copy_decode_work() -> TestResult<(
 
     assert!(small_diagnostics.is_empty());
     assert!(large_diagnostics.is_empty());
-    let small_decode = small_report
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .expect("decode work is configured");
-    let large_decode = large_report
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .expect("decode work is configured");
-    assert_eq!(small_decode.attempted(), large_decode.attempted());
-    assert_eq!(small_decode.consumed(), 0);
-    assert_eq!(large_decode.consumed(), 0);
-    let small_dependency = small_report
-        .ledger()
-        .dimension(ImportDimension::DependencyBytes)
-        .expect("dependency bytes are configured");
-    let large_dependency = large_report
-        .ledger()
-        .dimension(ImportDimension::DependencyBytes)
-        .expect("dependency bytes are configured");
-    assert_eq!(small_dependency.consumed(), SMALL_BUFFER_BYTES as u64);
-    assert_eq!(large_dependency.consumed(), LARGE_BUFFER_BYTES as u64);
     assert_eq!(
         small_report
             .resources()
@@ -587,7 +544,7 @@ fn external_buffer_snapshot_size_does_not_add_copy_decode_work() -> TestResult<(
 
 #[test]
 fn glb_bin_tail_does_not_add_copy_decode_work() -> TestResult<()> {
-    let import = |byte_length| -> TestResult<_> {
+    let import = |byte_length| -> TestResult<()> {
         let mut document: serde_json::Value =
             serde_json::from_slice(&triangle_gltf_with_buffer_uri("payload.bin", byte_length))?;
         document["buffers"][0]
@@ -596,16 +553,15 @@ fn glb_bin_tail_does_not_add_copy_decode_work() -> TestResult<()> {
             .remove("uri");
         let mut binary = triangle_bin();
         binary.resize(byte_length, 0xA5);
-        let bytes = append_glb_chunk(
-            glb_with_json(&serde_json::to_vec(&document)?),
-            b"BIN\0",
-            &binary,
-        );
+        let json = serde_json::to_vec(&document)?;
+        let bytes = append_glb_chunk(glb_with_json(&json), b"BIN\0", &binary);
         let primary_bytes = bytes.len() as u64;
+        let mut options = GltfTestOptions::memory();
+        options.limits.max_decode_work = json.len().next_multiple_of(4) as u64;
         let (result, diagnostics) = import_assets_result_with_control(
             "borrowed-bin.glb",
             [("borrowed-bin.glb", bytes)],
-            GltfTestOptions::memory(),
+            options,
             ImportOperationControl::default(),
         )?;
         let report = result?;
@@ -626,14 +582,11 @@ fn glb_bin_tail_does_not_add_copy_decode_work() -> TestResult<()> {
         let observations = report.resources();
         assert_eq!(observations.acquired().len(), 1);
         assert_eq!(observations.acquired()[0].byte_length(), primary_bytes);
-        Ok(report
-            .ledger()
-            .dimension(ImportDimension::DecodeWork)
-            .unwrap()
-            .attempted())
+        Ok(())
     };
 
-    assert_eq!(import(128 * 1024)?, import(256 * 1024)?);
+    import(128 * 1024)?;
+    import(256 * 1024)?;
     Ok(())
 }
 

@@ -742,10 +742,8 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
 
 #[test]
 fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_metadata() {
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = source_scene_with_reservation(true, true, SceneGenerationId::reserve);
+    let NodeSceneSuccessParts { scene, .. } =
+        source_scene_with_reservation(true, true, SceneGenerationId::reserve);
     let mut input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
@@ -845,7 +843,6 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     );
 
     let validation_facts = plan;
-    drop(source_report);
     assert_valid_profile(scene_tables(&input), validation_facts);
     assert_metadata(&scene_tables(&input).profile, true, 2, 1);
     drop(output);
@@ -853,10 +850,8 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
 
 #[test]
 fn adding_smooth_normals_keeps_other_primitive_owners_and_metadata_payloads() {
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = source_scene_with_reservation(false, false, SceneGenerationId::reserve);
+    let NodeSceneSuccessParts { scene, .. } =
+        source_scene_with_reservation(false, false, SceneGenerationId::reserve);
     let mut input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
@@ -960,7 +955,6 @@ fn adding_smooth_normals_keeps_other_primitive_owners_and_metadata_payloads() {
     );
 
     let validation_facts = plan;
-    drop(source_report);
     assert_valid_profile(scene_tables(&input), validation_facts);
     assert_metadata(&scene_tables(&input).profile, false, 2, 1);
     drop(output);
@@ -968,10 +962,8 @@ fn adding_smooth_normals_keeps_other_primitive_owners_and_metadata_payloads() {
 
 #[test]
 fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = source_scene_with_reservation(true, false, SceneGenerationId::reserve);
+    let NodeSceneSuccessParts { scene, .. } =
+        source_scene_with_reservation(true, false, SceneGenerationId::reserve);
     let mut input = ValidatedScene::from_node_scene(scene);
 
     let mut replacement = SceneGeometryReplacement::new(
@@ -1052,7 +1044,6 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     );
 
     let validation_facts = plan;
-    drop(source_report);
     assert_valid_profile(scene_tables(&input), validation_facts);
     assert_metadata(&scene_tables(&input).profile, true, 2, 1);
     drop(output);
@@ -1186,10 +1177,8 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
     use crate::space_conversion::{SpaceConversion, TargetSpace};
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = source_scene_with_reservation(false, false, SceneGenerationId::reserve);
+    let NodeSceneSuccessParts { scene, .. } =
+        source_scene_with_reservation(false, false, SceneGenerationId::reserve);
     let mut input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         Handedness::Right,
@@ -1279,17 +1268,14 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
         })
         .collect();
     assert_eq!(declarations_after, declarations_before);
-    drop(source_report);
 }
 
 #[test]
 fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
     use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
     use crate::space_conversion::{SpaceConversion, TargetSpace};
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = source_scene_with_reservation(false, false, SceneGenerationId::reserve);
+    let NodeSceneSuccessParts { scene, .. } =
+        source_scene_with_reservation(false, false, SceneGenerationId::reserve);
     let mut input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
@@ -1366,7 +1352,6 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
         scene_tables(&input).spatial.as_ref().space,
         SceneSpace::STANDARD_TARGET
     );
-    drop(source_report);
 }
 
 #[test]
@@ -1376,10 +1361,8 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
     use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
     use crate::space_conversion::{SpaceConversion, TargetSpace};
 
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = build_gltf_capability_scene_for_probe(&AtomicU64::new(1_000));
+    let NodeSceneSuccessParts { scene, .. } =
+        build_gltf_capability_scene_for_probe(&AtomicU64::new(1_000));
     let mut input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::UNKNOWN,
@@ -1476,7 +1459,6 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
         appearance_payloads_before
     );
     let validation_facts = plan;
-    drop(source_report);
     assert_valid_profile(scene_tables(&input), validation_facts);
 }
 
@@ -1491,10 +1473,8 @@ fn winding_and_declaration_edits_preserve_populated_deformation_and_animation_wi
         FrontFaceWinding::CounterClockwise,
         FrontFaceWinding::Clockwise,
     ] {
-        let NodeSceneSuccessParts {
-            scene,
-            report: source_report,
-        } = build_gltf_capability_scene_for_probe(&AtomicU64::new(1_000));
+        let NodeSceneSuccessParts { scene, .. } =
+            build_gltf_capability_scene_for_probe(&AtomicU64::new(1_000));
         let mut input = ValidatedScene::from_node_scene(scene);
         let conversion = SpaceConversion::try_new(
             &SceneSpace::UNKNOWN,
@@ -1560,7 +1540,6 @@ fn winding_and_declaration_edits_preserve_populated_deformation_and_animation_wi
             assert_eq!(numeric_payload_bits(&input), numeric_before);
         }
         assert_valid_profile(tables, plan);
-        drop(source_report);
     }
 }
 
@@ -1692,10 +1671,7 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
     use crate::space_conversion::{SpaceConversion, TargetSpace};
     use crate::{Axis, FrontFaceWinding, Handedness, LocalAxes};
 
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = build_populated_spatial_scene(&AtomicU64::new(1_000));
+    let NodeSceneSuccessParts { scene, .. } = build_populated_spatial_scene(&AtomicU64::new(1_000));
     let mut input = ValidatedScene::from_node_scene(scene);
     let conversion = SpaceConversion::try_new(
         &SceneSpace::STANDARD_TARGET,
@@ -1771,7 +1747,4 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
             .has_same_authored_bits(expected)
     );
     assert_valid_profile(scene_tables(&input), plan);
-    let validation_facts = plan;
-    drop(source_report);
-    assert_valid_profile(scene_tables(&input), validation_facts);
 }

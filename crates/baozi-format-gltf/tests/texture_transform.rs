@@ -1,7 +1,7 @@
 mod common;
 
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::{ImportDimension, SceneSnapshot, SceneSnapshotLimits};
+use baozi_import::{SceneSnapshot, SceneSnapshotLimits};
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, expected_error, import_assets,
     import_assets_result, sidecar_options, triangle_bin, triangle_gltf, triangle_png,
@@ -153,10 +153,12 @@ fn direct_uv_indices_preserve_transform_bits_and_material_factors() -> TestResul
 #[test]
 fn texture_transform_requires_global_declaration_before_dependency_io() -> TestResult<()> {
     let document = texture_transform_fixture(r#"{ "texCoord": 1 }"#, false);
+    let mut options = sidecar_options();
+    options.limits.max_dependency_references = 0;
     let (result, diagnostics) = import_assets_result(
         "models/scene.gltf",
         [("models/scene.gltf", document)],
-        sidecar_options(),
+        options,
     )?;
     let failure = expected_error(result)?;
 
@@ -167,14 +169,6 @@ fn texture_transform_requires_global_declaration_before_dependency_io() -> TestR
         Some("uses KHR_texture_transform"),
     )?;
     assert!(failure.source_scope_record().is_none());
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::DependencyReference)
-            .expect("dependency references are configured")
-            .attempted(),
-        0
-    );
     Ok(())
 }
 
@@ -204,14 +198,6 @@ fn texture_bindings_reject_out_of_range_base_and_override_before_io() -> TestRes
             Some("glTF material 0 baseColorTexture texture coordinate set 65536"),
         )?;
         assert!(failure.source_scope_record().is_none());
-        assert_eq!(
-            failure
-                .ledger()
-                .dimension(ImportDimension::DependencyReference)
-                .expect("dependency references are configured")
-                .attempted(),
-            0
-        );
     }
     Ok(())
 }

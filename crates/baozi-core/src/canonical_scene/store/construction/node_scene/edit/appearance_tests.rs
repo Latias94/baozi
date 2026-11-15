@@ -214,7 +214,6 @@ fn changed_lengths_replace_rows_and_preserve_exact_payload_backing_and_relations
     assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -4.0);
     assert_appearance_relations(appearance);
     assert_valid_profile(scene_tables(&input), plan);
-    drop(source.report);
     assert_eq!(
         scene_tables(&input)
             .appearance
@@ -286,7 +285,6 @@ fn unchanged_lengths_preserve_rows_and_payload_backing_with_exact_signed_zero() 
     );
     assert_appearance_relations(appearance);
     drop(sibling);
-    drop(source.report);
     assert_eq!(
         scene_tables(&input)
             .appearance
@@ -335,7 +333,6 @@ fn selected_edit_preserves_actual_appearance_owners_and_their_relations() {
     );
     assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -2.0);
     assert_appearance_relations(appearance);
-    drop(source.report);
     drop(report);
     assert_eq!(
         scene_tables(&input).appearance.rows.as_ref().bindings[0]

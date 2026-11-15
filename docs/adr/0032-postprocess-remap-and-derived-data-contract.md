@@ -117,8 +117,8 @@ matching candidate once, returning `SceneEditDirectCompletion<SceneGeometrySelec
    work/scratch and invocation peak facts. Exact terminal residue, administrative coverage and
    progress-storage checks still run; rejection leaves the original Scene untouched. Destroy the
    common ledger before returned owners can drop weak attribution edges. Edits allocate no
-   dimension snapshot merely to project and destroy it; actual Import dimension reports retain
-   their separately admitted full-snapshot backing.
+   dimension snapshot merely to project and destroy it. Import uses the same scalar completion;
+   neither path allocates full numerical report backing.
 5. Bind the accepted generation to typed evidence by infallible ownership moves. Replace the
    staged domain owners with a fixed set of prepared owner replacements, set the Scene generation,
    then destroy retired owners after the new root is coherent. No input-sized writes, remapping,
@@ -651,7 +651,7 @@ consumable by tools. Chosen.
 - Direct operations share one construction/completion boundary and preserve the original Scene on
   every returned error or unchanged result.
 - Model-sized evidence is real admitted storage with its own lifetime; scalar resource projections
-  cannot keep an already released snapshot backing alive.
+  own no ledger or numerical report backing.
 - Generation reservation happens once for a still-accepted changed candidate. Later rejection can
   consume an invisible token gap, but cannot expose or reuse it.
 - Actual allocations survive local failure only through their real owners; active invocation
@@ -666,7 +666,7 @@ consumable by tools. Chosen.
 | Replacement/evidence exceeds storage limits | Admit actual capacities before allocation, reconcile observed capacities and destroy scratch before completion |
 | Remap endpoints drift from output | Derive rows/ranges from the same source-bound construction and bind the accepted final generation |
 | Late control or local completion failure exposes a Scene | Keep the candidate private through final control-owner disposal and numerical completion |
-| Resource evidence implies storage ownership | Retain only original work and peak facts; release snapshot backing independently of report/remap owners |
+| Resource evidence implies storage ownership | Retain only original inline work and peak facts; actual remap/payload owners retain their own storage |
 | Typed error details are lost | Retain original typed cause/source chain, detailed control and real preparation prefix |
 
 ## Success Metrics

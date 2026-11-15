@@ -10,8 +10,8 @@ use crate::error::{
 };
 use crate::format::{DetectionOutcome, Probe, ReadConfidence, discard_untrusted_panic_payload};
 use crate::ledger::{
-    ImportDimension, ImportLedgerSnapshot, ImportOperationControl, ImportProgressPhase,
-    ImportProgressUnit, ImportTerminalCause, ImportTerminalFailureClass,
+    ImportDimension, ImportOperationControl, ImportProgressPhase, ImportProgressUnit,
+    ImportResourceUsage, ImportTerminalCause, ImportTerminalFailureClass,
     tighten_selected_format_limits,
 };
 use crate::limits::ResourceLimits;
@@ -1040,7 +1040,7 @@ impl ImportSessionData<'_> {
                     loss_evidence,
                     source_scope_record,
                     resources,
-                    ledger: evidence,
+                    resource_usage: evidence,
                     last_completed,
                 }))
             }
@@ -1181,7 +1181,7 @@ struct TerminalReportEvidence {
     source_scope_record: Option<SourceScopeRecord>,
 }
 
-fn operation_terminal_cause(evidence: &ImportLedgerSnapshot) -> ImportCause {
+fn operation_terminal_cause(evidence: &ImportResourceUsage) -> ImportCause {
     match evidence.terminal_cause() {
         ImportTerminalCause::Failure(failure) => ImportCause::OperationTerminal(failure),
         ImportTerminalCause::Success => {
@@ -1192,7 +1192,7 @@ fn operation_terminal_cause(evidence: &ImportLedgerSnapshot) -> ImportCause {
 
 fn select_terminal_failure_cause(
     mut original: TerminalFailureCause,
-    evidence: &ImportLedgerSnapshot,
+    evidence: &ImportResourceUsage,
     control_cause: Option<ControlCause>,
     cause_authority: ImportStoreFailureCauseAuthority,
 ) -> TerminalFailureCause {
@@ -1241,7 +1241,7 @@ fn terminal_failure(
     source: AssetPath,
     selected_format: Option<FormatId>,
     report: TerminalReportEvidence,
-    ledger: crate::ImportLedgerSnapshot,
+    resource_usage: crate::ImportResourceUsage,
     last_completed: ImportPhaseEvidence,
 ) -> ImportFailure {
     let TerminalFailureCause {
@@ -1267,7 +1267,7 @@ fn terminal_failure(
         optional_dependency_evidence,
         loss_evidence,
         source_scope_record,
-        ledger,
+        resource_usage,
         last_completed,
     })
 }

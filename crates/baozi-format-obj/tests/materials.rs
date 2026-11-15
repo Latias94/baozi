@@ -551,21 +551,18 @@ fn sidecar_total_byte_limit_is_terminal_before_optional_loss_evidence() -> TestR
             if matches!(abort.cause(), ScopeAbortCause::Ledger(
                 baozi_operation::LedgerCause::LimitExceeded {
                     dimension: ImportDimension::TotalAssetBytes,
+                    value,
+                    limit,
                     ..
                 }
-            ))
+            ) if *value == (obj.len() + mtl.len()) as u64
+                && *limit == obj.len() as u64 + 4)
     ));
     assert!(matches!(
-        failure.ledger().terminal_cause(),
+        failure.resource_usage().terminal_cause(),
         ImportTerminalCause::Failure(terminal)
             if terminal.class() == ImportTerminalFailureClass::Ledger
     ));
-    let total = failure
-        .ledger()
-        .dimension(ImportDimension::TotalAssetBytes)
-        .expect("aggregate asset-byte evidence remains queryable");
-    assert_eq!(total.attempted(), (obj.len() + mtl.len()) as u64);
-    assert_eq!(total.consumed(), obj.len() as u64);
     assert!(failure.optional_dependency_evidence().is_empty());
     assert!(failure.diagnostics().is_empty());
     Ok(())
@@ -600,17 +597,11 @@ fn sidecar_open_asset_limit_is_terminal_before_optional_loss_evidence() -> TestR
                 })
             )
     ));
-    let terminal = match failure.ledger().terminal_cause() {
+    let terminal = match failure.resource_usage().terminal_cause() {
         ImportTerminalCause::Failure(terminal) => terminal,
         ImportTerminalCause::Success => panic!("expected terminal ledger failure"),
     };
     assert_eq!(terminal.class(), ImportTerminalFailureClass::Ledger);
-    let opens = failure
-        .ledger()
-        .dimension(ImportDimension::AssetOpen)
-        .expect("asset-open evidence remains queryable");
-    assert_eq!(opens.attempted(), 2);
-    assert_eq!(opens.consumed(), 1);
     assert!(failure.optional_dependency_evidence().is_empty());
     assert!(failure.diagnostics().is_empty());
     Ok(())

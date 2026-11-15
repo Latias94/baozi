@@ -292,7 +292,6 @@ fn animation_readers_preserve_names_time_domains_and_exact_payloads_without_allo
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     drop(scene);
-    drop(parts.report);
 }
 
 #[test]
@@ -322,8 +321,6 @@ fn animation_clip_lookup_checks_generation_and_range() {
     ));
     drop(scene);
     drop(other);
-    drop(parts.report);
-    drop(other_parts.report);
 }
 
 #[test]
@@ -341,7 +338,6 @@ fn animation_name_digest_distinguishes_absence_empty_and_utf8_contents() {
             .unwrap();
         let digest = snapshot.digest();
         drop(scene);
-        drop(parts.report);
         digest
     });
     for index in 0..digests.len() {
@@ -384,7 +380,6 @@ fn animation_morph_targets_resolve_mesh_instance_ids_and_borrow_cubic_payloads()
         AnimationExtrapolation::SourceDefault
     );
     drop(scene);
-    drop(parts.report);
 }
 
 #[test]
@@ -460,5 +455,4 @@ fn animation_pipeline_preserves_finite_key_times_outside_declared_duration() {
     }
     assert_eq!(channel.values(), values.as_slice());
     drop(scene);
-    drop(parts.report);
 }

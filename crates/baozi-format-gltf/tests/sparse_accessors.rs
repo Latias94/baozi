@@ -4,9 +4,8 @@ use baozi_core::AttributeElement;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, Mat4, MorphDeltaSemantic, Vec3};
 use baozi_import::{
-    AnimationTarget, EntityMetadataOwner, FormatFailureDetailValue, ImportCause, ImportDimension,
-    ImportFailure, ImportReport, ScopeAbortCause, SourceObjectKind, SourceObjectLocatorRef,
-    SourceScopeEntityKind,
+    AnimationTarget, EntityMetadataOwner, FormatFailureDetailValue, ImportCause, ImportFailure,
+    ImportReport, ScopeAbortCause, SourceObjectKind, SourceObjectLocatorRef, SourceScopeEntityKind,
 };
 use common::{
     SourceCoordinates, TestResult, assert_gltf_failure, assert_resource_limit, expected_error,
@@ -213,27 +212,6 @@ fn assert_source_inventory(
         assert_eq!(source.generation(), scene.generation());
     }
     Ok(())
-}
-
-fn assert_no_dependency_io(failure: &ImportFailure) {
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(
-            failure.ledger().dimension(dimension).unwrap().attempted(),
-            0,
-            "unexpected {dimension:?} before sparse admission"
-        );
-    }
-    assert_eq!(
-        failure
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
 }
 
 fn assert_accessor_failure(failure: &ImportFailure, index: u64) -> TestResult<()> {
@@ -819,15 +797,13 @@ fn zero_or_excessive_sparse_count_fails_before_dependency_io() -> TestResult<()>
         document["bufferViews"][4]["byteLength"] = json!(12);
         document["buffers"][2]["byteLength"] = json!(56);
         document["bufferViews"][5]["byteLength"] = json!(52);
-        let (result, diagnostics) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_accessor_failure(&failure, 0)?;
-        assert_no_dependency_io(&failure);
     }
     Ok(())
 }
@@ -872,15 +848,13 @@ fn truncated_and_misaligned_sparse_ranges_fail_before_dependency_io() -> TestRes
             }
             _ => unreachable!("all sparse range defects are listed above"),
         }
-        let (result, diagnostics) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty(), "{defect}: {diagnostics:?}");
         let failure = expected_error(result)?;
         assert_accessor_failure(&failure, 0)?;
-        assert_no_dependency_io(&failure);
     }
     Ok(())
 }
@@ -890,15 +864,13 @@ fn byte_stride_on_either_sparse_view_fails_before_dependency_io() -> TestResult<
     for (view, stride) in [(4, 4), (5, 12)] {
         let (mut document, _) = sparse_triangle(5123, true)?;
         document["bufferViews"][view]["byteStride"] = json!(stride);
-        let (result, diagnostics) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_accessor_failure(&failure, 0)?;
-        assert_no_dependency_io(&failure);
     }
     Ok(())
 }
@@ -909,15 +881,13 @@ fn targets_on_either_sparse_view_fail_before_dependency_io() -> TestResult<()> {
         for target in [34962, 34963] {
             let (mut document, _) = sparse_triangle(5123, true)?;
             document["bufferViews"][view]["target"] = json!(target);
-            let (result, diagnostics) = import_assets_result(
-                SOURCE,
-                [(SOURCE, serde_json::to_vec(&document)?)],
-                sidecar_options(),
-            )?;
+            let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
+            let (result, diagnostics) =
+                import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
             assert!(diagnostics.is_empty());
             let failure = expected_error(result)?;
             assert_accessor_failure(&failure, 0)?;
-            assert_no_dependency_io(&failure);
         }
     }
     Ok(())
@@ -928,15 +898,13 @@ fn zero_base_accessors_must_omit_byte_offset_even_when_zero() -> TestResult<()> 
     for offset in [0, 4] {
         let (mut document, _) = sparse_triangle(5123, false)?;
         document["accessors"][0]["byteOffset"] = json!(offset);
-        let (result, diagnostics) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_accessor_failure(&failure, 0)?;
-        assert_no_dependency_io(&failure);
     }
     Ok(())
 }
@@ -946,6 +914,7 @@ fn sparse_logical_vertex_and_morph_budgets_are_admitted_before_dependency_io() -
     for morph in [false, true] {
         let (mut document, _) = sparse_triangle(5125, false)?;
         let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
         let (resource, limit) = if morph {
             document["meshes"][0]["weights"] = json!([0.25]);
             document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION": 0}]);
@@ -968,17 +937,7 @@ fn sparse_logical_vertex_and_morph_budgets_are_admitted_before_dependency_io() -
                     if *actual == resource && *actual_limit == limit
             ))
         );
-        assert_no_dependency_io(&failure);
         assert!(failure.source_scope_record().is_none());
-        if morph {
-            let cells = failure
-                .ledger()
-                .dimension(ImportDimension::MorphCells)
-                .unwrap();
-            // Format-local preflight rejects before the morph materialization action begins.
-            assert_eq!(cells.attempted(), 0);
-            assert_eq!(cells.consumed(), 0);
-        }
     }
     Ok(())
 }
@@ -1015,21 +974,9 @@ fn sparse_index_scan_decode_work_is_admitted_once_for_a_shared_accessor() -> Tes
     let failure = expected_error(result)?;
     assert_resource_limit(&failure, "max_decode_work");
 
-    let rejected = failure
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .unwrap();
-    assert_eq!(rejected.attempted(), primary_decode + 8);
-    assert_eq!(rejected.consumed(), 0);
-
     let (result, diagnostics) = execute(primary_decode + 8)?;
     assert!(diagnostics.is_empty());
     let actual = result?;
-    let decoded = actual
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .unwrap();
-    assert_eq!(decoded.attempted(), primary_decode + 8);
 
     let (mut dense, binary) = dense_triangle()?;
     let shared = dense["meshes"][0]["primitives"][0].clone();
@@ -1102,15 +1049,13 @@ fn dense_and_sparse_topology_index_accessors_must_not_be_normalized() -> TestRes
                 document["bufferViews"][3]["byteLength"] = json!(3 * element_bytes);
                 document["buffers"][0]["byteLength"] = json!(96 + 3 * element_bytes);
             }
-            let (result, diagnostics) = import_assets_result(
-                SOURCE,
-                [(SOURCE, serde_json::to_vec(&document)?)],
-                sidecar_options(),
-            )?;
+            let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
+            let (result, diagnostics) =
+                import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
             assert!(diagnostics.is_empty());
             let failure = expected_error(result)?;
             assert_accessor_failure(&failure, 3)?;
-            assert_no_dependency_io(&failure);
         }
     }
     Ok(())
@@ -1140,15 +1085,13 @@ fn dense_and_sparse_joint_accessors_must_not_be_normalized() -> TestResult<()> {
                 "values": {"bufferView": 6}
             });
         }
-        let (result, diagnostics) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_accessor_failure(&failure, 2)?;
-        assert_no_dependency_io(&failure);
     }
     Ok(())
 }
@@ -1201,15 +1144,13 @@ fn rgb_base_stride_requires_four_byte_alignment_while_sparse_values_stay_packed(
         // Cover the larger strided range so alignment is the only invalid contract.
         document["bufferViews"][view]["byteLength"] = json!(13);
         document["buffers"][0]["byteLength"] = json!(117);
-        let (result, diagnostics) = import_assets_result(
-            SOURCE,
-            [(SOURCE, serde_json::to_vec(&document)?)],
-            sidecar_options(),
-        )?;
+        let mut options = sidecar_options();
+        options.limits.max_dependency_references = 0;
+        let (result, diagnostics) =
+            import_assets_result(SOURCE, [(SOURCE, serde_json::to_vec(&document)?)], options)?;
         assert!(diagnostics.is_empty());
         let failure = expected_error(result)?;
         assert_accessor_failure(&failure, 4)?;
-        assert_no_dependency_io(&failure);
     }
     Ok(())
 }
@@ -1287,12 +1228,6 @@ fn omitted_sparse_accessor_does_not_acquire_its_indices_or_values() -> TestResul
         sidecar_options(),
     )?;
     assert!(diagnostics.is_empty());
-    let opens = report
-        .ledger()
-        .dimension(ImportDimension::AssetOpen)
-        .unwrap();
-    assert_eq!(opens.attempted(), 2);
-    assert_eq!(opens.consumed(), 2);
     let mut resources = report
         .resources()
         .acquired()

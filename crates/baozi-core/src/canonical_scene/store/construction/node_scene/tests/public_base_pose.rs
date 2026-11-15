@@ -58,9 +58,7 @@ fn publish_scene(
         .complete_for_test()
         .expect("base-pose fixture publication"),
     );
-    let scene = ValidatedScene::from_node_scene(parts.scene);
-    drop(parts.report);
-    scene
+    ValidatedScene::from_node_scene(parts.scene)
 }
 
 fn publish_static_scene(
@@ -1156,7 +1154,6 @@ fn skinned_animated_scene_allows_base_transforms_but_rejects_static_bounds() {
     assert_eq!(table.scene_bounds(&scene, UNLIMITED, None), expected);
     assert_eq!(snapshot_digest(&scene), before);
     drop(scene);
-    drop(parts.report);
 }
 
 #[test]

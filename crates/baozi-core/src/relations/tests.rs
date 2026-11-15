@@ -181,9 +181,7 @@ fn publish_scene(
         )
         .unwrap();
     assert!(completed.control_cause.is_none());
-    let scene = completed.scene.expect("valid relations fixture Scene");
-    drop(completed.snapshot);
-    scene
+    completed.scene.expect("valid relations fixture Scene")
 }
 
 fn forest_scene() -> ValidatedScene {

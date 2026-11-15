@@ -4,8 +4,7 @@ use baozi_core::AttributeElement;
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{Quat, Vec3};
 use baozi_import::{
-    ImportDimension, ImportFailure, ImportLedgerSnapshot, ImportReport, ImportTerminalCause,
-    SourceObjectKind,
+    ImportFailure, ImportReport, ImportResources, ImportTerminalCause, SourceObjectKind,
 };
 use common::{
     GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, expected_error,
@@ -19,20 +18,8 @@ fn encodings(document: &Value) -> TestResult<[(&'static str, Vec<u8>); 2]> {
     Ok([("compatibility.gltf", json), ("compatibility.glb", glb)])
 }
 
-fn assert_no_dependencies(ledger: &ImportLedgerSnapshot) {
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(ledger.dimension(dimension).unwrap().attempted(), 0);
-    }
-    assert_eq!(
-        ledger
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
+fn assert_no_dependencies(resources: &ImportResources) {
+    assert!(resources.requests().is_empty());
 }
 
 fn assert_content_failure(
@@ -42,9 +29,8 @@ fn assert_content_failure(
 ) -> TestResult<()> {
     assert_gltf_failure(failure, code, reason)?;
     assert!(failure.diagnostics().is_empty());
-    assert_no_dependencies(failure.ledger());
     assert!(matches!(
-        failure.ledger().terminal_cause(),
+        failure.resource_usage().terminal_cause(),
         ImportTerminalCause::Failure(_)
     ));
     Ok(())
@@ -107,7 +93,7 @@ fn core_wrong_types_reject_selected_and_omitted_rows_before_dependency_io() -> T
             assert!(diagnostics.is_empty());
             assert_eq!(report.scene().mesh_count(), usize::from(selected));
             assert_eq!(report.scene().material_count(), usize::from(selected));
-            assert_no_dependencies(report.ledger());
+            assert_no_dependencies(report.resources());
         }
         for (pointer, wrong_type) in &cases {
             let mut document = baseline.clone();
@@ -177,7 +163,7 @@ fn absent_and_explicit_core_defaults_retain_trs_and_material_values() -> TestRes
                 double_sided
             );
             assert!(report.loss_evidence().is_empty());
-            assert_no_dependencies(report.ledger());
+            assert_no_dependencies(report.resources());
         }
     }
     Ok(())
@@ -283,7 +269,7 @@ fn sparse_mat4_replaces_only_the_second_bind_and_preserves_every_lane_bit() -> T
                         == Some((kind, None, index)))
         );
     }
-    assert_no_dependencies(report.ledger());
+    assert_no_dependencies(report.resources());
     drop(report);
 
     let expected: [[[f32; 4]; 4]; 2] = [
@@ -372,7 +358,7 @@ fn assert_one_indexed_point(report: &ImportReport) {
         Some(AttributeElement::F32(&[1.0, 2.0, 3.0]))
     );
     assert_eq!(positions.element(1), None);
-    assert_no_dependencies(report.ledger());
+    assert_no_dependencies(report.resources());
 }
 
 #[test]

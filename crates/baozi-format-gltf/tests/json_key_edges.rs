@@ -2,7 +2,7 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{
-    FormatFailureDetailValue, ImportCause, ImportDimension, ImportFailure, ImportLedgerSnapshot,
+    FormatFailureDetailValue, ImportCause, ImportDimension, ImportFailure, ImportResources,
     ImportTerminalCause, LedgerCause, MetadataValueRef, ScopeAbortCause,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
@@ -21,20 +21,8 @@ fn encodings(json: &[u8]) -> [(&'static str, Vec<u8>, usize); 2] {
     ]
 }
 
-fn assert_no_dependencies(ledger: &ImportLedgerSnapshot) {
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        assert_eq!(ledger.dimension(dimension).unwrap().attempted(), 0);
-    }
-    assert_eq!(
-        ledger
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
+fn assert_no_dependencies(resources: &ImportResources) {
+    assert!(resources.requests().is_empty());
 }
 
 fn assert_unpublished_failure(failure: &ImportFailure) {
@@ -42,10 +30,9 @@ fn assert_unpublished_failure(failure: &ImportFailure) {
     assert!(failure.source_scope_record().is_none());
     assert!(failure.scene_validation_error().is_none());
     assert!(matches!(
-        failure.ledger().terminal_cause(),
+        failure.resource_usage().terminal_cause(),
         ImportTerminalCause::Failure(_)
     ));
-    assert_no_dependencies(failure.ledger());
 }
 
 fn assert_raw_range(failure: &ImportFailure, subject: &str, range: Range<usize>) -> TestResult<()> {
@@ -261,7 +248,7 @@ fn matching_keys_in_parent_child_and_sibling_objects_remain_distinct() -> TestRe
         assert_eq!(media_type, "application/json");
         assert_eq!(payload, extras.as_bytes());
         assert!(report.loss_evidence().is_empty());
-        assert_no_dependencies(report.ledger());
+        assert_no_dependencies(report.resources());
     }
     Ok(())
 }
@@ -354,7 +341,7 @@ fn empty_keys_supplementary_scalars_and_distinct_normalization_forms_are_preserv
             assert_eq!(unique["\u{e9}"], 2);
             assert_eq!(unique["e\u{301}"], 3);
             assert!(report.loss_evidence().is_empty());
-            assert_no_dependencies(report.ledger());
+            assert_no_dependencies(report.resources());
         }
     }
     Ok(())
@@ -394,12 +381,11 @@ fn cancelled_wide_scan(document: &[u8], cancel_on: usize) -> TestResult<ImportFa
         origin: CancellationOrigin::Signal
     }))));
     assert_eq!(polls.load(Ordering::SeqCst), cancel_on);
-    assert_no_dependencies(failure.ledger());
     Ok(failure)
 }
 
 #[test]
-fn wide_escaped_keys_have_independent_counts_and_cancel_inside_the_scan() -> TestResult<()> {
+fn wide_escaped_keys_preserve_metadata_work_growth_and_cancel_inside_the_scan() -> TestResult<()> {
     let mut previous_work = 0;
     let mut previous_storage = 0;
     let mut total_polls = 0;
@@ -428,50 +414,17 @@ fn wide_escaped_keys_have_independent_counts_and_cancel_inside_the_scan() -> Tes
         let value: serde_json::Value = serde_json::from_slice(payload)?;
         assert_eq!(value["label"].as_str(), Some("a\u{1d11e}"));
         assert_eq!(value["label"].as_str().unwrap().len(), 5);
-        let ledger = report.ledger();
-        assert_eq!(
-            ledger
-                .dimension(ImportDimension::DecodeWork)
-                .unwrap()
-                .attempted(),
-            document.len() as u64
-        );
-        // Each sibling contributes a key, colon, number and comma; fixed syntax contributes 42.
-        assert_eq!(
-            ledger
-                .dimension(ImportDimension::Tokens)
-                .unwrap()
-                .attempted(),
-            4 * width as u64 + 42
-        );
-        assert_eq!(
-            ledger
-                .dimension(ImportDimension::Records)
-                .unwrap()
-                .attempted(),
-            8
-        );
-        let work = ledger
-            .dimension(ImportDimension::WorkUnits)
-            .unwrap()
-            .attempted();
-        let storage = ledger
-            .dimension(ImportDimension::ScratchBytes)
-            .unwrap()
-            .peak_live_bytes();
+        let work = report.resource_usage().attempted_work();
+        let storage = report.resource_usage().peak_staging_bytes();
         assert!(work > previous_work);
         assert!(storage > previous_storage);
         previous_work = work;
         previous_storage = storage;
         total_polls = polls.load(Ordering::SeqCst);
-        assert_no_dependencies(ledger);
+        assert_no_dependencies(report.resources());
     }
 
     let document = wide_document(128);
-    let vendor_end = document
-        .windows(br#"},"nodes"#.len())
-        .position(|bytes| bytes == br#"},"nodes"#)
-        .expect("the wide unknown object precedes typed nodes");
     let mut options = GltfTestOptions::memory();
     // Primary byte admission remains ample; the independently counted syntax cannot fit.
     options.limits.max_tokens = 4 * 128 + 41;
@@ -490,30 +443,61 @@ fn wide_escaped_keys_have_independent_counts_and_cancel_inside_the_scan() -> Tes
 
     assert!(document.len() > 4096);
     assert!(total_polls > 1);
-    let mut low = 1;
-    let mut high = total_polls;
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let failure = cancelled_wide_scan(&document, middle)?;
-        if failure
-            .ledger()
-            .dimension(ImportDimension::DecodeWork)
-            .unwrap()
-            .attempted()
-            >= 4096
-        {
-            high = middle;
-        } else {
-            low = middle + 1;
-        }
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_decode_work = 4096;
+    let (result, _) = import_assets_result_with_control(
+        "wide-keys.gltf",
+        [("wide-keys.gltf", document.clone())],
+        options,
+        controlled_import(None).0,
+    )?;
+    let calibration = expected_error(result)?;
+    assert!(
+        matches!(calibration.cause(), ImportCause::Scope(abort)
+    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+        dimension: ImportDimension::DecodeWork, value, limit: 4096, ..
+    }) if *value == document.len() as u64)),
+        "{calibration:?}"
+    );
+
+    let key_prefix = br#""\u006b"#;
+    let key_starts = [
+        document
+            .windows(key_prefix.len())
+            .position(|bytes| bytes == key_prefix)
+            .unwrap(),
+        document
+            .windows(key_prefix.len())
+            .rposition(|bytes| bytes == key_prefix)
+            .unwrap(),
+    ];
+    let mut boundaries = Vec::new();
+    for key_start in key_starts {
+        let offset = key_start + 1;
+        let mut malformed = document.clone();
+        malformed[offset] = u8::MAX;
+        let (control, polls) = controlled_import(None);
+        let (result, diagnostics) = import_assets_result_with_control(
+            "wide-keys.gltf",
+            [("wide-keys.gltf", malformed.clone())],
+            GltfTestOptions::memory(),
+            control,
+        )?;
+        assert!(diagnostics.is_empty());
+        let failure = expected_error(result)?;
+        assert_gltf_failure(&failure, GltfFailureCode::InvalidUtf8, None)?;
+        assert!(gltf_failure(&failure)?.details().iter().any(|detail| {
+            detail.key() == "byte_offset"
+                && matches!(detail.value(), FormatFailureDetailValue::Unsigned(value) if value == offset as u64)
+        }));
+        boundaries.push((polls.load(Ordering::SeqCst), malformed));
     }
-    let failure = cancelled_wide_scan(&document, low)?;
-    let consumed = failure
-        .ledger()
-        .dimension(ImportDimension::DecodeWork)
-        .unwrap()
-        .attempted();
-    assert!(consumed >= 4096 && consumed < vendor_end as u64);
+    let scan_poll = boundaries[0].0 + (boundaries[1].0 - boundaries[0].0) / 2;
+    assert!(boundaries[0].0 < scan_poll && scan_poll < boundaries[1].0);
+    assert!(scan_poll < total_polls);
+    let failure = cancelled_wide_scan(&document, scan_poll)?;
     assert_unpublished_failure(&failure);
+    let malformed_failure = cancelled_wide_scan(&boundaries[1].1, scan_poll)?;
+    assert_unpublished_failure(&malformed_failure);
     Ok(())
 }

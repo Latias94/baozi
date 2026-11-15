@@ -14,7 +14,7 @@ pub use normal_policy::{NormalIntent, NormalPolicyCause, NormalPolicyFailure};
 use std::{path::Path, time::Instant};
 
 use baozi::{
-    AssetIo, AssetPath, Axis, FrontFaceWinding, Handedness, ImportConfigOverlay, ImportDimension,
+    AssetIo, AssetPath, Axis, FrontFaceWinding, Handedness, ImportConfigOverlay,
     ImportEvidence, ImportOperationControl, ImportRequest, ImportRequestLayer, Importer,
     OptionCompileLimits, ResourceLimitsOverlay, TargetSpace,
     postprocess::{
@@ -67,7 +67,6 @@ pub struct Metrics {
     pub postprocess_work_action_contract: Option<&'static str>,
     /// Maximum operation-local peak, not a sum or an aggregate physical-memory peak.
     pub max_postprocess_peak_live_bytes: u64,
-    pub opened_assets: u64,
     pub changed_operations: usize,
     pub selected_geometry_reconstructions: u32,
 }
@@ -101,15 +100,8 @@ pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<
         .map_err(baozi::Error::from)?;
     let mut metrics = Metrics {
         import_micros: started.elapsed().as_micros(),
-        import_peak_live_bytes: report.ledger().peak_live_bytes(),
-        import_work: report
-            .ledger()
-            .dimension(ImportDimension::WorkUnits)
-            .map_or(0, |d| d.consumed()),
-        opened_assets: report
-            .ledger()
-            .dimension(ImportDimension::AssetOpen)
-            .map_or(0, |d| d.consumed()),
+        import_peak_live_bytes: report.resource_usage().peak_live_bytes(),
+        import_work: report.resource_usage().consumed_work(),
         ..Metrics::default()
     };
     let started = Instant::now();

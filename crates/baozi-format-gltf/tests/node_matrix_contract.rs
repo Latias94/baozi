@@ -2,9 +2,7 @@ mod common;
 
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{Mat4, Quat, Vec3};
-use baozi_import::{
-    ImportDimension, ImportLedgerSnapshot, ImportLossKind, ImportTerminalCause, LossPolicy,
-};
+use baozi_import::{ImportLossKind, ImportResources, ImportTerminalCause, LossPolicy};
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, expected_error, glb_with_json, import_assets,
     import_assets_result, sidecar_options,
@@ -44,39 +42,25 @@ fn node_document(properties: &str, selected: bool, needs_buffer: bool) -> Vec<u8
     .into_bytes()
 }
 
-fn assert_no_dependencies(ledger: &ImportLedgerSnapshot) {
-    for dimension in [
-        ImportDimension::DependencyReference,
-        ImportDimension::DependencyBytes,
-    ] {
-        let counts = ledger.dimension(dimension).unwrap();
-        assert_eq!(counts.attempted(), 0);
-        assert_eq!(counts.consumed(), 0);
-    }
-    assert_eq!(
-        ledger
-            .dimension(ImportDimension::AssetOpen)
-            .unwrap()
-            .consumed(),
-        1
-    );
+fn assert_no_dependencies(resources: &ImportResources) {
+    assert!(resources.requests().is_empty());
 }
 
 fn assert_invalid_transform(properties: &str, reason: Option<&str>) -> TestResult<()> {
     for selected in [true, false] {
         for (source, bytes) in encodings(&node_document(properties, selected, true)) {
-            let (result, diagnostics) =
-                import_assets_result(source, [(source, bytes)], sidecar_options())?;
+            let mut options = sidecar_options();
+            options.limits.max_dependency_references = 0;
+            let (result, diagnostics) = import_assets_result(source, [(source, bytes)], options)?;
             let failure = expected_error(result)?;
             assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, reason)?;
             assert!(diagnostics.is_empty());
             assert!(failure.source_scope_record().is_none());
             assert!(failure.scene_validation_error().is_none());
             assert!(matches!(
-                failure.ledger().terminal_cause(),
+                failure.resource_usage().terminal_cause(),
                 ImportTerminalCause::Failure(_)
             ));
-            assert_no_dependencies(failure.ledger());
         }
     }
     Ok(())
@@ -102,7 +86,7 @@ fn assert_accepted_matrix(
                 import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
             assert!(diagnostics.is_empty());
             assert!(report.loss_evidence().is_empty());
-            assert_no_dependencies(report.ledger());
+            assert_no_dependencies(report.resources());
             let scene = report.scene();
             let node = scene
                 .nodes()
@@ -390,7 +374,7 @@ fn explicit_zero_trs_scales_keep_their_authored_form_and_component_bits() -> Tes
                     import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
                 assert!(diagnostics.is_empty());
                 assert!(report.loss_evidence().is_empty());
-                assert_no_dependencies(report.ledger());
+                assert_no_dependencies(report.resources());
                 let scene = report.scene();
                 let node = scene
                     .nodes()
@@ -450,6 +434,7 @@ fn matrix_authored_trs_targets_fail_globally_in_omitted_and_mixed_clips() -> Tes
                 }]);
                 for (source, bytes) in encodings(&serde_json::to_vec(&document)?) {
                     let mut options = sidecar_options();
+                    options.limits.max_dependency_references = 0;
                     if allow_loss {
                         options.loss_policy = LossPolicy::preserve_or_fail()
                             .allow(ImportLossKind::SourceSemanticLoss);
@@ -464,15 +449,6 @@ fn matrix_authored_trs_targets_fail_globally_in_omitted_and_mixed_clips() -> Tes
                         Some("TRS animation targets a matrix-authored node"),
                     )?;
                     assert!(failure.source_scope_record().is_none());
-                    assert_no_dependencies(failure.ledger());
-                    assert_eq!(
-                        failure
-                            .ledger()
-                            .dimension(ImportDimension::AnimationCells)
-                            .unwrap()
-                            .attempted(),
-                        0
-                    );
                 }
             }
         }

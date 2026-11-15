@@ -38,6 +38,8 @@ fn a_late_terminal_cancellation_preserves_the_already_selected_ledger_failure() 
                             }
                         ))
                     ));
+                    let records = execution.dimension_state(crate::ImportDimension::Records)?;
+                    assert_eq!((records.attempted(), records.consumed()), (1, 0));
                     Ok::<_, ImportStoreHostError>(())
                 })
                 .unwrap();
@@ -55,11 +57,6 @@ fn a_late_terminal_cancellation_preserves_the_already_selected_ledger_failure() 
             origin: baozi_operation::CancellationOrigin::Signal
         })
     ));
-    let records = terminal
-        .evidence()
-        .dimension(crate::ImportDimension::Records)
-        .unwrap();
-    assert_eq!((records.attempted(), records.consumed()), (1, 0));
     drop(terminal);
 }
 

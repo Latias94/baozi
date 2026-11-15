@@ -4,8 +4,7 @@ use baozi_core::{AttributeElement, AttributeSemanticRef};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::authoring::{AttributeDomain, MorphDeltaSemantic, Vec3};
 use baozi_import::{
-    FormatFailureDetailValue, ImportCause, ImportDimension, ImportFailure, ImportReport,
-    ScopeAbortCause,
+    FormatFailureDetailValue, ImportCause, ImportFailure, ImportReport, ScopeAbortCause,
 };
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
@@ -114,16 +113,8 @@ fn failure(document: &Value, binary: Vec<u8>) -> TestResult<ImportFailure> {
     expected_error(result)
 }
 
-fn admitted(failure: &ImportFailure, dimension: ImportDimension) -> u64 {
-    failure.ledger().dimension(dimension).unwrap().attempted()
-}
-
 fn completed_work(failure: &ImportFailure) -> u64 {
-    failure
-        .ledger()
-        .dimension(ImportDimension::WorkUnits)
-        .unwrap()
-        .consumed()
+    failure.resource_usage().consumed_work()
 }
 
 fn assert_accessor_index(failure: &ImportFailure, accessor: usize) -> TestResult<()> {
@@ -281,7 +272,7 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
         let expected_work = completed_work(&malformed)
             .checked_sub(1)
             .expect("the malformed source read must execute one real action");
-        let expected_admitted = admitted(&malformed, ImportDimension::WorkUnits);
+        let expected_admitted = malformed.resource_usage().attempted_work();
         let mut low = 1;
         let mut high = polls.load(Ordering::SeqCst);
         assert!(high > 0);
@@ -347,7 +338,7 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
 
             assert_eq!(completed_work(&cancelled), expected_work);
             assert_eq!(
-                admitted(&cancelled, ImportDimension::WorkUnits),
+                cancelled.resource_usage().attempted_work(),
                 expected_admitted
             );
             assert!(cancelled.scene_validation_error().is_none());

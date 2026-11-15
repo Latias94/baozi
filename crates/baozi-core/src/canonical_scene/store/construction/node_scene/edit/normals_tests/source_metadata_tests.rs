@@ -169,10 +169,7 @@ fn assert_source_payload(scene_tables: &SceneTables, expected_entries: usize) {
 
 #[test]
 fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = source_scene(false);
+    let NodeSceneSuccessParts { scene, .. } = source_scene(false);
     let mut input = ValidatedScene::from_node_scene(scene);
     let source_handle = input
         .meshes()
@@ -269,17 +266,13 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
                     local: 2
                 }))
     );
-    drop(source_report);
     assert_source_payload(scene_tables(&input), 1);
     drop(output);
 }
 
 #[test]
 fn triangulation_shares_source_json_and_preserves_direct_declarations() {
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = source_scene(true);
+    let NodeSceneSuccessParts { scene, .. } = source_scene(true);
     let mut input = ValidatedScene::from_node_scene(scene);
     let triangles = [[0, 1, 2], [0, 2, 3]];
 
@@ -326,7 +319,6 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
             .as_ptr(),
         entries_before
     );
-    drop(source_report);
     assert_source_payload(scene_tables(&input), 2);
     let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
     assert_eq!(
@@ -365,10 +357,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
 
 #[test]
 fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_of_entities() {
-    let NodeSceneSuccessParts {
-        scene,
-        report: source_report,
-    } = source_scene(false);
+    let NodeSceneSuccessParts { scene, .. } = source_scene(false);
     let mut input = ValidatedScene::from_node_scene(scene);
     let target = TargetSpace::try_new(
         crate::Handedness::Right,
@@ -402,7 +391,6 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
             .as_ptr(),
         entries_before
     );
-    drop(source_report);
     assert_source_payload(scene_tables(&input), 2);
     let primitive = input.meshes().next().unwrap().primitives().next().unwrap();
     assert_eq!(
