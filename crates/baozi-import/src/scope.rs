@@ -141,10 +141,6 @@ pub enum ImportWorkClass {
     MorphCells,
     AnimationCells,
     CanonicalStringBytes,
-    CanonicalPayloadBytes,
-    ArchiveBytes,
-    CompressedBytes,
-    DecompressedBytes,
 }
 
 impl ImportWorkClass {
@@ -184,10 +180,6 @@ impl ImportWorkClass {
             Self::MorphCells => (ImportDimension::MorphCells, None),
             Self::AnimationCells => (ImportDimension::AnimationCells, None),
             Self::CanonicalStringBytes => (ImportDimension::CanonicalStringBytes, None),
-            Self::CanonicalPayloadBytes => (ImportDimension::CanonicalPayloadBytes, None),
-            Self::ArchiveBytes => (ImportDimension::ArchiveBytes, None),
-            Self::CompressedBytes => (ImportDimension::CompressedBytes, None),
-            Self::DecompressedBytes => (ImportDimension::DecompressedBytes, None),
         }
     }
 }

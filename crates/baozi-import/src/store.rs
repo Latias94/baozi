@@ -242,15 +242,7 @@ impl ImportStoreSessionOwner {
         outcome: Option<crate::registry::ParseInvocationError>,
     ) {
         let data = &self.storage[0];
-        match outcome {
-            Some(crate::registry::ParseInvocationError::ExtensionPanicked) => {
-                data.importer_boundary.finish_panicked()
-            }
-            Some(crate::registry::ParseInvocationError::ExtensionPoisoned) => {
-                data.importer_boundary.finish_poisoned()
-            }
-            None => data.importer_boundary.finish_returned(false),
-        }
+        data.importer_boundary.finish();
         if !matches!(
             outcome,
             Some(crate::registry::ParseInvocationError::ExtensionPanicked)

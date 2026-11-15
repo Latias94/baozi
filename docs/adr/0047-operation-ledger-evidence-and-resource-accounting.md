@@ -152,6 +152,11 @@ borrow the one operation only for their actual IO, storage, evidence or canonica
 borrow does not add another parser entry/final checkpoint or rescan quiescent parser frames.
 The registry and terminal owner retain unwind containment, first-cause latching and final control.
 
+The numeric host records only whether the registry is currently inside a parser call. The
+registry retains actual returned, panicked and poisoned outcomes; the host does not mirror them
+in a second disposition enum. Execution state describes reachable running, known-error and
+unwind-pending paths, without an unused incomplete-success state or dead completion branch.
+
 `charge` and `charge_batch` admit bounded parser work **before** the parser processes it. They
 increase attempted counters and enforce each configured dimension. They do not increase consumed
 counters: the host cannot observe the arbitrary parser body's completion. A failed admission
@@ -410,6 +415,13 @@ owns generation exhaustion. Counter budgets and actual storage ownership remain 
 local cause.
 
 ### Closed Ordinal Dimension Rows
+
+The Import vocabulary contains 43 dimensions with actual current producers. Remove the unused
+canonical node/primitive/payload mirror rows and speculative archive/compressed/decompressed rows,
+along with their unused parser work classes. Canonical payload limits remain with real Core/output
+admission. The unread `max_include_depth` setting is removed; actual resource recursion uses its
+separate enforced graph-depth limit. Retired numerical names do not provide compatibility aliases
+or imply a guarantee for formats the library does not implement.
 
 Import and Postprocess supply their own closed dimension rows to the same numerical operation.
 `LedgerLimits<D>::new(live_limit, rows)` and

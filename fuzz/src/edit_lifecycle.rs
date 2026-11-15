@@ -466,7 +466,6 @@ fn import_limits() -> ResourceLimits {
     limits.max_total_asset_bytes = MAX_ASSET_BYTES as u64;
     limits.max_open_assets = 1;
     limits.max_dependency_references = 0;
-    limits.max_include_depth = 0;
     limits.max_data_uri_bytes = 0;
     limits.max_live_bytes = 16 * 1024 * 1024;
     limits.max_work_units = 1_000_000;

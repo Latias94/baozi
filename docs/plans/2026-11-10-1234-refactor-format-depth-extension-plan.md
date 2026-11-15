@@ -54,6 +54,16 @@ transition. Import470/470 and strict all-target checks pass. This source has no 
 timing/RSS/package campaign; the absolute values above belong to qualified `68af2e7b`.
 The change is a responsibility deletion, without a principal latency-repair claim.
 
+**Later necessity cleanup, 2026-11-16:** Two further bounded audits distinguish real extension
+authority and application requirements from private protocol assertions. Remove the unreachable
+incomplete-success state, the five-way numeric parser-disposition mirror, six Import dimensions
+without production writers, four unused parser work classes and the unread include-depth setting.
+The catalog now has43active rows. Actual Core/output byte ceilings, graph recursion, pre-effect
+admission, typed first cause and original-Scene failure behavior remain. The combined change passes
+1,257affected tests, strict workspace checks, independent Scene10and fuzz16/bins. No complete
+ledger/forecast deletion or new performance improvement is established by those audits; the
+latest complete timing/RSS/package source remains `68af2e7b`. The parent goal remains active.
+
 **Latest complete qualification and ownership repair, 2026-11-15:** The
 [independent descriptor blocks](../reviews/2026-11-15-field-descriptor-ownership.md) complete
 the [within-primitive ownership plan](2026-11-15-field-descriptor-ownership-plan.md).

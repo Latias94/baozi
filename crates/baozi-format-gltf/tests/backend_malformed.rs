@@ -23,7 +23,6 @@ fn assert_import_rejection(source: &'static str, document: Vec<u8>) -> TestResul
     for dimension in [
         ImportDimension::DependencyReference,
         ImportDimension::DependencyBytes,
-        ImportDimension::CanonicalNodes,
         ImportDimension::AnimationCells,
     ] {
         assert_eq!(
@@ -35,6 +34,15 @@ fn assert_import_rejection(source: &'static str, document: Vec<u8>) -> TestResul
             "malformed metadata must fail before {dimension:?}"
         );
     }
+    assert_eq!(
+        failure
+            .ledger()
+            .dimension(ImportDimension::CanonicalOutputBytes)
+            .expect("the output storage dimension is present")
+            .peak_live_bytes(),
+        0,
+        "malformed metadata must fail before retaining Scene storage"
+    );
     Ok(())
 }
 

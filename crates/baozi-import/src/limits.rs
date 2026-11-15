@@ -14,7 +14,6 @@ pub struct ResourceLimits {
     pub max_open_assets: u64,
     pub max_dependency_references: u64,
     pub max_dependency_acquisition_work: u64,
-    pub max_include_depth: usize,
     pub max_data_uri_bytes: u64,
     /// Maximum simultaneously live import-owned storage admitted during one invocation.
     pub max_live_bytes: u64,
@@ -73,7 +72,6 @@ impl Default for ResourceLimits {
             max_open_assets: 1024,
             max_dependency_references: 16_384,
             max_dependency_acquisition_work: 16_384,
-            max_include_depth: 32,
             max_data_uri_bytes: 64 * 1024 * 1024,
             max_live_bytes: 1536 * 1024 * 1024,
             max_work_units: 200_000_000,
@@ -165,7 +163,6 @@ define_resource_limits_overlay! {
     max_open_assets: u64,
     max_dependency_references: u64,
     max_dependency_acquisition_work: u64,
-    max_include_depth: usize,
     max_data_uri_bytes: u64,
     max_live_bytes: u64,
     max_work_units: u64,

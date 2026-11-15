@@ -222,7 +222,7 @@ fn cleanup_fault_precedes_later_import_disposition_and_preserves_the_actual_pref
         drop(host);
         assert_eq!(exclusive.counters(key).unwrap(), (2, 1, 0));
         exclusive.check_quiescent().unwrap();
-        boundary.finish_panicked();
+        boundary.finish();
         assert_eq!(failure.get(), Some(PreparationFailureCode::ledger()));
     });
 }
@@ -477,7 +477,7 @@ fn importer_return_settles_the_original_caught_unwind_without_polling() {
         )
     }));
     assert!(panic.is_err());
-    boundary.finish_returned(false);
+    boundary.finish();
     let before = polls.load(Ordering::SeqCst);
     operation.settle_importer_return();
     assert!(matches!(
@@ -750,7 +750,7 @@ fn service_return_does_not_classify_unwind_owned_by_the_registry() {
         assert!(matches!(result, Err(StoreRuntimeError::ExecutionStopped)));
         assert_eq!(state.get(), StoreExecutionState::UnwindPending);
         assert_eq!(failure.get(), None);
-        boundary.finish_panicked();
+        boundary.finish();
     });
 }
 
@@ -815,7 +815,7 @@ fn service_region_guard_records_unwind_before_any_action_without_classifying_it(
         assert!(panic.is_err());
         assert_eq!(state.get(), StoreExecutionState::UnwindPending);
         assert_eq!(failure.get(), None);
-        boundary.finish_panicked();
+        boundary.finish();
     });
 }
 

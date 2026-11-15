@@ -20,54 +20,25 @@ pub use services::StoreInvocationServices;
 const ABANDONED: u32 = StoreExecutionState::ABANDONED;
 const INVALID_COST: u32 = 0x4143_4f53;
 
-/// Disposition of the real registry invocation, independent of a movable Dormant root.
+/// Whether the host is inside the real registry invocation.
 /// This contains no numeric admission or mutable work capability.
+#[derive(Default)]
 pub struct StoreImporterBoundary {
-    disposition: Cell<ImporterDisposition>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ImporterDisposition {
-    Idle,
-    Active,
-    Returned,
-    Panicked,
-    Poisoned,
-}
-
-impl Default for StoreImporterBoundary {
-    fn default() -> Self {
-        Self {
-            disposition: Cell::new(ImporterDisposition::Idle),
-        }
-    }
+    active: Cell<bool>,
 }
 
 impl StoreImporterBoundary {
     /// Called by the registry host only after acquiring the actual registration permit.
     pub fn begin(&self) -> bool {
-        if self.disposition.get() == ImporterDisposition::Active {
-            return false;
-        }
-        self.disposition.set(ImporterDisposition::Active);
-        true
+        !self.active.replace(true)
     }
-    /// A successful catch can still be poisoned by another actual invocation.
-    pub fn finish_returned(&self, poisoned: bool) {
-        self.disposition.set(if poisoned {
-            ImporterDisposition::Poisoned
-        } else {
-            ImporterDisposition::Returned
-        });
+
+    pub fn finish(&self) {
+        self.active.set(false);
     }
-    pub fn finish_panicked(&self) {
-        self.disposition.set(ImporterDisposition::Panicked);
-    }
-    pub fn finish_poisoned(&self) {
-        self.disposition.set(ImporterDisposition::Poisoned);
-    }
+
     fn active(&self) -> bool {
-        self.disposition.get() == ImporterDisposition::Active
+        self.active.get()
     }
 }
 
@@ -808,15 +779,6 @@ fn execute_invocation_region<
         host.context.parts.work.check_quiescent(),
     );
     if result.is_ok() && close.is_ok() && !matches!(policy, RegionPolicy::RootLoan) {
-        if matches!(policy, RegionPolicy::Exclusive)
-            && host.context.parts.ordinary.execution_state.get()
-                == StoreExecutionState::IncompleteSuccess
-        {
-            record(
-                host.context.parts.ordinary.failure,
-                PreparationFailureCode::product_graph(ABANDONED),
-            );
-        }
         close = host.context.running();
         if close.is_ok() && matches!(policy, RegionPolicy::Exclusive) {
             close = host.context.checkpoint();

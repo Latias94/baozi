@@ -20,7 +20,6 @@ pub(crate) use invocation::{InvocationLifecycle, OperationInvocationView};
 pub(crate) enum StoreExecutionState {
     Running,
     KnownError,
-    IncompleteSuccess,
     UnwindPending,
 }
 

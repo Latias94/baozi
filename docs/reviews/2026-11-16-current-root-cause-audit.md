@@ -133,7 +133,76 @@ entire-layer deletion. Keep actual precision, source identity, bounded control/r
 first cause and original-Scene failure behavior; retire obsolete protocol observations explicitly
 if their responsibility disappears. No additional latency treatment is selected by this report.
 
+## Extension trust necessity follow-up
+
+A third bounded reader traces the actual public third-party interface. Ordinary formats receive
+source/dependency/control/scratch services and authoring inputs, including numeric source
+callbacks. They do not receive `ActionHost`, `WorkFrame`, output factory control or the active
+operation's finish authority. The hidden authority namespace is nameable Rust, but it is not
+the supported owning-plugin interface and cannot reveal another active session's private fields.
+Defending forgotten internal borrows is therefore not, by itself, a third-party product need.
+
+Real obligations remain at concrete interfaces. A parser can ignore a rejected numeric
+submission, budget denial or cancellation and return success; actual causes and the withheld
+candidate must still prevent publication. A postprocess operation can encounter final failure
+after building replacement storage; its original Scene must still remain unchanged. An outer
+`Result` or escaped-parser catch alone does not perform pre-effect admission or rollback those
+already executed effects. The reader does not establish a complete replacement of the remaining
+host/kernel duties, and selects no whole-layer deletion or latency experiment.
+
+It does identify two exact historical-state deletions. `IncompleteSuccess` has no producer, so
+remove its variant and unreachable close branch. The numeric importer-call consumer asks only
+whether the real registry call is active; replace its five-way disposition mirror with that one
+boolean and one finish method. Keep the registry's actual typed panic/poison result and Import's
+existing decision to settle a caught return separately from an escaped parser panic. Current
+tests keep their original event/error assertions and use the simplified finish method. These
+changes have no measured latency claim and do not retire genuine unwind cleanup or work frames.
+
+## Resource-product necessity follow-up
+
+A fourth bounded reader checks every Import dimension, the four edit roles and actual application
+consumers. The asset pipeline uses selected semantic output, explicit normal policy and a small
+amount of resource telemetry. The independent format uses fixed bounded services and typed
+authoring, and the renderer owns its own device/output limits. No inspected application algorithm
+requires a complete numerical directory or arbitrary numerical-schema construction. A regression
+assertion or benchmark field alone does not establish that product need.
+
+Six Import rows have no production writer in the four formats, independent adapter or host:
+`CanonicalNodes`, `CanonicalPrimitives`, `CanonicalPayloadBytes`, `ArchiveBytes`, `CompressedBytes`
+and `DecompressedBytes`. Remove their enum/policy entries, their four unused parser work classes
+and the unread `max_include_depth` setting/default/overlay. The vocabulary now has 43 active
+dimensions. The real canonical-payload ceiling remains enforced by Core and actual output
+capacity; input, data-URI and other expansion checks remain. Actual recursion uses
+`max_resource_graph_depth`, including propagated descendant depths. No unpublished alias preserves
+the speculative archive/compression vocabulary or a setting that never constrained an effect.
+
+The glTF malformed-input regression previously asserted zero consumption on `CanonicalNodes`,
+which never had a producer. Replace that assertion with zero actual canonical-output peak, while
+retaining the original typed rejection and no-dependency/animation effects. Fuzz no longer sets
+the ineffective include-depth field. These are meaningful consumer migrations, not permission
+to remove live admission or fabricate compatible counters.
+
+The reader supports a possible future compact Import resource result using the existing scalar
+completion path. That would delete compulsory snapshot backing and full/scalar completion
+branches after every actual consumer migrates. It is not selected here as the principal latency
+repair: the earlier export observation was only a few microseconds, and scalar edit completion
+already had a neutral ordinary comparison. No optional full-report backend or second ledger is
+proposed. The audit also does not establish a complete removal of pending work or Core forecasts.
+Actual action admission, diagnostic flood bounds, incomplete input credits, source/precision,
+typed first cause and failed-edit Scene preservation retain real obligations.
+
+The combined state/vocabulary cleanup passes all 1,257 Operation/Import/glTF all-feature tests,
+strict workspace all-target/all-feature Clippy, the ten independent Scene consumer tests,
+sixteen fuzz-library tests, all fuzz binaries and formatting/diff checks. The earlier state-only
+717-test pass is retained as an intermediate receipt, not substituted for this combined source.
+No new latency, RSS or archive observation is claimed. The latest full performance authority is
+still `68af2e7b`; the unachieved parent timing goal remains open. All four auditors are closed.
+
 Machine-local bounded reports:
 `.git/baozi-review/format-depth-execution/import-startup-root-cause-20261116.md` and
 `.git/baozi-review/format-depth-execution/core-construction-root-cause-20261116.md`.
+The trust follow-up is
+`.git/baozi-review/format-depth-execution/extension-trust-contract-necessity-20261116.md`.
+The resource-product follow-up is
+`.git/baozi-review/format-depth-execution/resource-contract-product-necessity-20261116.md`.
 This tracked report exports their conclusions and limitations so they survive the local session.

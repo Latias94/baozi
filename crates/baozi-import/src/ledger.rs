@@ -162,24 +162,18 @@ pub enum ImportDimension {
     Solids,
     DecodeWork,
     ScratchBytes,
-    CanonicalNodes,
-    CanonicalPrimitives,
     AttributeCells,
     TopologyCells,
     InfluenceCells,
     MorphCells,
     AnimationCells,
     CanonicalStringBytes,
-    CanonicalPayloadBytes,
     CanonicalOutputBytes,
-    ArchiveBytes,
-    CompressedBytes,
-    DecompressedBytes,
     DependencyAcquisitionWork,
 }
 
 impl ImportDimension {
-    pub(crate) const ALL: [Self; 49] = [
+    pub(crate) const ALL: [Self; 43] = [
         Self::AssetOpen,
         Self::DependencyReference,
         Self::PrimaryBytes,
@@ -215,19 +209,13 @@ impl ImportDimension {
         Self::Solids,
         Self::DecodeWork,
         Self::ScratchBytes,
-        Self::CanonicalNodes,
-        Self::CanonicalPrimitives,
         Self::AttributeCells,
         Self::TopologyCells,
         Self::InfluenceCells,
         Self::MorphCells,
         Self::AnimationCells,
         Self::CanonicalStringBytes,
-        Self::CanonicalPayloadBytes,
         Self::CanonicalOutputBytes,
-        Self::ArchiveBytes,
-        Self::CompressedBytes,
-        Self::DecompressedBytes,
         Self::DependencyAcquisitionWork,
     ];
 
@@ -300,20 +288,13 @@ impl ImportDimension {
             Self::Solids => counter(count(limits.max_solids)),
             Self::DecodeWork => counter(limits.max_decode_work),
             Self::ScratchBytes => bytes(limits.max_live_bytes),
-            Self::CanonicalNodes => counter(count(limits.max_graph_nodes)),
-            Self::CanonicalPrimitives => counter(count(limits.max_primitives)),
             Self::AttributeCells => counter(count(limits.max_total_vertex_attribute_cells)),
             Self::TopologyCells => counter(count(limits.max_total_topology_cells)),
             Self::InfluenceCells => counter(count(limits.max_influence_cells)),
             Self::MorphCells => counter(count(limits.max_morph_cells)),
             Self::AnimationCells => counter(count(limits.max_animation_cells)),
             Self::CanonicalStringBytes => bytes(count(limits.max_canonical_string_bytes)),
-            Self::CanonicalPayloadBytes | Self::CanonicalOutputBytes => {
-                bytes(limits.max_canonical_payload_bytes)
-            }
-            Self::ArchiveBytes | Self::CompressedBytes | Self::DecompressedBytes => {
-                bytes(limits.max_total_asset_bytes)
-            }
+            Self::CanonicalOutputBytes => bytes(limits.max_canonical_payload_bytes),
         }
     }
 }
