@@ -119,6 +119,16 @@ Neither independent source reader establishes a new major removable cause; STL n
 decode/finite checks occur once and its final relation closure has five actual row actions.
 The cleanup has no new ordinary timing claim and does not close the remaining first-use gap.
 
+The [current emitted-entry investigation](2026-11-15-single-entry-quiescence.md) then
+follows two reconciled complete-caller captures per case. It locates two pending-row scans
+inside direct entry, with actual sampled backedges and no intervening callback or mutation.
+The original ledger loan now checks once; obsolete preflight/read-view adapters are deleted.
+Workspace 2,889 tests and strict checks pass. Two reversed ordinary 24-path comparisons
+establish zero repeated gains/regressions: OBJ1 Prepare 39.4375/38.3125→39.3545/35.25 us,
+STL1 Import 81.958/81.0835→81.4375/86.1045 us. Retain the identical-check deletion as
+maintenance, without a claimed performance breakthrough. Warmed CPU locations and smaller
+entry bodies do not close the original first-use gap.
+
 **Small first-use execution has a concrete executable-image contribution.** An
 intervention on the actual ordinary extraction binary removes two recorded minor
 faults by touching the reader-entry and extraction-continuation pages. It changes

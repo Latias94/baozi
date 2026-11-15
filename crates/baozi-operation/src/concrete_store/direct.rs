@@ -149,9 +149,10 @@ where
         &mut self,
     ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
         let coordinator = self.coordinator.as_ref().expect("live direct operation");
-        self.lifecycle.preflight_exclusive(
+        check_execution_state(
+            &self.lifecycle.sticky_terminal_cause,
+            &self.lifecycle.execution_state,
             || coordinator.recorded_control_cause(),
-            coordinator.retained_ledger().as_read(),
         )?;
         self.view().into_exclusive_parts()
     }

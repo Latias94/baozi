@@ -40,6 +40,15 @@ allocator or accounting rewrite follows. Bounded source readers compare actual S
 OBJ Prepare responsibilities with Assimp before another implementation. Current source remains
 `a8f7dbf`; complete 110-path/RSS qualification remains the preceding `2ab9bbc` checkpoint below.
 
+The follow-up [selected-state cleanup](../reviews/2026-11-15-selected-unused-state.md) deletes
+three write-only mapping columns and a repeated same-source profile layout. A subsequent
+[actual entry-loop investigation](../reviews/2026-11-15-single-entry-quiescence.md) locates
+and removes one of two identical pending-row scans at execution entry, retaining the original
+checked ledger loan and failure/control order. Workspace 2,889 tests and strict checks pass.
+Its two reversed ordinary 24-path rounds establish zero repeated gains/regressions; all raw
+absolute medians/IQRs remain exported. These are common responsibility cleanups, not a new
+format feature or a demonstrated first-use repair. The original goal stays active.
+
 **Latest shared ownership qualification, 2026-11-15:** The
 [primitive-local attribute replacement](../reviews/2026-11-15-primitive-local-attributes.md)
 completes the [shared R7–R11 implementation](2026-11-15-primitive-local-attributes-plan.md).

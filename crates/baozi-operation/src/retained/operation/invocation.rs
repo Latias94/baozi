@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::coordinator::CoordinatorView;
-use crate::ledger::LedgerReadView;
 
 pub(crate) struct InvocationLifecycle {
     pub(crate) sticky_terminal_cause: Cell<Option<PreparationFailureCode>>,
@@ -40,21 +39,6 @@ impl InvocationLifecycle {
                 None
             }
         }
-    }
-
-    pub(crate) fn preflight_exclusive<O, D: Copy>(
-        &self,
-        recorded: impl FnOnce() -> Option<ControlCause>,
-        ledger: LedgerReadView<'_, O, D>,
-    ) -> Result<(), ExecutionError<D>> {
-        check_execution_state(&self.sticky_terminal_cause, &self.execution_state, recorded)?;
-        ledger.check_work_quiescent().map_err(|cause| {
-            record_terminal_cause_with_precedence(
-                &self.sticky_terminal_cause,
-                PreparationFailureCode::ledger(),
-            );
-            ExecutionError::Ledger(cause)
-        })
     }
 }
 

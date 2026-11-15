@@ -83,10 +83,6 @@ impl<O, D: Copy> LedgerReadView<'_, O, D> {
         self.identity
     }
 
-    pub(crate) fn check_work_quiescent(&self) -> Result<(), LedgerCause<D>> {
-        self.work.check_quiescent()
-    }
-
     #[cfg(test)]
     pub(crate) fn dimension_state(
         &self,
