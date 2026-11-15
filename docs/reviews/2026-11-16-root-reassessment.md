@@ -9,6 +9,11 @@ experiments; it does not explain the entire gap or establish a production optimi
 The parent goal remains active. All original semantic and precision checks pass, but three
 identities still exceed 3x in both complete rounds. No runtime change is made in this unit.
 
+The [subsequent transition controls](2026-11-16-process-image-transitions.md) separate first
+position from the preceding executable and reproduce an image/file-identity association with
+identical-byte copies at a fixed alias path. They narrow the machine-state question without
+changing this source's ordinary qualification or identifying a removable source responsibility.
+
 ## Current source and complete results
 
 Runtime is `1beb61191ec63201501020ca167d855368c62bfe`, documentation HEAD before this unit

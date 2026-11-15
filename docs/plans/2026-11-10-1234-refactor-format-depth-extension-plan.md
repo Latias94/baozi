@@ -32,6 +32,12 @@ owns the next bounded investigation. A speculative primitive rollback journal is
 before implementation because cross-domain ownership and terminal disposal are not closed.
 U9 and the parent goal remain active; this checkpoint does not weaken their original criteria.
 
+The [process-image follow-up](../reviews/2026-11-16-process-image-transitions.md) separates
+launch position from predecessor identity and reproduces a distinct-file association using
+byte-identical copies at one fixed alias path. All 928 original diagnostic workers pass;
+runtime and ordinary qualification are unchanged. The physical page/cache/scheduling mechanism
+and the remaining source responsibility are still unresolved.
+
 **Active-goal acceptance, 2026-11-14:** The continued goal explicitly retains the
 complete U1–U9 scope and the original measured 3x timing/RSS requirement. The 1.2x
 aspiration remains a diagnostic ambition. Product acceptance, a green scoped test

@@ -36,6 +36,13 @@ An IQR is sample dispersion, not a treatment confidence interval or equivalence 
 Historical neutral results retain their original retention decisions without becoming proof
 that every replacement of the same responsibility must cost nothing.
 
+The [launch-sequence and fixed-path alias controls](../reviews/2026-11-16-process-image-transitions.md)
+now show that original AB/BA position is confounded with the preceding executable. Distinct-file,
+identical-byte aliases reproduce the current OBJ endpoint association; same-inode aliases have
+smaller, unseparated differences. Preserve the original pooled qualification and use predecessor
+images as a condition in the next attribution, rather than interpreting pair position as core
+placement. Actual physical instruction mappings and hardware counters remain unobserved.
+
 ## Scope and authority
 
 Continue parent R1–R11 and AE1–AE4. Breaking changes and removal of obsolete pre-release

@@ -143,6 +143,19 @@ Caches are warm; fresh processes do not establish cold filesystem caches.
 Retain every sample, median, interquartile range, min/max, timer-resolution limitations, case order and host load.
 Do not put builds, fixture generation, downloads, profiler injection or global cache flushing inside timed workers.
 
+AB/BA pairs produce the sequence A B B A A B B A. Within a lane using the same two executables,
+after the initial pair a first-position child follows the same comparison executable and a
+second-position child follows the other. Precision or executable changes at lane boundaries
+must be read from the actual binary identities.
+Launch position is therefore not an independent observation of scheduling or core placement.
+The [current transition and identical-byte alias controls](../reviews/2026-11-16-process-image-transitions.md)
+reproduce a file-identity association at a fixed alias path. Keep the pooled ordinary results
+and reconstruct transitions from original command order/binary identities when diagnosing it.
+Changed launch schedules and image aliases are separate diagnostics, not replacement qualified
+samples. An IQR describes sample dispersion; it is not a confidence interval for a source effect
+or evidence of equivalence. Declare a practical effect and uncertainty criterion before a new
+source-treatment experiment, and preserve its campaign replication and predecessor-image history.
+
 Linux `/usr/bin/time -f %M` supplies each child's whole-lifetime peak RSS in KiB, converted to bytes.
 On Darwin, ordinary timing launches probes directly. Run a separate collection with
 `--darwin-memory --stage pipeline --io-mode memory --warmups 0 --repetitions 3`

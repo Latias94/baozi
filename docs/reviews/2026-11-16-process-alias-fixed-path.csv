@@ -1,0 +1,17 @@
+campaign,alias,image_label,position,count,median,iqr,min,max
+1,hardlink,original,first,10,30396.0,7385.25,25667,45875
+1,hardlink,original,second,10,31979.0,9896.75,24708,41083
+1,hardlink,alias,first,10,29042.0,7198.0,23916,45916
+1,hardlink,alias,second,10,30437.5,6093.5,26500,40792
+2,copy,original,first,10,29104.5,2260.75,26458,42000
+2,copy,original,second,10,39208.5,1562.75,32958,40458
+2,copy,alias,first,10,30083.5,11312.5,25083,40333
+2,copy,alias,second,10,39291.5,1781.0,37333,43459
+3,copy,original,first,10,29687.0,6135.25,25334,39917
+3,copy,original,second,10,39312.5,3718.0,32000,45875
+3,copy,alias,first,10,31896.0,7947.5,25916,39250
+3,copy,alias,second,10,39208.5,2270.75,34209,42459
+4,hardlink,original,first,10,27604.0,16010.75,23708,56125
+4,hardlink,original,second,10,28708.5,5833.0,24375,42750
+4,hardlink,alias,first,10,27208.0,4177.0,24000,40708
+4,hardlink,alias,second,10,29791.5,10031.75,25417,44500
