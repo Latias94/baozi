@@ -130,8 +130,7 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
             .finish(
             crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
                 logical_meshes: Vec::new(),
-                primitives: Vec::new().into(),
-                attributes: Vec::new(),
+                primitives: Vec::new(),
                 mesh_instances: Vec::new(),
                 names: Vec::new(),
             },
@@ -209,8 +208,7 @@ fn finite_metadata_checks_complete_the_attempt_and_denial_preserves_the_control_
             .finish(
             crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
                 logical_meshes: Vec::new(),
-                primitives: Vec::new().into(),
-                attributes: Vec::new(),
+                primitives: Vec::new(),
                 mesh_instances: Vec::new(),
                 names: Vec::new(),
             },

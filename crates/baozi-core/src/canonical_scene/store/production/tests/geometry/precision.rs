@@ -314,7 +314,9 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         &[],
     );
     let storage = &retained;
-    let StoredAttributePayload::DenseF32(values) = storage.attributes()[1].payload.as_ref() else {
+    let StoredAttributePayload::DenseF32(values) =
+        storage.primitives()[0].attributes()[1].payload.as_ref()
+    else {
         panic!("F32 dense")
     };
     assert_eq!(
@@ -324,7 +326,9 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
             .collect::<Vec<_>>(),
         f32_values.map(f32::to_bits)
     );
-    let StoredAttributePayload::DenseF64(values) = storage.attributes()[2].payload.as_ref() else {
+    let StoredAttributePayload::DenseF64(values) =
+        storage.primitives()[0].attributes()[2].payload.as_ref()
+    else {
         panic!("F64 dense")
     };
     assert_eq!(
@@ -334,11 +338,15 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
             .collect::<Vec<_>>(),
         f64_values.map(f64::to_bits)
     );
-    let StoredAttributePayload::DenseU32(values) = storage.attributes()[3].payload.as_ref() else {
+    let StoredAttributePayload::DenseU32(values) =
+        storage.primitives()[0].attributes()[3].payload.as_ref()
+    else {
         panic!("U32 dense")
     };
     assert_eq!(values, &u32_values);
-    let StoredAttributePayload::DenseI32(values) = storage.attributes()[4].payload.as_ref() else {
+    let StoredAttributePayload::DenseI32(values) =
+        storage.primitives()[0].attributes()[4].payload.as_ref()
+    else {
         panic!("I32 dense")
     };
     assert_eq!(values, &i32_values);
@@ -346,7 +354,7 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         indices,
         values,
         default,
-    } = storage.attributes()[5].payload.as_ref()
+    } = storage.primitives()[0].attributes()[5].payload.as_ref()
     else {
         panic!("F32 sparse")
     };
@@ -357,7 +365,7 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         indices,
         values,
         default,
-    } = storage.attributes()[6].payload.as_ref()
+    } = storage.primitives()[0].attributes()[6].payload.as_ref()
     else {
         panic!("F64 sparse")
     };
@@ -368,7 +376,7 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         indices,
         values,
         default,
-    } = storage.attributes()[7].payload.as_ref()
+    } = storage.primitives()[0].attributes()[7].payload.as_ref()
     else {
         panic!("U32 sparse")
     };
@@ -379,15 +387,18 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         indices,
         values,
         default,
-    } = storage.attributes()[8].payload.as_ref()
+    } = storage.primitives()[0].attributes()[8].payload.as_ref()
     else {
         panic!("I32 sparse")
     };
     assert_eq!(indices, &[0]);
     assert_eq!(values, &[i32::MIN]);
     assert_eq!(default, &[i32::MAX]);
-    assert_eq!(storage.attributes()[8].element_count, 3);
-    assert_eq!(storage.names(), b"ply:aply:bply:cply:dply:eply:fply:gply:h");
+    assert_eq!(storage.primitives()[0].attributes()[8].element_count, 3);
+    assert_eq!(
+        storage.primitives()[0].names(),
+        b"ply:aply:bply:cply:dply:eply:fply:gply:h"
+    );
 }
 
 #[test]
@@ -437,7 +448,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
             indices,
             values,
             default: stored_default,
-        } = storage.attributes()[0].payload.as_ref()
+        } = storage.primitives()[0].attributes()[0].payload.as_ref()
         else {
             panic!("empty sparse field")
         };
@@ -445,7 +456,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
         assert!(values.is_empty());
         assert_eq!(stored_default.len(), 3);
         assert_eq!(storage.primitives()[0].vertex_count, count);
-        assert_eq!(storage.attributes()[0].element_count, count);
+        assert_eq!(storage.primitives()[0].attributes()[0].element_count, count);
         assert_eq!(
             stored_default
                 .iter()

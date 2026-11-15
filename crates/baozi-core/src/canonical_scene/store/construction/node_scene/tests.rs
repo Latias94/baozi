@@ -527,7 +527,7 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
 }
 
 #[test]
-fn many_primitives_materialize_into_one_typed_geometry_owner() {
+fn many_primitives_materialize_with_primitive_local_fields() {
     const PRIMITIVE_COUNT: usize = 12;
     const PRIMITIVES_PER_MESH: usize = PRIMITIVE_COUNT / 2;
 
@@ -611,16 +611,23 @@ fn many_primitives_materialize_into_one_typed_geometry_owner() {
         PRIMITIVE_COUNT
     );
     assert_eq!(
-        parts.scene.read_geometry().attributes().len(),
+        parts.scene.read_geometry().attribute_count(),
         PRIMITIVE_COUNT
     );
     assert_eq!(
-        parts.scene.read_geometry().attributes().iter().map(|attribute| {
-            match attribute.payload.as_ref() {
-                crate::canonical_scene::store::typed_storage::StoredAttributePayload::DenseF32(values) => values.len(),
+        parts
+            .scene
+            .read_geometry()
+            .primitives()
+            .iter()
+            .flat_map(|primitive| primitive.attributes())
+            .map(|attribute| match attribute.payload.as_ref() {
+                crate::canonical_scene::store::typed_storage::StoredAttributePayload::DenseF32(
+                    values,
+                ) => values.len(),
                 _ => panic!("fixture Position retains its F32 field"),
-            }
-        }).sum::<usize>(),
+            })
+            .sum::<usize>(),
         PRIMITIVE_COUNT * 3
     );
     assert_eq!(
@@ -856,7 +863,13 @@ fn published_primitive_id_order_matches_logical_enumeration_across_in_place_edit
         .read_geometry()
         .logical_meshes()
         .as_ptr();
-    let fields = source.as_node_scene().read_geometry().attributes().as_ptr();
+    let fields: Vec<_> = source
+        .as_node_scene()
+        .read_geometry()
+        .primitives()
+        .iter()
+        .map(|primitive| primitive.attributes().as_ptr())
+        .collect();
     let edited = publish_space_edit_for_test(
         &mut source,
         TargetSpace::STANDARD,
@@ -874,7 +887,13 @@ fn published_primitive_id_order_matches_logical_enumeration_across_in_place_edit
         directory
     );
     assert_eq!(
-        source.as_node_scene().read_geometry().attributes().as_ptr(),
+        source
+            .as_node_scene()
+            .read_geometry()
+            .primitives()
+            .iter()
+            .map(|primitive| primitive.attributes().as_ptr())
+            .collect::<Vec<_>>(),
         fields
     );
     assert!(

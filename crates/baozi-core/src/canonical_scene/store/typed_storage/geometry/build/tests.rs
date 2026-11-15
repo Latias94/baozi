@@ -90,7 +90,13 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
         if source_index == 0 {
             let geometry = result.unwrap();
             assert_eq!(reads.get(), 1);
-            assert_eq!(geometry.attributes()[0].source_origin.unwrap().get(), 1);
+            assert_eq!(
+                geometry.primitives()[0].attributes()[0]
+                    .source_origin
+                    .unwrap()
+                    .get(),
+                1
+            );
             let geometry = finish_output(operation, geometry);
             drop(geometry);
         } else {
@@ -103,6 +109,96 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
             assert_eq!(reads.get(), 0);
         }
     }
+}
+
+#[test]
+fn fresh_primitive_owners_keep_names_and_descriptors_local() {
+    use crate::attribute::CustomAttributeSemantic;
+
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2)).with_name("mesh")];
+    let first_positions = [-0.0_f64, f64::from_bits(1), 1.0e200];
+    let primitives = [0, 2].map(|offset| {
+        GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(offset, 2),
+        )
+    });
+    let attributes = [
+        GeometryAttributeAuthoring::f64(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            &first_positions,
+        ),
+        GeometryAttributeAuthoring::u32(
+            AttributeSemantic::Custom(CustomAttributeSemantic::new("test:first").unwrap()),
+            AttributeDomain::Vertex,
+            1,
+            &[7],
+        ),
+        GeometryAttributeAuthoring::f64(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            &[1.0, 2.0, 3.0],
+        ),
+        GeometryAttributeAuthoring::u32(
+            AttributeSemantic::Custom(CustomAttributeSemantic::new("test:second").unwrap()),
+            AttributeDomain::Vertex,
+            1,
+            &[11],
+        ),
+    ];
+    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let mut operation = fixture_operation();
+    let geometry = operation
+        .with_output_execution(|execution| {
+            let before = execution.consumed_work()?;
+            let construction = GeometryConstruction::measure(
+                input,
+                SceneValidationLimits::default(),
+                &mut ScopedAuthoringControl::new(execution),
+            )
+            .unwrap();
+            let expected_work = construction.construction_work();
+            let geometry = construction.retain(execution, &[])?;
+            assert_eq!(execution.consumed_work()? - before, expected_work);
+            Ok::<_, StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, _>>(
+                geometry,
+            )
+        })
+        .unwrap();
+    let geometry = finish_output(operation, geometry);
+
+    assert_eq!(geometry.attribute_count(), 4);
+    assert_eq!(geometry.names(), b"mesh");
+    let first = &geometry.primitives()[0];
+    let second = &geometry.primitives()[1];
+    assert_eq!(first.names(), b"test:first");
+    assert_eq!(second.names(), b"test:second");
+    assert_eq!(first.attributes().len(), 2);
+    assert_eq!(second.attributes().len(), 2);
+    assert_ne!(first.attributes().as_ptr(), second.attributes().as_ptr());
+    assert_ne!(first.names().as_ptr(), second.names().as_ptr());
+    for primitive in [first, second] {
+        let StoredAttributeSemantic::Custom(name) = primitive.attributes()[1].semantic else {
+            panic!("custom semantic changed representation");
+        };
+        assert_eq!(name.0.start(), 0);
+        assert_eq!(name.0.len(), primitive.names().len());
+    }
+    let StoredAttributePayload::DenseF64(values) = first.attributes()[0].payload.as_ref() else {
+        panic!("position changed precision");
+    };
+    assert_eq!(
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        first_positions.map(f64::to_bits),
+    );
 }
 
 #[test]
@@ -484,21 +580,24 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
             primitive.topology_payload().is_some(),
             expected_indices.is_some() || expected_polygons.is_some(),
         );
+        assert!(primitive.attributes().is_empty());
+        assert!(primitive.names().is_empty());
+        assert_eq!(geometry.attribute_count(), 0);
 
         drop(geometry);
     }
 }
 
 #[test]
-fn discarded_nonfinite_source_rejection_releases_the_root_and_previous_field() {
-    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let primitives = [GeometryPrimitiveAuthoring::new(
-        GeometryTopologyAuthoring::TriangleList,
-        Presence::Present(&[0, 1, 2]),
-        crate::MaterialAssignment::Unspecified,
-        AuthoringRange::new(0, 2),
-    )];
+fn primitive_order_rejection_releases_the_root_and_previous_primitive_fields() {
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
     let attributes = [
+        GeometryAttributeAuthoring::f64(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            &[0.0; 9],
+        ),
         GeometryAttributeAuthoring::f64(
             AttributeSemantic::Position,
             AttributeDomain::Vertex,
@@ -513,29 +612,61 @@ fn discarded_nonfinite_source_rejection_releases_the_root_and_previous_field() {
             Presence::Present(&[0, 0, 0]),
         ),
     ];
-    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
-    let mut operation = fixture_operation();
-
-    let rejected = operation.with_output_execution(|execution| {
-        let construction = GeometryConstruction::measure(
-            input,
-            SceneValidationLimits::default(),
-            &mut ScopedAuthoringControl::new(execution),
-        )
-        .unwrap();
-        construction.retain(execution, &[])
-    });
-    assert!(matches!(
-        rejected,
-        Err(StoreOutputStorageBuildError::Rejected(
-            GeometryConstructionRejection::Semantic(
-                GeometryAuthoringSemanticError::NonFiniteAttributeValue {
-                    attribute: 1,
-                    scalar: 2
-                }
+    for indices in [[0, 1, 2], [0, 1, 3]] {
+        let primitives = [
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::TriangleList,
+                Presence::Present(&indices),
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(0, 1),
             ),
-        )),
-    ));
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::TriangleList,
+                Presence::Present(&[0, 1, 2]),
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(1, 2),
+            ),
+        ];
+        let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+        let mut operation = fixture_operation();
+
+        let rejected = operation.with_output_execution(|execution| {
+            let construction = GeometryConstruction::measure(
+                input,
+                SceneValidationLimits::default(),
+                &mut ScopedAuthoringControl::new(execution),
+            )
+            .unwrap();
+            construction.retain(execution, &[])
+        });
+        if indices[2] == 3 {
+            assert!(matches!(
+                rejected,
+                Err(StoreOutputStorageBuildError::Rejected(
+                    GeometryConstructionRejection::Semantic(
+                        GeometryAuthoringSemanticError::VertexIndexOutOfRange {
+                            primitive: 0,
+                            corner: 2,
+                            index: 3,
+                            vertex_count: 3,
+                        }
+                    ),
+                )),
+            ));
+        } else {
+            assert!(matches!(
+                rejected,
+                Err(StoreOutputStorageBuildError::Rejected(
+                    GeometryConstructionRejection::Semantic(
+                        GeometryAuthoringSemanticError::NonFiniteAttributeValue {
+                            attribute: 2,
+                            scalar: 2
+                        }
+                    ),
+                )),
+            ));
+        }
+    }
 }
 
 #[test]

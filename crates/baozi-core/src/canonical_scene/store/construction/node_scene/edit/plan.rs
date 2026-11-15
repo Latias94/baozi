@@ -32,14 +32,11 @@ fn profile_plan<'scene, D>(
         NodeSceneEditProgram::SelectedGeometry(plan) => ProfileEditTargets::Selection(*plan),
         NodeSceneEditProgram::ConvertSpace(_) => ProfileEditTargets::Space,
     };
-    let mut output = SceneEvidenceCounts::from_tables(&input.tables).ok_or(
+    let output = SceneEvidenceCounts::from_tables(&input.tables).ok_or(
         NodeSceneEditPlanError::InvalidSource {
             reason: "source Scene lengths exceed the canonical count domain",
         },
     )?;
-    if let NodeSceneEditProgram::SelectedGeometry(plan) = program {
-        output.attribute_count = plan.output_attribute_count();
-    }
     NodeSceneEditProfilePlan::try_new(input, targets, output, poll)
 }
 

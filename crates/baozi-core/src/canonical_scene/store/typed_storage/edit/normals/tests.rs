@@ -62,23 +62,23 @@ fn target(local: u32) -> PrimitiveId {
     )
 }
 
-fn name(storage: &mut GeometryFixtureData, text: &str) -> TextRange {
-    let start = storage.names.len();
-    storage.names.extend_from_slice(text.as_bytes());
+fn name(names: &mut Vec<u8>, text: &str) -> TextRange {
+    let start = names.len();
+    names.extend_from_slice(text.as_bytes());
     TextRange(TableRange::new(start, text.len()))
 }
 
 fn attribute(
     fixtures: &mut GeometryFixtures,
-    storage: &mut GeometryFixtureData,
+    attributes: &mut Vec<StoredAttribute>,
     semantic: Semantic,
     domain: AttributeDomain,
     lanes: u8,
     count: u32,
     payload: Payload,
 ) -> u32 {
-    let index = storage.attributes.len() as u32;
-    storage.attributes.push(StoredAttribute {
+    let index = attributes.len() as u32;
+    attributes.push(StoredAttribute {
         source_origin: None,
         tangent_conventions: (semantic == Semantic::Tangent)
             .then_some(StoredTangentConventions::UNKNOWN),
@@ -93,10 +93,18 @@ fn attribute(
 
 /// The middle indexed primitive is selected; all fields have independently admitted owners.
 fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> GeometryFixtureData {
+    geometry_with(fixtures, normal, tangent, |_, _, _| {})
+}
+
+fn geometry_with(
+    fixtures: &mut GeometryFixtures,
+    normal: bool,
+    tangent: bool,
+    configure: impl FnOnce(&mut GeometryFixtures, &mut [Vec<StoredAttribute>; 3], &mut [Vec<u8>; 3]),
+) -> GeometryFixtureData {
     let mut storage = GeometryFixtureData {
         logical_meshes: Vec::new(),
-        primitives: Vec::new().into(),
-        attributes: Vec::new(),
+        primitives: Vec::new(),
         mesh_instances: vec![
             StoredMeshInstance {
                 owner_node: StoredNodeIndex(1),
@@ -109,9 +117,11 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
         ],
         names: Vec::new(),
     };
+    let mut attributes = [Vec::new(), Vec::new(), Vec::new()];
+    let mut names = [Vec::new(), Vec::new(), Vec::new()];
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[0],
         Semantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -120,10 +130,9 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
             0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
         ])),
     );
-    let target_start = storage.attributes.len();
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[1],
         Semantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -135,7 +144,7 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
     if normal {
         attribute(
             fixtures,
-            &mut storage,
+            &mut attributes[1],
             Semantic::Normal,
             AttributeDomain::Vertex,
             3,
@@ -150,7 +159,7 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
     if tangent {
         attribute(
             fixtures,
-            &mut storage,
+            &mut attributes[1],
             Semantic::Tangent,
             AttributeDomain::Corner,
             4,
@@ -164,7 +173,7 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
     }
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[1],
         Semantic::Texcoord(0),
         AttributeDomain::Corner,
         2,
@@ -175,7 +184,7 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
     );
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[1],
         Semantic::Color(0),
         AttributeDomain::Face,
         3,
@@ -188,7 +197,7 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
     );
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[1],
         Semantic::SmoothingGroup,
         AttributeDomain::Face,
         1,
@@ -199,10 +208,10 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
             default: vec![0],
         },
     );
-    let wide = name(&mut storage, "edit:a_dense_f64");
+    let wide = name(&mut names[1], "edit:a_dense_f64");
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[1],
         Semantic::Custom(wide),
         AttributeDomain::Corner,
         2,
@@ -222,10 +231,10 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
             -3.0,
         ])),
     );
-    let sparse = name(&mut storage, "edit:b_sparse_i32");
+    let sparse = name(&mut names[1], "edit:b_sparse_i32");
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[1],
         Semantic::Custom(sparse),
         AttributeDomain::Corner,
         2,
@@ -236,30 +245,29 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
             default: vec![0, -7],
         },
     );
-    let unsigned = name(&mut storage, "edit:c_dense_u32");
+    let unsigned = name(&mut names[1], "edit:c_dense_u32");
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[1],
         Semantic::Custom(unsigned),
         AttributeDomain::Face,
         1,
         2,
         Payload::DenseU32(vec![70, 71]),
     );
-    let signed = name(&mut storage, "edit:d_dense_i32");
+    let signed = name(&mut names[1], "edit:d_dense_i32");
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[1],
         Semantic::Custom(signed),
         AttributeDomain::Vertex,
         1,
         4,
         Payload::DenseI32(vec![-5, 0, 7, i32::MIN]),
     );
-    let target_end = storage.attributes.len();
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[2],
         Semantic::Position,
         AttributeDomain::Vertex,
         3,
@@ -270,7 +278,7 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
     );
     attribute(
         fixtures,
-        &mut storage,
+        &mut attributes[2],
         Semantic::Normal,
         AttributeDomain::Corner,
         3,
@@ -279,6 +287,9 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
             0.0, 0.0, -1.0, 0.0, -0.0, -1.0, 0.0, 0.0, -1.0, -0.0, 0.0, -1.0,
         ])),
     );
+    configure(fixtures, &mut attributes, &mut names);
+    let [left_attributes, target_attributes, right_attributes] = attributes;
+    let [left_names, target_names, right_names] = names;
     storage.primitives = vec![
         fixtures.primitive(
             StoredPrimitiveView {
@@ -287,10 +298,11 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
                 corner_count: 3,
                 face_count: 1,
                 material: crate::MaterialAssignment::Authored(0),
-                attributes: TableRange::new(0, target_start),
             },
             None,
             None,
+            left_attributes,
+            left_names,
         ),
         fixtures.primitive(
             StoredPrimitiveView {
@@ -299,10 +311,11 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
                 corner_count: 6,
                 face_count: 2,
                 material: crate::MaterialAssignment::Authored(1),
-                attributes: TableRange::new(target_start, target_end - target_start),
             },
             Some(&[0, 1, 2, 0, 2, 3]),
             None,
+            target_attributes,
+            target_names,
         ),
         fixtures.primitive(
             StoredPrimitiveView {
@@ -311,14 +324,14 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
                 corner_count: 4,
                 face_count: 1,
                 material: crate::MaterialAssignment::Unspecified,
-                attributes: TableRange::new(target_end, storage.attributes.len() - target_end),
             },
             Some(&[3, 2, 1, 0]),
             Some(&[4]),
+            right_attributes,
+            right_names,
         ),
-    ]
-    .into();
-    let mesh_name = name(&mut storage, "shared mesh");
+    ];
+    let mesh_name = name(&mut storage.names, "shared mesh");
     storage.logical_meshes.push(StoredLogicalMesh {
         primitives: TableRange::new(0, 3),
         name: Some(mesh_name),
@@ -329,37 +342,37 @@ fn geometry(fixtures: &mut GeometryFixtures, normal: bool, tangent: bool) -> Geo
 #[test]
 fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_ranges() {
     let mut fixtures = GeometryFixtures::new();
-    let mut data = geometry(&mut fixtures, true, true);
-    let original_names = data.names.clone();
     let basis = "test:removed-basis";
     let encoding = "test:removed-sign";
-    let mut names = [basis.as_bytes(), encoding.as_bytes()].concat();
-    let removed_bytes = names.len();
-    names.extend_from_slice(&data.names);
-    data.names = names;
-    for attribute in &mut data.attributes {
-        if let Semantic::Custom(name) = &mut attribute.semantic {
-            name.0 = TableRange::new(name.0.start() + removed_bytes, name.0.len());
+    let removed_bytes = basis.len() + encoding.len();
+    let mut original_names = Vec::new();
+    let data = geometry_with(&mut fixtures, true, true, |_, attributes, names| {
+        original_names = std::mem::take(&mut names[1]);
+        names[1] = [
+            basis.as_bytes(),
+            encoding.as_bytes(),
+            original_names.as_slice(),
+        ]
+        .concat();
+        for attribute in &mut attributes[1] {
+            if let Semantic::Custom(name) = &mut attribute.semantic {
+                name.0 = TableRange::new(name.0.start() + removed_bytes, name.0.len());
+            }
         }
-    }
-    for mesh in &mut data.logical_meshes {
-        if let Some(name) = &mut mesh.name {
-            name.0 = TableRange::new(name.0.start() + removed_bytes, name.0.len());
-        }
-    }
-    data.attributes
-        .iter_mut()
-        .find(|a| a.semantic == Semantic::Tangent)
-        .unwrap()
-        .tangent_conventions = Some(StoredTangentConventions {
-        basis: StoredTangentBasis::Namespaced {
-            name: TextRange(TableRange::new(0, basis.len())),
-            version: NonZeroU32::new(2).unwrap(),
-        },
-        encoding: StoredTangentEncoding::Namespaced {
-            name: TextRange(TableRange::new(basis.len(), encoding.len())),
-            version: NonZeroU32::new(3).unwrap(),
-        },
+        attributes[1]
+            .iter_mut()
+            .find(|attribute| attribute.semantic == Semantic::Tangent)
+            .unwrap()
+            .tangent_conventions = Some(StoredTangentConventions {
+            basis: StoredTangentBasis::Namespaced {
+                name: TextRange(TableRange::new(0, basis.len())),
+                version: NonZeroU32::new(2).unwrap(),
+            },
+            encoding: StoredTangentEncoding::Namespaced {
+                name: TextRange(TableRange::new(basis.len(), encoding.len())),
+                version: NonZeroU32::new(3).unwrap(),
+            },
+        });
     });
     let source = fixtures.finish(data);
     assert_eq!(
@@ -382,19 +395,19 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
         &mut Control::default(),
     )
     .unwrap();
-    assert_eq!(plan.name_bytes(), original_names.len());
+    assert_eq!(plan.mapping(0).name_bytes, original_names.len());
     let mut operation = fixture_operation();
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
         .unwrap();
-    let output_sources: Vec<_> = (0..plan.output_attribute_count())
-        .map(|row| super::source_attribute_for_output(plan, row))
+    let output_fields: Vec<_> = (0..source.primitives()[1].attributes().len() as u32)
+        .map(|local| plan.output_attribute(1, local))
         .collect();
     let source_facts = geometry_facts(&source);
     let output = finish_geometry_edit(operation, source.data, output);
     let source = source_facts;
     let output = &output;
-    assert_ne!(
+    assert_eq!(
         [
             output.logical_meshes().as_ptr() as usize,
             output.mesh_instances().as_ptr() as usize,
@@ -404,25 +417,33 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
     );
     assert_ne!(
         [
-            output.primitives().as_ptr() as usize,
-            output.attributes().as_ptr() as usize
+            output.primitives()[1].attributes().as_ptr() as usize,
+            output.primitives()[1].names().as_ptr() as usize
         ],
-        source.fields_backing
+        source.primitives()[1].fields_backing
     );
-    assert_eq!(output.names(), original_names);
+    assert_eq!(output.primitives()[1].names(), original_names);
     assert!(
-        output
+        output.primitives()[1]
             .attributes()
             .iter()
             .all(|a| a.tangent_conventions.is_none())
     );
-    for (output_row, attribute) in output.attributes().iter().enumerate() {
+    for (source_local, output_local) in output_fields.into_iter().enumerate() {
+        let Some(output_local) = output_local else {
+            continue;
+        };
+        let attribute = &output.primitives()[1].attributes()[output_local as usize];
         if let Semantic::Custom(name) = attribute.semantic {
-            let source_row = output_sources[(output_row as u32) as usize].unwrap() as usize;
-            let Semantic::Custom(source_name) = source.attributes()[source_row].semantic else {
+            let Semantic::Custom(source_name) =
+                source.primitives()[1].attributes()[source_local].semantic
+            else {
                 unreachable!()
             };
-            assert_eq!(name.get(output.names()), source_name.get(source.names()));
+            assert_eq!(
+                name.get(output.primitives()[1].names()),
+                source_name.get(source.primitives()[1].names())
+            );
             assert_eq!(name.0.start() + removed_bytes, source_name.0.start());
         }
     }
@@ -438,13 +459,16 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
         ),
         Ok(Ok(true))
     );
-    assert_eq!(&source.names()[..basis.len()], basis.as_bytes());
     assert_eq!(
-        output.logical_meshes()[0].name.unwrap().0.start() + removed_bytes,
+        &source.primitives()[1].names()[..basis.len()],
+        basis.as_bytes()
+    );
+    assert_eq!(
+        output.logical_meshes()[0].name.unwrap().0.start(),
         source.logical_meshes()[0].name.unwrap().0.start()
     );
     drop(source);
-    assert_eq!(output.names(), original_names);
+    assert_eq!(output.primitives()[1].names(), original_names);
     assert_eq!(
         output.logical_meshes()[0].name.unwrap().get(output.names()),
         Some("shared mesh")
@@ -454,74 +478,65 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
 #[test]
 fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_names() {
     let mut fixtures = GeometryFixtures::new();
-    let mut data = geometry(&mut fixtures, true, true);
-    let original_names = std::mem::take(&mut data.names);
-    let custom_name_bytes = data.logical_meshes[0].name.unwrap().0.start();
     let removed_basis = "test:removed-basis";
     let retained_basis = "test:retained-basis";
     let shared_encoding = "test:shared-sign";
-    let removed = StoredTangentConventions {
-        basis: StoredTangentBasis::Namespaced {
-            name: name(&mut data, removed_basis),
-            version: NonZeroU32::new(2).unwrap(),
-        },
-        encoding: StoredTangentEncoding::Namespaced {
-            name: name(&mut data, shared_encoding),
-            version: NonZeroU32::new(3).unwrap(),
-        },
-    };
-    let removed_name_bytes = data.names.len();
-    data.names
-        .extend_from_slice(&original_names[..custom_name_bytes]);
-    let retained = StoredTangentConventions {
-        basis: StoredTangentBasis::Namespaced {
-            name: name(&mut data, retained_basis),
-            version: NonZeroU32::new(5).unwrap(),
-        },
-        encoding: StoredTangentEncoding::Namespaced {
-            name: name(&mut data, shared_encoding),
-            version: NonZeroU32::new(7).unwrap(),
-        },
-    };
-    let retained_name_bytes = retained_basis.len() + shared_encoding.len();
-    data.names
-        .extend_from_slice(&original_names[custom_name_bytes..]);
-    for a in &mut data.attributes {
-        if let Semantic::Custom(name) = &mut a.semantic {
-            name.0 = TableRange::new(name.0.start() + removed_name_bytes, name.0.len());
-        }
-    }
-    for mesh in &mut data.logical_meshes {
-        if let Some(name) = &mut mesh.name {
-            name.0 = TableRange::new(
-                name.0.start() + removed_name_bytes + retained_name_bytes,
-                name.0.len(),
-            );
-        }
-    }
-    let removed_attribute = data.primitives[1]
-        .attributes
-        .checked(data.attributes.len())
-        .unwrap()
-        .find(|&i| data.attributes[i].semantic == Semantic::Tangent)
-        .unwrap();
-    data.attributes[removed_attribute].tangent_conventions = Some(removed);
     let retained_values = [
         1.0, -0.0, 0.0, -1.0, 0.0, 1.0, -0.0, 1.0, -0.0, 0.0, 1.0, -1.0, 1.0, 0.0, 0.0, 1.0,
     ];
-    let retained_attribute = attribute(
-        &mut fixtures,
-        &mut data,
-        Semantic::Tangent,
-        AttributeDomain::Corner,
-        4,
-        4,
-        Payload::DenseF32(FiniteScalarPool::fixture(&retained_values)),
-    );
-    data.attributes[retained_attribute as usize].tangent_conventions = Some(retained);
-    let right_attributes = data.primitives[2].attributes;
-    data.primitives[2].attributes =
-        TableRange::new(right_attributes.start(), right_attributes.len() + 1);
+    let mut original_names = Vec::new();
+    let data = geometry_with(&mut fixtures, true, true, |fixtures, attributes, names| {
+        original_names = std::mem::take(&mut names[1]);
+        let removed = StoredTangentConventions {
+            basis: StoredTangentBasis::Namespaced {
+                name: name(&mut names[1], removed_basis),
+                version: NonZeroU32::new(2).unwrap(),
+            },
+            encoding: StoredTangentEncoding::Namespaced {
+                name: name(&mut names[1], shared_encoding),
+                version: NonZeroU32::new(3).unwrap(),
+            },
+        };
+        let removed_name_bytes = names[1].len();
+        names[1].extend_from_slice(&original_names);
+        let retained = StoredTangentConventions {
+            basis: StoredTangentBasis::Namespaced {
+                name: name(&mut names[2], retained_basis),
+                version: NonZeroU32::new(5).unwrap(),
+            },
+            encoding: StoredTangentEncoding::Namespaced {
+                name: name(&mut names[2], shared_encoding),
+                version: NonZeroU32::new(7).unwrap(),
+            },
+        };
+        for attribute in &mut attributes[1] {
+            if let Semantic::Custom(name) = &mut attribute.semantic {
+                name.0 = TableRange::new(name.0.start() + removed_name_bytes, name.0.len());
+            }
+        }
+        attributes[1]
+            .iter_mut()
+            .find(|attribute| attribute.semantic == Semantic::Tangent)
+            .unwrap()
+            .tangent_conventions = Some(removed);
+        let retained_attribute = attribute(
+            fixtures,
+            &mut attributes[2],
+            Semantic::Tangent,
+            AttributeDomain::Corner,
+            4,
+            4,
+            Payload::DenseF32(FiniteScalarPool::fixture(&retained_values)),
+        );
+        attributes[2][retained_attribute as usize].tangent_conventions = Some(retained);
+    });
+    let removed_attribute = data.primitives[1]
+        .attributes()
+        .iter()
+        .position(|attribute| attribute.semantic == Semantic::Tangent)
+        .unwrap() as u32;
+    let retained_attribute = 2;
+    let right_attribute_count = data.primitives[2].attributes().len();
     let source = fixtures.finish(data);
     assert_eq!(
         source.validate_relations(
@@ -531,10 +546,6 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
         ),
         Ok(Ok(true))
     );
-    let mut expected_names = original_names[..custom_name_bytes].to_vec();
-    expected_names.extend_from_slice(retained_basis.as_bytes());
-    expected_names.extend_from_slice(shared_encoding.as_bytes());
-    expected_names.extend_from_slice(&original_names[custom_name_bytes..]);
     let mut edit = SceneGeometryReplacement::new(target(1));
     edit.normals = Some(VectorValues::F32(&NORMALS));
     edit.remove_tangents = true;
@@ -547,17 +558,10 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
         &mut Control::default(),
     )
     .unwrap();
-    assert_eq!(
-        super::output_row_for_source(plan, removed_attribute as u32),
-        None
-    );
-    let output_attribute = super::output_row_for_source(plan, retained_attribute).unwrap();
-    assert_eq!(output_attribute, retained_attribute - 1);
-    assert_eq!(
-        super::source_attribute_for_output(plan, output_attribute),
-        Some(retained_attribute)
-    );
-    assert_eq!(plan.name_bytes(), source.names().len() - removed_name_bytes);
+    assert_eq!(plan.output_attribute(1, removed_attribute), None);
+    let output_attribute = plan.output_attribute(2, retained_attribute).unwrap();
+    assert_eq!(output_attribute, retained_attribute);
+    assert_eq!(plan.mapping(0).name_bytes, original_names.len());
     let mut operation = fixture_operation();
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
@@ -566,27 +570,29 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     let output = finish_geometry_edit(operation, source.data, output);
     let source = source_facts;
     let output = &output;
-    assert_eq!(output.names(), expected_names);
+    assert_eq!(output.names(), source.names());
+    assert_eq!(output.primitives()[1].names(), original_names);
+    assert_eq!(
+        output.primitives()[2].names(),
+        [retained_basis.as_bytes(), shared_encoding.as_bytes()].concat()
+    );
     assert!(
         output.primitives()[1]
-            .attributes
-            .get(output.attributes())
-            .unwrap()
+            .attributes()
             .iter()
             .all(|a| a.semantic != Semantic::Tangent && a.tangent_conventions.is_none())
     );
     assert_eq!(
-        output.primitives()[2].attributes.len(),
-        right_attributes.len() + 1
+        output.primitives()[2].attributes().len(),
+        right_attribute_count
     );
     assert!(
         output.primitives()[2]
-            .attributes
-            .checked(output.attributes().len())
-            .unwrap()
-            .contains(&(output_attribute as usize))
+            .attributes()
+            .get(output_attribute as usize)
+            .is_some()
     );
-    let row = &output.attributes()[output_attribute as usize];
+    let row = &output.primitives()[2].attributes()[output_attribute as usize];
     assert_eq!(row.semantic, Semantic::Tangent);
     assert_eq!(row.domain, AttributeDomain::Corner);
     assert_eq!(row.lanes, 4);
@@ -606,15 +612,21 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     else {
         panic!("the sibling retains both schema declarations")
     };
-    assert_eq!(basis.get(output.names()), Some(retained_basis));
+    assert_eq!(
+        basis.get(output.primitives()[2].names()),
+        Some(retained_basis)
+    );
     assert_eq!(basis_version.get(), 5);
-    assert_eq!(basis.0.start(), custom_name_bytes);
-    assert_eq!(encoding.get(output.names()), Some(shared_encoding));
+    assert_eq!(basis.0.start(), 0);
+    assert_eq!(
+        encoding.get(output.primitives()[2].names()),
+        Some(shared_encoding)
+    );
     assert_eq!(encoding_version.get(), 7);
-    assert_eq!(encoding.0.start(), custom_name_bytes + retained_basis.len());
+    assert_eq!(encoding.0.start(), retained_basis.len());
     assert!(std::ptr::eq(
         row.payload.as_ref(),
-        source.attributes()[retained_attribute as usize]
+        source.primitives()[2].attributes()[retained_attribute as usize]
             .payload
             .as_ref()
     ));
@@ -664,34 +676,33 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             )
             .unwrap();
             assert_eq!(plan.mapping(0).row, 1);
-            assert_eq!(plan.mapping(0).output_normal, Some(2));
-            assert_eq!(
-                super::source_attribute_for_output(plan, 2),
-                normal.then_some(2)
-            );
+            assert_eq!(plan.mapping(0).output_normal, Some(1));
+            assert_eq!(plan.mapping(0).normal, normal.then_some(1));
             if tangent {
-                assert_eq!(
-                    super::output_row_for_source(plan, if normal { 3 } else { 2 }),
-                    None
-                );
+                assert_eq!(plan.output_attribute(1, if normal { 2 } else { 1 }), None);
             }
             let mut operation = fixture_operation();
             let output = operation
                 .with_output_execution(|execution| plan.retain(execution))
                 .unwrap();
-            let output_attribute_count = plan.output_attribute_count();
-            let planned_name_bytes = plan.name_bytes();
-            let output_sources: Vec<_> = (0..plan.output_attribute_count())
-                .map(|row| super::source_attribute_for_output(plan, row))
-                .collect();
-            let output_rows: Vec<_> = (0..source.attributes().len() as u32)
-                .map(|row| super::output_row_for_source(plan, row))
+            let output_attribute_count =
+                source.attribute_count() + usize::from(!normal) - usize::from(tangent);
+            let planned_name_bytes = plan.mapping(0).name_bytes;
+            let output_fields: Vec<Vec<_>> = source
+                .primitives()
+                .iter()
+                .enumerate()
+                .map(|(primitive, row)| {
+                    (0..row.attributes().len() as u32)
+                        .map(|local| plan.output_attribute(primitive as u32, local))
+                        .collect()
+                })
                 .collect();
             let source_facts = geometry_facts(&source);
             let output = finish_geometry_edit(operation, source.data, output);
             let source = source_facts;
             let output = &output;
-            assert_eq!(output_attribute_count, output.attributes().len() as u32);
+            assert_eq!(output_attribute_count, output.attribute_count());
             let mut validation = Control::default();
             assert_eq!(
                 output.validate_relations(
@@ -706,7 +717,7 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 geometry_relation_work(output).unwrap()
             );
             assert_eq!(output.names(), source.names());
-            assert_eq!(planned_name_bytes, 0);
+            assert_eq!(planned_name_bytes, source.primitives()[1].names().len());
             assert_eq!(
                 [
                     output.logical_meshes().as_ptr() as usize,
@@ -717,10 +728,10 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             );
             assert_ne!(
                 [
-                    output.primitives().as_ptr() as usize,
-                    output.attributes().as_ptr() as usize
+                    output.primitives()[1].attributes().as_ptr() as usize,
+                    output.primitives()[1].names().as_ptr() as usize
                 ],
-                source.fields_backing
+                source.primitives()[1].fields_backing
             );
             assert_eq!(
                 output.names().as_ptr() as usize,
@@ -731,25 +742,21 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 source.logical_meshes()[0].name
             );
             assert_eq!(
-                output.primitives()[0].attributes,
-                source.primitives()[0].attributes
+                output.primitives()[0].attributes().as_ptr() as usize,
+                source.primitives()[0].fields_backing[0]
             );
             assert_eq!(
-                output.primitives()[1].attributes.start(),
-                source.primitives()[1].attributes.start()
+                output.primitives().owner(0).unwrap() as *const _ as usize,
+                source.primitives_backing
             );
             assert_eq!(output.primitives()[1].corner_count, 6);
             assert_eq!(output.primitives()[1].face_count, 2);
             assert_eq!(
-                output.primitives()[2].attributes.start(),
-                source.primitives()[2].attributes.start() + usize::from(!normal)
-                    - usize::from(tangent)
+                output.primitives()[2].attributes().as_ptr() as usize,
+                source.primitives()[2].fields_backing[0]
             );
             assert_eq!(output.primitives()[2].topology, TopologyKind::Polygons);
-            let attributes = output.primitives()[1]
-                .attributes
-                .get(output.attributes())
-                .unwrap();
+            let attributes = output.primitives()[1].attributes();
             assert_eq!(
                 attributes
                     .iter()
@@ -761,7 +768,7 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             assert_eq!(attributes[0].semantic, Semantic::Position);
             assert_eq!(attributes[1].semantic, Semantic::Normal);
             assert_eq!(attributes[2].semantic, Semantic::Texcoord(0));
-            let Payload::DenseF32(values) = output.attributes()[2].payload.as_ref() else {
+            let Payload::DenseF32(values) = attributes[1].payload.as_ref() else {
                 panic!("generated normal is dense F32")
             };
             assert_eq!(
@@ -772,24 +779,46 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                     .map(|v| v.to_bits())
                     .collect::<Vec<_>>()
             );
-            for (output_row, attribute) in output.attributes().iter().enumerate() {
-                if output_row == 2 {
-                    continue;
+            for (primitive, fields) in output_fields.iter().enumerate() {
+                if primitive != 1 {
+                    assert_eq!(
+                        std::ptr::from_ref(&output.primitives()[primitive]) as usize,
+                        source.primitives()[primitive].owner_backing
+                    );
                 }
-                let source_row = output_sources[(output_row as u32) as usize].unwrap() as usize;
-                assert_eq!(
-                    output_rows[(source_row as u32) as usize],
-                    Some(output_row as u32)
-                );
-                assert!(std::ptr::eq(
-                    attribute.payload.as_ref(),
-                    source.attributes()[source_row].payload.as_ref()
-                ));
+                for (source_local, &output_local) in fields.iter().enumerate() {
+                    let expected = if primitive != 1 || source_local == 0 {
+                        Some(source_local as u32)
+                    } else {
+                        match source.primitives()[primitive].attributes()[source_local].semantic {
+                            Semantic::Normal => Some(1),
+                            Semantic::Tangent => None,
+                            _ => Some(
+                                (source_local + usize::from(!normal) - usize::from(tangent)) as u32,
+                            ),
+                        }
+                    };
+                    assert_eq!(output_local, expected);
+                    let Some(output_local) = output_local else {
+                        continue;
+                    };
+                    if primitive == 1 && output_local == 1 {
+                        continue;
+                    }
+                    assert!(std::ptr::eq(
+                        output.primitives()[primitive].attributes()[output_local as usize]
+                            .payload
+                            .as_ref(),
+                        source.primitives()[primitive].attributes()[source_local]
+                            .payload
+                            .as_ref()
+                    ));
+                }
             }
             if normal {
                 assert!(!std::ptr::eq(
-                    output.attributes()[2].payload.as_ref(),
-                    source.attributes()[2].payload.as_ref()
+                    output.primitives()[1].attributes()[1].payload.as_ref(),
+                    source.primitives()[1].attributes()[1].payload.as_ref()
                 ));
             }
             for primitive in [1, 2] {
@@ -805,27 +834,33 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 ));
             }
             for (row, expected) in [
-                (0, &[0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0][..]),
                 (
-                    1,
+                    (0, 0),
+                    &[0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0][..],
+                ),
+                (
+                    (1, 0),
                     &[0.0, -0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0][..],
                 ),
                 (
-                    3,
+                    (1, 2),
                     &[0.0, -0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0][..],
                 ),
                 (
-                    10,
+                    (2, 0),
                     &[2.0, 0.0, 0.0, 3.0, 0.0, 0.0, 3.0, 1.0, 0.0, 2.0, 1.0, 0.0][..],
                 ),
                 (
-                    11,
+                    (2, 1),
                     &[
                         0.0, 0.0, -1.0, 0.0, -0.0, -1.0, 0.0, 0.0, -1.0, -0.0, 0.0, -1.0,
                     ][..],
                 ),
             ] {
-                let Payload::DenseF32(values) = output.attributes()[row].payload.as_ref() else {
+                let Payload::DenseF32(values) = output.primitives()[row.0].attributes()[row.1]
+                    .payload
+                    .as_ref()
+                else {
                     panic!("inherited field retains dense F32")
                 };
                 assert_eq!(
@@ -837,7 +872,7 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 indices,
                 values,
                 default,
-            } = output.attributes()[4].payload.as_ref()
+            } = attributes[3].payload.as_ref()
             else {
                 panic!("Face colors retain sparse F32")
             };
@@ -852,14 +887,14 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 indices,
                 values,
                 default,
-            } = output.attributes()[5].payload.as_ref()
+            } = attributes[4].payload.as_ref()
             else {
                 panic!("smoothing groups retain sparse U32")
             };
             assert_eq!(indices, &[1]);
             assert_eq!(values, &[9]);
             assert_eq!(default, &[0]);
-            let Payload::DenseF64(values) = output.attributes()[6].payload.as_ref() else {
+            let Payload::DenseF64(values) = attributes[5].payload.as_ref() else {
                 panic!("custom Corner fields retain F64")
             };
             assert_eq!(
@@ -884,18 +919,18 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 indices,
                 values,
                 default,
-            } = output.attributes()[7].payload.as_ref()
+            } = attributes[6].payload.as_ref()
             else {
                 panic!("custom Corner fields retain sparse I32")
             };
             assert_eq!(indices, &[0, 4]);
             assert_eq!(values, &[0, -7, 99, -12]);
             assert_eq!(default, &[0, -7]);
-            let Payload::DenseU32(values) = output.attributes()[8].payload.as_ref() else {
+            let Payload::DenseU32(values) = attributes[7].payload.as_ref() else {
                 panic!("custom Face fields retain U32")
             };
             assert_eq!(values, &[70, 71]);
-            let Payload::DenseI32(values) = output.attributes()[9].payload.as_ref() else {
+            let Payload::DenseI32(values) = attributes[8].payload.as_ref() else {
                 panic!("custom Vertex fields retain I32")
             };
             assert_eq!(values, &[-5, 0, 7, i32::MIN]);
@@ -911,12 +946,16 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 Some("shared mesh")
             );
             assert_eq!(output.mesh_instances().len(), 2);
-            for attribute in output.attributes() {
+            for attribute in attributes {
                 if let Semantic::Custom(name) = attribute.semantic {
-                    assert!(name.get(output.names()).unwrap().starts_with("edit:"));
+                    assert!(
+                        name.get(output.primitives()[1].names())
+                            .unwrap()
+                            .starts_with("edit:")
+                    );
                 }
             }
-            let Payload::DenseF32(values) = output.attributes()[1].payload.as_ref() else {
+            let Payload::DenseF32(values) = attributes[0].payload.as_ref() else {
                 unreachable!()
             };
             assert_eq!(values[1].to_bits(), (-0.0_f32).to_bits());
@@ -974,7 +1013,10 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
             ),
             Ok(Ok(true))
         );
-        let Payload::DenseF64(values) = output.attributes()[normal_row].payload.as_ref() else {
+        let Payload::DenseF64(values) = output.primitives()[1].attributes()[normal_row]
+            .payload
+            .as_ref()
+        else {
             panic!("generated normals retain F64")
         };
         assert_eq!(
@@ -987,13 +1029,15 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
         );
         assert_eq!(source.primitives()[1].corner_count, 6);
         assert!(std::ptr::eq(
-            output.attributes()[1].payload.as_ref(),
-            source.attributes()[1].payload.as_ref()
+            output.primitives()[1].attributes()[0].payload.as_ref(),
+            source.primitives()[1].attributes()[0].payload.as_ref()
         ));
         if had_normal {
             assert!(!std::ptr::eq(
-                output.attributes()[normal_row].payload.as_ref(),
-                source.attributes()[2].payload.as_ref()
+                output.primitives()[1].attributes()[normal_row]
+                    .payload
+                    .as_ref(),
+                source.primitives()[1].attributes()[1].payload.as_ref()
             ));
         }
     }
@@ -1034,7 +1078,7 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
             indices,
             values,
             default,
-        } = source.attributes()[2].payload.as_ref()
+        } = source.primitives()[1].attributes()[1].payload.as_ref()
         else {
             unreachable!()
         };
@@ -1079,16 +1123,19 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
     ];
     for (normal, tangent) in [(false, false), (true, true)] {
         let mut fixtures = GeometryFixtures::new();
-        let mut data = geometry(&mut fixtures, normal, tangent);
-        let source_row = data
-            .attributes
-            .iter()
-            .position(|a| matches!(a.payload.as_ref(), Payload::SparseI32 { .. }))
-            .unwrap();
-        data.attributes[source_row].payload = fixtures.field(Payload::SparseF64 {
-            indices: vec![0, 4],
-            values: FiniteScalarPool::fixture(&explicit),
-            default: FiniteScalarPool::fixture(&explicit[..2]),
+        let mut source_row = 0;
+        let data = geometry_with(&mut fixtures, normal, tangent, |fixtures, attributes, _| {
+            source_row = attributes[1]
+                .iter()
+                .position(|attribute| {
+                    matches!(attribute.payload.as_ref(), Payload::SparseI32 { .. })
+                })
+                .unwrap();
+            attributes[1][source_row].payload = fixtures.field(Payload::SparseF64 {
+                indices: vec![0, 4],
+                values: FiniteScalarPool::fixture(&explicit),
+                default: FiniteScalarPool::fixture(&explicit[..2]),
+            });
         });
         let source = fixtures.finish(data);
         assert_eq!(
@@ -1111,10 +1158,10 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
             &mut Control::default(),
         )
         .unwrap();
-        let output_row = super::output_row_for_source(plan, source_row as u32).unwrap() as usize;
+        let output_row = plan.output_attribute(1, source_row as u32).unwrap() as usize;
         assert_eq!(
-            super::source_attribute_for_output(plan, output_row as u32),
-            Some(source_row as u32)
+            output_row,
+            source_row + usize::from(!normal) - usize::from(tangent)
         );
         let mut operation = fixture_operation();
         let output = operation
@@ -1125,8 +1172,12 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
         let source = source_facts;
         let output = &output;
         assert!(std::ptr::eq(
-            output.attributes()[output_row].payload.as_ref(),
-            source.attributes()[source_row].payload.as_ref()
+            output.primitives()[1].attributes()[output_row]
+                .payload
+                .as_ref(),
+            source.primitives()[1].attributes()[source_row]
+                .payload
+                .as_ref()
         ));
         assert_eq!(
             output.validate_relations(
@@ -1141,7 +1192,9 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
             indices,
             values,
             default,
-        } = output.attributes()[output_row].payload.as_ref()
+        } = output.primitives()[1].attributes()[output_row]
+            .payload
+            .as_ref()
         else {
             panic!("custom data remains sparse F64")
         };
@@ -1182,8 +1235,8 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     assert_eq!(mapping.position, Some(0));
     assert_eq!(mapping.smoothing, None);
     assert_eq!(mapping.output_normal, Some(1));
-    assert_eq!(super::source_attribute_for_output(plan, 1), None);
-    assert_eq!(super::output_row_for_source(plan, 1), Some(2));
+    assert!(plan.contains_output_attribute(0, 1));
+    assert_eq!(plan.output_attribute(1, 0), Some(0));
     let mut operation = fixture_operation();
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
@@ -1193,15 +1246,21 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     let source = source_facts;
     let output = &output;
     assert!(output.primitives()[0].indices().is_none());
-    assert_eq!(output.primitives()[1].attributes.start(), 2);
-    assert_eq!(output.attributes()[4].semantic, Semantic::Tangent);
     assert_eq!(
-        output.attributes()[4].tangent_conventions,
-        source.attributes()[3].tangent_conventions
+        output.primitives()[1].attributes().as_ptr() as usize,
+        source.primitives()[1].fields_backing[0]
+    );
+    assert_eq!(
+        output.primitives()[1].attributes()[2].semantic,
+        Semantic::Tangent
+    );
+    assert_eq!(
+        output.primitives()[1].attributes()[2].tangent_conventions,
+        source.primitives()[1].attributes()[2].tangent_conventions
     );
     assert!(std::ptr::eq(
-        output.attributes()[4].payload.as_ref(),
-        source.attributes()[3].payload.as_ref()
+        output.primitives()[1].attributes()[2].payload.as_ref(),
+        source.primitives()[1].attributes()[2].payload.as_ref()
     ));
     let mut validation = Control::default();
     assert_eq!(
@@ -1303,7 +1362,10 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         assert_eq!(source.primitives()[1].corner_count, 6);
-        assert_eq!(source.attributes()[3].semantic, Semantic::Tangent);
+        assert_eq!(
+            source.primitives()[1].attributes()[2].semantic,
+            Semantic::Tangent
+        );
     }
     let rounded = [[1.0_f32 / 3.0_f32.sqrt(); 3]; 6];
     let mut edit = SceneGeometryReplacement::new(target(1));

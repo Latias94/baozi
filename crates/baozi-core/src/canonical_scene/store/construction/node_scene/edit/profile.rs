@@ -22,7 +22,9 @@ use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
     MetadataEditCursor, MetadataEditPlan, MetadataOwnerEdit,
 };
 use crate::canonical_scene::store::typed_storage::profile::relations::ProfileRelationError;
-use crate::canonical_scene::store::typed_storage::profile::{ProfileChanges, ProfileState};
+use crate::canonical_scene::store::typed_storage::profile::{
+    ProfileChanges, ProfileState, StoredMetadataEntry,
+};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputExecution, StoreOutputStorageBuildError,
@@ -59,6 +61,61 @@ impl ProfileEditTargets<'_> {
             return false;
         };
         plan.contains_output_attribute(primitive, local)
+    }
+
+    fn changes_attribute_metadata<C: TypedStorageBuildControl>(
+        self,
+        entries: &[StoredMetadataEntry],
+        control: &mut C,
+    ) -> BuildResult<bool, C::Error> {
+        let Self::Selection(plan) = self else {
+            return Ok(false);
+        };
+        if entries.is_empty() {
+            return Ok(false);
+        }
+        for index in 0..plan.edits().len() {
+            let primitive = u32::try_from(plan.mapping(index).row)
+                .map_err(|_| TypedStorageBuildError::Invariant)?;
+            let first_owner = CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {
+                primitive,
+                local: 0,
+            });
+            let mut start = 0;
+            let mut end = entries.len();
+            while start < end {
+                let middle = start + (end - start) / 2;
+                let before = control
+                    .run_unit(|| entries[middle].owner < first_owner)
+                    .map_err(TypedStorageBuildError::Control)?;
+                if before {
+                    start = middle + 1;
+                } else {
+                    end = middle;
+                }
+            }
+            for entry in &entries[start..] {
+                let changed = control
+                    .run_unit(|| match entry.owner {
+                        CanonicalMetadataOwner::Entity(
+                            owner @ CanonicalProfileOwner::Attribute {
+                                primitive: owner_primitive,
+                                ..
+                            },
+                        ) if owner_primitive == primitive => {
+                            Some(self.output_owner(owner) != Some(owner))
+                        }
+                        _ => None,
+                    })
+                    .map_err(TypedStorageBuildError::Control)?;
+                match changed {
+                    Some(true) => return Ok(true),
+                    Some(false) => {}
+                    None => break,
+                }
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -133,15 +190,25 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
             });
         }
         let source = input.tables.profile.state.as_ref();
-        let metadata = MetadataEditPlan::try_new(
-            &input.tables.profile,
-            targets,
-            &mut ProfilePlanningControl(poll),
-        )
-        .map_err(|error| match error {
-            TypedStorageBuildError::Control(cause) => cause,
-            _ => invalid(),
-        })?;
+        let mut planning_control = ProfilePlanningControl(poll);
+        let changes_metadata = targets
+            .changes_attribute_metadata(&source.metadata_entries, &mut planning_control)
+            .map_err(|error| match error {
+                TypedStorageBuildError::Control(cause) => cause,
+                _ => invalid(),
+            })?;
+        if !changes_metadata {
+            return Ok(Self {
+                output_layout,
+                rewrite: None,
+            });
+        }
+        let metadata =
+            MetadataEditPlan::try_new(&input.tables.profile, targets, &mut planning_control)
+                .map_err(|error| match error {
+                    TypedStorageBuildError::Control(cause) => cause,
+                    _ => invalid(),
+                })?;
         Ok(Self {
             output_layout,
             rewrite: if metadata.changes_owners() {

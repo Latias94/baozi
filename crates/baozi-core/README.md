@@ -34,6 +34,10 @@ no contributor graph or operation history. Resource identities grant no IO autho
 samplers with the same state. Snapshots use schema revision 3 and include primitive-local
 attribute owners and these direct facts.
 
+Single-primitive edits preserve unrelated primitive storage. Attribute handles identify the
+owning primitive and local field in one Scene generation; generated-field reports return the
+same handles accepted by `ValidatedScene::attribute`.
+
 Scene construction and edits admit actual storage capacity against one invocation's budget.
 A completed Scene or report carries no persistent quota account or strong invocation ledger.
 Several retained results can collectively exceed any one invocation's storage limit.

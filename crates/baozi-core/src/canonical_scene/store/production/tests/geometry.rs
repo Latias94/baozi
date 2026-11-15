@@ -135,16 +135,17 @@ fn expected_geometry_bytes(
 ) -> u64 {
     use crate::canonical_scene::store::typed_storage::indices::StoredTopologyPayload;
     use crate::canonical_scene::store::typed_storage::{
-        GeometryDirectory, GeometryFields, StoredAttribute, StoredLogicalMesh, StoredMeshInstance,
-        StoredPrimitive,
+        GeometryDirectory, StoredAttribute, StoredLogicalMesh, StoredMeshInstance, StoredPrimitive,
     };
+    use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage;
     let field_headers = rows[2] * std::mem::size_of::<StoredAttributePayload>();
+    let primitive_headers = rows[1] * std::mem::size_of::<StoredPrimitive>();
     let topology_headers = topology_owners * std::mem::size_of::<StoredTopologyPayload>();
     let rows = rows
         .into_iter()
         .zip([
             std::mem::size_of::<StoredLogicalMesh>(),
-            std::mem::size_of::<StoredPrimitive>(),
+            std::mem::size_of::<SharedRetainedStorage<StoredPrimitive>>(),
             std::mem::size_of::<StoredAttribute>(),
             std::mem::size_of::<StoredMeshInstance>(),
         ])
@@ -156,7 +157,9 @@ fn expected_geometry_bytes(
         .map(|(count, width)| count * width)
         .sum::<usize>();
     (std::mem::size_of::<GeometryDirectory>()
-        + std::mem::size_of::<GeometryFields>()
+        + std::mem::size_of::<Vec<SharedRetainedStorage<StoredPrimitive>>>()
+        + 9 * std::mem::size_of::<usize>()
+        + primitive_headers
         + field_headers
         + topology_headers
         + rows
@@ -575,7 +578,7 @@ fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
     assert!(storage.primitives().is_empty());
     assert!(storage.primitives().topologies().is_empty());
     assert!(!storage.primitives().topologies().has_surfaces());
-    assert!(storage.attributes().is_empty());
+    assert_eq!(storage.attribute_count(), 0);
     assert!(storage.mesh_instances().is_empty());
     assert!(storage.names().is_empty());
 
@@ -720,11 +723,15 @@ fn obj_projection_retains_shared_vertices_and_exact_field_and_corner_values() {
     );
     assert_eq!(primitive.indices(), Some(&indices[..]));
     assert_eq!(storage.mesh_instances()[0].owner_node.0, 3);
-    let StoredAttributePayload::DenseU32(groups) = storage.attributes()[3].payload.as_ref() else {
+    let StoredAttributePayload::DenseU32(groups) =
+        storage.primitives()[0].attributes()[3].payload.as_ref()
+    else {
         panic!("face smoothing groups")
     };
     assert_eq!(groups, &[1, 0]);
-    let StoredAttributePayload::DenseF32(values) = storage.attributes()[1].payload.as_ref() else {
+    let StoredAttributePayload::DenseF32(values) =
+        storage.primitives()[0].attributes()[1].payload.as_ref()
+    else {
         panic!("projected normal payload")
     };
     let expected = [normals[..3].repeat(3), normals[3..].repeat(3)].concat();
@@ -738,14 +745,18 @@ fn obj_projection_retains_shared_vertices_and_exact_field_and_corner_values() {
             .map(|value| value.to_bits())
             .collect::<Vec<_>>()
     );
-    let StoredAttributePayload::DenseF32(values) = storage.attributes()[2].payload.as_ref() else {
+    let StoredAttributePayload::DenseF32(values) =
+        storage.primitives()[0].attributes()[2].payload.as_ref()
+    else {
         panic!("projected UV payload")
     };
     assert_eq!(
         &values[..],
         &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 1.0, 1.0, 0.0]
     );
-    let StoredAttributePayload::DenseF32(values) = storage.attributes()[0].payload.as_ref() else {
+    let StoredAttributePayload::DenseF32(values) =
+        storage.primitives()[0].attributes()[0].payload.as_ref()
+    else {
         panic!("shared vertex positions")
     };
     assert_eq!(
@@ -855,11 +866,13 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
             >((storage, execution.consumed_work()? - before))
         })
         .unwrap();
-    let StoredAttributePayload::DenseF32(values) = storage.attributes()[0].payload.as_ref() else {
+    let StoredAttributePayload::DenseF32(values) =
+        storage.primitives()[0].attributes()[0].payload.as_ref()
+    else {
         panic!("present empty projected field")
     };
     assert!(values.is_empty());
-    assert_eq!(storage.attributes()[0].element_count, 0);
+    assert_eq!(storage.primitives()[0].attributes()[0].element_count, 0);
     assert_eq!(storage.primitives()[0].corner_count, 0);
     assert!(completed >= source.len().div_ceil(32) as u64);
     let storage = finish_output(operation, storage);

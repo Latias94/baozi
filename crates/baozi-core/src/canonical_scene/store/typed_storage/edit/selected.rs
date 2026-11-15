@@ -7,7 +7,7 @@ mod storage;
 pub use storage::{SceneGeometryPlanScratch, SceneGeometryPlanStorage};
 
 mod writer;
-use writer::{PayloadProjection, Writer};
+use writer::{PayloadProjection, retain_primitive};
 
 const GENERATED_VECTORS_PER_ACTION: usize = 8;
 
@@ -24,15 +24,15 @@ use crate::attribute::AttributeDomain;
 use crate::geometry::TopologyKind;
 use crate::identity::PrimitiveId;
 
+use super::super::geometry::{PrimitiveTable, PrimitiveTableBuilder};
 use super::super::{
-    GeometryChanges, GeometryDirectory, GeometryFields, StoredAttributeSemantic as Semantic,
-    StoredPrimitiveView, StoredTangentBasis, StoredTangentConventions, StoredTangentEncoding,
-    TextRange,
+    GeometryChanges, StoredAttributeSemantic as Semantic, StoredTangentBasis,
+    StoredTangentConventions, StoredTangentEncoding, TextRange,
 };
 use super::{
     EditResult, GeometryStorage, StoredAttribute, StoredAttributePayload as Payload,
-    StoredLogicalMesh, StoredMeshInstance, StoredPrimitive, TableRange, TypedStorageBuildControl,
-    TypedStorageBuildError, VectorValues, capacity, overflow,
+    StoredPrimitive, TableRange, TypedStorageBuildControl, TypedStorageBuildError, VectorValues,
+    capacity, overflow,
 };
 
 /// Exact source-corner triples and source-face prefix offsets. Strip/fan assembly is not rotated.
@@ -76,10 +76,9 @@ impl SceneGeometryReplacement<'_> {
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct LocalMapping {
     pub row: usize,
-    pub source_start: usize,
     pub source_count: usize,
-    pub output_start: usize,
     pub output_count: usize,
+    pub name_bytes: usize,
     pub position: Option<u32>,
     pub normal: Option<u32>,
     pub tangent: Option<u32>,
@@ -94,10 +93,9 @@ pub(in crate::canonical_scene::store) struct LocalMapping {
 impl LocalMapping {
     pub(super) const EMPTY: Self = Self {
         row: 0,
-        source_start: 0,
         source_count: 0,
-        output_start: 0,
         output_count: 0,
+        name_bytes: 0,
         position: None,
         normal: None,
         tangent: None,
@@ -116,8 +114,8 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     source: &'a GeometryStorage,
     edits: &'a [SceneGeometryReplacement<'a>],
     mappings: &'a [LocalMapping],
-    capacities: [CapacityPlan; 2],
-    directory_capacities: Option<[CapacityPlan; 3]>,
+    row_capacity: Option<CapacityPlan>,
+    reconstructed_primitive_count: usize,
     work: u64,
 }
 
@@ -132,6 +130,9 @@ impl<'a> GeometrySelectionPlan<'a> {
         let mut previous = None;
         let mut corner_offset = 0_usize;
         let mut face_offset = 0_usize;
+        let mut output_attribute_count = source.attribute_count();
+        let mut reconstructed_primitive_count = 0_usize;
+        let mut work = 0_u64;
         for (index, edit) in edits.iter().enumerate() {
             let row = control
                 .run_unit(|| {
@@ -147,23 +148,27 @@ impl<'a> GeometrySelectionPlan<'a> {
                 return Err(TypedStorageBuildError::Invariant);
             }
             previous = Some(row);
-            let mapping = LocalMapping {
+            let mut mapping = LocalMapping {
                 row,
-                source_start: 0,
-                source_count: 0,
-                output_start: 0,
-                output_count: 0,
-                position: None,
-                normal: None,
-                tangent: None,
-                uv: None,
-                smoothing: None,
-                output_normal: None,
-                output_tangent: None,
                 corner_offset,
                 face_offset,
+                ..LocalMapping::EMPTY
             };
             validate_local(source, edit, row, control)?;
+            let primitive = &source.primitives()[row];
+            let local_work = plan_local(primitive, edit, &mut mapping, control)?;
+            output_attribute_count = output_attribute_count
+                .checked_sub(mapping.source_count)
+                .and_then(|count| count.checked_add(mapping.output_count))
+                .ok_or_else(overflow)?;
+            if mapping_changed(edit, mapping) {
+                reconstructed_primitive_count = reconstructed_primitive_count
+                    .checked_add(1)
+                    .ok_or_else(overflow)?;
+                work = work.checked_add(local_work).ok_or_else(overflow)?;
+                capacity::<StoredAttribute, C::Error>(mapping.output_count)?;
+                capacity::<u8, C::Error>(mapping.name_bytes)?;
+            }
             control
                 .run_unit(|| mappings[index] = mapping)
                 .map_err(TypedStorageBuildError::Control)?;
@@ -176,47 +181,35 @@ impl<'a> GeometrySelectionPlan<'a> {
                     .ok_or_else(overflow)?;
             }
         }
-        let (counts, rebuild_directory, work) = plan_output(source, edits, mappings, control)?;
-        u32::try_from(counts[2]).map_err(|_| overflow())?;
-        let directory_capacities = rebuild_directory
+        u32::try_from(output_attribute_count).map_err(|_| overflow())?;
+        let row_capacity = (reconstructed_primitive_count > 1)
             .then(|| {
-                Ok::<_, TypedStorageBuildError<C::Error>>([
-                    capacity::<StoredLogicalMesh, C::Error>(counts[0])?,
-                    capacity::<StoredMeshInstance, C::Error>(counts[3])?,
-                    capacity::<u8, C::Error>(counts[4])?,
-                ])
+                capacity::<SharedRetainedStorage<StoredPrimitive>, C::Error>(
+                    source.primitives().len(),
+                )
             })
             .transpose()?;
-        let capacities = [
-            capacity::<StoredPrimitive, C::Error>(counts[1])?,
-            capacity::<StoredAttribute, C::Error>(counts[2])?,
-        ];
+        if row_capacity.is_some() {
+            work = work
+                .checked_add(u64::try_from(source.primitives().len()).map_err(|_| overflow())?)
+                .ok_or_else(overflow)?;
+        }
         Ok(Self {
             source,
             edits,
             mappings,
-            capacities,
-            directory_capacities,
+            row_capacity,
+            reconstructed_primitive_count,
             work,
         })
     }
 
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 2] {
-        self.capacities
-    }
-    /// Actual new directory, payload-planning and changed-field write actions.
-    /// Sharing retained payloads adds no numerical work.
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.work
     }
 
-    pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
-        self.directory_capacities
-            .map_or(0, |plans| plans[2].desired_capacity())
-    }
-    pub(in crate::canonical_scene::store) fn output_attribute_count(self) -> u32 {
-        self.capacities[1].desired_capacity() as u32
+    pub(in crate::canonical_scene::store) const fn reconstructed_primitive_count(self) -> usize {
+        self.reconstructed_primitive_count
     }
     pub(in crate::canonical_scene::store) const fn source_geometry(self) -> &'a GeometryStorage {
         self.source
@@ -230,11 +223,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         self.mappings[index]
     }
     pub(in crate::canonical_scene::store) fn changed(self, index: usize) -> bool {
-        let edit = &self.edits[index];
-        edit.origins.is_some()
-            || edit.normals.is_some()
-            || edit.tangents.is_some()
-            || edit.remove_tangents && self.mappings[index].tangent.is_some()
+        mapping_changed(&self.edits[index], self.mappings[index])
     }
 
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
@@ -247,50 +236,72 @@ impl<'a> GeometrySelectionPlan<'a> {
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let mut directory = None;
-        let fields = execution
-            .try_retain_inline_storage_prepared::<_, _, std::convert::Infallible, 2>(
-                self.capacities,
+        if self.reconstructed_primitive_count == 0 {
+            return Ok(GeometryChanges::Unchanged);
+        }
+        if self.reconstructed_primitive_count == 1 {
+            let index = (0..self.edits.len())
+                .find(|&index| self.changed(index))
+                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+            let row = self.mappings[index].row;
+            let primitive = retain_primitive(self, index, execution)?;
+            let stats = self
+                .source
+                .primitives()
+                .stats()
+                .with_replaced(&self.source.primitives()[row], primitive.as_ref())
+                .ok_or_else(|| map_build(overflow()))?;
+            return Ok(GeometryChanges::Single {
+                row,
+                primitive,
+                stats,
+            });
+        }
+        let capacity = self
+            .row_capacity
+            .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+        let mut stats = None;
+        let rows = execution
+            .try_retain_inline_storage_prepared::<_, _, std::convert::Infallible, 1>(
+                [capacity],
                 0,
                 0,
                 |execution| {
-                    if let Some(capacities) = self.directory_capacities {
-                        let mut fields = None;
-                        let retained = execution
-                            .try_retain_inline_storage_prepared::<_, _, std::convert::Infallible, 3>(
-                                capacities,
-                                0,
-                                0,
-                                |execution| {
-                                    execution.charge_semantic_bytes(self.name_bytes() as u64)?;
-                                    Writer::new(self, execution)
-                                        .and_then(|writer| writer.build(self))
-                                        .map_err(map_build)
-                                },
-                                |built, _| {
-                                    fields = Some(built.fields);
-                                    built.directory.ok_or(
-                                        StoreRuntimeError::ConstructionInvariantUnverified.into(),
-                                    )
-                                },
-                            )
-                            .map_err(StoreOutputStorageBuildError::into_runtime)?;
-                        directory = Some(retained);
-                        fields.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)
-                    } else {
-                        Writer::new(self, execution)
-                            .and_then(|writer| writer.build(self))
-                            .map(|built| built.fields)
-                            .map_err(map_build)
+                    let mut builder =
+                        PrimitiveTableBuilder::allocate(capacity).map_err(map_build)?;
+                    let mut selected = 0;
+                    for row in 0..self.source.primitives().len() {
+                        let target = self
+                            .mappings
+                            .get(selected)
+                            .filter(|mapping| mapping.row == row);
+                        let primitive = if target.is_some() && self.changed(selected) {
+                            retain_primitive(self, selected, execution)?
+                        } else {
+                            let owner = self
+                                .source
+                                .primitives()
+                                .owner(row)
+                                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+                            execution.try_share_storage(owner)?
+                        };
+                        builder
+                            .push(primitive, capacity, execution)
+                            .map_err(map_build)?;
+                        selected += usize::from(target.is_some());
                     }
+                    builder.finish(capacity).map_err(map_build)
                 },
-                |prepared, _| Ok(prepared),
+                |(rows, actual_stats, bytes), _| {
+                    stats = Some(actual_stats);
+                    Ok((rows, bytes))
+                },
             )
             .map_err(StoreOutputStorageBuildError::into_runtime)?;
-        Ok(GeometryChanges {
-            directory,
-            fields: Some(fields),
-        })
+        Ok(GeometryChanges::Bulk(PrimitiveTable::new(
+            rows,
+            stats.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
+        )))
     }
 
     pub(in crate::canonical_scene::store) fn contains_output_attribute(
@@ -333,24 +344,23 @@ impl<'a> GeometrySelectionPlan<'a> {
             return Some(local);
         };
         let edit = &self.edits[index];
-        let source = u32::try_from(m.source_start.checked_add(local as usize)?).ok()?;
-        if m.normal == Some(source) && edit.normals.is_some() {
-            return m.output_normal?.checked_sub(m.output_start as u32);
+        if m.normal == Some(local) && edit.normals.is_some() {
+            return m.output_normal;
         }
-        if m.tangent == Some(source) && (edit.tangents.is_some() || edit.remove_tangents) {
+        if m.tangent == Some(local) && (edit.tangents.is_some() || edit.remove_tangents) {
             return if edit.tangents.is_some() {
-                m.output_tangent?.checked_sub(m.output_start as u32)
+                m.output_tangent
             } else {
                 None
             };
         }
         let removed_before =
-            usize::from(edit.normals.is_some() && m.normal.is_some_and(|i| i < source))
+            usize::from(edit.normals.is_some() && m.normal.is_some_and(|index| index < local))
                 + usize::from(
                     (edit.tangents.is_some() || edit.remove_tangents)
-                        && m.tangent.is_some_and(|i| i < source),
+                        && m.tangent.is_some_and(|index| index < local),
                 );
-        let mut output = m.output_start + (local as usize).checked_sub(removed_before)?;
+        let mut output = (local as usize).checked_sub(removed_before)?;
         for added in [
             m.output_normal.filter(|_| edit.normals.is_some()),
             m.output_tangent.filter(|_| edit.tangents.is_some()),
@@ -362,8 +372,8 @@ impl<'a> GeometrySelectionPlan<'a> {
                 output += 1;
             }
         }
-        (output < m.output_start + m.output_count)
-            .then(|| u32::try_from(output - m.output_start).ok())
+        (output < m.output_count)
+            .then(|| u32::try_from(output).ok())
             .flatten()
     }
 }
@@ -484,17 +494,16 @@ struct AttributeOutputs<'a> {
 }
 
 impl<'a> AttributeOutputs<'a> {
-    fn new(source: &'a [StoredAttribute], edit: Option<&SceneGeometryReplacement<'a>>) -> Self {
+    fn new(source: &'a [StoredAttribute], edit: &SceneGeometryReplacement<'a>) -> Self {
         let mut source = source.iter();
         let current = source.next();
         Self {
             source,
             current,
-            normal: edit.and_then(|edit| edit.normals.map(|values| (edit.normal_domain, values))),
-            tangent: edit.and_then(|edit| edit.tangents),
-            remove_normals: edit.is_some_and(|edit| edit.normals.is_some()),
-            remove_tangents: edit
-                .is_some_and(|edit| edit.remove_tangents || edit.tangents.is_some()),
+            normal: edit.normals.map(|values| (edit.normal_domain, values)),
+            tangent: edit.tangents,
+            remove_normals: edit.normals.is_some(),
+            remove_tangents: edit.remove_tangents || edit.tangents.is_some(),
         }
     }
 }
@@ -532,150 +541,90 @@ impl<'a> Iterator for AttributeOutputs<'a> {
     }
 }
 
-fn plan_output<C: TypedStorageBuildControl>(
-    source: &GeometryStorage,
-    edits: &[SceneGeometryReplacement<'_>],
-    mappings: &mut [LocalMapping],
+fn mapping_changed(edit: &SceneGeometryReplacement<'_>, mapping: LocalMapping) -> bool {
+    edit.origins.is_some()
+        || edit.normals.is_some()
+        || edit.tangents.is_some()
+        || edit.remove_tangents && mapping.tangent.is_some()
+}
+
+fn plan_local<C: TypedStorageBuildControl>(
+    source: &StoredPrimitive,
+    edit: &SceneGeometryReplacement<'_>,
+    mapping: &mut LocalMapping,
     control: &mut C,
-) -> EditResult<([usize; 5], bool, u64), C::Error> {
-    let mut counts = [0, source.primitives().len(), 0, 0, 0];
-    let mut rebuild_directory = false;
+) -> EditResult<u64, C::Error> {
+    let attributes = source.attributes();
+    mapping.source_count = attributes.len();
+    for (local, attribute) in attributes.iter().enumerate() {
+        control
+            .run_unit(|| record_dependency(attribute, local, edit, mapping))
+            .map_err(TypedStorageBuildError::Control)??;
+    }
+    let changed = mapping_changed(edit, *mapping);
     let mut payload_work = 0_u64;
-    let mut selected = 0;
-    for (row, primitive) in source.primitives().iter().enumerate() {
-        let edit = edits.get(selected).filter(|_| {
-            mappings
-                .get(selected)
-                .is_some_and(|mapping| mapping.row == row)
-        });
-        let range = control
-            .run_unit(|| primitive.attributes.checked(source.attributes().len()))
-            .map_err(TypedStorageBuildError::Control)?
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        let attributes = &source.attributes()[range.clone()];
-        let mut mapping = edit.map(|_| {
-            let mut mapping = mappings[selected];
-            mapping.source_start = range.start;
-            mapping.source_count = range.len();
-            mapping.output_start = counts[2];
-            mapping
-        });
-        if let (Some(edit), Some(mapping)) = (edit, &mut mapping) {
-            for (local, attribute) in attributes.iter().enumerate() {
-                control
-                    .run_unit(|| {
-                        record_dependency(attribute, range.start + local, edit, mapping)?;
-                        let removed = attribute.semantic == Semantic::Normal
-                            && edit.normals.is_some()
-                            || attribute.semantic == Semantic::Tangent
-                                && (edit.tangents.is_some() || edit.remove_tangents);
-                        rebuild_directory |= removed
-                            && attribute_names(attribute)
-                                .into_iter()
-                                .any(|name| name.is_some());
-                        Ok::<_, TypedStorageBuildError<C::Error>>(())
-                    })
-                    .map_err(TypedStorageBuildError::Control)??;
-            }
-        }
-        for output in AttributeOutputs::new(attributes, edit) {
-            let index = counts[2];
-            control
-                .run_unit(|| -> EditResult<(), C::Error> {
-                    counts[2] = counts[2].checked_add(1).ok_or_else(overflow)?;
-                    Ok(())
-                })
-                .map_err(TypedStorageBuildError::Control)??;
-            let work = match output {
-                AttributeOutput::Source(attribute) => {
-                    if let Some(origins) = projection_origins(attribute, edit) {
-                        PayloadProjection::try_new(attribute, origins, control)?
-                            .retention_work::<C::Error>()?
-                    } else {
-                        0
-                    }
-                }
-                AttributeOutput::Normal(_, values) => generated_work(values.len())?,
-                AttributeOutput::Tangent(values) => generated_work(values.len())?,
-            };
-            payload_work = payload_work.checked_add(work).ok_or_else(overflow)?;
-            if let Some(mapping) = &mut mapping {
+    for output in AttributeOutputs::new(attributes, edit) {
+        let index = u32::try_from(mapping.output_count).map_err(|_| overflow())?;
+        control
+            .run_unit(|| -> EditResult<(), C::Error> {
+                mapping.output_count = mapping.output_count.checked_add(1).ok_or_else(overflow)?;
                 match output {
-                    AttributeOutput::Normal(_, _) => mapping.output_normal = Some(index as u32),
-                    AttributeOutput::Tangent(_) => mapping.output_tangent = Some(index as u32),
-                    AttributeOutput::Source(attribute) => match attribute.semantic {
-                        Semantic::Normal if mapping.output_normal.is_none() => {
-                            mapping.output_normal = Some(index as u32);
-                        }
-                        Semantic::Tangent if mapping.output_tangent.is_none() => {
-                            mapping.output_tangent = Some(index as u32);
-                        }
-                        _ => {}
-                    },
-                }
-            }
-        }
-        if let Some(origins) = edit.and_then(|edit| edit.origins) {
-            let count = origins
-                .triangles
-                .len()
-                .checked_mul(3)
-                .ok_or_else(overflow)?;
-            payload_work = payload_work
-                .checked_add(u64::try_from(count).map_err(|_| overflow())?)
-                .ok_or_else(overflow)?;
-        }
-        if let Some(mut mapping) = mapping {
-            mapping.output_count = counts[2] - mapping.output_start;
-            mappings[selected] = mapping;
-            selected += 1;
-        }
-    }
-    if selected != edits.len() {
-        return Err(TypedStorageBuildError::Invariant);
-    }
-    if rebuild_directory {
-        counts[0] = source.logical_meshes().len();
-        counts[3] = source.mesh_instances().len();
-        let mut selected = 0;
-        for (row, primitive) in source.primitives().iter().enumerate() {
-            let edit = edits
-                .get(selected)
-                .filter(|_| mappings[selected].row == row);
-            let attributes = primitive
-                .attributes
-                .get(source.attributes())
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            for output in AttributeOutputs::new(attributes, edit) {
-                if let AttributeOutput::Source(attribute) = output {
-                    control
-                        .run_unit(|| {
+                    AttributeOutput::Normal(_, _) => mapping.output_normal = Some(index),
+                    AttributeOutput::Tangent(_) => mapping.output_tangent = Some(index),
+                    AttributeOutput::Source(attribute) => {
+                        if changed {
                             for name in attribute_names(attribute).into_iter().flatten() {
-                                plan_name(source, name, &mut counts[4])?;
+                                plan_name(source, name, &mut mapping.name_bytes)?;
                             }
-                            Ok::<_, TypedStorageBuildError<C::Error>>(())
-                        })
-                        .map_err(TypedStorageBuildError::Control)??;
+                        }
+                        match attribute.semantic {
+                            Semantic::Normal if mapping.output_normal.is_none() => {
+                                mapping.output_normal = Some(index);
+                            }
+                            Semantic::Tangent if mapping.output_tangent.is_none() => {
+                                mapping.output_tangent = Some(index);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+        let work = match output {
+            AttributeOutput::Source(attribute) => {
+                if let Some(origins) = projection_origins(attribute, edit) {
+                    PayloadProjection::try_new(attribute, origins, control)?
+                        .retention_work::<C::Error>()?
+                } else {
+                    0
                 }
             }
-            selected += usize::from(edit.is_some());
-        }
-        for mesh in source.logical_meshes() {
-            control
-                .run_unit(|| -> EditResult<(), C::Error> {
-                    if let Some(name) = mesh.name {
-                        plan_name(source, name, &mut counts[4])?;
-                    }
-                    Ok(())
-                })
-                .map_err(TypedStorageBuildError::Control)??;
-        }
+            AttributeOutput::Normal(_, values) => generated_work(values.len())?,
+            AttributeOutput::Tangent(values) => generated_work(values.len())?,
+        };
+        payload_work = payload_work.checked_add(work).ok_or_else(overflow)?;
     }
-    let work = counts.into_iter().try_fold(payload_work, |work, count| {
-        work.checked_add(u64::try_from(count).map_err(|_| overflow())?)
-            .ok_or_else(overflow)
-    })?;
-    Ok((counts, rebuild_directory, work))
+    u32::try_from(mapping.output_count).map_err(|_| overflow())?;
+    if !changed {
+        return Ok(0);
+    }
+    if let Some(origins) = edit.origins {
+        let count = origins
+            .triangles
+            .len()
+            .checked_mul(3)
+            .ok_or_else(overflow)?;
+        payload_work = payload_work
+            .checked_add(u64::try_from(count).map_err(|_| overflow())?)
+            .ok_or_else(overflow)?;
+    }
+    [mapping.output_count, mapping.name_bytes, 1]
+        .into_iter()
+        .try_fold(payload_work, |work, count| {
+            work.checked_add(u64::try_from(count).map_err(|_| overflow())?)
+                .ok_or_else(overflow)
+        })
 }
 
 fn record_dependency<E>(
@@ -735,7 +684,7 @@ fn attribute_names(attribute: &StoredAttribute) -> [Option<TextRange>; 3] {
     ]
 }
 
-fn plan_name<E>(source: &GeometryStorage, name: TextRange, bytes: &mut usize) -> EditResult<(), E> {
+fn plan_name<E>(source: &StoredPrimitive, name: TextRange, bytes: &mut usize) -> EditResult<(), E> {
     let name = name
         .0
         .get(source.names())
@@ -746,14 +695,14 @@ fn plan_name<E>(source: &GeometryStorage, name: TextRange, bytes: &mut usize) ->
 
 fn projection_origins<'a>(
     attribute: &StoredAttribute,
-    edit: Option<&SceneGeometryReplacement<'a>>,
+    edit: &SceneGeometryReplacement<'a>,
 ) -> Option<SceneTriangleOrigins<'a>> {
-    matches!(
-        attribute.domain,
-        AttributeDomain::Corner | AttributeDomain::Face
-    )
-    .then(|| edit.and_then(|edit| edit.origins))
-    .flatten()
+    edit.origins.filter(|_| {
+        matches!(
+            attribute.domain,
+            AttributeDomain::Corner | AttributeDomain::Face
+        )
+    })
 }
 
 fn generated_work<E>(count: usize) -> EditResult<u64, E> {

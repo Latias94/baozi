@@ -183,7 +183,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
         .unwrap()
         .metadata_owner();
     assert_eq!(
-        input.as_node_scene().read_geometry().names(),
+        input.as_node_scene().read_geometry().primitives()[0].names(),
         b"test:metadata-basistest:metadata-sign"
     );
 
@@ -211,11 +211,13 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
     let output = publish_selected_edit(&mut input, &edits);
     let output_geometry = &scene_tables(&input).geometry;
     assert!(output_geometry.names().is_empty());
-    assert_eq!(output_geometry.attributes().len(), 2);
+    assert!(output_geometry.primitives()[0].names().is_empty());
+    assert_eq!(output_geometry.attribute_count(), 2);
     assert!(
         output_geometry
-            .attributes()
+            .primitives()
             .iter()
+            .flat_map(|primitive| primitive.attributes())
             .all(|attribute| attribute.tangent_conventions.is_none())
     );
     assert_valid_profile(scene_tables(&input), plan);

@@ -12,7 +12,7 @@ use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemant
 use crate::canonical_scene::store::construction::SceneConstructionLimits;
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneProfileCursor, NodeSceneProfileMetadataArray, NodeSceneProfileMetadataArrayKind,
-    NodeSceneProfileMetadataValue, NodeSceneProfileStep,
+    NodeSceneProfileMetadataValue, NodeSceneProfileStep, NodeSceneSemanticError,
 };
 use crate::canonical_scene::store::construction::node_scene::{
     NodeSceneConstructionTerminal, NodeSceneSuccessParts, NodeSceneTestTransaction, SceneStorage,
@@ -289,7 +289,11 @@ fn inspect_single_node_profile(
             .is_some()
         {}
         while geometry.next_primitive().expect("primitive").is_some() {}
-        while geometry.next_attribute().expect("attribute").is_some() {}
+        while geometry
+            .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
+            .expect("attribute")
+            .is_some()
+        {}
         while geometry
             .next_mesh_instance()
             .expect("mesh instance")
@@ -731,6 +735,80 @@ fn attribute_origins_merge_between_primitive_and_instance_and_resume_after_rejec
     let snapshot = capture_node_scene(&parts.scene, snapshot_limits(8192, 64), None).unwrap();
     assert_eq!(snapshot.totals.profile_origin_count, 4);
     drop(parts);
+}
+
+#[test]
+fn empty_primitive_origin_reads_remain_cancellable_and_resume_at_the_later_source() {
+    fn stop_after_one_visit(visits: &mut usize) -> Result<(), &'static str> {
+        *visits += 1;
+        if *visits == 2 {
+            Err("empty primitive read denied")
+        } else {
+            Ok(())
+        }
+    }
+    let mut primitives = vec![
+        GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 0),
+        );
+        129
+    ];
+    primitives.push(GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 1),
+    ));
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
+        0,
+        primitives.len() as u32,
+    ))];
+    let attributes = [GeometryAttributeAuthoring::f64(
+        AttributeSemantic::Position,
+        AttributeDomain::Vertex,
+        3,
+        &[-0.0, 1.0, 2.0],
+    )
+    .with_source_origin(SourceIdentityLocalId::new(0))];
+    let parts = direct_source_scene_with_geometry(
+        &[],
+        ContentDigest::sha256([0x42; 32]),
+        GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+    );
+    inspect_single_node_profile(&parts.scene, |cursor| {
+        let mut visits = 0;
+        assert_eq!(
+            cursor.count_origins_with(|| stop_after_one_visit(&mut visits)),
+            Err("empty primitive read denied")
+        );
+        assert_eq!(visits, 2);
+        assert_eq!(cursor.count_origins_with(|| Ok::<_, ()>(())), Ok(1));
+        visits = 0;
+        assert_eq!(
+            cursor.next_origin(|| stop_after_one_visit(&mut visits)),
+            Err("empty primitive read denied")
+        );
+        assert_eq!(visits, 2);
+        let origin = cursor.next_origin(|| Ok::<_, ()>(())).unwrap().unwrap();
+        assert_eq!(
+            origin.owner,
+            CanonicalProfileOwner::Attribute {
+                primitive: 129,
+                local: 0,
+            }
+        );
+        assert_eq!(origin.source, 0);
+        assert_eq!(cursor.next_origin(|| Ok::<_, ()>(())), Ok(None));
+        while matches!(
+            cursor.step_resource().unwrap(),
+            NodeSceneProfileStep::Item(_)
+        ) {}
+        while matches!(cursor.step_source().unwrap(), NodeSceneProfileStep::Item(_)) {}
+        while cursor.next_metadata_entry().unwrap().is_some() {}
+    });
 }
 
 #[test]
@@ -2873,10 +2951,13 @@ fn f64_custom_geometry_retains_exact_bits_in_every_primitive_domain() {
             .is_some()
         {}
         while geometry.next_primitive().expect("primitive").is_some() {}
-        let position = geometry.next_attribute().expect("position").unwrap();
+        let position = geometry
+            .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
+            .expect("position")
+            .unwrap();
         assert_eq!(position.scalar_kind(), NodeSceneGeometryScalarKind::F32);
         let attribute = geometry
-            .next_attribute()
+            .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
             .expect("custom attribute")
             .unwrap();
         assert_eq!(attribute.scalar_kind(), NodeSceneGeometryScalarKind::F64);

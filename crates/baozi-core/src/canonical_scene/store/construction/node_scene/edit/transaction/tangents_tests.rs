@@ -52,15 +52,13 @@ fn source() -> (GeometryStorage, DeformationStorage) {
         corner_count: 3,
         face_count: 1,
         material: crate::MaterialAssignment::Unspecified,
-        attributes: TableRange::new(0, 0),
     };
     let geometry = GeometryFixtureData {
         logical_meshes: vec![StoredLogicalMesh {
             primitives: TableRange::new(0, 2),
             name: None,
         }],
-        primitives: (0..2).map(|_| primitive.into()).collect::<Vec<_>>().into(),
-        attributes: Vec::new(),
+        primitives: (0..2).map(|_| primitive.into()).collect(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
     };
@@ -365,7 +363,7 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                     } else {
                         StoredAttributeSemantic::Normal
                     };
-                    let attribute = geometry
+                    let attribute = geometry.primitives()[0]
                         .attributes()
                         .iter()
                         .find(|a| a.semantic == semantic)
@@ -476,7 +474,7 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
         } else {
             StoredAttributeSemantic::Normal
         };
-        let attribute = geometry
+        let attribute = geometry.primitives()[0]
             .attributes()
             .iter()
             .find(|a| a.semantic == semantic)
@@ -485,7 +483,7 @@ fn unrelated_f64_uv_set_does_not_reject_f32_normal_or_tangent_candidates() {
             attribute.payload.as_ref(),
             StoredAttributePayload::DenseF32(_)
         ));
-        let unrelated = geometry
+        let unrelated = geometry.primitives()[0]
             .attributes()
             .iter()
             .find(|a| a.semantic == StoredAttributeSemantic::Texcoord(8))

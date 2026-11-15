@@ -146,8 +146,7 @@ fn retain(
             .finish(
             crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
                 logical_meshes: Vec::new(),
-                primitives: Vec::new().into(),
-                attributes: Vec::new(),
+                primitives: Vec::new(),
                 mesh_instances: Vec::new(),
                 names: Vec::new(),
             },
@@ -972,8 +971,7 @@ fn missing_origins_are_valid_and_reordered_nodes_keep_their_actual_direct_source
             };
             let geometry = GeometryFixtures::new().finish(GeometryFixtureData {
                 logical_meshes: Vec::new(),
-                primitives: Vec::new().into(),
-                attributes: Vec::new(),
+                primitives: Vec::new(),
                 mesh_instances: Vec::new(),
                 names: Vec::new(),
             });

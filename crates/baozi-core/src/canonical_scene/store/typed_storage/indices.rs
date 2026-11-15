@@ -12,7 +12,7 @@ use super::geometry::build::{
     GeometryConstructionError, GeometryStorageBuildError, append_source_chunks,
 };
 use super::geometry::error::GeometryAuthoringSemanticError;
-use super::{StoredPrimitiveView, TableRange};
+use super::{StoredAttribute, StoredPrimitiveView, TableRange};
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::production::input::geometry::GeometryValueSource;
 
@@ -42,6 +42,8 @@ impl Deref for PrimitiveIndices {
 pub(in crate::canonical_scene::store) struct StoredPrimitive {
     row: StoredPrimitiveView,
     topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+    attributes: Vec<StoredAttribute>,
+    names: Vec<u8>,
 }
 
 /// Both optional topology streams belong to this primitive, independently of all attributes.
@@ -56,6 +58,8 @@ impl StoredPrimitive {
     pub(in crate::canonical_scene::store) fn new<E>(
         row: StoredPrimitiveView,
         topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+        attributes: Vec<StoredAttribute>,
+        names: Vec<u8>,
     ) -> BuildResult<Self, E> {
         if topology
             .as_ref()
@@ -64,7 +68,35 @@ impl StoredPrimitive {
         {
             return Err(TypedStorageBuildError::Invariant);
         }
-        Ok(Self { row, topology })
+        Ok(Self {
+            row,
+            topology,
+            attributes,
+            names,
+        })
+    }
+
+    pub(in crate::canonical_scene::store) fn attributes(&self) -> &[StoredAttribute] {
+        &self.attributes
+    }
+
+    #[cfg(test)]
+    pub(in crate::canonical_scene::store) fn fixture(
+        row: StoredPrimitiveView,
+        topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+        attributes: Vec<StoredAttribute>,
+        names: Vec<u8>,
+    ) -> Self {
+        Self {
+            row,
+            topology,
+            attributes,
+            names,
+        }
+    }
+
+    pub(in crate::canonical_scene::store) fn names(&self) -> &[u8] {
+        &self.names
     }
 
     pub(in crate::canonical_scene::store) const fn view(&self) -> StoredPrimitiveView {
@@ -92,6 +124,8 @@ impl std::fmt::Debug for StoredPrimitive {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoredPrimitive")
             .field("row", &self.row)
+            .field("attributes", &self.attributes)
+            .field("names", &self.names)
             .field(
                 "topology",
                 &self.topology.as_ref().map(|payload| payload.as_ref()),
@@ -114,6 +148,8 @@ impl From<StoredPrimitiveView> for StoredPrimitive {
         Self {
             row,
             topology: None,
+            attributes: Vec::new(),
+            names: Vec::new(),
         }
     }
 }
@@ -332,8 +368,8 @@ impl std::ops::DerefMut for GeometryU32Pool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::StoredPrimitiveView;
     use super::super::build::capacity;
-    use super::super::{StoredAttribute, StoredPrimitiveView};
     use super::*;
     use crate::geometry::TopologyKind;
 
@@ -392,12 +428,11 @@ mod tests {
             corner_count: 3,
             face_count: 1,
             material: crate::MaterialAssignment::Unspecified,
-            attributes: TableRange::<StoredAttribute>::new(0, 0),
         };
         let mut fixtures = GeometryFixtures::new();
         let topology = fixtures.topology(3, Some(&[2, 0, 1]), None);
         assert!(matches!(
-            StoredPrimitive::new::<()>(row, topology),
+            StoredPrimitive::new::<()>(row, topology, Vec::new(), Vec::new()),
             Err(TypedStorageBuildError::Invariant)
         ));
         let topology = fixtures.topology(3, Some(&[2, 0, 1]), None);
@@ -407,6 +442,8 @@ mod tests {
                 ..row
             },
             topology,
+            Vec::new(),
+            Vec::new(),
         )
         .unwrap();
         let primitive = fixtures.finish_value(primitive);

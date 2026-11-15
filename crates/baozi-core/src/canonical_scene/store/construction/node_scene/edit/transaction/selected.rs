@@ -65,9 +65,9 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
             },
             control,
         )?;
-        let attributes = source.read_geometry().primitives()[target]
-            .attributes
-            .get(source.read_geometry().attributes())
+        let attributes = source
+            .read_geometry()
+            .primitive_attributes(target)
             .ok_or(SceneEditCompileError::InvalidSource)?;
         for attribute in attributes {
             if control.run_unit(|| {
@@ -218,7 +218,6 @@ pub(super) fn target_row(
         } else {
             (primitive.corner_count, primitive.face_count, None, None)
         };
-    let output_start = u32::try_from(mapping.output_start).ok()?;
     Some(SceneGeometryTargetRow {
         input_target: edit.target,
         vertex_count: primitive.vertex_count,
@@ -227,12 +226,12 @@ pub(super) fn target_row(
         output_corner_count,
         output_face_count,
         normal_attribute_local: if edit.normals.is_some() {
-            Some(mapping.output_normal?.checked_sub(output_start)?)
+            Some(mapping.output_normal?)
         } else {
             None
         },
         tangent_attribute_local: if edit.tangents.is_some() {
-            Some(mapping.output_tangent?.checked_sub(output_start)?)
+            Some(mapping.output_tangent?)
         } else {
             None
         },

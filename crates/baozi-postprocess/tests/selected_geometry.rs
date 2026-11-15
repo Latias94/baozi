@@ -4,8 +4,10 @@ use baozi_core::{
     TopologyKind,
 };
 use baozi_import::authoring::{
-    AttributeSemantic, AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, Presence, StaticSceneBuilder,
+    AttributeSemantic, AuthoringRange, ExtensionValueRef, GeometryAttributeAuthoring,
+    GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+    MetadataAuthoringBatch, MetadataAuthoringEntry, NamespacedName, Presence,
+    ProfileAuthoringBatch, ProfileOwner, StaticSceneBuilder,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -39,6 +41,7 @@ struct Fixture {
     outer_lists: bool,
     zero_faces: bool,
     mixed: bool,
+    owner_metadata: bool,
 }
 impl Fixture {
     fn lists(count: usize) -> Self {
@@ -54,6 +57,7 @@ impl Fixture {
             outer_lists: false,
             zero_faces: false,
             mixed: false,
+            owner_metadata: false,
         }
     }
 }
@@ -241,10 +245,31 @@ impl Format for Importer {
             front_face_winding: f.winding,
             ..SceneSpace::STANDARD_TARGET
         };
+        let keys = [
+            NamespacedName::new("test:primitive-ordinal").unwrap(),
+            NamespacedName::new("test:primitive-tag").unwrap(),
+        ];
+        let mut metadata = Vec::new();
+        if f.owner_metadata {
+            for primitive in 0..f.count {
+                for (offset, key) in keys.iter().enumerate() {
+                    metadata.push(MetadataAuthoringEntry::new(
+                        ProfileOwner::Primitive(primitive as u32),
+                        key,
+                        ExtensionValueRef::U64((primitive * 2 + offset) as u64),
+                    ));
+                }
+            }
+        }
         context.submit(
             StaticSceneBuilder::new(Presence::Present(&[]), &[])
                 .with_scene_space(&space)
-                .with_geometry(&meshes, &primitives, &attributes, &[]),
+                .with_geometry(&meshes, &primitives, &attributes, &[])
+                .with_profile(ProfileAuthoringBatch::new(
+                    &[],
+                    &[],
+                    MetadataAuthoringBatch::new(&metadata),
+                )),
         )
     }
 }
@@ -1355,7 +1380,7 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
         let effects = report.geometry_preparation().unwrap();
         assert_eq!(effects.len(), selected_indices.len());
         assert_eq!(effects.geometry_reconstruction_count(), 1);
-        assert_eq!(effects.reconstructed_primitive_count(), ids.len());
+        assert_eq!(effects.reconstructed_primitive_count(), 2);
         let resources = report.resources();
         assert!(resources.consumed_work_actions() > 0);
         assert_eq!(
@@ -1457,6 +1482,10 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
         for i in 0..4 {
             let id = targets(&singles)[i];
             triangulate_primitive(&mut singles, id, PostProcessControl::default()).unwrap();
+            assert!(singles.topologies().contains(TopologyKind::TriangleList));
+            if topology != TopologyKind::TriangleList {
+                assert_eq!(singles.topologies().contains(topology), i + 1 < 4);
+            }
             let id = targets(&singles)[i];
             generate_normals(
                 &mut singles,
@@ -1545,6 +1574,166 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             .unwrap()
             .source_corner_origins()
     );
+}
+
+#[test]
+fn single_target_reconstruction_keeps_work_and_storage_independent_of_other_primitives() {
+    fn payload_addresses(scene: &baozi_core::ValidatedScene) -> Vec<Vec<[usize; 3]>> {
+        scene
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .map(|primitive| {
+                primitive
+                    .attributes()
+                    .filter(|attribute| attribute.semantic() != AttributeSemanticRef::Normal)
+                    .map(|attribute| match attribute.data() {
+                        AttributeData::DenseF64 { values, .. } => [values.as_ptr() as usize, 0, 0],
+                        AttributeData::SparseF64 {
+                            indices,
+                            values,
+                            default,
+                            ..
+                        } => [
+                            indices.as_ptr() as usize,
+                            values.as_ptr() as usize,
+                            default.as_ptr() as usize,
+                        ],
+                        _ => panic!("the fixture retains F64 fields"),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    let mut baseline = None;
+    for count in [1, 32, 512] {
+        for selected in [0, count - 1] {
+            let (mut scene, _) = import(Fixture::lists(count)).into_parts();
+            let generation = scene.generation();
+            let ids = targets(&scene);
+            let addresses = payload_addresses(&scene);
+            let before = field_bits(&scene);
+            let report = generate_normals(
+                &mut scene,
+                ids[selected],
+                NormalOptions {
+                    mode: NormalMode::Flat,
+                    existing: ExistingNormals::Replace,
+                },
+                TangentPolicy::Preserve,
+                PostProcessControl::default(),
+            )
+            .unwrap();
+            let evidence = report.geometry_preparation().unwrap();
+            assert_eq!(evidence.reconstructed_primitive_count(), 1);
+            assert_eq!(evidence.len(), 1);
+            let output = evidence.target(0).unwrap().output_target();
+            assert_ne!(scene.generation(), generation);
+            assert_eq!(payload_addresses(&scene), addresses);
+            let after = field_bits(&scene);
+            for index in 0..count {
+                if index != selected {
+                    assert_eq!(after[index], before[index]);
+                    assert!(
+                        scene
+                            .meshes()
+                            .next()
+                            .unwrap()
+                            .primitives()
+                            .nth(index)
+                            .unwrap()
+                            .normals(AttributeDomain::Corner)
+                            .is_none()
+                    );
+                }
+            }
+            let normal = scene
+                .primitive(output)
+                .unwrap()
+                .normals(AttributeDomain::Corner)
+                .unwrap();
+            assert_eq!(normal.id(), output.attribute(1));
+            assert!((0..normal.len()).all(|index| {
+                matches!(normal.element(index), Some(AttributeElement::F64(values)) if values == [0.0, 0.0, 1.0])
+            }));
+            let resources = (
+                report.resources().consumed_work_actions(),
+                report.resources().peak_live_bytes(),
+                evidence.reconstruction_work_items(),
+            );
+            if let Some(expected) = baseline {
+                assert_eq!(resources, expected, "count={count}, selected={selected}");
+            } else {
+                baseline = Some(resources);
+            }
+            drop(scene);
+            assert_eq!(
+                report
+                    .normal_generation()
+                    .unwrap()
+                    .output_normal_attribute(),
+                output.attribute(1)
+            );
+        }
+    }
+}
+
+#[test]
+fn single_normal_edit_does_not_scan_unrelated_entity_metadata() {
+    let mut baseline = None;
+    for count in [1, 32, 512] {
+        for selected in [0, count - 1] {
+            let (mut scene, _) = import(Fixture {
+                owner_metadata: true,
+                ..Fixture::lists(count)
+            })
+            .into_parts();
+            let target = targets(&scene)[selected];
+            let report = generate_normals(
+                &mut scene,
+                target,
+                NormalOptions {
+                    mode: NormalMode::Flat,
+                    existing: ExistingNormals::Replace,
+                },
+                TangentPolicy::Preserve,
+                PostProcessControl::default(),
+            )
+            .unwrap();
+            let evidence = report.geometry_preparation().unwrap();
+            assert_eq!(evidence.reconstructed_primitive_count(), 1);
+            let work = report.resources().consumed_work_actions();
+            let peak = report.resources().peak_live_bytes();
+            if let Some((first_work, first_peak)) = baseline {
+                assert!(
+                    work <= first_work + 64,
+                    "unrelated metadata work: count={count}, selected={selected}, work={work}, baseline={first_work}"
+                );
+                assert_eq!(peak, first_peak);
+            } else {
+                baseline = Some((work, peak));
+            }
+            let entries = scene.metadata_entries().collect::<Vec<_>>();
+            assert_eq!(entries.len(), count * 2);
+            for (index, entry) in entries.iter().enumerate() {
+                let baozi_core::MetadataOwnerRef::Entity(owner) = entry.owner() else {
+                    panic!("the authored metadata belongs to a primitive");
+                };
+                assert_eq!(
+                    owner.descriptor(),
+                    baozi_core::SceneProfileOwner::Primitive((index / 2) as u32)
+                );
+                assert_eq!(
+                    entry.key(),
+                    ["test:primitive-ordinal", "test:primitive-tag"][index % 2]
+                );
+                assert!(matches!(
+                    entry.value(),
+                    baozi_core::MetadataValueRef::U64(value) if value == index as u64
+                ));
+            }
+        }
+    }
 }
 
 #[test]

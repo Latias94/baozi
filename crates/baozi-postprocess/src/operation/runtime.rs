@@ -19,7 +19,7 @@ use super::{
 pub(crate) const MAX_WORK: u64 = 100_000_000;
 pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const REJECTION_CODE: u32 = 0x5050_0001;
-pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v31";
+pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v32";
 
 pub(crate) type DirectEditTransaction<'scene> = SceneEditTransaction<
     'scene,

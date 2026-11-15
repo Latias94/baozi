@@ -87,7 +87,7 @@ impl EditStoragePlan<'_> {
                 evidence::SceneEditFacts::Selection(evidence::SelectionFacts {
                     reconstruction_work_items: plan.work(),
                     reconstructed_primitive_count: u32::try_from(
-                        plan.source_geometry().primitives().len(),
+                        plan.reconstructed_primitive_count(),
                     )
                     .ok()?,
                     removed_metadata: u32::try_from(

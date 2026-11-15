@@ -29,16 +29,24 @@ budget and ownership requirements intact. Historical product-priority updates
 below do not turn an unachieved gate into a pass. The latest qualified source below still has
 four repeated small-model timing failures against that gate.
 
-**New shared ownership finding, 2026-11-15:** The
-[single-target scale reproduction](../reviews/2026-11-15-single-target-geometry-scale.md)
-passes42children/336completeoperations. Generating one three-vertex Normal consumes
-40→81950 actions and1,412→3,605,452 invocation-owned peak bytes as unrelated primitives
-grow1→8192; first and final target have identical counters/storage. Numerical data and
-unchanged buffer addresses are preserved. The global flat description owner is actual
-unrelated work. The [primitive-local attribute plan](2026-11-15-primitive-local-attributes-plan.md)
-owns the next shared R7–R11 implementation and explicit global-index interface migration.
-No production refactor is implemented yet; all880 ordinary source inputs still match and
-the original110/RSS performance requirements remain active.
+**Latest shared ownership qualification, 2026-11-15:** The
+[primitive-local attribute replacement](../reviews/2026-11-15-primitive-local-attributes.md)
+completes the [shared R7–R11 implementation](2026-11-15-primitive-local-attributes-plan.md).
+Attributes/names belong to their primitive; one-target publication replaces one prepared child,
+and bulk publication shares unchanged children. Global attribute descriptions/ordinal helpers
+and whole-name-directory rewrites are deleted. A fresh independent analysis then located the
+remaining full metadata scan; the metered selected-owner query removes it without another index.
+The same seven public scaling cases pass 42 children / 336 complete operations. At 8,192
+primitives, subsequent one-Normal calls fall from 1,265.167/1,273.917 us to 24.416/23.583 us,
+versus contemporary Assimp 26.500/30.584 us. Actions fall from 81,950 to 51 and the invocation
+peak from 3,605,452 to 1,500 B. Small first-use costs remain separate.
+
+Current qualification passes 2,889 workspace tests/six skips, 29 docs, strict lint/fmt, independent
+consumers, and ten actual archives/440 exact Rust members. Two reversed 32-path ordinary
+comparisons show zero repeated gains/regressions. Both full 110-path rounds pass all oracles;
+48/44 exceed 1.2x and 5/4 exceed 3x, retaining the same four repeated small-model identities.
+All five same-method RSS ratios pass. The report exports absolute medians/IQRs, every scaling
+call and RSS sample, and the physical owner cost. The original active goal remains unfinished.
 
 **Later bounded contrast, 2026-11-15:** A
 [single output-region factory catch](../reviews/2026-11-15-output-region-catch.md)
@@ -48,7 +56,7 @@ gains/regressions. The complete two-file candidate is retired and all 880 qualif
 inputs match again. No further catch-placement variant is selected, and the active goal remains
 unfinished. This diagnostic does not replace the current source qualification below.
 
-**Latest source qualification, 2026-11-15:** The
+**Earlier source qualification, 2026-11-15:** The
 [resource writer closure](../reviews/2026-11-15-resource-writer-closure.md) removes the final
 structural rescan of IDs, endpoints and counts already established by private resource commits.
 All actual request, identity, cycle/depth, storage, cancellation and publication obligations

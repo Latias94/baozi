@@ -6,7 +6,7 @@ use crate::SceneValidationLimits;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneGeometryAttributePayload, NodeSceneGeometryAttributeSemantic,
-    NodeSceneGeometryF32Cursor, NodeSceneGeometryU32Cursor,
+    NodeSceneGeometryF32Cursor, NodeSceneGeometryU32Cursor, NodeSceneSemanticError,
 };
 use crate::canonical_scene::store::construction::node_scene::snapshot::{
     NodeSceneSnapshot, NodeSceneSnapshotLimits, capture_node_scene_with_test_transcript,
@@ -630,7 +630,7 @@ pub(in crate::canonical_scene::store) fn inspect_obj_capability_semantics_for_pr
     );
 
     let position = geometry
-        .next_attribute()
+        .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
         .expect("OBJ POSITION read")
         .expect("OBJ POSITION");
     assert_eq!(
@@ -647,7 +647,7 @@ pub(in crate::canonical_scene::store) fn inspect_obj_capability_semantics_for_pr
     }
 
     let normal = geometry
-        .next_attribute()
+        .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
         .expect("OBJ NORMAL read")
         .expect("OBJ NORMAL");
     assert_eq!(
@@ -668,7 +668,7 @@ pub(in crate::canonical_scene::store) fn inspect_obj_capability_semantics_for_pr
     }
 
     let texcoord = geometry
-        .next_attribute()
+        .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
         .expect("OBJ TEXCOORD read")
         .expect("OBJ TEXCOORD");
     assert_eq!(
@@ -686,7 +686,7 @@ pub(in crate::canonical_scene::store) fn inspect_obj_capability_semantics_for_pr
     }
 
     let smoothing = geometry
-        .next_attribute()
+        .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
         .expect("OBJ smoothing read")
         .expect("OBJ smoothing");
     assert_eq!(
@@ -703,7 +703,7 @@ pub(in crate::canonical_scene::store) fn inspect_obj_capability_semantics_for_pr
     }
     assert!(
         geometry
-            .next_attribute()
+            .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
             .expect("OBJ attribute exhaustion")
             .is_none()
     );

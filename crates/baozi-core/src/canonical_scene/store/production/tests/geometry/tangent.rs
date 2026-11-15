@@ -125,13 +125,16 @@ fn vertex_and_corner_tangents_retain_independent_inline_declarations() {
         &[],
     );
     let storage = &retained;
-    assert_eq!(storage.attributes()[0].tangent_conventions, None);
     assert_eq!(
-        storage.attributes()[1].tangent_conventions,
+        storage.primitives()[0].attributes()[0].tangent_conventions,
+        None
+    );
+    assert_eq!(
+        storage.primitives()[0].attributes()[1].tangent_conventions,
         Some(StoredTangentConventions::UNKNOWN)
     );
     assert_eq!(
-        storage.attributes()[2].tangent_conventions,
+        storage.primitives()[0].attributes()[2].tangent_conventions,
         Some(StoredTangentConventions {
             basis: StoredTangentBasis::TriangleUvDerivative,
             encoding: StoredTangentEncoding::SignInW,
@@ -203,7 +206,9 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
             .unwrap();
         let retained = finish_output(operation, retained);
         let storage = &retained;
-        let conventions = storage.attributes()[1].tangent_conventions.unwrap();
+        let conventions = storage.primitives()[0].attributes()[1]
+            .tangent_conventions
+            .unwrap();
         let StoredTangentBasis::Namespaced {
             name: basis_name,
             version,
@@ -212,7 +217,7 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
             panic!("basis schema")
         };
         assert_eq!(version.get(), 2);
-        assert_eq!(basis_name.get(storage.names()), Some(basis));
+        assert_eq!(basis_name.get(storage.primitives()[0].names()), Some(basis));
         let StoredTangentEncoding::Namespaced {
             name: encoding_name,
             version,
@@ -221,7 +226,10 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
             panic!("encoding schema")
         };
         assert_eq!(version.get(), 3);
-        assert_eq!(encoding_name.get(storage.names()), Some(encoding));
+        assert_eq!(
+            encoding_name.get(storage.primitives()[0].names()),
+            Some(encoding)
+        );
         assert_eq!(
             storage.logical_meshes()[0]
                 .name
@@ -231,7 +239,8 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
                 Presence::Present(name) => Some(name),
             }
         );
-        let StoredAttributePayload::DenseF64(values) = storage.attributes()[1].payload.as_ref()
+        let StoredAttributePayload::DenseF64(values) =
+            storage.primitives()[0].attributes()[1].payload.as_ref()
         else {
             panic!("F64 tangent")
         };

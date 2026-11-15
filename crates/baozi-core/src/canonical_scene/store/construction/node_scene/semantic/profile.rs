@@ -156,7 +156,6 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
     pub(in crate::canonical_scene::store) fn source_count(&self) -> usize {
         self.tables.sources.sources.len()
     }
-    /// Counts logical origins, admitting each actual attribute read before testing presence.
     pub(in crate::canonical_scene::store) fn count_origins_with<E>(
         &self,
         mut observe: impl FnMut() -> Result<(), E>,
@@ -168,6 +167,9 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
                 .geometry
                 .primitive_attributes(primitive)
                 .expect("validated primitive fields exist");
+            if attributes.is_empty() {
+                observe()?;
+            }
             for attribute in attributes {
                 observe()?;
                 count += usize::from(attribute.source_origin.is_some());
@@ -244,6 +246,9 @@ impl<'scene> NodeSceneProfileCursor<'scene> {
                 .geometry
                 .primitive_attributes(self.next_primitive_origin)
                 .expect("validated primitive fields exist");
+            if attributes.is_empty() {
+                observe()?;
+            }
             while let Some(attribute) = attributes.get(self.next_attribute_origin) {
                 observe()?;
                 let local = self.next_attribute_origin;

@@ -126,8 +126,7 @@ fn with_input<R>(body: impl FnOnce(ProfileAuthoringBatch<'_>, ProfileOwnerCatalo
             .finish(
             crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
                 logical_meshes: Vec::new(),
-                primitives: Vec::new().into(),
-                attributes: Vec::new(),
+                primitives: Vec::new(),
                 mesh_instances: Vec::new(),
                 names: Vec::new(),
             },
@@ -440,8 +439,7 @@ fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
             .finish(
             crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
                 logical_meshes: Vec::new(),
-                primitives: Vec::new().into(),
-                attributes: Vec::new(),
+                primitives: Vec::new(),
                 mesh_instances: Vec::new(),
                 names: Vec::new(),
             },

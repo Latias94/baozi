@@ -148,7 +148,7 @@ fn actual_numeric_and_topology_aliases_outlive_the_edited_scene_and_reports() {
         .with_output_execution(|execution| {
             let geometry = input.as_node_scene().read_geometry();
             Ok::<_, StoreRuntimeError<TestDimension>>((
-                execution.try_share_storage(&geometry.attributes()[0].payload)?,
+                execution.try_share_storage(&geometry.primitives()[0].attributes()[0].payload)?,
                 execution
                     .try_share_storage(geometry.primitives()[0].topology_payload().unwrap())?,
             ))
@@ -170,7 +170,7 @@ fn actual_numeric_and_topology_aliases_outlive_the_edited_scene_and_reports() {
     let geometry = scene.as_node_scene().read_geometry();
     assert!(std::ptr::eq(
         positions.as_ref(),
-        geometry.attributes()[0].payload.as_ref()
+        geometry.primitives()[0].attributes()[0].payload.as_ref()
     ));
     assert!(std::ptr::eq(
         topology.as_ref(),

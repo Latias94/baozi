@@ -7,7 +7,10 @@ use crate::canonical_scene::store::typed_storage::{
 };
 use crate::geometry::TopologyKind;
 
-use super::{NodeSceneSemanticResult, invariant};
+use super::{NodeSceneSemanticError, NodeSceneSemanticResult, invariant};
+
+#[cfg(test)]
+mod tests;
 
 /// Borrowed actual geometry tables; no record decoding or immutable projection allocation.
 #[derive(Clone, Copy)]
@@ -27,7 +30,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
         self.storage.primitives().len()
     }
     pub(super) fn attribute_count(&self) -> usize {
-        self.storage.attributes().len()
+        self.storage.attribute_count()
     }
     pub(super) fn mesh_instance_count(&self) -> usize {
         self.storage.mesh_instances().len()
@@ -39,7 +42,10 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
             phase: GeometryCursorPhase::LogicalMeshes,
             next_logical_mesh: 0,
             next_primitive: 0,
+            primitive_attribute_offset: 0,
             next_attribute: 0,
+            attribute_primitive: 0,
+            attribute_local: 0,
             next_mesh_instance: 0,
         }
     }
@@ -69,9 +75,10 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
         })
     }
 
-    pub(in crate::canonical_scene::store) fn primitive_at(
+    fn primitive_at(
         self,
         row: usize,
+        attribute_offset: usize,
     ) -> NodeSceneSemanticResult<NodeSceneGeometryPrimitive<'scene>> {
         let primitive = self
             .storage
@@ -98,20 +105,27 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
             index_count: indices.as_ref().map_or(0, |values| values.declared_count()),
             indices,
             material: shape.material.map(|index| index as usize),
-            attribute_offset: shape.attributes.start(),
-            attribute_count: shape.attributes.len(),
+            attribute_offset,
+            attribute_count: primitive.attributes().len(),
         })
     }
 
-    pub(in crate::canonical_scene::store) fn attribute_at(
+    fn attribute_at(
         self,
+        primitive: usize,
+        local: usize,
         row: usize,
     ) -> NodeSceneSemanticResult<NodeSceneGeometryAttribute<'scene>> {
-        let attribute = self
+        let primitive = self
             .storage
+            .primitives()
+            .get(primitive)
+            .ok_or_else(|| invariant("attribute primitive is absent"))?;
+        let attribute = primitive
             .attributes()
-            .get(row)
+            .get(local)
             .ok_or_else(|| invariant("attribute row is absent"))?;
+        let names = primitive.names();
         let semantic = match attribute.semantic {
             StoredAttributeSemantic::Position => NodeSceneGeometryAttributeSemantic::Position,
             StoredAttributeSemantic::Normal => NodeSceneGeometryAttributeSemantic::Normal,
@@ -125,7 +139,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
             }
             StoredAttributeSemantic::Custom(range) => NodeSceneGeometryAttributeSemantic::Custom(
                 range
-                    .get(self.storage.names())
+                    .get(names)
                     .ok_or_else(|| invariant("attribute semantic name is unavailable"))?,
             ),
         };
@@ -141,7 +155,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
                         }
                         StoredTangentBasis::Namespaced { name, version } => {
                             NodeSceneGeometryTangentBasis::Namespaced {
-                                name: name.get(self.storage.names()).ok_or_else(|| {
+                                name: name.get(names).ok_or_else(|| {
                                     invariant("tangent basis schema name is unavailable")
                                 })?,
                                 version,
@@ -153,7 +167,7 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
                         StoredTangentEncoding::SignInW => NodeSceneGeometryTangentEncoding::SignInW,
                         StoredTangentEncoding::Namespaced { name, version } => {
                             NodeSceneGeometryTangentEncoding::Namespaced {
-                                name: name.get(self.storage.names()).ok_or_else(|| {
+                                name: name.get(names).ok_or_else(|| {
                                     invariant("tangent encoding schema name is unavailable")
                                 })?,
                                 version,
@@ -330,7 +344,10 @@ pub(in crate::canonical_scene::store) struct NodeSceneGeometryCursor<'scene> {
     phase: GeometryCursorPhase,
     next_logical_mesh: usize,
     next_primitive: usize,
+    primitive_attribute_offset: usize,
     next_attribute: usize,
+    attribute_primitive: usize,
+    attribute_local: usize,
     next_mesh_instance: usize,
 }
 
@@ -342,7 +359,7 @@ impl<'scene> NodeSceneGeometryCursor<'scene> {
         self.tables.storage.primitives().len()
     }
     pub(in crate::canonical_scene::store) fn attribute_count(&self) -> usize {
-        self.tables.storage.attributes().len()
+        self.tables.storage.attribute_count()
     }
     pub(in crate::canonical_scene::store) fn mesh_instance_count(&self) -> usize {
         self.tables.storage.mesh_instances().len()
@@ -365,20 +382,47 @@ impl<'scene> NodeSceneGeometryCursor<'scene> {
         if self.next_primitive == self.primitive_count() {
             return Ok(None);
         }
-        let row = self.tables.primitive_at(self.next_primitive)?;
+        let row = self
+            .tables
+            .primitive_at(self.next_primitive, self.primitive_attribute_offset)?;
+        self.primitive_attribute_offset = self
+            .primitive_attribute_offset
+            .checked_add(row.attribute_count())
+            .ok_or_else(|| invariant("primitive attribute offset overflows"))?;
         self.next_primitive += 1;
         Ok(Some(row))
     }
-    pub(in crate::canonical_scene::store) fn next_attribute(
+    pub(in crate::canonical_scene::store) fn next_attribute<E: From<NodeSceneSemanticError>>(
         &mut self,
-    ) -> NodeSceneSemanticResult<Option<NodeSceneGeometryAttribute<'scene>>> {
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<NodeSceneGeometryAttribute<'scene>>, E> {
         self.enter_phase(GeometryCursorPhase::Attributes)?;
         if self.next_attribute == self.attribute_count() {
             return Ok(None);
         }
-        let row = self.tables.attribute_at(self.next_attribute)?;
-        self.next_attribute += 1;
-        Ok(Some(row))
+        while let Some(primitive) = self
+            .tables
+            .storage
+            .primitives()
+            .get(self.attribute_primitive)
+        {
+            if primitive.attributes().is_empty() {
+                observe()?;
+            }
+            if self.attribute_local < primitive.attributes().len() {
+                let row = self.tables.attribute_at(
+                    self.attribute_primitive,
+                    self.attribute_local,
+                    self.next_attribute,
+                )?;
+                self.attribute_local += 1;
+                self.next_attribute += 1;
+                return Ok(Some(row));
+            }
+            self.attribute_primitive += 1;
+            self.attribute_local = 0;
+        }
+        Err(invariant("attribute row is absent").into())
     }
     pub(in crate::canonical_scene::store) fn next_mesh_instance(
         &mut self,

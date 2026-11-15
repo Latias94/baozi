@@ -105,8 +105,7 @@ fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixtu
                 name: None,
             },
         ],
-        primitives: Vec::new().into(),
-        attributes: Vec::new(),
+        primitives: Vec::new(),
         mesh_instances: vec![
             StoredMeshInstance {
                 owner_node: StoredNodeIndex(1),

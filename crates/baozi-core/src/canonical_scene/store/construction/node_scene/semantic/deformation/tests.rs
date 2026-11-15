@@ -40,8 +40,7 @@ fn empty_storage() -> DeformationStorage {
 fn empty_geometry() -> GeometryFixtureData {
     GeometryFixtureData {
         logical_meshes: Vec::new(),
-        primitives: Vec::new().into(),
-        attributes: Vec::new(),
+        primitives: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
     }
@@ -68,10 +67,11 @@ fn geometry_fixture() -> GeometryStorage {
                 corner_count: vertex_count,
                 face_count: vertex_count,
                 material: crate::MaterialAssignment::Unspecified,
-                attributes: TableRange::new(0, 0),
             },
             None,
             None,
+            Vec::new(),
+            Vec::new(),
         ));
     }
     geometry.mesh_instances = vec![

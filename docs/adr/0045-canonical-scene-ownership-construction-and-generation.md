@@ -285,29 +285,35 @@ owns invocation attribution, immutable sharing and final-owner release.
 
 ### Private Typed Storage
 
-The private `SceneStorage` root owns `SceneTables`. Its eleven domain headers are inline
-`RetainedStorage<T>` values: nodes, spatial, deformation, animation, geometry directory, geometry
-fields, appearance rows, appearance payloads, profile sources, profile state and profile metadata.
-These headers uniquely own their admitted Vec backing without separate shared heap headers. Fresh
-construction builds all actual domains. Numeric and topology payloads beneath descriptors retain
-`SharedRetainedStorage<T>` and their existing final-alias release where sharing is required.
+The private `SceneStorage` root owns `SceneTables`. Nodes, spatial, deformation, animation,
+geometry directory and primitive handles, appearance rows and payloads, and profile sources,
+state and metadata have inline `RetainedStorage<T>` owners. They uniquely own their admitted
+Vec backing without separate shared heap headers. Each primitive has one actual immutable
+`SharedRetainedStorage<StoredPrimitive>` owner containing its field descriptors and their names.
+Numeric and topology payloads beneath those descriptors retain their independent shared owners.
+Fresh construction builds all actual domains.
 
-An edit candidate owns `SceneTableChanges`, whose nine optional owner slots cover those domains
-except appearance payloads and profile sources. Current edits never replace those two domains;
-they stay in the Scene and need no delta slot. Only actually changed owners are staged. Commit
-returns retired owners in the same fixed shape, then Core assigns generation before dropping
-them. A complete replacement Scene, unchanged-header clone or hidden immutable-source fork is absent.
+An edit candidate owns `SceneTableChanges`. Optional owners cover changed node, spatial,
+deformation, animation, appearance-row and profile-state/metadata domains. Geometry carries
+either one prepared primitive replacement or a complete prepared primitive-handle table.
+Appearance payloads, profile sources and the mesh directory stay in the Scene; current edits
+do not replace them. Commit swaps one existing child slot or the prepared table and returns
+retired owners, then Core assigns generation before dropping them. All allocations and
+fallible or cancellable traversal finish before this fixed commit.
 
 Node rows retain an explicit synthetic/Matrix/TRS transform, ordered child ranges, optional name
 ranges, and optional spatial attachments.
-Geometry owns a compact logical-mesh, primitive, attribute, instance and name directory. Each
-attribute directly retains its complete immutable numeric payload, and each primitive retains
-its present index/polygon streams together. It has no root-wide scalar-kind pools and no edge to
-an ancestor geometry root. These are the independent replacement units used by Assimp's separate
-mesh arrays, adapted to Baozi's existing immutable retained owners and atomic error behavior.
+Geometry's directory owns logical meshes, instances and mesh names. Its primitive-handle
+table owns independently retained primitives; each primitive owns its attributes and custom/
+tangent schema names. Each attribute directly retains its complete immutable numeric payload,
+and each primitive retains its present index/polygon streams together. There is no whole-Scene
+attribute vector, root-wide scalar-kind pool or edge to an ancestor geometry root. These
+replacement units follow Assimp's separate mesh arrays, adapted to Baozi's existing immutable
+retained owners and atomic error behavior.
 Dense F32/F64/U32/I32 values, sparse indices and defaults, and Vertex/Corner/Face cardinalities remain
-explicit and contiguous within each field. Selected shares unchanged fields/topology, materializes
-actual generated or projected fields, and rebuilds current descriptors. Vertex fields survive
+explicit and contiguous within each field. Selected shares untouched primitive owners and
+rebuilds only changed primitive descriptors, sharing unchanged fields/topology beneath them.
+It materializes actual generated or projected fields. Vertex fields survive
 topology projection unchanged; affected Corner/Face fields use the actual origins. Space uses
 the same representation and compares actual per-field source/result values rather than global
 pool packing offsets. A semantic provenance parent does not keep the predecessor's numeric field
@@ -451,11 +457,12 @@ The F64 full-domain magnitude pass remains a computation for the common primitiv
 unreferenced positions and implicit defaults. Removing the redundant F32 work changes actual work
 and cancellation prefixes, not the remaining action costs or the shared 256-cost frontier.
 
-The append-only primitive table maintains `PrimitiveTopologies` as each actual row is written.
-Its immutable reader supplies `ValidatedScene::topologies()` without traversing geometry. The
-set includes empty primitives and contains no counts, source identity or validation authority.
-Fresh, Selected and Space writers use the same table insertion boundary, so lowering reflects
-the actual destination topology. No mutable primitive rows escape the production table.
+The primitive table maintains the actual attribute total and eight topology occurrence counts
+as rows are written. A single replacement updates those fixed statistics from its real old/new
+primitive before commit. Removing the final occurrence of a topology does not scan unrelated
+rows. `ValidatedScene::topologies()` derives its bounded set from these counts, including empty
+primitives. Fresh, Selected and Space use the same actual statistics; they carry no source
+identity or validation authority. No mutable primitive rows escape the production table.
 
 Public geometry readers borrow the sealed typed rows directly. They do not construct semantic
 snapshot rows or payload cursors to answer ordinary mesh, primitive, attribute or instance reads.
@@ -471,7 +478,7 @@ kernel's BoundPositions retains only the original logical count and borrowed Att
 it copies no values and carries no validation authority. This prevents rebuilding a payload
 description per position while allowing descriptor-only callers to skip unused projections.
 There is one public attribute-view representation and no eager compatibility path. The view's
-semantic(), tangent_conventions() and data() getters are runtime projections; metadata_owner(),
+semantic(), tangent_conventions(), metadata_owner() and data() getters are runtime projections;
 domain(), lanes(), len() and is_empty() remain const. Construction and semantic snapshot traversal
 keep their own real qualification obligations.
 
@@ -503,15 +510,21 @@ Runtime, resource, control or structural rejection can precede an ordinary inval
 has not been observed. Once a cause is observed, existing first-cause and cleanup ownership
 rules apply. Unpublished historical prevalidation ordering does not require another float pass.
 
-Geometry retains its logical-mesh, mesh-instance and text directory independently from its
-current primitive and attribute fields. Each uses a unique inline retained owner; their
-backing capacities are admitted separately without shared domain headers. Fresh construction admits
-both directories before the first numerical source callback. Selected geometry and space edits leave
-an unchanged directory in the Scene while staging their real changed fields. Builtin Normal/Tangent
-additions preserve existing text offsets. Removing a named declaration triggers real text
-compaction and rebases all surviving attribute and mesh names. No directory retains an ancestor
-geometry owner or an obsolete numeric field. Removed static-directory planning, copying and
-text writes introduce no replacement work or semantic-byte charges.
+Geometry retains its mesh directory independently from its primitive-handle table. Fresh
+construction admits the directory and handle backing before numerical source callbacks, then
+admits each primitive's actual descriptor/name backing before its writes. Selected and Space
+leave the directory in the Scene. Removing a named declaration compacts names only within its
+changed primitive; mesh and unrelated primitive names do not move. A one-target edit allocates
+no new primitive-handle table. A bulk edit prepares a real replacement table with shared
+untouched primitive owners. Neither path retains an ancestor geometry owner or obsolete field.
+Removed directory planning, copying and text writes add no replacement charges.
+
+Fresh writes proceed in input primitive order: each primitive's attributes and topology
+qualify before its owner is retained. Independent malformed later primitives do not outrank
+an error already encountered in an earlier primitive. Preserving the former flat layout's
+all-attributes-before-all-topology traversal would require needless staging or repeated writes.
+The original typed first cause, control precedence and rollback rules still apply to every
+observed failure; projected sources retain their complete required source checks.
 
 Import's fixed semantic rows count the geometry writer's real row/payload/text actions, descriptor
 measurement and necessary complete projected-source checks. Authored primitive indices qualify

@@ -10,13 +10,14 @@ use baozi_operation::{
     CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, StoreRuntimeError,
 };
 
-use super::super::build::{allocate, backing_bytes, capacity, finish};
+use super::super::build::{allocate, append, backing_bytes, capacity, finish, push};
 use super::super::finite::FiniteScalarPool;
 use super::super::indices::{GeometryU32Pool, StoredPrimitive, StoredTopologyPayload};
 use super::super::{
-    GeometryChanges, GeometryDirectory, GeometryFields, GeometryStorage, StoredAttribute,
-    StoredAttributePayload, StoredLogicalMesh, StoredMeshInstance, StoredPrimitiveView,
+    GeometryChanges, GeometryDirectory, GeometryStorage, StoredAttribute, StoredAttributePayload,
+    StoredLogicalMesh, StoredMeshInstance, StoredPrimitiveView,
 };
+use super::{PrimitiveTable, PrimitiveTableBuilder, PrimitiveTableStats};
 use crate::canonical_scene::store::construction::{
     SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit,
 };
@@ -114,13 +115,7 @@ pub(in crate::canonical_scene::store) fn apply_geometry_changes(
     mut source: GeometryStorage,
     changes: GeometryChanges,
 ) -> GeometryStorage {
-    let retired_directory = changes
-        .directory
-        .map(|owner| std::mem::replace(&mut source.directory, owner));
-    let retired_fields = changes
-        .fields
-        .map(|owner| std::mem::replace(&mut source.fields, owner));
-    drop((retired_directory, retired_fields));
+    drop(changes.commit(&mut source));
     source
 }
 
@@ -128,11 +123,10 @@ pub(in crate::canonical_scene::store) fn apply_geometry_changes(
 pub(in crate::canonical_scene::store) struct GeometryFacts {
     logical_meshes: Vec<StoredLogicalMesh>,
     primitives: Vec<PrimitiveFacts>,
-    attributes: Vec<StoredAttribute>,
     mesh_instances: Vec<StoredMeshInstance>,
     names: Vec<u8>,
     pub(in crate::canonical_scene::store) directory_backing: [usize; 3],
-    pub(in crate::canonical_scene::store) fields_backing: [usize; 2],
+    pub(in crate::canonical_scene::store) primitives_backing: usize,
 }
 
 impl GeometryFacts {
@@ -141,9 +135,6 @@ impl GeometryFacts {
     }
     pub(in crate::canonical_scene::store) fn primitives(&self) -> &[PrimitiveFacts] {
         &self.primitives
-    }
-    pub(in crate::canonical_scene::store) fn attributes(&self) -> &[StoredAttribute] {
-        &self.attributes
     }
     pub(in crate::canonical_scene::store) fn mesh_instances(&self) -> &[StoredMeshInstance] {
         &self.mesh_instances
@@ -157,9 +148,21 @@ impl GeometryFacts {
 pub(in crate::canonical_scene::store) struct PrimitiveFacts {
     row: StoredPrimitiveView,
     topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+    attributes: Vec<StoredAttribute>,
+    names: Vec<u8>,
+    pub(in crate::canonical_scene::store) owner_backing: usize,
+    pub(in crate::canonical_scene::store) fields_backing: [usize; 2],
 }
 
 impl PrimitiveFacts {
+    pub(in crate::canonical_scene::store) fn attributes(&self) -> &[StoredAttribute] {
+        &self.attributes
+    }
+
+    pub(in crate::canonical_scene::store) fn names(&self) -> &[u8] {
+        &self.names
+    }
+
     pub(in crate::canonical_scene::store) fn topology_payload(
         &self,
     ) -> Option<&SharedRetainedStorage<StoredTopologyPayload>> {
@@ -189,20 +192,20 @@ pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage
     let mut operation = fixture_operation();
     operation
         .with_output_execution(|execution| {
-            let mut attributes = Vec::new();
-            for row in source.attributes() {
-                attributes.push(StoredAttribute {
-                    source_origin: row.source_origin,
-                    semantic: row.semantic,
-                    tangent_conventions: row.tangent_conventions,
-                    domain: row.domain,
-                    lanes: row.lanes,
-                    element_count: row.element_count,
-                    payload: execution.try_share_storage(&row.payload)?,
-                });
-            }
             let mut primitives = Vec::new();
             for row in source.primitives() {
+                let mut attributes = Vec::new();
+                for attribute in row.attributes() {
+                    attributes.push(StoredAttribute {
+                        source_origin: attribute.source_origin,
+                        semantic: attribute.semantic,
+                        tangent_conventions: attribute.tangent_conventions,
+                        domain: attribute.domain,
+                        lanes: attribute.lanes,
+                        element_count: attribute.element_count,
+                        payload: execution.try_share_storage(&attribute.payload)?,
+                    });
+                }
                 let topology = row
                     .topology_payload()
                     .map(|owner| execution.try_share_storage(owner))
@@ -210,12 +213,18 @@ pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage
                 primitives.push(PrimitiveFacts {
                     row: row.view(),
                     topology,
+                    attributes,
+                    names: row.names().to_vec(),
+                    owner_backing: row as *const StoredPrimitive as usize,
+                    fields_backing: [
+                        row.attributes().as_ptr() as usize,
+                        row.names().as_ptr() as usize,
+                    ],
                 });
             }
             Ok::<_, StoreRuntimeError<Dimension>>(GeometryFacts {
                 logical_meshes: source.logical_meshes().to_vec(),
                 primitives,
-                attributes,
                 mesh_instances: source.mesh_instances().to_vec(),
                 names: source.names().to_vec(),
                 directory_backing: [
@@ -223,10 +232,10 @@ pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage
                     source.mesh_instances().as_ptr() as usize,
                     source.names().as_ptr() as usize,
                 ],
-                fields_backing: [
-                    source.primitives().as_ptr() as usize,
-                    source.attributes().as_ptr() as usize,
-                ],
+                primitives_backing: source
+                    .primitives()
+                    .owner(0)
+                    .map_or(0, |owner| owner as *const _ as usize),
             })
         })
         .unwrap()
@@ -238,8 +247,7 @@ pub(in crate::canonical_scene::store) struct GeometryFixture {
 
 pub(in crate::canonical_scene::store) struct GeometryFixtureData {
     pub(in crate::canonical_scene::store) logical_meshes: Vec<StoredLogicalMesh>,
-    pub(in crate::canonical_scene::store) primitives: super::PrimitiveTable,
-    pub(in crate::canonical_scene::store) attributes: Vec<StoredAttribute>,
+    pub(in crate::canonical_scene::store) primitives: Vec<StoredPrimitive>,
     pub(in crate::canonical_scene::store) mesh_instances: Vec<StoredMeshInstance>,
     pub(in crate::canonical_scene::store) names: Vec<u8>,
 }
@@ -254,7 +262,11 @@ impl Deref for GeometryFixture {
 
 pub(in crate::canonical_scene::store) fn f64_bits(geometry: &GeometryStorage) -> Vec<u64> {
     let mut bits = Vec::new();
-    for attribute in geometry.attributes() {
+    for attribute in geometry
+        .primitives()
+        .iter()
+        .flat_map(StoredPrimitive::attributes)
+    {
         match attribute.payload.as_ref() {
             StoredAttributePayload::DenseF64(values) => {
                 bits.extend(values.iter().map(|value| value.to_bits()));
@@ -442,9 +454,11 @@ impl GeometryFixtures {
         row: StoredPrimitiveView,
         indices: Option<&[u32]>,
         polygon_sizes: Option<&[u32]>,
+        attributes: Vec<StoredAttribute>,
+        names: Vec<u8>,
     ) -> StoredPrimitive {
         let topology = self.topology(row.vertex_count, indices, polygon_sizes);
-        StoredPrimitive::new::<Infallible>(row, topology).unwrap()
+        StoredPrimitive::new::<Infallible>(row, topology, attributes, names).unwrap()
     }
 
     pub(in crate::canonical_scene::store) fn storage(
@@ -485,33 +499,97 @@ impl GeometryFixtures {
                 )
             })
             .unwrap();
-        let field_plans = [
-            capacity::<StoredPrimitive>(data.primitives.len() as u64).unwrap(),
-            capacity::<StoredAttribute>(data.attributes.len() as u64).unwrap(),
-        ];
-        let fields = self
+        let row_plan =
+            capacity::<SharedRetainedStorage<StoredPrimitive>>(data.primitives.len() as u64)
+                .unwrap();
+        let mut stats = PrimitiveTableStats::default();
+        let rows = self
             .operation
             .with_output_execution(|execution| {
-                execution.try_retain_inline_storage::<_, Infallible, 2>(field_plans, 0, 0, |_| {
-                    let mut fields = GeometryFields {
-                        primitives: super::PrimitiveTable::allocate::<Infallible>(field_plans[0])
-                            .unwrap(),
-                        attributes: allocate::<_, Infallible>(field_plans[1]).unwrap(),
-                    };
-                    for primitive in data.primitives {
-                        fields.primitives.push(primitive);
-                    }
-                    fields.attributes.extend(data.attributes);
-                    let bytes = backing_bytes::<Infallible, 2>([
-                        finish::<_, Infallible>(&fields.primitives, field_plans[0]).unwrap(),
-                        finish::<_, Infallible>(&fields.attributes, field_plans[1]).unwrap(),
-                    ])
-                    .unwrap();
-                    Ok((fields, bytes))
-                })
+                execution.try_retain_inline_storage_prepared::<_, _, Infallible, 1>(
+                    [row_plan],
+                    0,
+                    0,
+                    |execution| {
+                        let mut rows = PrimitiveTableBuilder::allocate::<
+                            StoreRuntimeError<Dimension>,
+                        >(row_plan)
+                        .unwrap();
+                        for source in data.primitives {
+                            let plans = [
+                                capacity::<StoredAttribute>(source.attributes().len() as u64)
+                                    .unwrap(),
+                                capacity::<u8>(source.names().len() as u64).unwrap(),
+                            ];
+                            let primitive = execution
+                                .try_retain_storage_prepared::<_, _, Infallible, 2>(
+                                    plans,
+                                    0,
+                                    0,
+                                    |execution| {
+                                        let mut attributes =
+                                            allocate::<_, StoreRuntimeError<Dimension>>(plans[0])
+                                                .unwrap();
+                                        let mut names =
+                                            allocate::<_, StoreRuntimeError<Dimension>>(plans[1])
+                                                .unwrap();
+                                        for attribute in source.attributes() {
+                                            let payload =
+                                                execution.try_share_storage(&attribute.payload)?;
+                                            push(
+                                                &mut attributes,
+                                                plans[0],
+                                                StoredAttribute {
+                                                    semantic: attribute.semantic,
+                                                    tangent_conventions: attribute
+                                                        .tangent_conventions,
+                                                    source_origin: attribute.source_origin,
+                                                    domain: attribute.domain,
+                                                    lanes: attribute.lanes,
+                                                    element_count: attribute.element_count,
+                                                    payload,
+                                                },
+                                                execution,
+                                            )
+                                            .unwrap();
+                                        }
+                                        append(&mut names, plans[1], source.names(), execution)
+                                            .unwrap();
+                                        let topology = source
+                                            .topology_payload()
+                                            .map(|owner| execution.try_share_storage(owner))
+                                            .transpose()?;
+                                        let bytes = backing_bytes::<Infallible, 2>([
+                                            finish::<_, Infallible>(&attributes, plans[0]).unwrap(),
+                                            finish::<_, Infallible>(&names, plans[1]).unwrap(),
+                                        ])
+                                        .unwrap();
+                                        let primitive = StoredPrimitive::fixture(
+                                            source.view(),
+                                            topology,
+                                            attributes,
+                                            names,
+                                        );
+                                        Ok((primitive, bytes))
+                                    },
+                                    |prepared, _| Ok(prepared),
+                                )
+                                .unwrap();
+                            rows.push(primitive, row_plan, execution).unwrap();
+                        }
+                        let (rows, actual_stats, bytes) =
+                            rows.finish::<Infallible>(row_plan).unwrap();
+                        stats = actual_stats;
+                        Ok((rows, bytes))
+                    },
+                    |prepared, _| Ok(prepared),
+                )
             })
             .unwrap();
-        GeometryStorage { directory, fields }
+        GeometryStorage {
+            directory,
+            primitives: PrimitiveTable::new(rows, stats),
+        }
     }
 
     pub(in crate::canonical_scene::store) fn finish(

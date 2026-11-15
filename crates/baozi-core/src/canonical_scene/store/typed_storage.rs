@@ -50,9 +50,7 @@ pub(in crate::canonical_scene::store) struct SceneTableChanges {
         Option<RetainedStorage<deformation::DeformationStorage>>,
     pub(in crate::canonical_scene::store) animation:
         Option<RetainedStorage<animation::AnimationStorage>>,
-    pub(in crate::canonical_scene::store) geometry_directory:
-        Option<RetainedStorage<GeometryDirectory>>,
-    pub(in crate::canonical_scene::store) geometry_fields: Option<RetainedStorage<GeometryFields>>,
+    pub(in crate::canonical_scene::store) geometry: GeometryChanges,
     pub(in crate::canonical_scene::store) appearance_rows:
         Option<RetainedStorage<appearance::AppearanceRows>>,
     pub(in crate::canonical_scene::store) profile_state:
@@ -78,12 +76,7 @@ impl SceneTableChanges {
             animation: self
                 .animation
                 .map(|owner| std::mem::replace(&mut tables.animation, owner)),
-            geometry_directory: self
-                .geometry_directory
-                .map(|owner| std::mem::replace(&mut tables.geometry.directory, owner)),
-            geometry_fields: self
-                .geometry_fields
-                .map(|owner| std::mem::replace(&mut tables.geometry.fields, owner)),
+            geometry: self.geometry.commit(&mut tables.geometry),
             appearance_rows: self
                 .appearance_rows
                 .map(|owner| std::mem::replace(&mut tables.appearance.rows, owner)),
@@ -97,11 +90,39 @@ impl SceneTableChanges {
     }
 }
 
-/// Selected geometry can replace fields and, when compacting names, its directory.
 #[derive(Default)]
-pub(in crate::canonical_scene::store) struct GeometryChanges {
-    pub(in crate::canonical_scene::store) directory: Option<RetainedStorage<GeometryDirectory>>,
-    pub(in crate::canonical_scene::store) fields: Option<RetainedStorage<GeometryFields>>,
+pub(in crate::canonical_scene::store) enum GeometryChanges {
+    #[default]
+    Unchanged,
+    Single {
+        row: usize,
+        primitive: SharedRetainedStorage<StoredPrimitive>,
+        stats: geometry::PrimitiveTableStats,
+    },
+    Bulk(geometry::PrimitiveTable),
+}
+
+impl GeometryChanges {
+    fn commit(self, storage: &mut GeometryStorage) -> Self {
+        match self {
+            Self::Unchanged => Self::Unchanged,
+            Self::Single {
+                row,
+                primitive,
+                stats,
+            } => {
+                let (primitive, stats) = storage.primitives.replace(row, primitive, stats);
+                Self::Single {
+                    row,
+                    primitive,
+                    stats,
+                }
+            }
+            Self::Bulk(primitives) => {
+                Self::Bulk(std::mem::replace(&mut storage.primitives, primitives))
+            }
+        }
+    }
 }
 
 /// A half-open range in exactly one private typed table or scalar pool.
@@ -371,7 +392,6 @@ pub(super) struct StoredPrimitiveView {
     pub(super) corner_count: u32,
     pub(super) face_count: u32,
     pub(super) material: crate::MaterialAssignment<u32>,
-    pub(super) attributes: TableRange<StoredAttribute>,
 }
 
 pub(super) use indices::StoredPrimitive;
@@ -392,7 +412,7 @@ pub(super) struct StoredMeshInstance {
 /// No current row retains an ancestor geometry directory or another field's numeric allocation.
 pub(super) struct GeometryStorage {
     pub(super) directory: RetainedStorage<GeometryDirectory>,
-    pub(super) fields: RetainedStorage<GeometryFields>,
+    pub(super) primitives: geometry::PrimitiveTable,
 }
 
 pub(super) struct GeometryDirectory {
@@ -401,29 +421,21 @@ pub(super) struct GeometryDirectory {
     pub(super) names: Vec<u8>,
 }
 
-pub(super) struct GeometryFields {
-    pub(super) primitives: geometry::PrimitiveTable,
-    pub(super) attributes: Vec<StoredAttribute>,
-}
-
 impl GeometryStorage {
     pub(super) fn logical_meshes(&self) -> &[StoredLogicalMesh] {
         &self.directory.as_ref().logical_meshes
     }
 
     pub(super) fn primitives(&self) -> &geometry::PrimitiveTable {
-        &self.fields.as_ref().primitives
+        &self.primitives
     }
 
-    pub(super) fn attributes(&self) -> &[StoredAttribute] {
-        &self.fields.as_ref().attributes
+    pub(super) fn attribute_count(&self) -> usize {
+        self.primitives.stats().attribute_count
     }
 
     pub(super) fn primitive_attributes(&self, row: usize) -> Option<&[StoredAttribute]> {
-        self.primitives()
-            .get(row)?
-            .attributes
-            .get(self.attributes())
+        Some(self.primitives().get(row)?.attributes())
     }
 
     pub(super) fn mesh_instances(&self) -> &[StoredMeshInstance] {

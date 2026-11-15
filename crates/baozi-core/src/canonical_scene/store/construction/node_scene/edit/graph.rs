@@ -33,12 +33,8 @@ where
         NodeSceneEditProgram::SelectedGeometry(_) => {
             // Closed writers preserve all source owner counts except the actual field declarations.
             // Attribute origins stay on those declarations; metadata refers to the resulting layout.
-            let mut counts = SceneEvidenceCounts::from_tables(&pending.input.tables)
+            let counts = SceneEvidenceCounts::from_tables(&pending.input.tables)
                 .ok_or_else(SceneEditRejection::construction_invariant)?;
-            if let Some(fields) = &changes.geometry_fields {
-                counts.attribute_count = u32::try_from(fields.as_ref().attributes.len())
-                    .map_err(|_| SceneEditRejection::construction_invariant())?;
-            }
             let layout = counts
                 .profile_owner_layout()
                 .ok_or_else(SceneEditRejection::construction_invariant)?;
@@ -129,8 +125,7 @@ where
             plan.geometry().retain(execution)?
         }
     };
-    changes.geometry_directory = geometry.directory;
-    changes.geometry_fields = geometry.fields;
+    changes.geometry = geometry;
     if let NodeSceneEditProgram::ConvertSpace(plan) = &pending.program {
         let space = &pending.input.tables.spatial.as_ref().space;
         let target = plan.conversion().target();

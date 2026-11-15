@@ -418,7 +418,12 @@ fn scene_tables(input: &ValidatedScene) -> &SceneTables {
 fn numeric_payload_bits(input: &ValidatedScene) -> Vec<u64> {
     let tables = scene_tables(input);
     let mut bits = Vec::new();
-    for attribute in tables.geometry.attributes() {
+    for attribute in tables
+        .geometry
+        .primitives()
+        .iter()
+        .flat_map(|primitive| primitive.attributes())
+    {
         match attribute.payload.as_ref() {
             StoredAttributePayload::DenseF32(values) => {
                 bits.extend(values.iter().map(|v| u64::from(v.to_bits())))
@@ -691,6 +696,53 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
     assert!(!targets.contains_output_attribute(2, 0));
     assert_eq!(geometry.output_attribute(1, 1), Some(1));
     assert_eq!(geometry.output_attribute(1, 2), None);
+
+    struct DenyComparison {
+        completed: u64,
+        deny_at: u64,
+    }
+    impl TypedStorageBuildControl for DenyComparison {
+        type Error = u64;
+
+        fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+            if self.completed == self.deny_at {
+                return Err(self.deny_at);
+            }
+            let output = action();
+            self.completed += 1;
+            Ok(output)
+        }
+
+        fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+            self.run_unit(action)
+        }
+    }
+    let entries = &input
+        .as_node_scene()
+        .tables
+        .profile
+        .state
+        .as_ref()
+        .metadata_entries;
+    let mut counted = Control::default();
+    assert!(
+        targets
+            .changes_attribute_metadata(entries, &mut counted)
+            .unwrap()
+    );
+    assert!(counted.0 > 0);
+    for deny_at in 0..counted.0 {
+        let mut control = DenyComparison {
+            completed: 0,
+            deny_at,
+        };
+        assert!(matches!(
+            targets.changes_attribute_metadata(entries, &mut control),
+            Err(crate::canonical_scene::store::typed_storage::build::TypedStorageBuildError::Control(cause))
+                if cause == deny_at
+        ));
+        assert_eq!(control.completed, deny_at);
+    }
 }
 
 #[test]
@@ -779,7 +831,9 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     );
 
     let output_geometry = &scene_tables(&input).geometry;
-    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes()[1].payload.as_ref()
+    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0].attributes()[1]
+        .payload
+        .as_ref()
     else {
         panic!("generated normals retain F32 width")
     };
@@ -800,7 +854,7 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
 }
 
 #[test]
-fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_payloads() {
+fn adding_smooth_normals_keeps_other_primitive_owners_and_metadata_payloads() {
     let NodeSceneSuccessParts {
         scene,
         report: source_report,
@@ -832,6 +886,7 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
         .metadata_entries
         .as_ptr();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
+    let unchanged_primitive = std::ptr::from_ref(&scene_tables(&input).geometry.primitives()[1]);
     let output = publish_selected_edit(&mut input, &edits);
     let profile = &scene_tables(&input).profile;
 
@@ -884,13 +939,13 @@ fn adding_smooth_normals_reindexes_following_owners_without_copying_metadata_pay
     );
 
     assert_eq!(
-        scene_tables(&input).geometry.primitives()[1]
-            .attributes
-            .start(),
-        5
+        std::ptr::from_ref(&scene_tables(&input).geometry.primitives()[1]),
+        unchanged_primitive
     );
     let output_geometry = &scene_tables(&input).geometry;
-    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes()[1].payload.as_ref()
+    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0].attributes()[1]
+        .payload
+        .as_ref()
     else {
         panic!("generated normals retain F32 width")
     };
@@ -977,7 +1032,9 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
         metadata_before
     );
     let output_geometry = &scene_tables(&input).geometry;
-    let StoredAttributePayload::DenseF32(values) = output_geometry.attributes()[1].payload.as_ref()
+    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0].attributes()[1]
+        .payload
+        .as_ref()
     else {
         panic!("generated normals retain F32 width")
     };
@@ -995,6 +1052,129 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     assert_valid_profile(scene_tables(&input), validation_facts);
     assert_metadata(&scene_tables(&input).profile, true, 2, 1);
     drop(output);
+}
+
+#[test]
+fn space_attribute_preflight_controls_empty_primitive_runs() {
+    use crate::canonical_scene::store::typed_storage::edit::space_geometry::{
+        GeometrySpacePlan, GeometrySpacePlanError,
+    };
+    use crate::scene_space::{Axis, FrontFaceWinding, Handedness};
+    use crate::space_conversion::{SpaceConversion, TargetSpace};
+
+    struct RejectBefore {
+        completed: u64,
+        stop: u64,
+    }
+    impl TypedStorageBuildControl for RejectBefore {
+        type Error = u64;
+        fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+            if self.completed == self.stop {
+                return Err(self.stop);
+            }
+            self.completed += 1;
+            Ok(action())
+        }
+        fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+            self.run_unit(action)
+        }
+    }
+
+    const EMPTY_COUNT: usize = 513;
+    for with_position in [false, true] {
+        let mut primitives = vec![
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::Points,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(0, 0),
+            );
+            EMPTY_COUNT
+        ];
+        let attributes = [GeometryAttributeAuthoring::f64(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            &[-0.0, 1.0, 2.0],
+        )];
+        if with_position {
+            primitives.push(GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::Points,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(0, 1),
+            ));
+        }
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
+            0,
+            primitives.len() as u32,
+        ))];
+        let geometry = GeometryAuthoringBatch::new(
+            &meshes,
+            &primitives,
+            &attributes[..usize::from(with_position)],
+            &[],
+        );
+        let input = SceneAuthoringBatch::new(
+            SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
+            single_trs_batch(),
+            AppearanceAuthoringBatch::empty(),
+            geometry,
+            DeformationAuthoringBatch::empty(),
+            AnimationAuthoringBatch::empty(),
+            ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::empty()),
+        );
+        let parts = successful_parts(
+            NodeSceneTestTransaction::try_new(
+                test_limits(),
+                input,
+                SceneValidationLimits::default(),
+            )
+            .unwrap()
+            .finish_draft()
+            .unwrap()
+            .complete_with_generation_source_for_test(SceneGenerationId::reserve)
+            .unwrap(),
+        );
+        let scene = ValidatedScene::from_node_scene(parts.scene);
+        let generation = scene.generation();
+        let source = scene.as_node_scene().read_geometry();
+        let first_owner = source.primitives().owner(0).unwrap().as_ref() as *const _;
+        let values = numeric_payload_bits(&scene);
+        let conversion = SpaceConversion::try_new(
+            &SceneSpace::UNKNOWN,
+            TargetSpace::try_new(
+                Handedness::Right,
+                Axis::PositiveY,
+                Axis::NegativeZ,
+                0.5,
+                FrontFaceWinding::CounterClockwise,
+            )
+            .unwrap(),
+            Some(TargetSpace::STANDARD),
+        )
+        .unwrap();
+        let mut completed = Control::default();
+        GeometrySpacePlan::try_new(source, conversion, &mut completed).unwrap();
+        if !with_position {
+            assert_eq!(completed.0, (2 * EMPTY_COUNT) as u64);
+        }
+        for offset in [0, 256, 512] {
+            let stop = (primitives.len() + offset) as u64;
+            let mut control = RejectBefore { completed: 0, stop };
+            assert!(matches!(
+                GeometrySpacePlan::try_new(source, conversion, &mut control),
+                Err(GeometrySpacePlanError::Control(actual)) if actual == stop
+            ));
+            assert_eq!(control.completed, stop);
+            assert_eq!(scene.generation(), generation);
+            assert_eq!(numeric_payload_bits(&scene), values);
+            assert_eq!(
+                source.primitives().owner(0).unwrap().as_ref() as *const _,
+                first_owner
+            );
+        }
+    }
 }
 
 #[test]
@@ -1043,8 +1223,9 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     let declarations_before: Vec<_> = input
         .as_node_scene()
         .read_geometry()
-        .attributes()
+        .primitives()
         .iter()
+        .flat_map(|primitive| primitive.attributes())
         .map(|attribute| {
             (
                 attribute.semantic,
@@ -1082,8 +1263,9 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     );
     assert_eq!(geometry.primitives()[1].indices(), Some(&[0, 2, 1][..]));
     let declarations_after: Vec<_> = geometry
-        .attributes()
+        .primitives()
         .iter()
+        .flat_map(|primitive| primitive.attributes())
         .map(|attribute| {
             (
                 attribute.semantic,
@@ -1133,7 +1315,12 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
         .as_ref()
         .metadata_entries
         .as_ptr();
-    let fields_before = scene_tables(&input).geometry.attributes().as_ptr();
+    let fields_before: Vec<_> = scene_tables(&input)
+        .geometry
+        .primitives()
+        .iter()
+        .map(|primitive| primitive.attributes().as_ptr())
+        .collect();
     let generation_before = input.generation();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
     let nodes_before = scene_tables(&input).nodes.as_ref().nodes.as_ptr();
@@ -1148,7 +1335,12 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
         directory_before
     );
     assert_eq!(
-        scene_tables(&input).geometry.attributes().as_ptr(),
+        scene_tables(&input)
+            .geometry
+            .primitives()
+            .iter()
+            .map(|primitive| primitive.attributes().as_ptr())
+            .collect::<Vec<_>>(),
         fields_before
     );
     assert_ne!(input.generation(), generation_before);

@@ -14,7 +14,7 @@ use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::semantic::{
     NodeSceneAnimationTarget, NodeSceneDeformationF32Cursor, NodeSceneDeformationMorphPayload,
     NodeSceneGeometryAttributePayload, NodeSceneGeometryAttributeSemantic,
-    NodeSceneGeometryF32Cursor, NodeSceneGeometryU32Cursor,
+    NodeSceneGeometryF32Cursor, NodeSceneGeometryU32Cursor, NodeSceneSemanticError,
 };
 use crate::canonical_scene::store::construction::node_scene::snapshot::{
     NodeSceneSnapshot, NodeSceneSnapshotLimits,
@@ -1999,7 +1999,7 @@ pub(in crate::canonical_scene::store) fn inspect_gltf_capability_semantics_with_
         ];
         for source_index in 0..expected_semantics.len() {
             let attribute = geometry
-                .next_attribute()
+                .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
                 .expect("glTF attribute read")
                 .expect("declared glTF attribute");
             assert_eq!(attribute.source_index(), source_index);
@@ -2014,7 +2014,7 @@ pub(in crate::canonical_scene::store) fn inspect_gltf_capability_semantics_with_
         }
         assert!(
             geometry
-                .next_attribute()
+                .next_attribute::<NodeSceneSemanticError>(|| Ok(()))
                 .expect("glTF attribute exhaustion")
                 .is_none()
         );

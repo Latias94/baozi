@@ -1,22 +1,53 @@
-//! Retain the compact current directory and only the fields whose values actually change.
-
 use super::super::super::build::{backing_bytes, finish};
 use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
-use super::super::super::geometry::BuiltGeometry;
 use super::super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
 use super::*;
 
-pub(super) struct Writer<'borrow, 'op, O, PP, U, D>
+pub(super) fn retain_primitive<O, PP, U, D>(
+    plan: GeometrySelectionPlan<'_>,
+    index: usize,
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+) -> Result<SharedRetainedStorage<StoredPrimitive>, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    output: GeometryFields,
-    directory: Option<GeometryDirectory>,
+    let mapping = plan.mapping(index);
+    let capacities = [
+        capacity::<StoredAttribute, StoreRuntimeError<D>>(mapping.output_count)
+            .map_err(map_build)?,
+        capacity::<u8, StoreRuntimeError<D>>(mapping.name_bytes).map_err(map_build)?,
+    ];
+    execution
+        .try_retain_storage_prepared::<_, _, std::convert::Infallible, 2>(
+            capacities,
+            0,
+            0,
+            |execution| {
+                execution.charge_semantic_bytes(mapping.name_bytes as u64)?;
+                Writer::new(capacities, execution)
+                    .and_then(|writer| {
+                        writer.build(&plan.source.primitives()[mapping.row], &plan.edits[index])
+                    })
+                    .map_err(map_build)
+            },
+            |built, _| Ok(built),
+        )
+        .map_err(StoreOutputStorageBuildError::into_runtime)
+}
+
+struct Writer<'borrow, 'op, O, PP, U, D>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    attributes: Vec<StoredAttribute>,
+    names: Vec<u8>,
     capacities: [CapacityPlan; 2],
-    directory_capacities: Option<[CapacityPlan; 3]>,
     execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
 }
 
@@ -27,123 +58,65 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    pub(super) fn new(
-        plan: GeometrySelectionPlan<'_>,
+    fn new(
+        capacities: [CapacityPlan; 2],
         execution: &'borrow mut StoreOutputExecution<'op, O, PP, U, D>,
     ) -> EditResult<Self, StoreRuntimeError<D>> {
         Ok(Self {
-            output: GeometryFields {
-                primitives: super::super::super::geometry::PrimitiveTable::allocate(
-                    plan.capacities[0],
-                )?,
-                attributes: super::super::allocate(plan.capacities[1])?,
-            },
-            directory: plan
-                .directory_capacities
-                .map(|capacities| {
-                    Ok::<_, TypedStorageBuildError<StoreRuntimeError<D>>>(GeometryDirectory {
-                        logical_meshes: super::super::allocate(capacities[0])?,
-                        mesh_instances: super::super::allocate(capacities[1])?,
-                        names: super::super::allocate(capacities[2])?,
-                    })
-                })
-                .transpose()?,
-            capacities: plan.capacities,
-            directory_capacities: plan.directory_capacities,
+            attributes: super::super::allocate(capacities[0])?,
+            names: super::super::allocate(capacities[1])?,
+            capacities,
             execution,
         })
     }
 
-    pub(super) fn build(
+    fn build(
         mut self,
-        plan: GeometrySelectionPlan<'_>,
-    ) -> EditResult<BuiltGeometry, StoreRuntimeError<D>> {
-        let mut selected = 0;
-        for (row, primitive) in plan.source.primitives().iter().enumerate() {
-            let edit = plan.edits.get(selected).filter(|_| {
-                plan.mappings
-                    .get(selected)
-                    .is_some_and(|mapping| mapping.row == row)
-            });
-            let attributes = primitive
-                .attributes
-                .get(plan.source.attributes())
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            let start = self.output.attributes.len();
-            for attribute in AttributeOutputs::new(attributes, edit) {
-                self.attribute(plan.source, attribute, edit)?;
-            }
-            if edit.is_some() {
-                let mapping = plan.mapping(selected);
-                if mapping.output_start != start
-                    || mapping.output_count != self.output.attributes.len() - start
-                {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-                selected += 1;
-            }
-            self.primitive(
-                primitive,
-                edit.and_then(|edit| edit.origins),
-                TableRange::new(start, self.output.attributes.len() - start),
-            )?;
+        source: &StoredPrimitive,
+        edit: &SceneGeometryReplacement<'_>,
+    ) -> EditResult<(StoredPrimitive, u64), StoreRuntimeError<D>> {
+        for attribute in AttributeOutputs::new(source.attributes(), edit) {
+            self.attribute(source, attribute, edit)?;
         }
-        if selected != plan.edits.len() {
-            return Err(TypedStorageBuildError::Invariant);
-        }
-        let directory = if let Some(capacities) = self.directory_capacities {
-            for &mesh in plan.source.logical_meshes() {
-                let name = mesh
-                    .name
-                    .map(|name| self.name(plan.source, name))
-                    .transpose()?;
-                push_value(
-                    &mut self
-                        .directory
-                        .as_mut()
-                        .ok_or(TypedStorageBuildError::Invariant)?
-                        .logical_meshes,
-                    capacities[0],
-                    StoredLogicalMesh { name, ..mesh },
-                    self.execution,
-                )?;
-            }
-            let mut directory = self
-                .directory
-                .take()
-                .ok_or(TypedStorageBuildError::Invariant)?;
-            for &instance in plan.source.mesh_instances() {
-                push_value(
-                    &mut directory.mesh_instances,
-                    capacities[1],
-                    instance,
-                    self.execution,
-                )?;
-            }
-            let bytes = backing_bytes([
-                finish(&directory.logical_meshes, capacities[0])?,
-                finish(&directory.mesh_instances, capacities[1])?,
-                finish(&directory.names, capacities[2])?,
-            ])?;
-            Some((directory, bytes))
-        } else {
-            None
-        };
         let bytes = backing_bytes([
-            finish(&self.output.primitives, self.capacities[0])?,
-            finish(&self.output.attributes, self.capacities[1])?,
+            finish(&self.attributes, self.capacities[0])?,
+            finish(&self.names, self.capacities[1])?,
         ])?;
-        Ok(BuiltGeometry {
-            directory,
-            fields: (self.output, bytes),
-        })
+        let mut row = source.view();
+        let topology = if let Some(origins) = edit.origins {
+            let count = origins
+                .triangles
+                .len()
+                .checked_mul(3)
+                .ok_or_else(overflow)?;
+            row.topology = TopologyKind::TriangleList;
+            row.corner_count = u32::try_from(count).map_err(|_| overflow())?;
+            row.face_count = u32::try_from(origins.triangles.len()).map_err(|_| overflow())?;
+            Some(
+                retain_topology(source, origins, self.execution)
+                    .map_err(TypedStorageBuildError::Control)?,
+            )
+        } else {
+            source
+                .topology_payload()
+                .map(|payload| self.execution.try_share_storage(payload))
+                .transpose()
+                .map_err(TypedStorageBuildError::Control)?
+        };
+        self.execution
+            .run_unit(|| {
+                StoredPrimitive::new(row, topology, self.attributes, self.names)
+                    .map(|primitive| (primitive, bytes))
+            })
+            .map_err(StoreRuntimeError::from)
+            .map_err(TypedStorageBuildError::Control)?
     }
 
     fn attribute(
         &mut self,
-        source: &GeometryStorage,
+        source: &StoredPrimitive,
         attribute: AttributeOutput<'_>,
-        edit: Option<&SceneGeometryReplacement<'_>>,
+        edit: &SceneGeometryReplacement<'_>,
     ) -> EditResult<(), StoreRuntimeError<D>> {
         let attribute = match attribute {
             AttributeOutput::Source(attribute) => {
@@ -212,84 +185,32 @@ where
             },
         };
         push_value(
-            &mut self.output.attributes,
-            self.capacities[1],
+            &mut self.attributes,
+            self.capacities[0],
             attribute,
             self.execution,
         )
     }
 
-    fn primitive(
-        &mut self,
-        source: &StoredPrimitive,
-        origins: Option<SceneTriangleOrigins<'_>>,
-        attributes: TableRange<StoredAttribute>,
-    ) -> EditResult<(), StoreRuntimeError<D>> {
-        let mut row = StoredPrimitiveView {
-            attributes,
-            ..source.view()
-        };
-        let topology = if let Some(origins) = origins {
-            let count = origins
-                .triangles
-                .len()
-                .checked_mul(3)
-                .ok_or_else(overflow)?;
-            row.topology = TopologyKind::TriangleList;
-            row.corner_count = u32::try_from(count).map_err(|_| overflow())?;
-            row.face_count = u32::try_from(origins.triangles.len()).map_err(|_| overflow())?;
-            Some(
-                retain_topology(source, origins, self.execution)
-                    .map_err(TypedStorageBuildError::Control)?,
-            )
-        } else {
-            source
-                .topology_payload()
-                .map(|payload| self.execution.try_share_storage(payload))
-                .transpose()
-                .map_err(TypedStorageBuildError::Control)?
-        };
-        self.execution
-            .run_unit(|| {
-                let primitive = StoredPrimitive::new(row, topology)?;
-                if self.output.primitives.len() >= self.capacities[0].desired_capacity()
-                    || self.output.primitives.len() == self.output.primitives.capacity()
-                {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-                self.output.primitives.push(primitive);
-                Ok(())
-            })
-            .map_err(StoreRuntimeError::from)
-            .map_err(TypedStorageBuildError::Control)?
-    }
-
     fn name(
         &mut self,
-        source: &GeometryStorage,
+        source: &StoredPrimitive,
         name: TextRange,
     ) -> EditResult<TextRange, StoreRuntimeError<D>> {
-        let Some(capacities) = self.directory_capacities else {
-            return Ok(name);
-        };
         let bytes = name
             .0
             .get(source.names())
             .ok_or(TypedStorageBuildError::Invariant)?;
-        let directory = self
-            .directory
-            .as_mut()
-            .ok_or(TypedStorageBuildError::Invariant)?;
-        let start = directory.names.len();
+        let start = self.names.len();
         for &byte in bytes {
             self.execution
                 .run_string_unit(|| {
-                    if directory.names.len() >= capacities[2].desired_capacity()
-                        || directory.names.len() == directory.names.capacity()
+                    if self.names.len() >= self.capacities[1].desired_capacity()
+                        || self.names.len() == self.names.capacity()
                     {
                         return Err(TypedStorageBuildError::Invariant);
                     }
-                    directory.names.push(byte);
+                    self.names.push(byte);
                     Ok(())
                 })
                 .map_err(StoreRuntimeError::from)

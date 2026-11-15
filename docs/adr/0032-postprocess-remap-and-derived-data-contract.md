@@ -76,11 +76,13 @@ targets and actual geometry/domain relationships remain checked; private duplica
 
 `SceneGeometryEditCandidate` and `SceneSpaceEditCandidate` own only changed domain storage, the
 original operation origin and their complete typed evidence without source or preparation borrows.
-Their `SceneTableChanges` has nine optional slots: nodes, spatial, deformation, animation,
-geometry directory, geometry fields, appearance rows, profile state and profile metadata. Only
-actually changed owners occupy a slot. Appearance payloads and profile sources remain in the Scene;
-current edits never replace them, so they have no delta slots. No complete replacement Scene or
-artificially shared unchanged domain headers are constructed. The private `LedgerIdentity` rejects
+Their `SceneTableChanges` retains optional changed nodes, spatial, deformation, animation,
+appearance rows, profile state and profile metadata. Geometry carries a prepared single primitive
+or a real bulk primitive-handle table. A single target replaces one existing slot; bulk commit
+swaps the prepared table, with every fallible traversal complete beforehand. Appearance payloads,
+profile sources and the mesh directory remain in the Scene and have no replacement slots.
+No complete replacement Scene or artificially shared unchanged domain headers are constructed.
+The private `LedgerIdentity` rejects
 completion through a foreign transaction, even for the same source generation, before generation
 reservation. No account membership, publication-lineage receipt or replacement source proof
 participates in these checks.
@@ -116,7 +118,7 @@ matching candidate once, returning `SceneEditDirectCompletion<SceneGeometrySelec
    untouched. Destroy the common ledger before returned owners can drop weak attribution edges;
    binding the extracted snapshot to its admitted owner requires no further allocation or admission.
 5. Bind the accepted generation to typed evidence by infallible ownership moves. Replace the
-   staged domain owners with at most nine fixed owner replacements, set the Scene generation,
+   staged domain owners with a fixed set of prepared owner replacements, set the Scene generation,
    then destroy retired owners after the new root is coherent. No input-sized writes, remapping,
    validation, allocation, callback or fallible kind check belongs in this commit. Return
    `completion.evidence`, terminal causes and snapshot, ending the mutable Scene borrow. The
@@ -240,13 +242,28 @@ and publish at most one generation. A later target failure, exhausted work/stora
 preserves the caller's original Scene. Single-target triangulation, Normal and Tangent functions
 delegate to this engine; the previous production reconstruction implementations are deleted.
 
-Geometry uses independently retained complete attribute and primitive-topology payloads beneath
-one compact current directory. Selected shares unchanged fields directly from its exact source;
+`reconstructed_primitive_count()` counts the primitive owners actually rebuilt. A single target
+does not include unrelated source primitives in that fact. The reconstruction count describes
+the one published preparation, while its work observation includes actual new row-handle
+copies for a bulk replacement.
+
+Geometry uses primitive-owned attribute descriptions and names above independently retained
+complete attribute and topology payloads. Selected shares untouched primitive owners and
+unchanged fields within changed primitives directly from its exact source;
 Vertex payloads remain unchanged during topology projection, while affected Corner/Face and
-generated fields acquire their own new storage. The new directory has no ancestor-geometry edge.
+generated fields acquire their own new storage. One target does not reconstruct unrelated
+descriptors or a primitive directory. A bulk operation prepares its actual replacement table.
+Neither path has an ancestor-geometry edge.
 Old Normal/Tangent payloads can therefore be released independently of surviving Position/UV/index
 data when their last real owner drops. This follows Assimp's separately replaceable mesh arrays
 without adopting its destructive exception behavior. Fresh import and Space use the same storage.
+
+Selected profile planning uses the existing owner-sorted metadata rows to locate only Attribute
+owners within selected primitives. Each actual binary-search comparison and matching owner read
+uses the operation's work/control lane. When no owner changes, the original state and payload
+owners stay in the Scene. A true owner remap or removal enters the complete compact-array
+planner/writer, retaining its range checks, payload sharing or compaction and destination closure.
+No persistent metadata index or whole-Scene no-change planning pass is required.
 
 Read-only effect discovery resolves the selection before starting a canonical invocation. An
 entirely unchanged selection preserves the original root without creating a candidate, canonical
@@ -259,7 +276,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v31"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v32"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner

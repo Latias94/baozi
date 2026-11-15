@@ -548,8 +548,7 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
             .finish(
             crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtureData {
                 logical_meshes: Vec::new(),
-                primitives: Vec::new().into(),
-                attributes: Vec::new(),
+                primitives: Vec::new(),
                 mesh_instances: Vec::new(),
                 names: Vec::new(),
             },

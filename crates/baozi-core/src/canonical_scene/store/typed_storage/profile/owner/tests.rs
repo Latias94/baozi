@@ -12,20 +12,6 @@ use crate::{AttributeDomain, TopologyKind};
 #[test]
 fn attribute_membership_uses_actual_primitive_fields_instead_of_scene_totals() {
     let mut fixtures = GeometryFixtures::new();
-    let primitives = [(0, 2), (2, 1), (3, 0)].map(|(start, count)| {
-        fixtures.primitive(
-            StoredPrimitiveView {
-                topology: TopologyKind::Points,
-                vertex_count: 0,
-                corner_count: 0,
-                face_count: 0,
-                material: crate::MaterialAssignment::Unspecified,
-                attributes: TableRange::new(start, count),
-            },
-            None,
-            None,
-        )
-    });
     let attributes = [
         StoredAttributeSemantic::Position,
         StoredAttributeSemantic::Normal,
@@ -42,6 +28,22 @@ fn attribute_membership_uses_actual_primitive_fields_instead_of_scene_totals() {
             &[],
         ))),
     });
+    let mut attributes = attributes.into_iter();
+    let primitives = [2, 1, 0].map(|count| {
+        fixtures.primitive(
+            StoredPrimitiveView {
+                topology: TopologyKind::Points,
+                vertex_count: 0,
+                corner_count: 0,
+                face_count: 0,
+                material: crate::MaterialAssignment::Unspecified,
+            },
+            None,
+            None,
+            attributes.by_ref().take(count).collect(),
+            Vec::new(),
+        )
+    });
     let geometry = fixtures.finish(GeometryFixtureData {
         logical_meshes: vec![
             StoredLogicalMesh {
@@ -53,8 +55,7 @@ fn attribute_membership_uses_actual_primitive_fields_instead_of_scene_totals() {
                 name: None,
             },
         ],
-        primitives: Vec::from(primitives).into(),
-        attributes: Vec::from(attributes),
+        primitives: Vec::from(primitives),
         mesh_instances: Vec::new(),
         names: Vec::new(),
     });

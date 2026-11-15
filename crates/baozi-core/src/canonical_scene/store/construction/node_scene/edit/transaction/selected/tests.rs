@@ -438,6 +438,8 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
     let strip = [[0, 1, 2], [1, 3, 2]];
     let fan = [[1, 2, 0], [2, 3, 0]];
     let normals = [[0.0_f64, 0.0, 1.0]; 6];
+    let unchanged_primitive =
+        std::ptr::from_ref(&scene.as_node_scene().read_geometry().primitives()[2]);
     let mut edits = [
         SceneGeometryReplacement::new(ids[0]),
         SceneGeometryReplacement::new(ids[1]),
@@ -455,6 +457,10 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
     let generation = scene.generation();
     let evidence = run(&mut scene, &edits, true, None).unwrap();
     assert_ne!(scene.generation(), generation);
+    assert_eq!(
+        std::ptr::from_ref(&scene.as_node_scene().read_geometry().primitives()[2]),
+        unchanged_primitive
+    );
     for (index, expected) in [strip, fan].iter().enumerate() {
         let target = evidence.target(index).unwrap();
         assert_eq!(target.input_target(), ids[index]);
@@ -522,7 +528,7 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
             .id();
         let generation = scene.generation();
         let geometry = scene.as_node_scene().read_geometry();
-        let geometry_backing = geometry.attributes().as_ptr();
+        let geometry_backing = geometry.primitives()[0].attributes().as_ptr();
         let bits = f64_bits(geometry);
         let morph_bits: Vec<_> = scene
             .as_node_scene()
@@ -549,7 +555,9 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
         );
         assert_eq!(
             geometry_backing,
-            scene.as_node_scene().read_geometry().attributes().as_ptr()
+            scene.as_node_scene().read_geometry().primitives()[0]
+                .attributes()
+                .as_ptr()
         );
 
         drop(scene);
@@ -617,9 +625,11 @@ fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload()
         .read_geometry()
         .logical_meshes()
         .as_ptr();
-    let fields = scene.as_node_scene().read_geometry().attributes().as_ptr();
+    let fields = scene.as_node_scene().read_geometry().primitives()[0]
+        .attributes()
+        .as_ptr();
     let position_payload = std::ptr::from_ref(
-        scene.as_node_scene().read_geometry().attributes()[0]
+        scene.as_node_scene().read_geometry().primitives()[0].attributes()[0]
             .payload
             .as_ref(),
     );
@@ -646,9 +656,9 @@ fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload()
     assert!(stored.mesh_instances.is_empty());
     let geometry = scene.as_node_scene().read_geometry();
     assert_eq!(geometry.logical_meshes().as_ptr(), directory);
-    assert_ne!(geometry.attributes().as_ptr(), fields);
+    assert_ne!(geometry.primitives()[0].attributes().as_ptr(), fields);
     assert_eq!(
-        std::ptr::from_ref(geometry.attributes()[0].payload.as_ref()),
+        std::ptr::from_ref(geometry.primitives()[0].attributes()[0].payload.as_ref()),
         position_payload
     );
     let row = evidence.target(0).unwrap();
@@ -940,7 +950,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
 
     let geometry = input.as_node_scene().read_geometry();
     let directory = std::ptr::from_ref(geometry.directory.as_ref());
-    let fields = std::ptr::from_ref(geometry.fields.as_ref());
+    let primitive = std::ptr::from_ref(&geometry.primitives()[0]);
     let original_bits = f64_bits(geometry);
     let target = input
         .meshes()
@@ -996,7 +1006,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
     assert_eq!(input.generation(), generation);
     let geometry = input.as_node_scene().read_geometry();
     assert_eq!(std::ptr::from_ref(geometry.directory.as_ref()), directory);
-    assert_eq!(std::ptr::from_ref(geometry.fields.as_ref()), fields);
+    assert_eq!(std::ptr::from_ref(&geometry.primitives()[0]), primitive);
     assert_eq!(f64_bits(geometry), original_bits);
     assert_eq!(
         input.primitive(target).unwrap().topology(),
@@ -1067,7 +1077,7 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
 
     let geometry = input.as_node_scene().read_geometry();
     let directory = std::ptr::from_ref(geometry.directory.as_ref());
-    let fields = std::ptr::from_ref(geometry.fields.as_ref());
+    let primitive = std::ptr::from_ref(&geometry.primitives()[0]);
     let original_bits = f64_bits(geometry);
     let target = input
         .meshes()
@@ -1124,7 +1134,7 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
     assert_eq!(input.generation(), generation);
     let geometry = input.as_node_scene().read_geometry();
     assert_eq!(std::ptr::from_ref(geometry.directory.as_ref()), directory);
-    assert_eq!(std::ptr::from_ref(geometry.fields.as_ref()), fields);
+    assert_eq!(std::ptr::from_ref(&geometry.primitives()[0]), primitive);
     assert_eq!(f64_bits(geometry), original_bits);
     assert_eq!(
         input.primitive(target).unwrap().topology(),

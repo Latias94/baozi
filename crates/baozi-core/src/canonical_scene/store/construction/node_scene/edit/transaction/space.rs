@@ -4,7 +4,7 @@ use thiserror::Error;
 
 use crate::ValidatedScene;
 use crate::canonical_scene::store::typed_storage::{
-    StoredAttributeSemantic, StoredTangentEncoding,
+    StoredAttribute, StoredAttributeSemantic, StoredTangentEncoding,
 };
 use crate::geometry::TopologyKind;
 use crate::scene_space::SceneSpaceField;
@@ -136,11 +136,15 @@ pub(super) fn check_capabilities<
     let input = resolved.input;
     let conversion = resolved.conversion;
     if conversion.determinant_sign() < 0 {
-        let count =
-            control.run_unit(|| input.as_node_scene().read_geometry().attributes().len())?;
-        for attribute in 0..count {
-            if control.run_unit(|| tangent_requires_encoding(input, attribute))? {
-                return Err(SceneSpaceConversionIssue::TangentEncoding { attribute }.into());
+        let primitives = control.run_unit(|| input.as_node_scene().read_geometry().primitives())?;
+        let mut attribute = 0;
+        for primitive in primitives.iter() {
+            let fields = control.run_unit(|| primitive.attributes())?;
+            for field in fields {
+                if control.run_unit(|| tangent_requires_encoding(field))? {
+                    return Err(SceneSpaceConversionIssue::TangentEncoding { attribute }.into());
+                }
+                attribute += 1;
             }
         }
     }
@@ -162,8 +166,7 @@ pub(super) fn assumed_mask(conversion: SpaceConversion) -> u8 {
     })
 }
 
-pub(super) fn tangent_requires_encoding(input: &ValidatedScene, attribute: usize) -> bool {
-    let attribute = &input.as_node_scene().read_geometry().attributes()[attribute];
+fn tangent_requires_encoding(attribute: &StoredAttribute) -> bool {
     matches!(attribute.semantic, StoredAttributeSemantic::Tangent)
         && !attribute.tangent_conventions.is_some_and(|conventions| {
             matches!(conventions.encoding, StoredTangentEncoding::SignInW)

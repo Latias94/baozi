@@ -7,6 +7,7 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 use crate::canonical_scene::store::typed_storage::geometry::relations::geometry_relation_work;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
+use crate::canonical_scene::store::typed_storage::{StoredLogicalMesh, StoredPrimitiveView};
 use crate::identity::{LogicalMeshId, SceneGenerationId};
 
 #[derive(Default)]
@@ -45,8 +46,7 @@ fn source_data(
             primitives: TableRange::new(0, count),
             name: None,
         }],
-        primitives: Vec::new().into(),
-        attributes: Vec::new(),
+        primitives: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
     };
@@ -56,17 +56,7 @@ fn source_data(
         4
     };
     for _ in 0..count {
-        geometry.attributes.push(StoredAttribute {
-            source_origin: None,
-            semantic: Semantic::Position,
-            tangent_conventions: None,
-            domain: AttributeDomain::Vertex,
-            lanes: 3,
-            element_count: corners as u32,
-            payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
-                &[0.0, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0][..corners * 3],
-            ))),
-        });
+        let attributes = source_attributes(fixtures, topology);
         geometry.primitives.push(fixtures.primitive(
             StoredPrimitiveView {
                 topology,
@@ -81,13 +71,36 @@ fn source_data(
                     2
                 },
                 material: crate::MaterialAssignment::Unspecified,
-                attributes: TableRange::new(geometry.attributes.len() - 1, 1),
             },
             None,
             (topology == TopologyKind::Polygons).then_some(&[4][..]),
+            attributes,
+            Vec::new(),
         ));
     }
     geometry
+}
+
+fn source_attributes(
+    fixtures: &mut GeometryFixtures,
+    topology: TopologyKind,
+) -> Vec<StoredAttribute> {
+    let corners = if topology == TopologyKind::TriangleList {
+        3
+    } else {
+        4
+    };
+    vec![StoredAttribute {
+        source_origin: None,
+        semantic: Semantic::Position,
+        tangent_conventions: None,
+        domain: AttributeDomain::Vertex,
+        lanes: 3,
+        element_count: corners as u32,
+        payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
+            &[0.0, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0][..corners * 3],
+        ))),
+    }]
 }
 
 fn source(count: usize, topology: TopologyKind) -> GeometryFixture {
@@ -140,10 +153,11 @@ fn check_relations(output: &GeometryStorage) {
 }
 
 #[test]
-fn planning_admits_only_directory_and_changed_fields_without_future_scalar_writes() {
+fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() {
     const CORNERS: usize = 3 * 1024;
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
+    let attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
     data.primitives[0] = fixtures.primitive(
         StoredPrimitiveView {
             corner_count: CORNERS as u32,
@@ -152,6 +166,8 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
         },
         Some(&[0, 1, 2].repeat(CORNERS / 3)),
         None,
+        attributes,
+        Vec::new(),
     );
     let source = fixtures.finish(data);
     let normals = vec![[0.0_f64, -0.0, 1.0]; CORNERS];
@@ -169,10 +185,9 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
         &mut planning,
     )
     .expect("planning must not spend the later scalar-write allowance");
-    assert_eq!(
-        plan.capacities().map(|plan| plan.desired_capacity()),
-        [1, 2]
-    );
+    assert!(plan.row_capacity.is_none());
+    assert_eq!(plan.reconstructed_primitive_count(), 1);
+    assert_eq!(plan.mapping(0).output_count, 2);
     assert_eq!(
         plan.work(),
         CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 3
@@ -180,6 +195,17 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
     let planned_work = plan.work();
     let source_facts = fixtures::geometry_facts(&source);
     let (retained, work) = retain(plan);
+    let GeometryChanges::Single {
+        row,
+        primitive,
+        stats,
+    } = &retained
+    else {
+        panic!("one changed row retains one actual primitive")
+    };
+    assert_eq!(*row, 0);
+    assert_eq!(primitive.as_ref().attributes().len(), 2);
+    assert_eq!(stats.attribute_count, 2);
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
@@ -187,16 +213,22 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
     assert_eq!(work, planned_work);
     assert!(planning.completed < planned_work);
     assert!(std::ptr::eq(
-        output.attributes()[0].payload.as_ref(),
-        source.attributes()[0].payload.as_ref()
+        output.primitives()[0].attributes()[0].payload.as_ref(),
+        source.primitives()[0].attributes()[0].payload.as_ref()
     ));
     assert!(std::ptr::eq(
         output.primitives()[0].topology_payload().unwrap().as_ref(),
         source.primitives()[0].topology_payload().unwrap().as_ref(),
     ));
-    assert_eq!(output.attributes()[1].domain, AttributeDomain::Corner);
-    assert_eq!(output.attributes()[1].element_count, CORNERS as u32);
-    let Payload::DenseF64(values) = output.attributes()[1].payload.as_ref() else {
+    assert_eq!(
+        output.primitives()[0].attributes()[1].domain,
+        AttributeDomain::Corner
+    );
+    assert_eq!(
+        output.primitives()[0].attributes()[1].element_count,
+        CORNERS as u32
+    );
+    let Payload::DenseF64(values) = output.primitives()[0].attributes()[1].payload.as_ref() else {
         panic!()
     };
     assert_eq!(
@@ -216,12 +248,13 @@ fn planning_admits_only_directory_and_changed_fields_without_future_scalar_write
 fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_source_drop() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
-    data.attributes[0].payload = fixtures.field(Payload::SparseF64 {
+    let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
+    attributes[0].payload = fixtures.field(Payload::SparseF64 {
         indices: vec![0, 2],
         values: FiniteScalarPool::fixture(&[0.0, -0.0, 0.0, 0.0, 1.0, 0.0]),
         default: FiniteScalarPool::fixture(&[1.0, 0.0, 0.0]),
     });
-    data.attributes.push(StoredAttribute {
+    attributes.push(StoredAttribute {
         source_origin: None,
         semantic: Semantic::Normal,
         tangent_conventions: None,
@@ -236,11 +269,12 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
         StoredPrimitiveView {
             corner_count: 9,
             face_count: 3,
-            attributes: TableRange::new(0, 2),
             ..data.primitives[0].view()
         },
         Some(&[2, 0, 1, 1, 0, 2, 0, 2, 1]),
         None,
+        attributes,
+        Vec::new(),
     );
     let source = fixtures.finish(data);
     let normals = [[1.0_f64, -0.0, 0.0], [0.0, 1.0, -0.0], [-0.0, 0.0, 1.0]];
@@ -258,7 +292,7 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     assert_eq!(plan.mapping(0).normal, Some(1));
     assert_eq!(plan.mapping(0).output_normal, Some(1));
     assert_eq!(plan.output_attribute(0, 1), Some(1));
-    assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
+    assert!(plan.contains_output_attribute(0, 1));
     assert_eq!(plan.work(), 4);
     let planned_work = plan.work();
     let source_facts = fixtures::geometry_facts(&source);
@@ -268,27 +302,33 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     let output = &retained;
     assert_eq!(work, planned_work);
     assert!(std::ptr::eq(
-        output.attributes()[0].payload.as_ref(),
-        source.attributes()[0].payload.as_ref()
+        output.primitives()[0].attributes()[0].payload.as_ref(),
+        source.primitives()[0].attributes()[0].payload.as_ref()
     ));
     assert!(!std::ptr::eq(
-        output.attributes()[1].payload.as_ref(),
-        source.attributes()[1].payload.as_ref()
+        output.primitives()[0].attributes()[1].payload.as_ref(),
+        source.primitives()[0].attributes()[1].payload.as_ref()
     ));
     assert!(std::ptr::eq(
         output.primitives()[0].topology_payload().unwrap().as_ref(),
         source.primitives()[0].topology_payload().unwrap().as_ref()
     ));
-    assert_eq!(source.attributes()[1].domain, AttributeDomain::Corner);
-    assert_eq!(source.attributes()[1].element_count, 9);
+    assert_eq!(
+        source.primitives()[0].attributes()[1].domain,
+        AttributeDomain::Corner
+    );
+    assert_eq!(source.primitives()[0].attributes()[1].element_count, 9);
     drop(source);
-    assert_eq!(output.attributes().len(), 2);
-    assert_eq!(output.attributes()[0].element_count, 3);
+    assert_eq!(output.primitives()[0].attributes().len(), 2);
+    assert_eq!(output.primitives()[0].attributes()[0].element_count, 3);
     assert_eq!(output.primitives()[0].vertex_count, 3);
     assert_eq!(output.primitives()[0].corner_count, 9);
-    assert_eq!(output.attributes()[1].domain, AttributeDomain::Vertex);
-    assert_eq!(output.attributes()[1].element_count, 3);
-    let Payload::DenseF64(values) = output.attributes()[1].payload.as_ref() else {
+    assert_eq!(
+        output.primitives()[0].attributes()[1].domain,
+        AttributeDomain::Vertex
+    );
+    assert_eq!(output.primitives()[0].attributes()[1].element_count, 3);
+    let Payload::DenseF64(values) = output.primitives()[0].attributes()[1].payload.as_ref() else {
         panic!()
     };
     assert_eq!(values.len(), 9);
@@ -341,8 +381,14 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
     ] {
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
-        data.primitives[0] =
-            fixtures.primitive(data.primitives[0].view(), Some(&[3, 0, 2, 1]), None);
+        let attributes = source_attributes(&mut fixtures, TopologyKind::TriangleStrip);
+        data.primitives[0] = fixtures.primitive(
+            data.primitives[0].view(),
+            Some(&[3, 0, 2, 1]),
+            None,
+            attributes,
+            Vec::new(),
+        );
         let source = fixtures.finish(data);
         let mut edits = requests(1);
         edits[0].origins = Some(SceneTriangleOrigins {
@@ -375,11 +421,18 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
             output.primitives()[0].indices(),
             Some(&[3, 0, 2, 0, 1, 2][..])
         );
-        assert_eq!(output.attributes()[1].domain, domain);
-        assert_eq!(output.attributes()[1].element_count as usize, normals.len());
-        assert_eq!(output.attributes()[2].domain, AttributeDomain::Corner);
-        assert_eq!(output.attributes()[2].element_count, 6);
-        let Payload::DenseF64(values) = output.attributes()[1].payload.as_ref() else {
+        assert_eq!(output.primitives()[0].attributes()[1].domain, domain);
+        assert_eq!(
+            output.primitives()[0].attributes()[1].element_count as usize,
+            normals.len()
+        );
+        assert_eq!(
+            output.primitives()[0].attributes()[2].domain,
+            AttributeDomain::Corner
+        );
+        assert_eq!(output.primitives()[0].attributes()[2].element_count, 6);
+        let Payload::DenseF64(values) = output.primitives()[0].attributes()[1].payload.as_ref()
+        else {
             panic!()
         };
         assert_eq!(&values[..], normals.as_flattened());
@@ -394,7 +447,14 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
 fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
-    data.primitives[0] = fixtures.primitive(data.primitives[0].view(), Some(&[3, 0, 2, 1]), None);
+    let attributes = source_attributes(&mut fixtures, TopologyKind::TriangleStrip);
+    data.primitives[0] = fixtures.primitive(
+        data.primitives[0].view(),
+        Some(&[3, 0, 2, 1]),
+        None,
+        attributes,
+        Vec::new(),
+    );
     let source = fixtures.finish(data);
 
     let normals = [[0.0_f64, 0.0, 1.0]; 6];
@@ -456,9 +516,16 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         });
         assert_eq!(allocations.count_total, 0);
         let plan = plan.unwrap();
+        assert_eq!(plan.reconstructed_primitive_count(), count);
+        assert!(plan.row_capacity.is_some());
         let planned_work = plan.work();
         let source_facts = fixtures::geometry_facts(&source);
         let (retained, work) = retain(plan);
+        let GeometryChanges::Bulk(table) = &retained else {
+            panic!("multiple changed rows retain an actual replacement table")
+        };
+        assert_eq!(table.len(), count);
+        assert_eq!(table.stats().attribute_count, count * 2);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
@@ -472,10 +539,11 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         previous = Some(planned_work);
         for index in 0..count {
             assert!(std::ptr::eq(
-                output.attributes()[2 * index].payload.as_ref(),
-                source.attributes()[index].payload.as_ref()
+                output.primitives()[index].attributes()[0].payload.as_ref(),
+                source.primitives()[index].attributes()[0].payload.as_ref()
             ));
-            let Payload::DenseF64(position) = output.attributes()[2 * index].payload.as_ref()
+            let Payload::DenseF64(position) =
+                output.primitives()[index].attributes()[0].payload.as_ref()
             else {
                 panic!()
             };
@@ -486,7 +554,8 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
                     .collect::<Vec<_>>(),
                 [0.0_f64, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].map(f64::to_bits)
             );
-            let Payload::DenseF64(normals) = output.attributes()[2 * index + 1].payload.as_ref()
+            let Payload::DenseF64(normals) =
+                output.primitives()[index].attributes()[1].payload.as_ref()
             else {
                 panic!()
             };
@@ -552,8 +621,8 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             Some(expected.as_flattened())
         );
         assert!(std::ptr::eq(
-            source.attributes()[0].payload.as_ref(),
-            output.attributes()[0].payload.as_ref()
+            source.primitives()[0].attributes()[0].payload.as_ref(),
+            output.primitives()[0].attributes()[0].payload.as_ref()
         ));
         check_relations(output);
     }
@@ -564,8 +633,14 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
     for corrupted_vertex_count in [None, Some(3), Some(0)] {
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
-        data.primitives[0] =
-            fixtures.primitive(data.primitives[0].view(), Some(&[3, 0, 2, 1]), None);
+        let attributes = source_attributes(&mut fixtures, TopologyKind::TriangleStrip);
+        data.primitives[0] = fixtures.primitive(
+            data.primitives[0].view(),
+            Some(&[3, 0, 2, 1]),
+            None,
+            attributes,
+            Vec::new(),
+        );
         if let Some(count) = corrupted_vertex_count {
             // Only the shape row is corrupted; the real source topology owner remains sealed.
             data.primitives[0].vertex_count = count;
@@ -641,8 +716,12 @@ fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
         );
         assert!(matches!(result, Err(TypedStorageBuildError::Control(actual)) if actual == stop));
     }
-    assert_eq!(source.attributes().len(), 3);
-    for attribute in source.attributes() {
+    assert_eq!(source.attribute_count(), 3);
+    for attribute in source
+        .primitives()
+        .iter()
+        .flat_map(StoredPrimitive::attributes)
+    {
         let Payload::DenseF64(position) = attribute.payload.as_ref() else {
             panic!()
         };
@@ -712,7 +791,11 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
     for stop in 0..successful_polls {
         attempt(Some(stop));
     }
-    for attribute in source.attributes() {
+    for attribute in source
+        .primitives()
+        .iter()
+        .flat_map(StoredPrimitive::attributes)
+    {
         let Payload::DenseF64(position) = attribute.payload.as_ref() else {
             panic!()
         };
@@ -724,6 +807,7 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
 fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
+    let attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
     data.primitives[0] = fixtures.primitive(
         StoredPrimitiveView {
             corner_count: 9,
@@ -732,6 +816,8 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
         },
         Some(&[0, 1, 2].repeat(3)),
         None,
+        attributes,
+        Vec::new(),
     );
     let source = fixtures.finish(data);
     for invalid in [None, Some(0), Some(7), Some(8)] {
@@ -766,12 +852,15 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                 ));
             } else {
                 let changes = result.unwrap();
-                let fields = changes.fields.as_ref().unwrap().as_ref();
+                let GeometryChanges::Single { primitive, .. } = &changes else {
+                    panic!("one changed row retains one actual primitive")
+                };
                 assert_eq!(
-                    fields.primitives[0].indices(),
+                    primitive.as_ref().indices(),
                     Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..])
                 );
-                let Payload::DenseF64(values) = fields.attributes[2].payload.as_ref() else {
+                let Payload::DenseF64(values) = primitive.as_ref().attributes()[2].payload.as_ref()
+                else {
                     panic!()
                 };
                 assert_eq!(
@@ -884,7 +973,8 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
             row.corner_count = 0;
             row.face_count = 0;
         }
-        data.primitives[0] = fixtures.primitive(row, indices, sizes);
+        let attributes = source_attributes(&mut fixtures, topology);
+        data.primitives[0] = fixtures.primitive(row, indices, sizes, attributes, Vec::new());
         let source = fixtures.finish(data);
         let edits = requests(1);
         let mut mappings = Vec::with_capacity(1);
@@ -896,13 +986,23 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
         )
         .unwrap();
         let planned_work = plan.work();
+        assert_eq!(planned_work, 0);
+        assert_eq!(plan.reconstructed_primitive_count(), 0);
         let source_facts = fixtures::geometry_facts(&source);
         let (retained, work) = retain(plan);
+        assert!(matches!(&retained, GeometryChanges::Unchanged));
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
-        // Changed field descriptors; Position and any present topology keep actual payload aliases.
         assert_eq!(work, planned_work);
+        assert_eq!(
+            std::ptr::from_ref(&output.primitives()[0]) as usize,
+            source.primitives()[0].owner_backing
+        );
+        assert_eq!(
+            output.primitives().owner(0).unwrap() as *const _ as usize,
+            source.primitives_backing
+        );
         assert_eq!(output.primitives()[0].indices(), indices);
         assert_eq!(output.primitives()[0].polygon_face_sizes(), sizes);
         match (
@@ -929,6 +1029,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
     ] {
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
+        let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
         for domain in [
             AttributeDomain::Vertex,
             AttributeDomain::Corner,
@@ -939,7 +1040,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
             } else {
                 3
             };
-            data.attributes.push(StoredAttribute {
+            attributes.push(StoredAttribute {
                 source_origin: None,
                 semantic: Semantic::Normal,
                 tangent_conventions: None,
@@ -951,7 +1052,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
                 ))),
             });
         }
-        data.attributes.push(StoredAttribute {
+        attributes.push(StoredAttribute {
             source_origin: None,
             semantic: Semantic::Texcoord(0),
             tangent_conventions: None,
@@ -962,7 +1063,13 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
                 0.0, 0.0, 1.0, 0.0, 0.0, 1.0,
             ]))),
         });
-        data.primitives[0].attributes = TableRange::new(0, 5);
+        data.primitives[0] = fixtures.primitive(
+            data.primitives[0].view(),
+            None,
+            None,
+            attributes,
+            Vec::new(),
+        );
         let source = fixtures.finish(data);
         let mut edits = requests(1);
         edits[0].normal_domain = domain;
@@ -987,7 +1094,8 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         // Changed field descriptors and Tangent payload; Position, three Normals, and UV keep actual aliases.
         assert_eq!(work, planned_work);
         check_relations(output);
-        let Payload::DenseF64(values) = output.attributes()[4].payload.as_ref() else {
+        let Payload::DenseF64(values) = output.primitives()[0].attributes()[4].payload.as_ref()
+        else {
             panic!()
         };
         assert_eq!(
@@ -996,13 +1104,13 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         );
         for index in 0..4 {
             assert!(std::ptr::eq(
-                output.attributes()[index].payload.as_ref(),
-                source.attributes()[index].payload.as_ref()
+                output.primitives()[0].attributes()[index].payload.as_ref(),
+                source.primitives()[0].attributes()[index].payload.as_ref()
             ));
         }
         assert!(std::ptr::eq(
-            output.attributes()[5].payload.as_ref(),
-            source.attributes()[4].payload.as_ref()
+            output.primitives()[0].attributes()[5].payload.as_ref(),
+            source.primitives()[0].attributes()[4].payload.as_ref()
         ));
     }
 }
@@ -1011,12 +1119,13 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
 fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_bits() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::Polygons);
+    let mut attributes = source_attributes(&mut fixtures, TopologyKind::Polygons);
     let default = [-0.0_f64, f64::from_bits(1)];
     for (domain, count, semantic) in [
         (AttributeDomain::Vertex, 4, Semantic::Texcoord(0)),
         (AttributeDomain::Corner, 4, Semantic::Texcoord(1)),
     ] {
-        data.attributes.push(StoredAttribute {
+        attributes.push(StoredAttribute {
             source_origin: None,
             semantic,
             tangent_conventions: None,
@@ -1032,8 +1141,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
     }
     let corner_name = TextRange(TableRange::new(0, 6));
     let face_name = TextRange(TableRange::new(6, 4));
-    data.names = b"cornerface".to_vec();
-    data.attributes.push(StoredAttribute {
+    attributes.push(StoredAttribute {
         source_origin: None,
         semantic: Semantic::Custom(corner_name),
         tangent_conventions: None,
@@ -1042,7 +1150,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         element_count: 4,
         payload: fixtures.field(Payload::DenseU32(vec![7, 8, 9, 10])),
     });
-    data.attributes.push(StoredAttribute {
+    attributes.push(StoredAttribute {
         source_origin: None,
         semantic: Semantic::Custom(face_name),
         tangent_conventions: None,
@@ -1051,7 +1159,13 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         element_count: 1,
         payload: fixtures.field(Payload::DenseI32(vec![-9])),
     });
-    data.primitives[0].attributes = TableRange::new(0, 5);
+    data.primitives[0] = fixtures.primitive(
+        data.primitives[0].view(),
+        None,
+        Some(&[4]),
+        attributes,
+        b"cornerface".to_vec(),
+    );
     let source = fixtures.finish(data);
     let mut edits = requests(1);
     edits[0].origins = Some(SceneTriangleOrigins {
@@ -1067,8 +1181,8 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
     )
     .unwrap();
     let planned_work = plan.work();
-    let output_sources: Vec<_> = (0..plan.output_attribute_count())
-        .map(|row| super::super::source_attribute_for_output(plan, row))
+    let output_fields: Vec<_> = (0..plan.mapping(0).source_count as u32)
+        .map(|local| plan.output_attribute(0, local))
         .collect();
     let source_facts = fixtures::geometry_facts(&source);
     let (retained, work) = retain(plan);
@@ -1079,22 +1193,23 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
     assert_eq!(work, planned_work);
     for index in 0..2 {
         assert!(std::ptr::eq(
-            output.attributes()[index].payload.as_ref(),
-            source.attributes()[index].payload.as_ref()
+            output.primitives()[0].attributes()[index].payload.as_ref(),
+            source.primitives()[0].attributes()[index].payload.as_ref()
         ));
     }
-    for index in 2..5 {
+    for (offset, output_field) in output_fields[2..5].iter().enumerate() {
+        let index = offset + 2;
         assert!(!std::ptr::eq(
-            output.attributes()[index].payload.as_ref(),
-            source.attributes()[index].payload.as_ref()
+            output.primitives()[0].attributes()[index].payload.as_ref(),
+            source.primitives()[0].attributes()[index].payload.as_ref()
         ));
-        assert_eq!(output_sources[(index as u32) as usize], Some(index as u32));
+        assert_eq!(*output_field, Some(index as u32));
     }
     let Payload::SparseF64 {
         indices,
         values,
         default: output_default,
-    } = output.attributes()[2].payload.as_ref()
+    } = output.primitives()[0].attributes()[2].payload.as_ref()
     else {
         panic!()
     };
@@ -1121,17 +1236,17 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
             .collect::<Vec<_>>(),
         default.map(f64::to_bits)
     );
-    let Payload::DenseU32(corner) = output.attributes()[3].payload.as_ref() else {
+    let Payload::DenseU32(corner) = output.primitives()[0].attributes()[3].payload.as_ref() else {
         panic!()
     };
     assert_eq!(corner, &[7, 8, 9, 7, 9, 10]);
-    let Payload::DenseI32(face) = output.attributes()[4].payload.as_ref() else {
+    let Payload::DenseI32(face) = output.primitives()[0].attributes()[4].payload.as_ref() else {
         panic!()
     };
     assert_eq!(face, &[-9, -9]);
     check_relations(output);
     drop(source);
-    assert_eq!(output.attributes()[2].element_count, 6);
+    assert_eq!(output.primitives()[0].attributes()[2].element_count, 6);
     assert_eq!(values[0].to_bits(), (-0.0_f64).to_bits());
     drop(retained);
 }
@@ -1140,7 +1255,8 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
 fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
-    data.attributes.push(StoredAttribute {
+    let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
+    attributes.push(StoredAttribute {
         source_origin: None,
         semantic: Semantic::Normal,
         tangent_conventions: None,
@@ -1151,7 +1267,13 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
             &[0.0, 0.0, 1.0].repeat(3),
         ))),
     });
-    data.primitives[0].attributes = TableRange::new(0, 2);
+    data.primitives[0] = fixtures.primitive(
+        data.primitives[0].view(),
+        None,
+        None,
+        attributes,
+        Vec::new(),
+    );
     let source = fixtures.finish(data);
     let mut edits = requests(1);
     edits[0].normals = Some(VectorValues::F64(&[[0.0, 1.0, 0.0]; 3]));
@@ -1163,18 +1285,18 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         &mut Control::default(),
     )
     .unwrap();
-    assert_eq!(super::super::source_attribute_for_output(plan, 1), Some(1));
+    assert_eq!(plan.output_attribute(0, 1), Some(1));
     let source_facts = fixtures::geometry_facts(&source);
     let (first, _) = retain(plan);
     let first = fixtures::apply_geometry_changes(source.data, first);
     let source = source_facts;
     assert!(!std::ptr::eq(
-        first.attributes()[1].payload.as_ref(),
-        source.attributes()[1].payload.as_ref()
+        first.primitives()[0].attributes()[1].payload.as_ref(),
+        source.primitives()[0].attributes()[1].payload.as_ref()
     ));
     assert!(std::ptr::eq(
-        first.attributes()[0].payload.as_ref(),
-        source.attributes()[0].payload.as_ref()
+        first.primitives()[0].attributes()[0].payload.as_ref(),
+        source.primitives()[0].attributes()[0].payload.as_ref()
     ));
     assert_eq!(
         [
@@ -1186,10 +1308,10 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     );
     assert_ne!(
         [
-            first.primitives().as_ptr() as usize,
-            first.attributes().as_ptr() as usize
+            first.primitives()[0].attributes().as_ptr() as usize,
+            first.primitives()[0].names().as_ptr() as usize
         ],
-        source.fields_backing
+        source.primitives()[0].fields_backing
     );
 
     drop(source);
@@ -1217,21 +1339,22 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     );
     assert_ne!(
         [
-            second.primitives().as_ptr() as usize,
-            second.attributes().as_ptr() as usize
+            second.primitives()[0].attributes().as_ptr() as usize,
+            second.primitives()[0].names().as_ptr() as usize
         ],
-        first.fields_backing
+        first.primitives()[0].fields_backing
     );
 
     drop(first);
 
     // Retired field backings and the replaced Normal payload are released; directory/Position stay.
 
-    let Payload::DenseF64(position) = second.attributes()[0].payload.as_ref() else {
+    let Payload::DenseF64(position) = second.primitives()[0].attributes()[0].payload.as_ref()
+    else {
         panic!()
     };
     assert_eq!(position[1].to_bits(), (-0.0_f64).to_bits());
-    let Payload::DenseF64(normals) = second.attributes()[1].payload.as_ref() else {
+    let Payload::DenseF64(normals) = second.primitives()[0].attributes()[1].payload.as_ref() else {
         panic!()
     };
     assert_eq!(&normals[..], &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);

@@ -63,19 +63,37 @@ fn measured_scene(
     let parts = result.expect("measured Scene output");
     let nodes = parts.scene.read_nodes();
     let geometry = parts.scene.read_geometry();
+    let primitive_handle_bytes = (0..geometry.primitives().len())
+        .map(|row| size_of_val(geometry.primitives().owner(row).unwrap()))
+        .sum::<usize>();
+    let primitive_descriptor_bytes = geometry.primitives().iter().map(size_of_val).sum::<usize>();
+    let attribute_row_bytes = geometry
+        .primitives()
+        .iter()
+        .map(|primitive| size_of_val(primitive.attributes()))
+        .sum::<usize>();
+    let attribute_name_bytes = geometry
+        .primitives()
+        .iter()
+        .map(|primitive| size_of_val(primitive.names()))
+        .sum::<usize>();
     eprintln!(
         "typed-layout: node_rows={}, node_row_bytes={}, child_index_bytes={}, logical_mesh_row_bytes={}, \
-        primitive_row_bytes={}, attribute_row_bytes={}, mesh_instance_row_bytes={}, geometry_rows={}/{}/{}/{}",
+        primitive_handle_row_bytes={}, primitive_child_descriptor_bytes={}, attribute_row_bytes={}, \
+        attribute_name_bytes={}, geometry_name_bytes={}, mesh_instance_row_bytes={}, geometry_rows={}/{}/{}/{}",
         nodes.nodes.len(),
         size_of_val(nodes.nodes.as_slice()),
         size_of_val(nodes.children.as_slice()),
         size_of_val(geometry.logical_meshes()),
-        size_of_val(geometry.primitives().as_slice()),
-        size_of_val(geometry.attributes()),
+        primitive_handle_bytes,
+        primitive_descriptor_bytes,
+        attribute_row_bytes,
+        attribute_name_bytes,
+        size_of_val(geometry.names()),
         size_of_val(geometry.mesh_instances()),
         geometry.logical_meshes().len(),
         geometry.primitives().len(),
-        geometry.attributes().len(),
+        geometry.attribute_count(),
         geometry.mesh_instances().len()
     );
     (parts, allocations)
@@ -574,7 +592,13 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
         );
         let mut source = crate::ValidatedScene::from_node_scene(parts.scene);
         let generation = source.generation();
-        let geometry_backing = source.as_node_scene().read_geometry().attributes().as_ptr();
+        let geometry_backing: Vec<_> = source
+            .as_node_scene()
+            .read_geometry()
+            .primitives()
+            .iter()
+            .map(|primitive| primitive.attributes().as_ptr())
+            .collect();
         let position_backing = positions(&source).as_ptr();
         let index_backing = source
             .meshes()
@@ -597,7 +621,13 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
             u32::try_from(VERTICES).unwrap()
         );
         assert_eq!(
-            source.as_node_scene().read_geometry().attributes().as_ptr(),
+            source
+                .as_node_scene()
+                .read_geometry()
+                .primitives()
+                .iter()
+                .map(|primitive| primitive.attributes().as_ptr())
+                .collect::<Vec<_>>(),
             geometry_backing
         );
         assert_eq!(positions(&source).as_ptr(), position_backing);

@@ -421,6 +421,12 @@ pub(in crate::canonical_scene::store) enum NodeSceneSnapshotError {
     SemanticTotalOverflow { total: &'static str },
 }
 
+impl From<NodeSceneSemanticError> for NodeSceneSnapshotError {
+    fn from(error: NodeSceneSemanticError) -> Self {
+        map_snapshot_invariant(error)
+    }
+}
+
 impl SceneStorage {
     /// Captures a complete private canonical Scene digest and bounded preview.
     pub(in crate::canonical_scene::store) fn capture_snapshot(
@@ -950,12 +956,11 @@ fn write_geometry(
     )?;
     for _ in 0..counts.attributes {
         work.observe()?;
-        let attribute = cursor
-            .next_attribute()
-            .map_err(map_snapshot_invariant)?
-            .ok_or(NodeSceneSnapshotError::InconsistentView {
+        let attribute = cursor.next_attribute(|| work.observe())?.ok_or(
+            NodeSceneSnapshotError::InconsistentView {
                 reason: "attribute collection ended before declared total",
-            })?;
+            },
+        )?;
         let source_index = attribute.source_index();
         let semantic = attribute.semantic();
         let (semantic_kind, semantic_set) = encode_semantic(semantic);

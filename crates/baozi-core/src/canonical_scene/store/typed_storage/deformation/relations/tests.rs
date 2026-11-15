@@ -74,6 +74,13 @@ fn fixture() -> Fixture {
 }
 
 fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixture {
+    fixture_with_geometry_and_fields(change, |_, _| {})
+}
+
+fn fixture_with_geometry_and_fields(
+    change: impl FnOnce(&mut GeometryFixtureData),
+    mut change_fields: impl FnMut(usize, &mut Vec<StoredAttribute>),
+) -> Fixture {
     let nodes = NodeStorage {
         nodes: vec![
             StoredNode {
@@ -104,8 +111,7 @@ fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixtu
     let mut fixtures = GeometryFixtures::new();
     let mut geometry = empty_geometry();
     for (index, vertices) in [3, 0, 1].into_iter().enumerate() {
-        let attribute_start = geometry.attributes.len();
-        geometry.attributes.push(StoredAttribute {
+        let mut attributes = vec![StoredAttribute {
             source_origin: None,
             semantic: StoredAttributeSemantic::Position,
             tangent_conventions: None,
@@ -115,9 +121,9 @@ fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixtu
             payload: fixtures.field(StoredAttributePayload::DenseF32(FiniteScalarPool::fixture(
                 &[0.0; 9][..vertices as usize * 3],
             ))),
-        });
+        }];
         if index == 0 {
-            geometry.attributes.extend([
+            attributes.extend([
                 StoredAttribute {
                     source_origin: None,
                     semantic: StoredAttributeSemantic::Normal,
@@ -142,6 +148,7 @@ fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixtu
                 },
             ]);
         }
+        change_fields(index, &mut attributes);
         geometry.primitives.push(fixtures.primitive(
             crate::canonical_scene::store::typed_storage::StoredPrimitiveView {
                 topology: if index == 2 {
@@ -153,13 +160,11 @@ fn fixture_with_geometry(change: impl FnOnce(&mut GeometryFixtureData)) -> Fixtu
                 corner_count: vertices,
                 face_count: u32::from(vertices != 0),
                 material: crate::MaterialAssignment::Unspecified,
-                attributes: TableRange::new(
-                    attribute_start,
-                    geometry.attributes.len() - attribute_start,
-                ),
             },
             None,
             None,
+            attributes,
+            Vec::new(),
         ));
     }
     geometry.logical_meshes = vec![
@@ -359,8 +364,7 @@ fn empty_storage() -> DeformationStorage {
 fn empty_geometry() -> GeometryFixtureData {
     GeometryFixtureData {
         logical_meshes: Vec::new(),
-        primitives: Vec::new().into(),
-        attributes: Vec::new(),
+        primitives: Vec::new(),
         mesh_instances: Vec::new(),
         names: Vec::new(),
     }
@@ -633,9 +637,14 @@ fn actual_geometry_widths_and_instance_widths_produce_typed_errors() {
 
 #[test]
 fn each_delta_requires_its_base_semantic_even_for_an_empty_sparse_stream() {
-    let missing = fixture_with_geometry(|geometry| {
-        geometry.attributes[1].semantic = StoredAttributeSemantic::Texcoord(0)
-    });
+    let missing = fixture_with_geometry_and_fields(
+        |_| {},
+        |primitive, attributes| {
+            if primitive == 0 {
+                attributes[1].semantic = StoredAttributeSemantic::Texcoord(0);
+            }
+        },
+    );
     assert!(matches!(
         semantic(&missing),
         DeformationAuthoringSemanticError::MorphBaseAttributeMissing {
@@ -645,9 +654,14 @@ fn each_delta_requires_its_base_semantic_even_for_an_empty_sparse_stream() {
             semantic: MorphDeltaSemantic::Normal,
         }
     ));
-    let missing = fixture_with_geometry(|geometry| {
-        geometry.attributes[2].semantic = StoredAttributeSemantic::Texcoord(0)
-    });
+    let missing = fixture_with_geometry_and_fields(
+        |_| {},
+        |primitive, attributes| {
+            if primitive == 0 {
+                attributes[2].semantic = StoredAttributeSemantic::Texcoord(0);
+            }
+        },
+    );
     assert!(matches!(missing.storage.morph_deltas[2].payload,
         StoredMorphDeltaPayload::Sparse { indices, values, .. }
             if indices.is_empty() && values.is_empty()));

@@ -223,7 +223,8 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
         (candidate, expected)
     };
     let stored = &candidate.candidate.tables.geometry;
-    let StoredAttributePayload::DenseF64(positions) = stored.attributes()[0].payload.as_ref()
+    let StoredAttributePayload::DenseF64(positions) =
+        stored.primitives()[0].attributes()[0].payload.as_ref()
     else {
         panic!("the F64 source must retain its original scalar width");
     };
@@ -234,7 +235,8 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
             .collect::<Vec<_>>(),
         expected_positions
     );
-    let StoredAttributePayload::DenseF32(texcoords) = stored.attributes()[1].payload.as_ref()
+    let StoredAttributePayload::DenseF32(texcoords) =
+        stored.primitives()[0].attributes()[1].payload.as_ref()
     else {
         panic!("the F32 source must retain its original scalar width");
     };
@@ -243,11 +245,15 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
             .iter()
             .all(|value| value.to_bits() == (-0.0_f32).to_bits())
     );
-    let StoredAttributePayload::DenseU32(unsigned) = stored.attributes()[2].payload.as_ref() else {
+    let StoredAttributePayload::DenseU32(unsigned) =
+        stored.primitives()[0].attributes()[2].payload.as_ref()
+    else {
         panic!("the U32 source must retain its original scalar width");
     };
     assert_eq!(unsigned, &[u32::MAX; 23]);
-    let StoredAttributePayload::DenseI32(signed) = stored.attributes()[3].payload.as_ref() else {
+    let StoredAttributePayload::DenseI32(signed) =
+        stored.primitives()[0].attributes()[3].payload.as_ref()
+    else {
         panic!("the I32 source must retain its original scalar width");
     };
     assert_eq!(signed, &[i32::MIN; 23]);
@@ -256,8 +262,8 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
         (0..67).map(|index| index % 23).collect::<Vec<u32>>()
     );
     assert!(!std::ptr::eq(
-        stored.attributes()[0].payload.as_ref(),
-        stored.attributes()[1].payload.as_ref()
+        stored.primitives()[0].attributes()[0].payload.as_ref(),
+        stored.primitives()[0].attributes()[1].payload.as_ref()
     ));
     let completed = candidate
         .complete_direct(operation, final_progress())

@@ -94,10 +94,39 @@ creates an independent compatibility bridge.
 
 ## Evidence and limits
 
-Current reproduction: 42 children / 336 complete operations, all full-Scene value, allocation
-identity and Baozi generation/report checks pass. No production change has been implemented
-by this plan. Baseline first-use results remain noisy; subsequent-call medians are diagnostic,
-not substitutes for original cold qualification.
+The original reproduction covers 42 children / 336 complete operations, with all full-Scene
+value, allocation identity and Baozi generation/report checks passing. Implementation slices
+1–4 are now complete. The address contract is committed in `f0b14f7`, fixed retained-child
+replacement in `8eb0dcd`, and coordinate/report/snapshot migration in `63a8e2e`. The physical
+primitive owners and selected metadata query are integrated and undergoing slice 5.
+
+The first physical-only measurement removed the growing edit allocation but retained `2N + 37`
+actions. A fresh independent source analysis identified the unrelated metadata planner. A public
+regression then observed 1,097 actions at 512 primitives versus 75 at one primitive before the
+metered owner-range query. That regression passes after the repair. This follow-up adds no
+persistent metadata index or cached ownership proof.
+
+Formal review is complete. Its two confirmed findings were reproduced before fixing: the Space
+attribute preflight skipped 513 empty-primitive actions, and the fresh geometry canonical limit
+included 56 B of retained attribution. The fixes preserve topology-before-attribute rejection
+order, actual physical admission, exact budget rejection, original Scene generation and numerical
+owners. Both the new empty/mixed Scene regression and the independent empty/nonempty budget
+regressions pass. All 2,889 workspace tests, with six existing skips, pass on this final source.
+
+Slice 5 is complete on the retained source. The
+[final report](../reviews/2026-11-15-primitive-local-attributes.md) and four exports retain
+all scaling calls, 64 paired ordinary rows, 220 complete rows and 30 whole-child RSS samples.
+Consumers, strict checks, 29 doctests and ten actual archives with 440 exact Rust members pass.
+All 882 runtime input hashes match before and after the fifteen serial verification/collection
+steps. Both review findings are fixed; the original review receipt remains unchanged.
+
+At 8,192 primitives, final subsequent calls are 24.416/23.583 us versus the original
+1,265.167/1,273.917 us and contemporary Assimp 26.500/30.584 us. Work is 51 actions and
+invocation peak 1,500 B. Two reversed 32-path ordinary comparisons find no repeated gain or
+regression beyond both endpoint IQRs. Both complete 110-path rounds pass every oracle, and
+all five prescribed RSS ratios pass. Four small-model identities still repeat above the
+original timing gate; the parent goal remains active. Baseline first-use results remain noisy;
+subsequent-call scaling medians are diagnostic, not substitutes for original cold qualification.
 
 For the controlled single-target fixture, retained work/storage should stop growing with
 unrelated primitive count. Count real required metadata work where input metadata actually

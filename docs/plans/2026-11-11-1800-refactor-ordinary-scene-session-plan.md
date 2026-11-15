@@ -49,6 +49,22 @@ retained-memory governance across completed Scenes/reports. Read that plan for t
 ownership/API cut; account-preservation instructions below describe the earlier stages.
 
 Latest implemented-source evidence is the
+[primitive-local ownership qualification](../reviews/2026-11-15-primitive-local-attributes.md).
+The common flat attribute owner and no-change metadata scan are replaced by primitive-owned
+descriptions, one fixed prepared child swap and a metered query of actual sorted metadata rows.
+The same public 8,192-primitive single-target operations fall from 1,265.167/1,273.917 us to
+24.416/23.583 us, versus Assimp 26.500/30.584 us; actual actions fall 81,950 to 51 and
+invocation-owned peak 3,605,452 to 1,500 B. New physical owners have an explicit import-memory
+cost. Two reversed 32-path ordinary controls show no repeated gain/regression.
+
+Current workspace 2,889/six skips, 29 docs, strict checks, independent consumers and ten archives
+with 440 exact Rust members pass. Both complete 110-path rounds pass all analytical/precision
+oracles; 48/44 exceed 1.2x and 5/4 exceed 3x, with the same four small-model identities repeating.
+Five same-method RSS ratios pass. Current small OBJ Prepare is 38.5620/39.3335 us versus
+5.3750/5.2710, and STL1 Import is 84.0205/85.3750 us versus 14.5835/15.9580. The original
+goal remains active; the selected-owner repair does not close these first-use costs.
+
+Earlier implemented-source evidence is the
 [resource writer closure qualification](../reviews/2026-11-15-resource-writer-closure.md).
 Private graph commits already establish IDs, live endpoints and counts; finalization no longer
 rescans those facts. Actual request, authority, cycle/depth, storage and final-control gates

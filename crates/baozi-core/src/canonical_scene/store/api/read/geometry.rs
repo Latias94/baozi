@@ -154,13 +154,12 @@ pub struct AttributeRef<'s> {
 
 impl<'s> AttributeRef<'s> {
     fn from_stored(primitive: PrimitiveRef<'s>, local: usize) -> Self {
-        let storage = tables(primitive.scene);
-        let row = primitive.read().attributes.start() + local;
+        let owner = primitive.read();
         Self {
             primitive,
             local,
-            attribute: &storage.attributes()[row],
-            names: storage.names(),
+            attribute: &owner.attributes()[local],
+            names: owner.names(),
         }
     }
 
@@ -533,7 +532,7 @@ impl<'s> PrimitiveRef<'s> {
     pub fn attributes(
         self,
     ) -> impl ExactSizeIterator<Item = AttributeRef<'s>> + DoubleEndedIterator + Clone + 's {
-        (0..self.read().attributes.len()).map(move |local| AttributeRef::from_stored(self, local))
+        (0..self.read().attributes().len()).map(move |local| AttributeRef::from_stored(self, local))
     }
     /// Looks up an exact semantic/domain pair in O(attribute count), without copying its values.
     pub fn attribute(
@@ -633,7 +632,7 @@ impl ValidatedScene {
         self.as_node_scene().read_geometry().primitives().len()
     }
     pub fn attribute_count(&self) -> usize {
-        self.as_node_scene().read_geometry().attributes().len()
+        self.as_node_scene().read_geometry().attribute_count()
     }
     pub fn mesh_instance_count(&self) -> usize {
         self.as_node_scene().read_geometry().mesh_instances().len()
@@ -676,7 +675,7 @@ impl ValidatedScene {
             SceneEntityKind::Attribute,
             id.generation(),
             id.local(),
-            primitive.read().attributes.len(),
+            primitive.read().attributes().len(),
         )?;
         Ok(AttributeRef::from_stored(primitive, local))
     }
