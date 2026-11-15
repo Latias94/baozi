@@ -323,7 +323,7 @@ pub(super) enum StoredAttributePayload {
     },
 }
 
-/// Attribute-owned declarations; extension text lives in this geometry owner's names pool.
+/// Attribute-owned declarations; extension text lives in the descriptor block's names pool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct StoredTangentConventions {
     pub(super) basis: StoredTangentBasis,
@@ -394,7 +394,7 @@ pub(super) struct StoredPrimitiveView {
     pub(super) material: crate::MaterialAssignment<u32>,
 }
 
-pub(super) use indices::StoredPrimitive;
+pub(super) use indices::{PrimitiveAttributes, StoredPrimitive};
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StoredLogicalMesh {
@@ -434,7 +434,7 @@ impl GeometryStorage {
         self.primitives.stats().attribute_count
     }
 
-    pub(super) fn primitive_attributes(&self, row: usize) -> Option<&[StoredAttribute]> {
+    pub(super) fn primitive_attributes(&self, row: usize) -> Option<PrimitiveAttributes<'_>> {
         Some(self.primitives().get(row)?.attributes())
     }
 

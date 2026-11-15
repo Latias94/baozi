@@ -65,12 +65,15 @@ impl<'scene> NodeSceneProfileTables<'scene> {
         owner: CanonicalProfileOwner,
     ) -> Option<usize> {
         match owner {
-            CanonicalProfileOwner::Attribute { primitive, local } => self
-                .geometry
-                .primitive_attributes(primitive as usize)?
-                .get(local as usize)?
-                .source_origin
-                .map(|source| (source.get() - 1) as usize),
+            CanonicalProfileOwner::Attribute { primitive, local } => {
+                let attribute = self
+                    .geometry
+                    .primitive_attributes(primitive as usize)?
+                    .get(local as usize)?;
+                attribute
+                    .source_origin
+                    .map(|source| (source.get() - 1) as usize)
+            }
             owner => self
                 .state
                 .source_origins

@@ -239,9 +239,10 @@ impl Host {
             self.unit(|| attributes.next().map(|attribute| attribute.semantic()))?
         {
             match semantic {
+                AttributeSemanticRef::Position => {}
                 AttributeSemanticRef::Normal => normals = true,
                 AttributeSemanticRef::Tangent => tangents = true,
-                _ => {}
+                _ => break,
             }
         }
         Ok(options

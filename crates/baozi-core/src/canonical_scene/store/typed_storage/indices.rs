@@ -1,4 +1,4 @@
-//! Independently owned primitive topology with checked Vertex-domain indices.
+//! Independently owned primitive fields and topology with checked Vertex-domain indices.
 
 use std::ops::Deref;
 
@@ -15,6 +15,10 @@ use super::geometry::error::GeometryAuthoringSemanticError;
 use super::{StoredAttribute, StoredPrimitiveView, TableRange};
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::production::input::geometry::GeometryValueSource;
+
+mod attributes;
+
+pub(in crate::canonical_scene::store) use attributes::{PrimitiveAttributes, StoredAttributeBlock};
 
 /// The vertex domain was checked before this span was written. Pool values cannot be mutated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,8 +46,8 @@ impl Deref for PrimitiveIndices {
 pub(in crate::canonical_scene::store) struct StoredPrimitive {
     row: StoredPrimitiveView,
     topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
-    attributes: Vec<StoredAttribute>,
-    names: Option<SharedRetainedStorage<Vec<u8>>>,
+    primary: StoredAttributeBlock,
+    secondary: Option<SharedRetainedStorage<StoredAttributeBlock>>,
 }
 
 /// Both optional topology streams belong to this primitive, independently of all attributes.
@@ -58,8 +62,8 @@ impl StoredPrimitive {
     pub(in crate::canonical_scene::store) fn new<E>(
         row: StoredPrimitiveView,
         topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
-        attributes: Vec<StoredAttribute>,
-        names: Option<SharedRetainedStorage<Vec<u8>>>,
+        primary: StoredAttributeBlock,
+        secondary: Option<SharedRetainedStorage<StoredAttributeBlock>>,
     ) -> BuildResult<Self, E> {
         if topology
             .as_ref()
@@ -71,25 +75,55 @@ impl StoredPrimitive {
         Ok(Self {
             row,
             topology,
-            attributes,
-            names,
+            primary,
+            secondary,
         })
     }
 
-    pub(in crate::canonical_scene::store) fn attributes(&self) -> &[StoredAttribute] {
-        &self.attributes
+    pub(in crate::canonical_scene::store) fn primary(&self) -> &StoredAttributeBlock {
+        &self.primary
     }
 
-    pub(in crate::canonical_scene::store) fn names(&self) -> &[u8] {
-        self.names
-            .as_ref()
-            .map_or(&[], |names| names.as_ref().as_slice())
-    }
-
-    pub(in crate::canonical_scene::store) fn names_owner(
+    pub(in crate::canonical_scene::store) fn secondary(
         &self,
-    ) -> Option<&SharedRetainedStorage<Vec<u8>>> {
-        self.names.as_ref()
+    ) -> Option<&SharedRetainedStorage<StoredAttributeBlock>> {
+        self.secondary.as_ref()
+    }
+
+    pub(in crate::canonical_scene::store) fn attributes(&self) -> PrimitiveAttributes<'_> {
+        PrimitiveAttributes::new(
+            self.primary.attributes(),
+            self.secondary
+                .as_ref()
+                .map_or(&[], |block| block.as_ref().attributes()),
+        )
+    }
+
+    pub(in crate::canonical_scene::store) fn attribute(
+        &self,
+        local: usize,
+    ) -> Option<(&StoredAttribute, &[u8])> {
+        let (block, local) = if local < self.primary.attributes().len() {
+            (&self.primary, local)
+        } else {
+            (
+                self.secondary.as_ref()?.as_ref(),
+                local - self.primary.attributes().len(),
+            )
+        };
+        Some((block.attributes().get(local)?, block.names()))
+    }
+
+    /// Actual descriptor/text slice addresses for each block; absent secondary has no backing.
+    #[cfg(test)]
+    pub(in crate::canonical_scene::store) fn field_backings(&self) -> [usize; 4] {
+        let secondary = self.secondary.as_ref().map(|block| block.as_ref());
+        [
+            self.primary.attributes().as_ptr() as usize,
+            self.primary.names().as_ptr() as usize,
+            secondary.map_or(0, |block| block.attributes().as_ptr() as usize),
+            secondary.map_or(0, |block| block.names().as_ptr() as usize),
+        ]
     }
 
     pub(in crate::canonical_scene::store) const fn view(&self) -> StoredPrimitiveView {
@@ -117,8 +151,11 @@ impl std::fmt::Debug for StoredPrimitive {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoredPrimitive")
             .field("row", &self.row)
-            .field("attributes", &self.attributes)
-            .field("names", &self.names())
+            .field("primary", &self.primary)
+            .field(
+                "secondary",
+                &self.secondary.as_ref().map(|block| block.as_ref()),
+            )
             .field(
                 "topology",
                 &self.topology.as_ref().map(|payload| payload.as_ref()),
@@ -141,8 +178,8 @@ impl From<StoredPrimitiveView> for StoredPrimitive {
         Self {
             row,
             topology: None,
-            attributes: Vec::new(),
-            names: None,
+            primary: StoredAttributeBlock::new(Vec::new(), None),
+            secondary: None,
         }
     }
 }
@@ -425,7 +462,12 @@ mod tests {
         let mut fixtures = GeometryFixtures::new();
         let topology = fixtures.topology(3, Some(&[2, 0, 1]), None);
         assert!(matches!(
-            StoredPrimitive::new::<()>(row, topology, Vec::new(), None),
+            StoredPrimitive::new::<()>(
+                row,
+                topology,
+                StoredAttributeBlock::new(Vec::new(), None),
+                None
+            ),
             Err(TypedStorageBuildError::Invariant)
         ));
         let topology = fixtures.topology(3, Some(&[2, 0, 1]), None);
@@ -435,7 +477,7 @@ mod tests {
                 ..row
             },
             topology,
-            Vec::new(),
+            StoredAttributeBlock::new(Vec::new(), None),
             None,
         )
         .unwrap();

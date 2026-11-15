@@ -352,7 +352,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         let output = operation
             .with_output_execution(|execution| plan.retain(execution))
             .unwrap();
-        let planned_name_bytes = plan.mapping(0).name_bytes;
+        let planned_primary_name_bytes = plan.mapping(0).primary_name_bytes;
         let output_fields: Vec<Vec<_>> = source
             .primitives()
             .iter()
@@ -375,12 +375,16 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             ],
             source.directory_backing
         );
-        assert_ne!(
-            [
-                output.primitives()[1].attributes().as_ptr() as usize,
-                output.primitives()[1].names().as_ptr() as usize
-            ],
-            source.primitives()[1].fields_backing
+        let output_backings = output.primitives()[1].field_backings();
+        assert_ne!(output_backings[0], source.primitives()[1].fields_backing[0]);
+        if had_tangent {
+            assert_ne!(output_backings[1], source.primitives()[1].fields_backing[1]);
+        } else {
+            assert_eq!(output_backings[1], source.primitives()[1].fields_backing[1]);
+        }
+        assert_eq!(
+            &output_backings[2..],
+            &source.primitives()[1].fields_backing[2..]
         );
         let mut validation = Control::default();
         assert_eq!(
@@ -392,16 +396,16 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             geometry_relation_work(output).unwrap()
         );
         assert_eq!(
-            output.primitives()[0].attributes().as_ptr() as usize,
-            source.primitives()[0].fields_backing[0]
+            output.primitives()[0].field_backings(),
+            source.primitives()[0].fields_backing
         );
         assert_eq!(
             output.primitives().owner(0).unwrap() as *const _ as usize,
             source.primitives_backing
         );
         assert_eq!(
-            output.primitives()[2].attributes().as_ptr() as usize,
-            source.primitives()[2].fields_backing[0]
+            output.primitives()[2].field_backings(),
+            source.primitives()[2].fields_backing
         );
         for (primitive, fields) in output_fields.iter().enumerate() {
             if primitive != 1 {
@@ -418,19 +422,32 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
                 if primitive == 1 && destination == 3 {
                     continue;
                 }
+                let (destination_attribute, destination_names) = output.primitives()[primitive]
+                    .attribute(destination)
+                    .unwrap();
+                let (source_attribute, source_names) = source.primitives()[primitive]
+                    .attribute(source_local)
+                    .unwrap();
                 assert!(std::ptr::eq(
-                    output.primitives()[primitive].attributes()[destination]
-                        .payload
-                        .as_ref(),
-                    source.primitives()[primitive].attributes()[source_local]
-                        .payload
-                        .as_ref()
+                    destination_attribute.payload.as_ref(),
+                    source_attribute.payload.as_ref()
                 ));
+                if let Semantic::Custom(source_name) = source_attribute.semantic {
+                    assert_eq!(
+                        destination_attribute.semantic,
+                        Semantic::Custom(source_name)
+                    );
+                    assert_eq!(
+                        source_name.get(destination_names),
+                        Some(source_name.get(source_names).unwrap())
+                    );
+                }
             }
         }
-        let row = &output.primitives()[1].attributes()[3];
+        let (row, primary_names) = output.primitives()[1].attribute(3).unwrap();
         assert_eq!(row.domain, AttributeDomain::Corner);
         assert_eq!(row.tangent_conventions, Some(GENERATED_CONVENTIONS));
+        assert!(primary_names.is_empty());
         if had_tangent {
             assert!(!std::ptr::eq(
                 row.payload.as_ref(),
@@ -449,14 +466,12 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            output.primitives()[1].names(),
+            output.primitives()[1].attribute(6).unwrap().1,
             b"test:a_sparsetest:b_precise"
         );
         assert_eq!(output.names(), "mesh α".as_bytes());
-        assert_eq!(
-            output.primitives()[0].names(),
-            b"test:retained_basistest:encoding"
-        );
+        let (sibling_tangent, sibling_names) = output.primitives()[0].attribute(1).unwrap();
+        assert_eq!(sibling_names, b"test:retained_basistest:encoding");
         let Some(StoredTangentConventions {
             basis:
                 StoredTangentBasis::Namespaced {
@@ -468,19 +483,13 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
                     name: encoding,
                     version: encoding_version,
                 },
-        }) = output.primitives()[0].attributes()[1].tangent_conventions
+        }) = sibling_tangent.tangent_conventions
         else {
             panic!("sibling tangent keeps declarations")
         };
-        assert_eq!(
-            basis.get(output.primitives()[0].names()),
-            Some("test:retained_basis")
-        );
+        assert_eq!(basis.get(sibling_names), Some("test:retained_basis"));
         assert_eq!(basis_version.get(), 2);
-        assert_eq!(
-            encoding.get(output.primitives()[0].names()),
-            Some("test:encoding")
-        );
+        assert_eq!(encoding.get(sibling_names), Some("test:encoding"));
         assert_eq!(encoding_version.get(), 3);
         assert_eq!(
             output.primitives()[1].indices(),
@@ -496,7 +505,12 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             indices,
             values,
             default,
-        } = output.primitives()[1].attributes()[1].payload.as_ref()
+        } = output.primitives()[1]
+            .attributes()
+            .get(1)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("authored normals retain sparse F32")
         };
@@ -511,14 +525,24 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             indices,
             values,
             default,
-        } = output.primitives()[1].attributes()[6].payload.as_ref()
+        } = output.primitives()[1]
+            .attributes()
+            .get(6)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("custom fields retain sparse I32")
         };
         assert_eq!(indices, &[0, 5]);
         assert_eq!(values, &[0, i32::MIN]);
         assert_eq!(default, &[0]);
-        let Payload::DenseF64(values) = output.primitives()[1].attributes()[7].payload.as_ref()
+        let Payload::DenseF64(values) = output.primitives()[1]
+            .attributes()
+            .get(7)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("custom Face fields retain F64")
         };
@@ -526,7 +550,12 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             [(-0.0_f64).to_bits(), 0x3ff0_0000_0000_0001]
         );
-        let Payload::DenseF32(values) = output.primitives()[2].attributes()[0].payload.as_ref()
+        let Payload::DenseF32(values) = output.primitives()[2]
+            .attributes()
+            .get(0)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("sibling positions retain F32")
         };
@@ -537,11 +566,17 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             0
         };
         assert_eq!(
-            planned_name_bytes,
-            source.primitives()[1].names().len() - removed
+            planned_primary_name_bytes,
+            source.primitives()[1].attribute(0).unwrap().1.len() - removed
         );
+        assert_eq!(planned_primary_name_bytes, 0);
         drop(source);
-        let Payload::DenseF64(values) = output.primitives()[1].attributes()[7].payload.as_ref()
+        let Payload::DenseF64(values) = output.primitives()[1]
+            .attributes()
+            .get(7)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             unreachable!()
         };
@@ -598,7 +633,10 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
             ),
             Ok(Ok(true))
         );
-        let row = &output.primitives()[1].attributes()[tangent_row];
+        let row = output.primitives()[1]
+            .attributes()
+            .get(tangent_row)
+            .unwrap();
         assert_eq!(row.tangent_conventions, Some(GENERATED_CONVENTIONS));
         let Payload::DenseF64(values) = row.payload.as_ref() else {
             panic!("generated tangents retain F64")
@@ -771,7 +809,10 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
             indices,
             values,
             default,
-        } = output.primitives()[1].attributes()[output_row]
+        } = output.primitives()[1]
+            .attributes()
+            .get(output_row)
+            .unwrap()
             .payload
             .as_ref()
         else {

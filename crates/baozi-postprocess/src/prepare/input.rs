@@ -203,8 +203,7 @@ pub(super) fn prepare(
             }
             continue;
         }
-        let (mut positions, mut selected_normal, mut selected_uv, mut smoothing) =
-            (None, None, None, None);
+        let (mut positions, mut selected_normal) = (None, None);
         let (mut normal_count, mut tangent_count) = (0, 0);
         let (mut normal_wide, mut tangent_wide) = (false, false);
         let tangent_options = match options.tangents {
@@ -229,14 +228,8 @@ pub(super) fn prepare(
                         tangent_count += 1;
                         tangent_wide |= is_wide(a);
                     }
-                    AttributeSemanticRef::Texcoord(set)
-                        if tangent_options
-                            .is_some_and(|t| t.uv_set == set && t.uv_domain == a.domain()) =>
-                    {
-                        selected_uv = Some(a)
-                    }
-                    AttributeSemanticRef::SmoothingGroup => smoothing = Some(a),
-                    _ => {}
+                    // Canonical order puts the bounded spatial prefix before every other field.
+                    _ => return false,
                 }
                 true
             })? {
@@ -342,6 +335,9 @@ pub(super) fn prepare(
                 .is_some_and(|o| o.mode == NormalMode::Smooth);
         let mut projected_groups = None;
         let groups = if smooth {
+            let smoothing = run_unit(operation, || {
+                primitive.attribute(AttributeSemanticRef::SmoothingGroup, AttributeDomain::Face)
+            })?;
             match smoothing {
                 Some(a) => {
                     if a.domain() != AttributeDomain::Face {
@@ -422,6 +418,9 @@ pub(super) fn prepare(
             ) {
                 return Err(PreparationCause::Tangent(TangentCause::UnsupportedDomain));
             }
+            let selected_uv = run_unit(operation, || {
+                primitive.attribute(AttributeSemanticRef::Texcoord(t.uv_set), t.uv_domain)
+            })?;
             let uvs = selected_uv
                 .filter(|a| a.lanes() == 2 && floating(*a))
                 .ok_or(PreparationCause::Tangent(TangentCause::UvField))?;

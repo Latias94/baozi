@@ -414,7 +414,7 @@ fn bits(values: &[f32]) -> Vec<u32> {
     values.iter().map(|value| value.to_bits()).collect()
 }
 fn dense_f32(storage: &GeometryStorage, index: usize) -> &[f32] {
-    dense_f32_attribute(&storage.primitives()[0].attributes()[index])
+    dense_f32_attribute(storage.primitives()[0].attributes().get(index).unwrap())
 }
 fn dense_f32_attribute(attribute: &StoredAttribute) -> &[f32] {
     let StoredAttributePayload::DenseF32(values) = attribute.payload.as_ref() else {
@@ -541,7 +541,12 @@ fn default_only_integer_attributes_keep_exact_values_and_empty_explicit_fields()
         indices,
         values,
         default,
-    } = output.primitives()[0].attributes()[1].payload.as_ref()
+    } = output.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -549,9 +554,23 @@ fn default_only_integer_attributes_keep_exact_values_and_empty_explicit_fields()
     assert!(values.is_empty());
     assert_eq!(default, &[0, u32::MAX]);
     assert!(std::ptr::eq(
-        source.primitives()[0].attributes()[1].payload.as_ref(),
-        output.primitives()[0].attributes()[1].payload.as_ref()
+        source.primitives()[0]
+            .attributes()
+            .get(1)
+            .unwrap()
+            .payload
+            .as_ref(),
+        output.primitives()[0]
+            .attributes()
+            .get(1)
+            .unwrap()
+            .payload
+            .as_ref()
     ));
+    assert_eq!(
+        &output.primitives()[0].field_backings()[2..],
+        &source.primitives()[0].fields_backing[2..]
+    );
     assert_relations(&output);
 }
 
@@ -722,7 +741,12 @@ fn precision_contract_sparse_f64_conversion_remaps_explicit_values_and_transform
         indices,
         values,
         default,
-    } = output.primitives()[0].attributes()[1].payload.as_ref()
+    } = output.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -748,54 +772,210 @@ fn precision_contract_sparse_f64_conversion_remaps_explicit_values_and_transform
 }
 
 #[test]
+fn face_normals_convert_in_place_order_while_secondary_face_fields_share_their_block() {
+    for sparse in [false, true] {
+        let source = fixture(|fixtures| {
+            let mut source = empty();
+            let mut attributes = Vec::new();
+            attribute(
+                fixtures,
+                &mut attributes,
+                StoredAttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                6,
+                StoredAttributePayload::DenseF64(FiniteScalarPool::fixture(&[1.0; 18])),
+            );
+            let payload = if sparse {
+                StoredAttributePayload::SparseF64 {
+                    indices: vec![1],
+                    values: FiniteScalarPool::fixture(&[7.0, 11.0, 13.0]),
+                    default: FiniteScalarPool::fixture(&[2.0, 3.0, 5.0]),
+                }
+            } else {
+                StoredAttributePayload::DenseF64(FiniteScalarPool::fixture(&[
+                    2.0, 3.0, 5.0, 7.0, 11.0, 13.0,
+                ]))
+            };
+            attribute(
+                fixtures,
+                &mut attributes,
+                StoredAttributeSemantic::Normal,
+                AttributeDomain::Face,
+                3,
+                2,
+                payload,
+            );
+            attribute(
+                fixtures,
+                &mut attributes,
+                StoredAttributeSemantic::Color(0),
+                AttributeDomain::Face,
+                3,
+                2,
+                StoredAttributePayload::DenseF32(FiniteScalarPool::fixture(&[
+                    0.0, -0.0, 1.0, 0.5, 1.0, -0.0,
+                ])),
+            );
+            attribute(
+                fixtures,
+                &mut attributes,
+                StoredAttributeSemantic::SmoothingGroup,
+                AttributeDomain::Face,
+                1,
+                2,
+                StoredAttributePayload::DenseU32(vec![u32::MAX, 0]),
+            );
+            finish_fixture(
+                fixtures,
+                &mut source,
+                (attributes, Vec::new()),
+                TopologyKind::TriangleList,
+                [6, 6, 2],
+                None,
+                None,
+            );
+            source
+        });
+        assert_relations(&source);
+        let (output, source) = converted(source, reflected());
+        let primitive = &output.primitives()[0];
+        assert_eq!(primitive.primary().attributes().len(), 2);
+        assert_eq!(primitive.attributes().len(), 4);
+        assert_eq!(primitive.indices(), Some(&[0, 2, 1, 3, 5, 4][..]));
+        assert_ne!(
+            primitive.field_backings()[0],
+            source.primitives()[0].fields_backing[0]
+        );
+        assert_eq!(
+            &primitive.field_backings()[2..],
+            &source.primitives()[0].fields_backing[2..]
+        );
+        for local in [2, 3] {
+            assert!(std::ptr::eq(
+                primitive.attributes().get(local).unwrap().payload.as_ref(),
+                source.primitives()[0].attributes()[local].payload.as_ref()
+            ));
+        }
+        drop(source);
+        match primitive.attributes().get(1).unwrap().payload.as_ref() {
+            StoredAttributePayload::DenseF64(values) => {
+                assert_eq!(&**values, &[-2.0, 3.0, 5.0, -7.0, 11.0, 13.0]);
+            }
+            StoredAttributePayload::SparseF64 {
+                indices,
+                values,
+                default,
+            } => {
+                assert_eq!(indices, &[1]);
+                assert_eq!(&**values, &[-7.0, 11.0, 13.0]);
+                assert_eq!(&**default, &[-2.0, 3.0, 5.0]);
+            }
+            _ => panic!("expected original F64 face normal precision"),
+        }
+        assert_relations(&output);
+    }
+}
+
+#[test]
 fn geometry_conversion_retains_each_tangent_declaration_and_its_schema_ranges() {
     use crate::canonical_scene::store::typed_storage::{
         StoredTangentBasis, StoredTangentConventions, StoredTangentEncoding,
     };
-    let source = fixture(|fixtures| {
-        triangle_data_with_fields(fixtures, true, |_, attributes, names| {
-            let basis = "test:external-basis";
-            let encoding = "test:external-sign";
-            names.extend_from_slice(basis.as_bytes());
-            names.extend_from_slice(encoding.as_bytes());
-            for attribute in attributes {
-                if attribute.semantic == StoredAttributeSemantic::Tangent {
-                    attribute.tangent_conventions =
-                        Some(if attribute.domain == AttributeDomain::Vertex {
-                            StoredTangentConventions {
-                                basis: StoredTangentBasis::TriangleUvDerivative,
-                                encoding: StoredTangentEncoding::SignInW,
-                            }
-                        } else {
-                            StoredTangentConventions {
-                                basis: StoredTangentBasis::Namespaced {
-                                    name: TextRange(TableRange::new(0, basis.len())),
-                                    version: std::num::NonZeroU32::new(2).unwrap(),
-                                },
-                                encoding: StoredTangentEncoding::Namespaced {
-                                    name: TextRange(TableRange::new(basis.len(), encoding.len())),
-                                    version: std::num::NonZeroU32::new(3).unwrap(),
-                                },
-                            }
-                        });
+    for conversion in [
+        winding_only(),
+        conversion(Handedness::Left, 1.0, FrontFaceWinding::Clockwise),
+    ] {
+        let source = fixture(|fixtures| {
+            triangle_data_with_fields(fixtures, true, |fixtures, attributes, names| {
+                if !conversion.changes_coordinates() {
+                    let name = TextRange(values(names, b"test:tail"));
+                    attribute(
+                        fixtures,
+                        attributes,
+                        StoredAttributeSemantic::Custom(name),
+                        AttributeDomain::Face,
+                        1,
+                        2,
+                        StoredAttributePayload::DenseU32(vec![7, 11]),
+                    );
                 }
-            }
-        })
-    });
-    assert_relations(&source);
-    let (output, source) = converted(source, winding_only());
-    assert_eq!(source.names(), output.names());
-    assert_eq!(
-        source.primitives()[0].names(),
-        output.primitives()[0].names()
-    );
-    for (source, actual) in source.primitives()[0]
-        .attributes()
-        .iter()
-        .zip(output.primitives()[0].attributes())
-    {
-        assert_eq!(source.tangent_conventions, actual.tangent_conventions);
-        assert_eq!(source.source_origin, actual.source_origin);
+                let basis = TextRange(values(names, b"test:external-basis"));
+                let encoding = TextRange(values(names, b"test:external-sign"));
+                for attribute in attributes {
+                    if attribute.semantic == StoredAttributeSemantic::Tangent {
+                        attribute.tangent_conventions =
+                            Some(if attribute.domain == AttributeDomain::Vertex {
+                                StoredTangentConventions {
+                                    basis: StoredTangentBasis::TriangleUvDerivative,
+                                    encoding: StoredTangentEncoding::SignInW,
+                                }
+                            } else {
+                                StoredTangentConventions {
+                                    basis: StoredTangentBasis::Namespaced {
+                                        name: basis,
+                                        version: std::num::NonZeroU32::new(2).unwrap(),
+                                    },
+                                    encoding: StoredTangentEncoding::Namespaced {
+                                        name: encoding,
+                                        version: std::num::NonZeroU32::new(3).unwrap(),
+                                    },
+                                }
+                            });
+                    }
+                }
+            })
+        });
+        assert_relations(&source);
+        let (output, source) = converted(source, conversion);
+        assert_eq!(source.names(), output.names());
+        let actual = &output.primitives()[0];
+        let backings = actual.field_backings();
+        assert_eq!(backings[1], source.primitives()[0].fields_backing[1]);
+        assert_eq!(backings[3], source.primitives()[0].fields_backing[3]);
+        if conversion.reverse_winding() {
+            assert_ne!(backings[2], source.primitives()[0].fields_backing[2]);
+        } else {
+            assert_eq!(backings[2], source.primitives()[0].fields_backing[2]);
+        }
+        for (local, (source_attribute, actual_attribute)) in source.primitives()[0]
+            .attributes()
+            .iter()
+            .zip(actual.attributes())
+            .enumerate()
+        {
+            assert_eq!(
+                source_attribute.tangent_conventions,
+                actual_attribute.tangent_conventions
+            );
+            assert_eq!(
+                source_attribute.source_origin,
+                actual_attribute.source_origin
+            );
+            assert_eq!(
+                source.primitives()[0].attribute(local).unwrap().1,
+                actual.attribute(local).unwrap().1
+            );
+        }
+        drop(source);
+        let (tangent, names) = actual.attribute(4).unwrap();
+        let StoredTangentConventions {
+            basis: StoredTangentBasis::Namespaced { name: basis, .. },
+            encoding: StoredTangentEncoding::Namespaced { name: encoding, .. },
+        } = tangent.tangent_conventions.unwrap()
+        else {
+            panic!("expected namespaced tangent declarations")
+        };
+        assert_eq!(basis.get(names), Some("test:external-basis"));
+        assert_eq!(encoding.get(names), Some("test:external-sign"));
+        if !conversion.changes_coordinates() {
+            let (attribute, names) = actual.attribute(8).unwrap();
+            let StoredAttributeSemantic::Custom(name) = attribute.semantic else {
+                panic!("expected secondary custom semantic")
+            };
+            assert_eq!(name.get(names), Some("test:tail"));
+        }
+        assert_relations(&output);
     }
 }
 
@@ -856,7 +1036,12 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
             indices,
             values,
             default,
-        } = actual.primitives()[0].attributes()[2].payload.as_ref()
+        } = actual.primitives()[0]
+            .attributes()
+            .get(2)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!()
         };
@@ -870,7 +1055,12 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
             indices,
             values,
             default,
-        } = actual.primitives()[0].attributes()[4].payload.as_ref()
+        } = actual.primitives()[0]
+            .attributes()
+            .get(4)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!()
         };
@@ -882,8 +1072,12 @@ fn indexed_and_nonindexed_reflection_preserve_vertex_identity_and_pair_all_corne
             ])
         );
         assert_eq!(bits(default), bits(&[-2.0, 3.0, 5.0, 0.0]));
-        let StoredAttributePayload::DenseU32(values) =
-            actual.primitives()[0].attributes()[7].payload.as_ref()
+        let StoredAttributePayload::DenseU32(values) = actual.primitives()[0]
+            .attributes()
+            .get(7)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!()
         };
@@ -971,11 +1165,16 @@ fn mixed_primitives_keep_topology_and_attribute_payloads_independent_and_preserv
     assert_eq!(actual.primitives()[2].indices(), Some(&[][..]));
     for (row, expected) in [(0, "t:a"), (1, "t:b")] {
         let primitive = &actual.primitives()[row];
-        let StoredAttributeSemantic::Custom(name) = primitive.attributes()[1].semantic else {
+        let (attribute, names) = primitive.attribute(1).unwrap();
+        let StoredAttributeSemantic::Custom(name) = attribute.semantic else {
             panic!("expected primitive-local custom semantic")
         };
-        assert_eq!(name.get(primitive.names()), Some(expected));
-        assert_eq!(primitive.names(), source.primitives()[row].names());
+        assert_eq!(name.get(names), Some(expected));
+        assert_eq!(names, source.primitives()[row].attribute(1).unwrap().1);
+        assert_eq!(
+            primitive.field_backings()[3],
+            source.primitives()[row].fields_backing[3]
+        );
     }
     assert!(std::ptr::eq(
         source.primitives()[2].topology_payload().unwrap().as_ref(),
@@ -989,15 +1188,24 @@ fn mixed_primitives_keep_topology_and_attribute_payloads_independent_and_preserv
         indices,
         values,
         default,
-    } = actual.primitives()[0].attributes()[1].payload.as_ref()
+    } = actual.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
     assert_eq!(indices, &[1, 2]);
     assert_eq!(values, &[20, 10]);
     assert_eq!(default, &[30]);
-    let StoredAttributePayload::DenseU32(values) =
-        actual.primitives()[1].attributes()[1].payload.as_ref()
+    let StoredAttributePayload::DenseU32(values) = actual.primitives()[1]
+        .attributes()
+        .get(1)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -1014,8 +1222,17 @@ fn reflection_with_opposite_target_winding_changes_tangent_w_without_corner_reor
     assert!(output.primitives()[0].indices().is_none());
     assert!(std::ptr::eq(
         source.primitives()[0].attributes()[5].payload.as_ref(),
-        output.primitives()[0].attributes()[5].payload.as_ref()
+        output.primitives()[0]
+            .attributes()
+            .get(5)
+            .unwrap()
+            .payload
+            .as_ref()
     ));
+    assert_eq!(
+        &output.primitives()[0].field_backings()[2..],
+        &source.primitives()[0].fields_backing[2..]
+    );
     assert_eq!(
         bits(dense_f32(&output, 5)),
         bits(dense_f32_attribute(&source.primitives()[0].attributes()[5]))
@@ -1032,15 +1249,37 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
     let actual = &output;
     assert_eq!(actual.names(), source.names());
     assert_eq!(
-        actual.primitives()[0].names(),
-        source.primitives()[0].names()
+        actual.primitives()[0].attribute(1).unwrap().1,
+        source.primitives()[0].attribute(1).unwrap().1
     );
+    assert_ne!(
+        actual.primitives()[0].field_backings()[2],
+        source.primitives()[0].fields_backing[2]
+    );
+    assert_eq!(
+        actual.primitives()[0].field_backings()[3],
+        source.primitives()[0].fields_backing[3]
+    );
+    for local in 1..8 {
+        let (attribute, names) = actual.primitives()[0].attribute(local).unwrap();
+        let StoredAttributeSemantic::Custom(name) = attribute.semantic else {
+            panic!("expected secondary custom semantic")
+        };
+        assert_eq!(
+            name.get(names),
+            Some(format!("test:{}", char::from(b'a' + local as u8 - 1)).as_str())
+        );
+    }
     assert_eq!(
         bits(dense_f32(actual, 1)),
         bits(&[-0.0, f32::MAX, f32::from_bits(1), -1.0, 3.0, 2.0])
     );
-    let StoredAttributePayload::DenseF64(values) =
-        actual.primitives()[0].attributes()[2].payload.as_ref()
+    let StoredAttributePayload::DenseF64(values) = actual.primitives()[0]
+        .attributes()
+        .get(2)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -1055,14 +1294,22 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
         ]
         .map(f64::to_bits))
     );
-    let StoredAttributePayload::DenseU32(values) =
-        actual.primitives()[0].attributes()[3].payload.as_ref()
+    let StoredAttributePayload::DenseU32(values) = actual.primitives()[0]
+        .attributes()
+        .get(3)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
     assert_eq!(values, &[0, 1, u32::MAX, 2, 4, 3]);
-    let StoredAttributePayload::DenseI32(values) =
-        actual.primitives()[0].attributes()[4].payload.as_ref()
+    let StoredAttributePayload::DenseI32(values) = actual.primitives()[0]
+        .attributes()
+        .get(4)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -1071,7 +1318,12 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
         indices,
         values,
         default,
-    } = actual.primitives()[0].attributes()[5].payload.as_ref()
+    } = actual.primitives()[0]
+        .attributes()
+        .get(5)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -1082,7 +1334,12 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
         indices,
         values,
         default,
-    } = actual.primitives()[0].attributes()[6].payload.as_ref()
+    } = actual.primitives()[0]
+        .attributes()
+        .get(6)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -1093,7 +1350,12 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
         indices,
         values,
         default,
-    } = actual.primitives()[0].attributes()[7].payload.as_ref()
+    } = actual.primitives()[0]
+        .attributes()
+        .get(7)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -1142,7 +1404,12 @@ fn no_flip_shares_strip_fan_polygon_and_linear_topologies_with_their_payloads() 
         ));
         assert!(std::ptr::eq(
             source.primitives()[0].attributes()[1].payload.as_ref(),
-            actual.primitives()[0].attributes()[1].payload.as_ref()
+            actual.primitives()[0]
+                .attributes()
+                .get(1)
+                .unwrap()
+                .payload
+                .as_ref()
         ));
         assert_relations(actual);
     }
@@ -1317,9 +1584,9 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     let mut operation = fixture_operation();
     let changes = operation
         .with_output_execution(|execution| {
-            execution.tighten_remaining_work(61)?;
+            execution.tighten_remaining_work(55)?;
             let changes = plan.retain(execution)?;
-            assert_eq!(execution.consumed_work()?, 61);
+            assert_eq!(execution.consumed_work()?, 55);
             Ok::<_, StoreRuntimeError<Dimension>>(changes)
         })
         .unwrap();
@@ -1337,7 +1604,12 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     for local in [0, 5, 6, 7] {
         assert!(std::ptr::eq(
             facts.primitives()[0].attributes()[local].payload.as_ref(),
-            output.primitives()[0].attributes()[local].payload.as_ref()
+            output.primitives()[0]
+                .attributes()
+                .get(local)
+                .unwrap()
+                .payload
+                .as_ref()
         ));
     }
     assert!(std::ptr::eq(
@@ -1409,7 +1681,12 @@ fn sparse_vertex_positions_scale_explicit_values_and_default_without_remapping_v
         indices,
         values,
         default,
-    } = output.primitives()[0].attributes()[0].payload.as_ref()
+    } = output.primitives()[0]
+        .attributes()
+        .get(0)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -1462,7 +1739,12 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
         indices,
         values,
         default,
-    } = output.primitives()[0].attributes()[0].payload.as_ref()
+    } = output.primitives()[0]
+        .attributes()
+        .get(0)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -1522,30 +1804,44 @@ fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_
         source.primitives()[0].owner_backing
     );
     assert_ne!(
-        actual.primitives()[0].attributes().as_ptr() as usize,
+        actual.primitives()[0].field_backings()[0],
         source.primitives()[0].fields_backing[0]
+    );
+    assert_eq!(
+        &actual.primitives()[0].field_backings()[2..],
+        &source.primitives()[0].fields_backing[2..]
     );
     assert_eq!(
         std::ptr::from_ref(&actual.primitives()[1]) as usize,
         source.primitives()[1].owner_backing
     );
     assert_eq!(
-        actual.primitives()[1].attributes().as_ptr() as usize,
-        source.primitives()[1].fields_backing[0]
+        actual.primitives()[1].field_backings(),
+        source.primitives()[1].fields_backing
     );
     assert_eq!(actual.attribute_count(), 9);
     for index in [1, 2, 3, 4, 5, 6, 7] {
         assert!(
             std::ptr::eq(
                 source.primitives()[0].attributes()[index].payload.as_ref(),
-                actual.primitives()[0].attributes()[index].payload.as_ref()
+                actual.primitives()[0]
+                    .attributes()
+                    .get(index)
+                    .unwrap()
+                    .payload
+                    .as_ref()
             ),
             "field {index}"
         );
     }
     assert!(!std::ptr::eq(
         source.primitives()[0].attributes()[0].payload.as_ref(),
-        actual.primitives()[0].attributes()[0].payload.as_ref()
+        actual.primitives()[0]
+            .attributes()
+            .get(0)
+            .unwrap()
+            .payload
+            .as_ref()
     ));
     assert!(std::ptr::eq(
         source.primitives()[0].topology_payload().unwrap().as_ref(),

@@ -831,7 +831,10 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     );
 
     let output_geometry = &scene_tables(&input).geometry;
-    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0].attributes()[1]
+    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
         .payload
         .as_ref()
     else {
@@ -943,7 +946,10 @@ fn adding_smooth_normals_keeps_other_primitive_owners_and_metadata_payloads() {
         unchanged_primitive
     );
     let output_geometry = &scene_tables(&input).geometry;
-    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0].attributes()[1]
+    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
         .payload
         .as_ref()
     else {
@@ -1032,7 +1038,10 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
         metadata_before
     );
     let output_geometry = &scene_tables(&input).geometry;
-    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0].attributes()[1]
+    let StoredAttributePayload::DenseF32(values) = output_geometry.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
         .payload
         .as_ref()
     else {
@@ -1319,7 +1328,7 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
         .geometry
         .primitives()
         .iter()
-        .map(|primitive| primitive.attributes().as_ptr())
+        .map(|primitive| primitive.field_backings())
         .collect();
     let generation_before = input.generation();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
@@ -1339,7 +1348,7 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
             .geometry
             .primitives()
             .iter()
-            .map(|primitive| primitive.attributes().as_ptr())
+            .map(|primitive| primitive.field_backings())
             .collect::<Vec<_>>(),
         fields_before
     );

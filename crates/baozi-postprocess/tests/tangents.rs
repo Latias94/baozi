@@ -644,8 +644,8 @@ fn precancelled_generation_returns_the_input_and_releases_resources() {
 
 #[test]
 fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocation() {
-    // Lean discovery reads the target/header and three attribute descriptors plus the end.
-    const DISCOVERY_WORK: u64 = 6;
+    // Lean discovery reads target/header, two spatial fields and the first secondary field.
+    const DISCOVERY_WORK: u64 = 5;
     // Seven selection/header actions and seven input reads precede this denial.
     let work_limit = DISCOVERY_WORK + 14;
     let (mut scene, import_evidence) = import_fixture(Fixture::WorkLimit).into_parts();

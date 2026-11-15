@@ -121,11 +121,9 @@ impl<'scene> NodeSceneGeometryTables<'scene> {
             .primitives()
             .get(primitive)
             .ok_or_else(|| invariant("attribute primitive is absent"))?;
-        let attribute = primitive
-            .attributes()
-            .get(local)
+        let (attribute, names) = primitive
+            .attribute(local)
             .ok_or_else(|| invariant("attribute row is absent"))?;
-        let names = primitive.names();
         let semantic = match attribute.semantic {
             StoredAttributeSemantic::Position => NodeSceneGeometryAttributeSemantic::Position,
             StoredAttributeSemantic::Normal => NodeSceneGeometryAttributeSemantic::Normal,

@@ -26,10 +26,28 @@ aspiration remains a diagnostic ambition. Product acceptance, a green scoped tes
 run or an improvement on selected paths cannot complete that broader goal while
 any required current path still exceeds 3x. Keep the precision, source, control,
 budget and ownership requirements intact. Historical product-priority updates
-below do not turn an unachieved gate into a pass. The latest qualified source below still has
-four repeated small-model timing failures against that gate.
+below do not turn an unachieved gate into a pass. The latest qualified source below has
+six repeated small-model timing failures against that gate.
 
 **Latest complete qualification and ownership repair, 2026-11-15:** The
+[independent descriptor blocks](../reviews/2026-11-15-field-descriptor-ownership.md) complete
+the [within-primitive ownership plan](2026-11-15-field-descriptor-ownership-plan.md).
+Normal/Tangent edits rebuild their bounded spatial prefix and share unrelated declarations;
+actual topology projection and changed metadata keep their real obligations. All384 paired
+scaling calls pass. M8192 subsequent calls change558.334/567.042→14.667/11.250us,
+57,374→31actions and1,573,948→1,400B peak. M0 adds one real action and32B; nonempty
+secondary blocks add real fresh owner cost. Two ordinary32-path rounds have zero repeated
+gains and one repeated regression: OBJ16384 Extract42.4165/44.229→53.8535/53.0625us,
+versus contemporary Assimp187.396/183.875us. Its specific user-execution cause remains
+unresolved after input/linked-loop checks and276 matched CPU/fault observations; retain the
+ownership repair as an explicit product tradeoff, without claiming a fixed regression.
+Workspace2890/six skips,29docs, strict checks, independent consumers,10archives/441Rust
+members and937 frozen inputs pass. Both original110 rounds pass every oracle, with41/43
+above1.2x and six above3x. All five RSS ratios pass. Current memory OBJ1 Prepare is
+38.792/38.1255us versus5.8125/5.479; STL1 Import84.4795/80.1875 versus16.3535/15.6875.
+The parent goal remains active; the full export retains every absolute value and limitation.
+
+**Preceding complete qualification and ownership repair, 2026-11-15:** The
 [primitive-name replacement](../reviews/2026-11-15-primitive-name-ownership.md) follows a
 new public reproduction that holds one triangle and Normal output fixed while growing
 custom attributes inside that primitive. The old path copies all unrelated text:

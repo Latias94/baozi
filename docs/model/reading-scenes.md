@@ -79,13 +79,18 @@ one finite request. `TriangleLowering::Lists` lowers polygons, strips and fans; 
 geometry reconstruction and its checked constructor publish at most one new generation. Work and
 storage caps come from `PostProcessBudgets::max_work_actions` and `storage_bytes`. Resource
 evidence exposes attempted/consumed work actions with its explicit `work_action_contract`;
-normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v33`, with delegated
+normal operations and bounded Copy chunks use `typed-scene-preparation-actions/v34`, with delegated
 core/terminal units on the same ledger. Retained handle cloning adds no separate numerical actions.
 Generated normal/tangent qualification and writes
 process at most eight vectors per action.
 Unchanged primitive topology and attribute payloads share their existing immutable allocation.
 Custom attribute names and namespaced tangent declarations also share their immutable text when
 the operation preserves those declarations. Their length adds no copy work to a normal-only edit.
+Position/Normal/Tangent declarations form a bounded spatial block; the remaining sorted
+declarations have their own immutable owner. Normal/Tangent edits with unchanged topology share
+that remaining block once, so unrelated custom fields do not add descriptor reconstruction work
+or edit storage. Iteration and IDs still use the complete canonical local order. Actual
+Corner/Face projection and metadata-owner changes retain their required traversal and storage.
 New or remapped indices still qualify each value against their primitive-local vertex domain.
 The private constructor builds generated/projected fields at their original width and directly
 retains unchanged complete fields. A compact new directory holds these actual children, without

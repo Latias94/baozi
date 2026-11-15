@@ -229,7 +229,13 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
         output.primitives()[0].attributes()[1].element_count,
         CORNERS as u32
     );
-    let Payload::DenseF64(values) = output.primitives()[0].attributes()[1].payload.as_ref() else {
+    let Payload::DenseF64(values) = output.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
+        .payload
+        .as_ref()
+    else {
         panic!()
     };
     assert_eq!(
@@ -329,7 +335,13 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
         AttributeDomain::Vertex
     );
     assert_eq!(output.primitives()[0].attributes()[1].element_count, 3);
-    let Payload::DenseF64(values) = output.primitives()[0].attributes()[1].payload.as_ref() else {
+    let Payload::DenseF64(values) = output.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
+        .payload
+        .as_ref()
+    else {
         panic!()
     };
     assert_eq!(values.len(), 9);
@@ -432,7 +444,12 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
             AttributeDomain::Corner
         );
         assert_eq!(output.primitives()[0].attributes()[2].element_count, 6);
-        let Payload::DenseF64(values) = output.primitives()[0].attributes()[1].payload.as_ref()
+        let Payload::DenseF64(values) = output.primitives()[0]
+            .attributes()
+            .get(1)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!()
         };
@@ -543,8 +560,12 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
                 output.primitives()[index].attributes()[0].payload.as_ref(),
                 source.primitives()[index].attributes()[0].payload.as_ref()
             ));
-            let Payload::DenseF64(position) =
-                output.primitives()[index].attributes()[0].payload.as_ref()
+            let Payload::DenseF64(position) = output.primitives()[index]
+                .attributes()
+                .get(0)
+                .unwrap()
+                .payload
+                .as_ref()
             else {
                 panic!()
             };
@@ -555,8 +576,12 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
                     .collect::<Vec<_>>(),
                 [0.0_f64, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0].map(f64::to_bits)
             );
-            let Payload::DenseF64(normals) =
-                output.primitives()[index].attributes()[1].payload.as_ref()
+            let Payload::DenseF64(normals) = output.primitives()[index]
+                .attributes()
+                .get(1)
+                .unwrap()
+                .payload
+                .as_ref()
             else {
                 panic!()
             };
@@ -865,7 +890,13 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                     primitive.as_ref().indices(),
                     Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..])
                 );
-                let Payload::DenseF64(values) = primitive.as_ref().attributes()[2].payload.as_ref()
+                let Payload::DenseF64(values) = primitive
+                    .as_ref()
+                    .attributes()
+                    .get(2)
+                    .unwrap()
+                    .payload
+                    .as_ref()
                 else {
                     panic!()
                 };
@@ -1100,7 +1131,12 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         // Changed field descriptors and Tangent payload; Position, three Normals, and UV keep actual aliases.
         assert_eq!(work, planned_work);
         check_relations(output);
-        let Payload::DenseF64(values) = output.primitives()[0].attributes()[4].payload.as_ref()
+        let Payload::DenseF64(values) = output.primitives()[0]
+            .attributes()
+            .get(4)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!()
         };
@@ -1215,7 +1251,12 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         indices,
         values,
         default: output_default,
-    } = output.primitives()[0].attributes()[2].payload.as_ref()
+    } = output.primitives()[0]
+        .attributes()
+        .get(2)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
@@ -1242,11 +1283,23 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
             .collect::<Vec<_>>(),
         default.map(f64::to_bits)
     );
-    let Payload::DenseU32(corner) = output.primitives()[0].attributes()[3].payload.as_ref() else {
+    let Payload::DenseU32(corner) = output.primitives()[0]
+        .attributes()
+        .get(3)
+        .unwrap()
+        .payload
+        .as_ref()
+    else {
         panic!()
     };
     assert_eq!(corner, &[7, 8, 9, 7, 9, 10]);
-    let Payload::DenseI32(face) = output.primitives()[0].attributes()[4].payload.as_ref() else {
+    let Payload::DenseI32(face) = output.primitives()[0]
+        .attributes()
+        .get(4)
+        .unwrap()
+        .payload
+        .as_ref()
+    else {
         panic!()
     };
     assert_eq!(face, &[-9, -9]);
@@ -1273,12 +1326,21 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
             &[0.0, 0.0, 1.0].repeat(3),
         ))),
     });
+    attributes.push(StoredAttribute {
+        source_origin: None,
+        semantic: Semantic::Custom(TextRange(TableRange::new(0, 9))),
+        tangent_conventions: None,
+        domain: AttributeDomain::Vertex,
+        lanes: 1,
+        element_count: 3,
+        payload: fixtures.field(Payload::DenseU32(vec![7, 11, 13])),
+    });
     data.primitives[0] = fixtures.primitive(
         data.primitives[0].view(),
         None,
         None,
         attributes,
-        Vec::new(),
+        b"keep:name".to_vec(),
     );
     let source = fixtures.finish(data);
     let mut edits = requests(1);
@@ -1313,11 +1375,12 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         source.directory_backing
     );
     assert_ne!(
-        [
-            first.primitives()[0].attributes().as_ptr() as usize,
-            first.primitives()[0].names().as_ptr() as usize
-        ],
+        first.primitives()[0].field_backings(),
         source.primitives()[0].fields_backing
+    );
+    assert_eq!(
+        &first.primitives()[0].field_backings()[2..],
+        &source.primitives()[0].fields_backing[2..],
     );
 
     drop(source);
@@ -1344,31 +1407,52 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         first.directory_backing
     );
     assert_ne!(
-        [
-            second.primitives()[0].attributes().as_ptr() as usize,
-            second.primitives()[0].names().as_ptr() as usize
-        ],
+        second.primitives()[0].field_backings(),
         first.primitives()[0].fields_backing
+    );
+    assert_eq!(
+        &second.primitives()[0].field_backings()[2..],
+        &first.primitives()[0].fields_backing[2..],
     );
 
     drop(first);
 
     // Retired field backings and the replaced Normal payload are released; directory/Position stay.
 
-    let Payload::DenseF64(position) = second.primitives()[0].attributes()[0].payload.as_ref()
+    let Payload::DenseF64(position) = second.primitives()[0]
+        .attributes()
+        .get(0)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!()
     };
     assert_eq!(position[1].to_bits(), (-0.0_f64).to_bits());
-    let Payload::DenseF64(normals) = second.primitives()[0].attributes()[1].payload.as_ref() else {
+    let Payload::DenseF64(normals) = second.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
+        .payload
+        .as_ref()
+    else {
         panic!()
     };
     assert_eq!(&normals[..], &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    let (custom, names) = second.primitives()[0].attribute(2).unwrap();
+    let Semantic::Custom(name) = custom.semantic else {
+        panic!("custom declaration changed");
+    };
+    assert_eq!(name.get(names), Some("keep:name"));
+    let Payload::DenseU32(values) = custom.payload.as_ref() else {
+        panic!("custom payload changed");
+    };
+    assert_eq!(values, &[7, 11, 13]);
     drop(second);
 }
 
 #[test]
-fn removing_or_replacing_namespaced_tangents_compacts_surviving_names() {
+fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_custom_fields() {
     for replace in [false, true] {
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
@@ -1425,7 +1509,7 @@ fn removing_or_replacing_namespaced_tangents_compacts_surviving_names() {
         )
         .unwrap();
         let custom_local = if replace { 2 } else { 1 };
-        assert_eq!(plan.mapping(0).name_bytes, custom.len());
+        assert_eq!(plan.mapping(0).primary_name_bytes, 0);
         assert_eq!(plan.output_attribute(0, 1), replace.then_some(1));
         assert_eq!(plan.output_attribute(0, 2), Some(custom_local));
         let planned_work = plan.work();
@@ -1434,18 +1518,23 @@ fn removing_or_replacing_namespaced_tangents_compacts_surviving_names() {
         let output = fixtures::apply_geometry_changes(source.data, changes);
         assert_eq!(work, planned_work);
         let primitive = &output.primitives()[0];
-        assert_eq!(primitive.names(), custom);
-        assert!(primitive.names_owner().is_some());
-        assert_ne!(
-            primitive.names().as_ptr() as usize,
-            facts.primitives()[0].fields_backing[1],
+        assert!(primitive.primary().names().is_empty());
+        assert!(primitive.primary().names_owner().is_none());
+        assert_eq!(
+            &primitive.field_backings()[2..],
+            &facts.primitives()[0].fields_backing[2..],
         );
-        let attribute = &primitive.attributes()[custom_local as usize];
+        let (attribute, names) = primitive.attribute(custom_local as usize).unwrap();
+        assert_eq!(names, custom);
+        assert_eq!(
+            names.as_ptr() as usize,
+            facts.primitives()[0].fields_backing[3]
+        );
         let Semantic::Custom(name) = attribute.semantic else {
             panic!("surviving custom semantic changed");
         };
         assert_eq!(name.0.start(), 0);
-        assert_eq!(name.get(primitive.names()), Some("keep:name"));
+        assert_eq!(name.get(names), Some("keep:name"));
         assert!(std::ptr::eq(
             attribute.payload.as_ref(),
             facts.primitives()[0].attributes()[2].payload.as_ref(),
@@ -1456,6 +1545,6 @@ fn removing_or_replacing_namespaced_tangents_compacts_surviving_names() {
             panic!("surviving custom payload changed");
         };
         assert_eq!(values, &[7, 11, 13]);
-        assert_eq!(name.get(primitive.names()), Some("keep:name"));
+        assert_eq!(name.get(names), Some("keep:name"));
     }
 }

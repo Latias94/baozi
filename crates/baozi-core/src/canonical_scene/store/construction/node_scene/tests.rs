@@ -868,7 +868,7 @@ fn published_primitive_id_order_matches_logical_enumeration_across_in_place_edit
         .read_geometry()
         .primitives()
         .iter()
-        .map(|primitive| primitive.attributes().as_ptr())
+        .map(|primitive| primitive.field_backings())
         .collect();
     let edited = publish_space_edit_for_test(
         &mut source,
@@ -892,7 +892,7 @@ fn published_primitive_id_order_matches_logical_enumeration_across_in_place_edit
             .read_geometry()
             .primitives()
             .iter()
-            .map(|primitive| primitive.attributes().as_ptr())
+            .map(|primitive| primitive.field_backings())
             .collect::<Vec<_>>(),
         fields
     );

@@ -472,9 +472,15 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
-The preparation action contract is `typed-scene-preparation-actions/v33`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v34`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning a storage handle introduces no numerical micro-actions.
+Version34 shares the independent nonspatial descriptor block on Normal/Tangent edits without
+topology origins. Spatial dependency discovery and planning inspect only the bounded spatial
+prefix and exact requested UV; deleted custom-field traversal, descriptor writes and payload-handle
+visits add no compensating work. Real topology projection and metadata remapping retain their
+actual actions. Both descriptor blocks and their independent text owners require physical
+admission before fresh allocation; empty secondary blocks allocate no owner.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
 topology summary and consume no discovery actions; the deleted per-primitive scan is not charged.
 Eligible indexed Smooth normals publish one row per fully covered vertex instead of repeating

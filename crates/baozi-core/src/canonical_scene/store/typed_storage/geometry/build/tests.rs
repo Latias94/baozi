@@ -176,24 +176,36 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
     assert_eq!(geometry.names(), b"mesh");
     let first = &geometry.primitives()[0];
     let second = &geometry.primitives()[1];
-    assert_eq!(first.names(), b"test:first");
-    assert_eq!(second.names(), b"test:second");
+    assert_eq!(first.attribute(1).unwrap().1, b"test:first");
+    assert_eq!(second.attribute(1).unwrap().1, b"test:second");
     assert_eq!(first.attributes().len(), 2);
     assert_eq!(second.attributes().len(), 2);
-    assert_ne!(first.attributes().as_ptr(), second.attributes().as_ptr());
-    assert_ne!(first.names().as_ptr(), second.names().as_ptr());
+    let first_backings = first.field_backings();
+    let second_backings = second.field_backings();
+    for backing in [0, 2, 3] {
+        assert_ne!(first_backings[backing], second_backings[backing]);
+    }
     for primitive in [first, second] {
+        assert_eq!(primitive.primary().attributes().len(), 1);
+        assert!(primitive.primary().names().is_empty());
+        assert!(primitive.primary().names_owner().is_none());
+        let secondary = primitive.secondary().unwrap().as_ref();
+        assert_eq!(secondary.attributes().len(), 1);
+        let (attribute, names) = primitive.attribute(1).unwrap();
         assert_eq!(
-            primitive.names_owner().unwrap().as_ref().as_ptr(),
-            primitive.names().as_ptr(),
+            secondary.names_owner().unwrap().as_ref().as_ptr(),
+            names.as_ptr(),
         );
-        let StoredAttributeSemantic::Custom(name) = primitive.attributes()[1].semantic else {
+        assert!(std::ptr::eq(attribute, &secondary.attributes()[0]));
+        let StoredAttributeSemantic::Custom(name) = attribute.semantic else {
             panic!("custom semantic changed representation");
         };
         assert_eq!(name.0.start(), 0);
-        assert_eq!(name.0.len(), primitive.names().len());
+        assert_eq!(name.0.len(), names.len());
     }
-    let StoredAttributePayload::DenseF64(values) = first.attributes()[0].payload.as_ref() else {
+    let StoredAttributePayload::DenseF64(values) =
+        first.attributes().get(0).unwrap().payload.as_ref()
+    else {
         panic!("position changed precision");
     };
     assert_eq!(
@@ -585,8 +597,9 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
             expected_indices.is_some() || expected_polygons.is_some(),
         );
         assert!(primitive.attributes().is_empty());
-        assert!(primitive.names().is_empty());
-        assert!(primitive.names_owner().is_none());
+        assert!(primitive.primary().names().is_empty());
+        assert!(primitive.primary().names_owner().is_none());
+        assert!(primitive.secondary().is_none());
         assert_eq!(geometry.attribute_count(), 0);
 
         drop(geometry);

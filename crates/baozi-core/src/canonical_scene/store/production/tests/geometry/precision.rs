@@ -1,4 +1,5 @@
 use super::*;
+use crate::canonical_scene::store::typed_storage::StoredAttributeSemantic;
 
 #[test]
 fn precision_contract_f64_builtins_reject_nonfinite_dense_sparse_and_default_writes() {
@@ -314,8 +315,12 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         &[],
     );
     let storage = &retained;
-    let StoredAttributePayload::DenseF32(values) =
-        storage.primitives()[0].attributes()[1].payload.as_ref()
+    let StoredAttributePayload::DenseF32(values) = storage.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("F32 dense")
     };
@@ -326,8 +331,12 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
             .collect::<Vec<_>>(),
         f32_values.map(f32::to_bits)
     );
-    let StoredAttributePayload::DenseF64(values) =
-        storage.primitives()[0].attributes()[2].payload.as_ref()
+    let StoredAttributePayload::DenseF64(values) = storage.primitives()[0]
+        .attributes()
+        .get(2)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("F64 dense")
     };
@@ -338,14 +347,22 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
             .collect::<Vec<_>>(),
         f64_values.map(f64::to_bits)
     );
-    let StoredAttributePayload::DenseU32(values) =
-        storage.primitives()[0].attributes()[3].payload.as_ref()
+    let StoredAttributePayload::DenseU32(values) = storage.primitives()[0]
+        .attributes()
+        .get(3)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("U32 dense")
     };
     assert_eq!(values, &u32_values);
-    let StoredAttributePayload::DenseI32(values) =
-        storage.primitives()[0].attributes()[4].payload.as_ref()
+    let StoredAttributePayload::DenseI32(values) = storage.primitives()[0]
+        .attributes()
+        .get(4)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("I32 dense")
     };
@@ -354,7 +371,12 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         indices,
         values,
         default,
-    } = storage.primitives()[0].attributes()[5].payload.as_ref()
+    } = storage.primitives()[0]
+        .attributes()
+        .get(5)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("F32 sparse")
     };
@@ -365,7 +387,12 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         indices,
         values,
         default,
-    } = storage.primitives()[0].attributes()[6].payload.as_ref()
+    } = storage.primitives()[0]
+        .attributes()
+        .get(6)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("F64 sparse")
     };
@@ -376,7 +403,12 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         indices,
         values,
         default,
-    } = storage.primitives()[0].attributes()[7].payload.as_ref()
+    } = storage.primitives()[0]
+        .attributes()
+        .get(7)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("U32 sparse")
     };
@@ -387,7 +419,12 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
         indices,
         values,
         default,
-    } = storage.primitives()[0].attributes()[8].payload.as_ref()
+    } = storage.primitives()[0]
+        .attributes()
+        .get(8)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("I32 sparse")
     };
@@ -396,9 +433,22 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
     assert_eq!(default, &[i32::MAX]);
     assert_eq!(storage.primitives()[0].attributes()[8].element_count, 3);
     assert_eq!(
-        storage.primitives()[0].names(),
+        storage.primitives()[0]
+            .secondary()
+            .unwrap()
+            .as_ref()
+            .names(),
         b"ply:aply:bply:cply:dply:eply:fply:gply:h"
     );
+    for (local, expected) in (1..9).zip([
+        "ply:a", "ply:b", "ply:c", "ply:d", "ply:e", "ply:f", "ply:g", "ply:h",
+    ]) {
+        let (attribute, names) = storage.primitives()[0].attribute(local).unwrap();
+        let StoredAttributeSemantic::Custom(name) = attribute.semantic else {
+            panic!("custom field semantic")
+        };
+        assert_eq!(name.get(names), Some(expected));
+    }
 }
 
 #[test]
@@ -448,7 +498,12 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
             indices,
             values,
             default: stored_default,
-        } = storage.primitives()[0].attributes()[0].payload.as_ref()
+        } = storage.primitives()[0]
+            .attributes()
+            .get(0)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("empty sparse field")
         };

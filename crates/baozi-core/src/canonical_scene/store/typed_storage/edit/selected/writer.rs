@@ -16,13 +16,18 @@ where
 {
     let mapping = plan.mapping(index);
     let source = &plan.source.primitives()[mapping.row];
+    let primary = source.primary();
     let edit = &plan.edits[index];
-    let share_names = mapping.name_bytes == source.names().len();
+    let share_names = mapping.primary_name_bytes == primary.names().len();
     let capacities = [
-        capacity::<StoredAttribute, StoreRuntimeError<D>>(mapping.output_count)
+        capacity::<StoredAttribute, StoreRuntimeError<D>>(mapping.primary_output_count)
             .map_err(map_build)?,
-        capacity::<u8, StoreRuntimeError<D>>(if share_names { 0 } else { mapping.name_bytes })
-            .map_err(map_build)?,
+        capacity::<u8, StoreRuntimeError<D>>(if share_names {
+            0
+        } else {
+            mapping.primary_name_bytes
+        })
+        .map_err(map_build)?,
     ];
     execution
         .try_retain_storage_prepared::<_, _, std::convert::Infallible, 1>(
@@ -31,7 +36,7 @@ where
             0,
             |execution| {
                 let mut attributes = super::super::allocate(capacities[0]).map_err(map_build)?;
-                let names = if share_names || mapping.name_bytes == 0 {
+                let names = if share_names || mapping.primary_name_bytes == 0 {
                     let mut names = Vec::new();
                     Writer::new(
                         &mut attributes,
@@ -39,10 +44,10 @@ where
                         capacities,
                         execution,
                     )
-                    .write_attributes(source, edit)
+                    .write_primary(primary, edit)
                     .map_err(map_build)?;
                     if share_names {
-                        source
+                        primary
                             .names_owner()
                             .map(|owner| execution.try_share_storage(owner))
                             .transpose()?
@@ -58,7 +63,8 @@ where
                                 0,
                                 0,
                                 |execution| {
-                                    execution.charge_semantic_bytes(mapping.name_bytes as u64)?;
+                                    execution
+                                        .charge_semantic_bytes(mapping.primary_name_bytes as u64)?;
                                     let mut names =
                                         super::super::allocate(capacities[1]).map_err(map_build)?;
                                     Writer::new(
@@ -67,7 +73,7 @@ where
                                         capacities,
                                         execution,
                                     )
-                                    .write_attributes(source, edit)
+                                    .write_primary(primary, edit)
                                     .map_err(map_build)?;
                                     let bytes = finish(&names, capacities[1]).map_err(map_build)?;
                                     Ok((names, bytes))
@@ -78,6 +84,13 @@ where
                     )
                 };
                 let bytes = finish(&attributes, capacities[0]).map_err(map_build)?;
+                let secondary = match source.secondary() {
+                    Some(owner) if mapping.project_secondary => {
+                        Some(retain_secondary(owner.as_ref(), edit, execution)?)
+                    }
+                    Some(owner) => Some(execution.try_share_storage(owner)?),
+                    None => None,
+                };
                 let mut row = source.view();
                 let topology = if let Some(origins) = edit.origins {
                     let count = origins
@@ -98,8 +111,13 @@ where
                 };
                 execution
                     .run_unit(|| {
-                        StoredPrimitive::new(row, topology, attributes, names)
-                            .map(|primitive| (primitive, bytes))
+                        StoredPrimitive::new(
+                            row,
+                            topology,
+                            StoredAttributeBlock::new(attributes, names),
+                            secondary,
+                        )
+                        .map(|primitive| (primitive, bytes))
                     })?
                     .map_err(map_build)
             },
@@ -142,9 +160,9 @@ where
         }
     }
 
-    fn write_attributes(
+    fn write_primary(
         mut self,
-        source: &StoredPrimitive,
+        source: &StoredAttributeBlock,
         edit: &SceneGeometryReplacement<'_>,
     ) -> EditResult<(), StoreRuntimeError<D>> {
         for attribute in AttributeOutputs::new(source.attributes(), edit) {
@@ -155,7 +173,7 @@ where
 
     fn attribute(
         &mut self,
-        source: &StoredPrimitive,
+        source: &StoredAttributeBlock,
         attribute: AttributeOutput<'_>,
         edit: &SceneGeometryReplacement<'_>,
     ) -> EditResult<(), StoreRuntimeError<D>> {
@@ -235,7 +253,7 @@ where
 
     fn name(
         &mut self,
-        source: &StoredPrimitive,
+        source: &StoredAttributeBlock,
         name: TextRange,
     ) -> EditResult<TextRange, StoreRuntimeError<D>> {
         let Some(names) = self.names.as_mut() else {
@@ -262,6 +280,52 @@ where
         }
         Ok(TextRange(TableRange::new(start, bytes.len())))
     }
+}
+
+fn retain_secondary<O, PP, U, D>(
+    source: &StoredAttributeBlock,
+    edit: &SceneGeometryReplacement<'_>,
+    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+) -> Result<SharedRetainedStorage<StoredAttributeBlock>, StoreRuntimeError<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    let plan = capacity::<StoredAttribute, StoreRuntimeError<D>>(source.attributes().len())
+        .map_err(map_build)?;
+    execution
+        .try_retain_storage_prepared::<_, _, std::convert::Infallible, 1>(
+            [plan],
+            0,
+            0,
+            |execution| {
+                let mut attributes = super::super::allocate(plan).map_err(map_build)?;
+                let mut writer = Writer::new(
+                    &mut attributes,
+                    None,
+                    [
+                        plan,
+                        capacity::<u8, StoreRuntimeError<D>>(0).map_err(map_build)?,
+                    ],
+                    execution,
+                );
+                for attribute in source.attributes() {
+                    writer
+                        .attribute(source, AttributeOutput::Source(attribute), edit)
+                        .map_err(map_build)?;
+                }
+                let names = source
+                    .names_owner()
+                    .map(|owner| execution.try_share_storage(owner))
+                    .transpose()?;
+                let bytes = finish(&attributes, plan).map_err(map_build)?;
+                Ok((StoredAttributeBlock::new(attributes, names), bytes))
+            },
+            |built, _| Ok(built),
+        )
+        .map_err(StoreOutputStorageBuildError::into_runtime)
 }
 
 fn retain_topology<O, PP, U, D>(

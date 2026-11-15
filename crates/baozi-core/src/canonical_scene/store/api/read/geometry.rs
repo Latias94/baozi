@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fmt;
 use std::num::NonZeroU32;
 
@@ -7,7 +8,7 @@ use super::super::super::typed_storage::{
     StoredTangentEncoding,
 };
 use super::{ValidatedScene, checked_index};
-use crate::attribute::AttributeDomain;
+use crate::attribute::{AttributeDomain, AttributeSemanticKind};
 use crate::geometry::TopologyKind;
 use crate::identity::{
     AttributeId, LogicalMeshId, MeshInstanceId, PrimitiveId, SceneEntityKind, SceneLookupError,
@@ -154,12 +155,15 @@ pub struct AttributeRef<'s> {
 
 impl<'s> AttributeRef<'s> {
     fn from_stored(primitive: PrimitiveRef<'s>, local: usize) -> Self {
-        let owner = primitive.read();
+        let (attribute, names) = primitive
+            .read()
+            .attribute(local)
+            .expect("validated attribute row exists");
         Self {
             primitive,
             local,
-            attribute: &owner.attributes()[local],
-            names: owner.names(),
+            attribute,
+            names,
         }
     }
 
@@ -534,14 +538,36 @@ impl<'s> PrimitiveRef<'s> {
     ) -> impl ExactSizeIterator<Item = AttributeRef<'s>> + DoubleEndedIterator + Clone + 's {
         (0..self.read().attributes().len()).map(move |local| AttributeRef::from_stored(self, local))
     }
-    /// Looks up an exact semantic/domain pair in O(attribute count), without copying its values.
+    /// Looks up an exact semantic/domain pair by binary search, without copying its values.
+    /// Position, Normal and Tangent search only their bounded primary descriptor block.
     pub fn attribute(
         self,
         semantic: AttributeSemanticRef<'_>,
         domain: AttributeDomain,
     ) -> Option<AttributeRef<'s>> {
-        self.attributes()
-            .find(|attribute| attribute.semantic() == semantic && attribute.domain() == domain)
+        let owner = self.read();
+        let (block, offset) = match semantic {
+            AttributeSemanticRef::Position
+            | AttributeSemanticRef::Normal
+            | AttributeSemanticRef::Tangent => (owner.primary(), 0),
+            _ => (
+                owner.secondary()?.as_ref(),
+                owner.primary().attributes().len(),
+            ),
+        };
+        let names = if matches!(semantic, AttributeSemanticRef::Custom(_)) {
+            block.names()
+        } else {
+            &[]
+        };
+        let local = block
+            .attributes()
+            .binary_search_by(|attribute| {
+                compare_attribute_semantic(attribute.semantic, semantic, names)
+                    .then_with(|| attribute.domain.cmp(&domain))
+            })
+            .ok()?;
+        Some(AttributeRef::from_stored(self, offset + local))
     }
     /// Returns the Vertex-domain position attribute.
     pub fn positions(self) -> Option<AttributeRef<'s>> {
@@ -555,6 +581,47 @@ impl<'s> PrimitiveRef<'s> {
     pub fn texcoords(self, set: u32, domain: AttributeDomain) -> Option<AttributeRef<'s>> {
         self.attribute(AttributeSemanticRef::Texcoord(set), domain)
     }
+}
+
+fn compare_attribute_semantic(
+    stored: StoredAttributeSemantic,
+    requested: AttributeSemanticRef<'_>,
+    names: &[u8],
+) -> Ordering {
+    use AttributeSemanticKind as K;
+    use AttributeSemanticRef as R;
+    use StoredAttributeSemantic as S;
+
+    let stored_kind = match stored {
+        S::Position => K::Position,
+        S::Normal => K::Normal,
+        S::Tangent => K::Tangent,
+        S::Texcoord(_) => K::Texcoord,
+        S::Color(_) => K::Color,
+        S::SmoothingGroup => K::SmoothingGroup,
+        S::Custom(_) => K::Custom,
+    };
+    let requested_kind = match requested {
+        R::Position => K::Position,
+        R::Normal => K::Normal,
+        R::Tangent => K::Tangent,
+        R::Texcoord(_) => K::Texcoord,
+        R::Color(_) => K::Color,
+        R::SmoothingGroup => K::SmoothingGroup,
+        R::Custom(_) => K::Custom,
+    };
+    stored_kind
+        .cmp(&requested_kind)
+        .then_with(|| match (stored, requested) {
+            (S::Texcoord(stored), R::Texcoord(requested))
+            | (S::Color(stored), R::Color(requested)) => stored.cmp(&requested),
+            (S::Custom(stored), R::Custom(requested)) => stored
+                .get(names)
+                .expect("validated attribute semantic name exists")
+                .as_bytes()
+                .cmp(requested.as_bytes()),
+            _ => Ordering::Equal,
+        })
 }
 
 /// One mesh placement. Following its node or mesh does not allocate or repeat lookup checks.

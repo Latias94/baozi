@@ -528,7 +528,7 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
             .id();
         let generation = scene.generation();
         let geometry = scene.as_node_scene().read_geometry();
-        let geometry_backing = geometry.primitives()[0].attributes().as_ptr();
+        let geometry_backing = geometry.primitives()[0].field_backings();
         let bits = f64_bits(geometry);
         let morph_bits: Vec<_> = scene
             .as_node_scene()
@@ -555,9 +555,7 @@ fn common_normal_change_refuses_preserved_tangent_and_its_morph_before_publicati
         );
         assert_eq!(
             geometry_backing,
-            scene.as_node_scene().read_geometry().primitives()[0]
-                .attributes()
-                .as_ptr()
+            scene.as_node_scene().read_geometry().primitives()[0].field_backings()
         );
 
         drop(scene);
@@ -625,9 +623,7 @@ fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload()
         .read_geometry()
         .logical_meshes()
         .as_ptr();
-    let fields = scene.as_node_scene().read_geometry().primitives()[0]
-        .attributes()
-        .as_ptr();
+    let fields = scene.as_node_scene().read_geometry().primitives()[0].field_backings();
     let position_payload = std::ptr::from_ref(
         scene.as_node_scene().read_geometry().primitives()[0].attributes()[0]
             .payload
@@ -656,7 +652,7 @@ fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload()
     assert!(stored.mesh_instances.is_empty());
     let geometry = scene.as_node_scene().read_geometry();
     assert_eq!(geometry.logical_meshes().as_ptr(), directory);
-    assert_ne!(geometry.primitives()[0].attributes().as_ptr(), fields);
+    assert_ne!(geometry.primitives()[0].field_backings(), fields);
     assert_eq!(
         std::ptr::from_ref(geometry.primitives()[0].attributes()[0].payload.as_ref()),
         position_payload

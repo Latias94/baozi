@@ -164,7 +164,7 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
         if !self.layout.contains(canonical, |primitive, local| {
             self.geometry
                 .primitive_attributes(primitive as usize)
-                .is_some_and(|attributes| attributes.get(local as usize).is_some())
+                .is_some_and(|attributes| (local as usize) < attributes.len())
         }) {
             return Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner });
         }

@@ -172,7 +172,9 @@ fn tangent_schema_identity_is_borrowed_from_geometry_and_committed_per_attribute
     );
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let name_pool = scene.as_node_scene().read_geometry().primitives()[0]
-        .names()
+        .attribute(1)
+        .unwrap()
+        .1
         .as_ptr_range();
     let allocations = allocation_counter::measure(|| {
         let declarations = scene

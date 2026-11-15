@@ -12,10 +12,13 @@ use baozi_operation::{
 
 use super::super::build::{allocate, append, backing_bytes, capacity, finish, push};
 use super::super::finite::FiniteScalarPool;
-use super::super::indices::{GeometryU32Pool, StoredPrimitive, StoredTopologyPayload};
+use super::super::indices::{
+    GeometryU32Pool, StoredAttributeBlock, StoredPrimitive, StoredTopologyPayload,
+};
 use super::super::{
     GeometryChanges, GeometryDirectory, GeometryStorage, StoredAttribute, StoredAttributePayload,
-    StoredLogicalMesh, StoredMeshInstance, StoredPrimitiveView,
+    StoredAttributeSemantic, StoredLogicalMesh, StoredMeshInstance, StoredPrimitiveView,
+    StoredTangentBasis, StoredTangentEncoding, TableRange, TextRange,
 };
 use super::{PrimitiveTable, PrimitiveTableBuilder, PrimitiveTableStats};
 use crate::canonical_scene::store::construction::{
@@ -149,9 +152,10 @@ pub(in crate::canonical_scene::store) struct PrimitiveFacts {
     row: StoredPrimitiveView,
     topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
     attributes: Vec<StoredAttribute>,
-    names: Vec<u8>,
+    primary_count: usize,
+    names: [Vec<u8>; 2],
     pub(in crate::canonical_scene::store) owner_backing: usize,
-    pub(in crate::canonical_scene::store) fields_backing: [usize; 2],
+    pub(in crate::canonical_scene::store) fields_backing: [usize; 4],
 }
 
 impl PrimitiveFacts {
@@ -159,8 +163,13 @@ impl PrimitiveFacts {
         &self.attributes
     }
 
-    pub(in crate::canonical_scene::store) fn names(&self) -> &[u8] {
-        &self.names
+    pub(in crate::canonical_scene::store) fn attribute(
+        &self,
+        local: usize,
+    ) -> Option<(&StoredAttribute, &[u8])> {
+        let attribute = self.attributes.get(local)?;
+        let names = &self.names[usize::from(local >= self.primary_count)];
+        Some((attribute, names))
     }
 
     pub(in crate::canonical_scene::store) fn topology_payload(
@@ -214,12 +223,14 @@ pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage
                     row: row.view(),
                     topology,
                     attributes,
-                    names: row.names().to_vec(),
-                    owner_backing: row as *const StoredPrimitive as usize,
-                    fields_backing: [
-                        row.attributes().as_ptr() as usize,
-                        row.names().as_ptr() as usize,
+                    primary_count: row.primary().attributes().len(),
+                    names: [
+                        row.primary().names().to_vec(),
+                        row.secondary()
+                            .map_or_else(Vec::new, |owner| owner.as_ref().names().to_vec()),
                     ],
+                    owner_backing: row as *const StoredPrimitive as usize,
+                    fields_backing: row.field_backings(),
                 });
             }
             Ok::<_, StoreRuntimeError<Dimension>>(GeometryFacts {
@@ -454,34 +465,108 @@ impl GeometryFixtures {
         row: StoredPrimitiveView,
         indices: Option<&[u32]>,
         polygon_sizes: Option<&[u32]>,
-        attributes: Vec<StoredAttribute>,
+        mut attributes: Vec<StoredAttribute>,
         names: Vec<u8>,
     ) -> StoredPrimitive {
         let topology = self.topology(row.vertex_count, indices, polygon_sizes);
-        let names = if names.is_empty() {
+        let primary_count = attributes
+            .iter()
+            .take_while(|attribute| {
+                matches!(
+                    attribute.semantic,
+                    StoredAttributeSemantic::Position
+                        | StoredAttributeSemantic::Normal
+                        | StoredAttributeSemantic::Tangent
+                )
+            })
+            .count();
+        let mut secondary_attributes = attributes.split_off(primary_count);
+        let primary_names = self.attribute_names(&mut attributes, &names);
+        let secondary_names = self.attribute_names(&mut secondary_attributes, &names);
+        let secondary = if secondary_attributes.is_empty() {
             None
         } else {
-            let plan = capacity::<u8>(names.len() as u64).unwrap();
+            let count = secondary_attributes.len() as u64;
+            let plan = capacity::<StoredAttribute>(count).unwrap();
             Some(
                 self.operation
                     .with_output_execution(|execution| {
                         execution.try_retain_storage::<_, Infallible, 1>(
                             [plan],
-                            names.len() as u64,
+                            count,
                             0,
                             |control| {
                                 let mut retained =
                                     allocate::<_, StoreRuntimeError<Dimension>>(plan).unwrap();
-                                append(&mut retained, plan, &names, control).unwrap();
+                                for attribute in secondary_attributes {
+                                    push(&mut retained, plan, attribute, control).unwrap();
+                                }
                                 let bytes = finish::<_, Infallible>(&retained, plan).unwrap();
-                                Ok((retained, bytes))
+                                Ok((StoredAttributeBlock::new(retained, secondary_names), bytes))
                             },
                         )
                     })
                     .unwrap(),
             )
         };
-        StoredPrimitive::new::<Infallible>(row, topology, attributes, names).unwrap()
+        // The primary input is copied into admitted backing by storage(), like the input rows.
+        StoredPrimitive::new::<Infallible>(
+            row,
+            topology,
+            StoredAttributeBlock::new(attributes, primary_names),
+            secondary,
+        )
+        .unwrap()
+    }
+
+    fn attribute_names(
+        &mut self,
+        attributes: &mut [StoredAttribute],
+        source: &[u8],
+    ) -> Option<SharedRetainedStorage<Vec<u8>>> {
+        let count = attributes
+            .iter_mut()
+            .flat_map(attribute_text_ranges)
+            .flatten()
+            .try_fold(0_usize, |count, range| count.checked_add(range.0.len()))
+            .unwrap();
+        if count == 0 {
+            for range in attributes
+                .iter_mut()
+                .flat_map(attribute_text_ranges)
+                .flatten()
+            {
+                *range = TextRange(TableRange::new(0, 0));
+            }
+            return None;
+        }
+        let plan = capacity::<u8>(count as u64).unwrap();
+        Some(
+            self.operation
+                .with_output_execution(|execution| {
+                    execution.try_retain_storage::<_, Infallible, 1>(
+                        [plan],
+                        count as u64,
+                        0,
+                        |control| {
+                            let mut retained =
+                                allocate::<_, StoreRuntimeError<Dimension>>(plan).unwrap();
+                            for range in attributes
+                                .iter_mut()
+                                .flat_map(attribute_text_ranges)
+                                .flatten()
+                            {
+                                let bytes = range.0.get(source).unwrap();
+                                *range =
+                                    TextRange(append(&mut retained, plan, bytes, control).unwrap());
+                            }
+                            let bytes = finish::<_, Infallible>(&retained, plan).unwrap();
+                            Ok((retained, bytes))
+                        },
+                    )
+                })
+                .unwrap(),
+        )
     }
 
     pub(in crate::canonical_scene::store) fn storage(
@@ -539,9 +624,10 @@ impl GeometryFixtures {
                         >(row_plan)
                         .unwrap();
                         for source in data.primitives {
-                            let plan =
-                                capacity::<StoredAttribute>(source.attributes().len() as u64)
-                                    .unwrap();
+                            let plan = capacity::<StoredAttribute>(
+                                source.primary().attributes().len() as u64,
+                            )
+                            .unwrap();
                             let primitive = execution
                                 .try_retain_storage_prepared::<_, _, Infallible, 1>(
                                     [plan],
@@ -551,7 +637,7 @@ impl GeometryFixtures {
                                         let mut attributes =
                                             allocate::<_, StoreRuntimeError<Dimension>>(plan)
                                                 .unwrap();
-                                        for attribute in source.attributes() {
+                                        for attribute in source.primary().attributes() {
                                             let payload =
                                                 execution.try_share_storage(&attribute.payload)?;
                                             push(
@@ -572,7 +658,12 @@ impl GeometryFixtures {
                                             .unwrap();
                                         }
                                         let names = source
+                                            .primary()
                                             .names_owner()
+                                            .map(|owner| execution.try_share_storage(owner))
+                                            .transpose()?;
+                                        let secondary = source
+                                            .secondary()
                                             .map(|owner| execution.try_share_storage(owner))
                                             .transpose()?;
                                         let topology = source
@@ -584,8 +675,8 @@ impl GeometryFixtures {
                                         let primitive = StoredPrimitive::new::<Infallible>(
                                             source.view(),
                                             topology,
-                                            attributes,
-                                            names,
+                                            StoredAttributeBlock::new(attributes, names),
+                                            secondary,
                                         )
                                         .unwrap();
                                         Ok((primitive, bytes))
@@ -622,6 +713,27 @@ impl GeometryFixtures {
     pub(in crate::canonical_scene::store) fn finish_value<T>(self, value: T) -> T {
         finish_output(self.operation, value)
     }
+}
+
+fn attribute_text_ranges(attribute: &mut StoredAttribute) -> [Option<&mut TextRange>; 3] {
+    let semantic = match &mut attribute.semantic {
+        StoredAttributeSemantic::Custom(name) => Some(name),
+        _ => None,
+    };
+    let (basis, encoding) = match &mut attribute.tangent_conventions {
+        Some(conventions) => (
+            match &mut conventions.basis {
+                StoredTangentBasis::Namespaced { name, .. } => Some(name),
+                _ => None,
+            },
+            match &mut conventions.encoding {
+                StoredTangentEncoding::Namespaced { name, .. } => Some(name),
+                _ => None,
+            },
+        ),
+        None => (None, None),
+    };
+    [semantic, basis, encoding]
 }
 
 fn payload_backing(value: &StoredAttributePayload, plans: [CapacityPlan; 3]) -> u64 {

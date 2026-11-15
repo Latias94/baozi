@@ -97,7 +97,7 @@ fn assert_released(output: &Output, opened: u64, changed: usize, reconstructions
     assert!(output.import_evidence.loss_evidence().is_empty());
     assert_eq!(
         output.metrics.postprocess_work_action_contract,
-        Some("typed-scene-preparation-actions/v33")
+        Some("typed-scene-preparation-actions/v34")
     );
     assert_eq!(output.metrics.opened_assets, opened);
     assert_eq!(output.metrics.changed_operations, changed);

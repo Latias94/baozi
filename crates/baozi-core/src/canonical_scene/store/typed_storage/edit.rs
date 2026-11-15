@@ -370,8 +370,12 @@ mod tests {
                     .as_ref()
             ));
         }
-        let StoredAttributePayload::DenseF32(normals) =
-            output.primitives()[0].attributes()[1].payload.as_ref()
+        let StoredAttributePayload::DenseF32(normals) = output.primitives()[0]
+            .attributes()
+            .get(1)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("authored corner normals must remain dense F32");
         };
@@ -386,8 +390,12 @@ mod tests {
                 &source_normals[origin * 3..origin * 3 + 3]
             );
         }
-        let StoredAttributePayload::DenseF64(values) =
-            output.primitives()[0].attributes()[3].payload.as_ref()
+        let StoredAttributePayload::DenseF64(values) = output.primitives()[0]
+            .attributes()
+            .get(3)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("custom F64 data retains its scalar kind")
         };
@@ -408,7 +416,12 @@ mod tests {
             indices,
             values,
             default,
-        } = output.primitives()[0].attributes()[4].payload.as_ref()
+        } = output.primitives()[0]
+            .attributes()
+            .get(4)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("sparse Corner data remains sparse")
         };
@@ -419,15 +432,24 @@ mod tests {
             indices,
             values,
             default,
-        } = output.primitives()[0].attributes()[2].payload.as_ref()
+        } = output.primitives()[0]
+            .attributes()
+            .get(2)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("sparse Face data remains sparse")
         };
         assert_eq!(indices, &[2]);
         assert_eq!(values, &[7]);
         assert_eq!(default, &[0]);
-        let StoredAttributePayload::DenseU32(values) =
-            output.primitives()[0].attributes()[5].payload.as_ref()
+        let StoredAttributePayload::DenseU32(values) = output.primitives()[0]
+            .attributes()
+            .get(5)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("Face data retains its encoding")
         };
@@ -442,8 +464,12 @@ mod tests {
             output.primitives()[0].indices(),
             Some(&[0, 1, 2, 0, 2, 3, 0, 3, 4][..])
         );
-        let StoredAttributePayload::DenseF32(position) =
-            output.primitives()[0].attributes()[0].payload.as_ref()
+        let StoredAttributePayload::DenseF32(position) = output.primitives()[0]
+            .attributes()
+            .get(0)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             unreachable!()
         };
@@ -555,7 +581,12 @@ mod tests {
                 indices,
                 values,
                 default,
-            } = output.primitives()[0].attributes()[row].payload.as_ref()
+            } = output.primitives()[0]
+                .attributes()
+                .get(row)
+                .unwrap()
+                .payload
+                .as_ref()
             else {
                 panic!("sparse F64 retains its encoding")
             };
@@ -762,8 +793,12 @@ mod tests {
         );
         assert_eq!(output.names(), source.names());
         assert_eq!(
-            output.primitives()[0].names(),
-            source.primitives()[0].names()
+            output.primitives()[0].attribute(1).unwrap().1,
+            source.primitives()[0].attribute(1).unwrap().1
+        );
+        assert_eq!(
+            output.primitives()[0].field_backings()[1],
+            source.primitives()[0].fields_backing[1]
         );
         assert!(std::ptr::eq(
             output.primitives()[0].attributes()[0].payload.as_ref(),
@@ -781,8 +816,12 @@ mod tests {
             ),
             Ok(Ok(true))
         );
-        let StoredAttributePayload::DenseF32(values) =
-            output.primitives()[0].attributes()[1].payload.as_ref()
+        let StoredAttributePayload::DenseF32(values) = output.primitives()[0]
+            .attributes()
+            .get(1)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             panic!("authored tangents retain F32 width")
         };

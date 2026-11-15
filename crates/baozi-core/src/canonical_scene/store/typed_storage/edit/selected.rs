@@ -25,6 +25,7 @@ use crate::geometry::TopologyKind;
 use crate::identity::PrimitiveId;
 
 use super::super::geometry::{PrimitiveTable, PrimitiveTableBuilder};
+use super::super::indices::StoredAttributeBlock;
 use super::super::{
     GeometryChanges, StoredAttributeSemantic as Semantic, StoredTangentBasis,
     StoredTangentConventions, StoredTangentEncoding, TextRange,
@@ -78,7 +79,9 @@ pub(in crate::canonical_scene::store) struct LocalMapping {
     pub row: usize,
     pub source_count: usize,
     pub output_count: usize,
-    pub name_bytes: usize,
+    pub primary_output_count: usize,
+    pub primary_name_bytes: usize,
+    pub project_secondary: bool,
     pub normal: Option<u32>,
     pub tangent: Option<u32>,
     pub output_normal: Option<u32>,
@@ -92,7 +95,9 @@ impl LocalMapping {
         row: 0,
         source_count: 0,
         output_count: 0,
-        name_bytes: 0,
+        primary_output_count: 0,
+        primary_name_bytes: 0,
+        project_secondary: false,
         normal: None,
         tangent: None,
         output_normal: None,
@@ -160,8 +165,13 @@ impl<'a> GeometrySelectionPlan<'a> {
                     .checked_add(1)
                     .ok_or_else(overflow)?;
                 work = work.checked_add(local_work).ok_or_else(overflow)?;
-                capacity::<StoredAttribute, C::Error>(mapping.output_count)?;
-                capacity::<u8, C::Error>(mapping.name_bytes)?;
+                capacity::<StoredAttribute, C::Error>(mapping.primary_output_count)?;
+                capacity::<u8, C::Error>(mapping.primary_name_bytes)?;
+                if mapping.project_secondary
+                    && let Some(secondary) = primitive.secondary()
+                {
+                    capacity::<StoredAttribute, C::Error>(secondary.as_ref().attributes().len())?;
+                }
             }
             control
                 .run_unit(|| mappings[index] = mapping)
@@ -548,8 +558,9 @@ fn plan_local<C: TypedStorageBuildControl>(
     mapping: &mut LocalMapping,
     control: &mut C,
 ) -> EditResult<u64, C::Error> {
-    let attributes = source.attributes();
-    mapping.source_count = attributes.len();
+    let primary = source.primary();
+    let attributes = primary.attributes();
+    mapping.source_count = source.attributes().len();
     for (local, attribute) in attributes.iter().enumerate() {
         control
             .run_unit(|| record_dependency(attribute, local, edit, mapping))
@@ -568,7 +579,7 @@ fn plan_local<C: TypedStorageBuildControl>(
                     AttributeOutput::Source(attribute) => {
                         if changed {
                             for name in attribute_names(attribute).into_iter().flatten() {
-                                plan_name(source, name, &mut mapping.name_bytes)?;
+                                plan_name(primary, name, &mut mapping.primary_name_bytes)?;
                             }
                         }
                         match attribute.semantic {
@@ -599,6 +610,36 @@ fn plan_local<C: TypedStorageBuildControl>(
         };
         payload_work = payload_work.checked_add(work).ok_or_else(overflow)?;
     }
+    mapping.primary_output_count = mapping.output_count;
+    let mut written_attributes = mapping.primary_output_count;
+    if let Some(secondary) = source.secondary() {
+        let attributes = secondary.as_ref().attributes();
+        mapping.output_count = mapping
+            .output_count
+            .checked_add(attributes.len())
+            .ok_or_else(overflow)?;
+        if edit.origins.is_some() {
+            for attribute in attributes {
+                let origins = control
+                    .run_unit(|| projection_origins(attribute, edit))
+                    .map_err(TypedStorageBuildError::Control)?;
+                if let Some(origins) = origins {
+                    mapping.project_secondary = true;
+                    payload_work = payload_work
+                        .checked_add(
+                            PayloadProjection::try_new(attribute, origins, control)?
+                                .retention_work::<C::Error>()?,
+                        )
+                        .ok_or_else(overflow)?;
+                }
+            }
+            if mapping.project_secondary {
+                written_attributes = written_attributes
+                    .checked_add(attributes.len())
+                    .ok_or_else(overflow)?;
+            }
+        }
+    }
     u32::try_from(mapping.output_count).map_err(|_| overflow())?;
     if !changed {
         return Ok(0);
@@ -613,12 +654,12 @@ fn plan_local<C: TypedStorageBuildControl>(
             .checked_add(u64::try_from(count).map_err(|_| overflow())?)
             .ok_or_else(overflow)?;
     }
-    let copied_name_bytes = if mapping.name_bytes == source.names().len() {
+    let copied_name_bytes = if mapping.primary_name_bytes == primary.names().len() {
         0
     } else {
-        mapping.name_bytes
+        mapping.primary_name_bytes
     };
-    [mapping.output_count, copied_name_bytes, 1]
+    [written_attributes, copied_name_bytes, 1]
         .into_iter()
         .try_fold(payload_work, |work, count| {
             work.checked_add(u64::try_from(count).map_err(|_| overflow())?)
@@ -671,7 +712,11 @@ fn attribute_names(attribute: &StoredAttribute) -> [Option<TextRange>; 3] {
     ]
 }
 
-fn plan_name<E>(source: &StoredPrimitive, name: TextRange, bytes: &mut usize) -> EditResult<(), E> {
+fn plan_name<E>(
+    source: &StoredAttributeBlock,
+    name: TextRange,
+    bytes: &mut usize,
+) -> EditResult<(), E> {
     let name = name
         .0
         .get(source.names())

@@ -224,7 +224,10 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
             Some(0)
         );
         let crate::canonical_scene::store::typed_storage::StoredAttributePayload::DenseF32(values) =
-            input.as_node_scene().tables.geometry.primitives()[0].attributes()[3]
+            input.as_node_scene().tables.geometry.primitives()[0]
+                .attributes()
+                .get(3)
+                .unwrap()
                 .payload
                 .as_ref()
         else {

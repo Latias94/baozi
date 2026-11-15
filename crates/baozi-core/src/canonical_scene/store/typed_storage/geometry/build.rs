@@ -31,7 +31,7 @@ use super::super::build::{
     backing_bytes, capacity, finish, push,
 };
 use super::super::finite::{FiniteScalar, FiniteScalarPool, FiniteWriteError};
-use super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
+use super::super::indices::{GeometryU32Pool, StoredAttributeBlock, StoredTopologyPayload};
 use super::super::{
     GeometryDirectory, GeometryStorage, StoredAttribute, StoredAttributePayload,
     StoredAttributeSemantic, StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance,
@@ -116,6 +116,19 @@ struct BuiltGeometry {
     primitives: BuiltPrimitiveRows,
 }
 
+#[derive(Clone, Copy, Default)]
+struct AttributeOwnerCounts {
+    secondary_blocks: u64,
+    names: u64,
+    measurement_work: u64,
+}
+
+#[derive(Default)]
+struct AttributeWriteState<'input> {
+    previous_key: Option<(&'input AttributeSemantic, AttributeDomain)>,
+    inferred_vertices: u32,
+}
+
 /// One immutable input and fixed numeric admission facts, consumed by its only build.
 /// Measurement allocates no descriptor directory, payload scratch, or reservation.
 #[derive(Debug)]
@@ -178,13 +191,11 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         )?;
         let mut payload_work = 0;
         let mut topology_count = 0;
-        let mut name_owner_count = 0;
-        let mut name_owner_work = 0;
+        let mut attribute_owners = AttributeOwnerCounts::default();
         check_limits(
             lengths,
             topology_count,
-            name_owner_count,
-            name_owner_work,
+            attribute_owners,
             payload_work,
             relations,
             limits,
@@ -206,8 +217,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             check_limits(
                 lengths,
                 topology_count,
-                name_owner_count,
-                name_owner_work,
+                attribute_owners,
                 payload_work,
                 relations,
                 limits,
@@ -268,47 +278,63 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             check_limits(
                 lengths,
                 topology_count,
-                name_owner_count,
-                name_owner_work,
+                attribute_owners,
                 payload_work,
                 relations,
                 limits,
             )?;
             measure_checkpoint(control, &mut measured)?;
         }
-        let mut name_owners = input.primitives().iter();
-        let mut name_owner_range = None;
+        let mut block_owners = input.primitives().iter();
+        let mut block_owner_range = None;
+        let mut secondary_started = false;
         let mut owner_has_names = false;
         for (index, attribute) in input.attributes().iter().enumerate() {
-            let (shape, name_bytes, source_origin) = control
+            let (shape, name_bytes, source_origin, primary) = control
                 .run_copy_unit(SceneValidationWork::Entity, || {
                     Ok::<_, GeometryAuthoringSemanticError>((
                         attribute_shape(index, attribute.payload())?,
                         attribute_name_bytes(attribute)?,
                         u64::from(attribute.source_origin().is_some()),
+                        is_primary_semantic(attribute.semantic()),
                     ))
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
-            while name_bytes != 0 && name_owner_range.is_none_or(|(_, end)| index as u64 >= end) {
-                let Some(primitive) = name_owners.next() else {
+            while block_owner_range.is_none_or(|(_, end)| index as u64 >= end) {
+                let Some(primitive) = block_owners.next() else {
                     break;
                 };
                 let range = control
                     .run_copy_unit(SceneValidationWork::Entity, || primitive.attributes())
                     .map_err(GeometryAuthoringFailure::Control)?;
                 let start = u64::from(range.offset());
-                name_owner_range = Some((start, start + u64::from(range.count())));
+                block_owner_range = Some((start, start + u64::from(range.count())));
+                secondary_started = false;
                 owner_has_names = false;
-                name_owner_work = checked_add(name_owner_work, 1, "geometry name owner work")?;
+                attribute_owners.measurement_work = checked_add(
+                    attribute_owners.measurement_work,
+                    1,
+                    "geometry attribute owner work",
+                )?;
                 measure_checkpoint(control, &mut measured)?;
             }
-            if name_bytes != 0
-                && !owner_has_names
-                && name_owner_range
-                    .is_some_and(|(start, end)| start <= index as u64 && (index as u64) < end)
+            if block_owner_range
+                .is_some_and(|(start, end)| start <= index as u64 && (index as u64) < end)
             {
-                name_owner_count = checked_add(name_owner_count, 1, "geometry name owners")?;
-                owner_has_names = true;
+                if !secondary_started && !primary {
+                    attribute_owners.secondary_blocks = checked_add(
+                        attribute_owners.secondary_blocks,
+                        1,
+                        "geometry secondary attribute owners",
+                    )?;
+                    secondary_started = true;
+                    owner_has_names = false;
+                }
+                if name_bytes != 0 && !owner_has_names {
+                    attribute_owners.names =
+                        checked_add(attribute_owners.names, 1, "geometry name owners")?;
+                    owner_has_names = true;
+                }
             }
             for (length, count) in lengths[F32..].iter_mut().zip(shape.scalars) {
                 *length = checked_add(*length, count, "geometry scalar pool")?;
@@ -319,8 +345,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             check_limits(
                 lengths,
                 topology_count,
-                name_owner_count,
-                name_owner_work,
+                attribute_owners,
                 payload_work,
                 relations,
                 limits,
@@ -331,8 +356,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         let (canonical_bytes, construction_work, semantic_cells) = check_limits(
             lengths,
             topology_count,
-            name_owner_count,
-            name_owner_work,
+            attribute_owners,
             payload_work,
             relations,
             limits,
@@ -524,25 +548,42 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     })
                     .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
-            let mut name_bytes = 0_u64;
-            for attribute in &self.input.attributes()[range.clone()] {
-                let bytes = control
-                    .run_unit(|| attribute_name_bytes(attribute))
+            let mut secondary_start = range.end;
+            let mut name_bytes = [0_u64; 2];
+            for attribute_index in range.clone() {
+                let attribute = &self.input.attributes()[attribute_index];
+                let (bytes, primary) = control
+                    .run_unit(|| {
+                        Ok::<_, GeometryAuthoringSemanticError>((
+                            attribute_name_bytes(attribute)?,
+                            is_primary_semantic(attribute.semantic()),
+                        ))
+                    })
                     .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
-                name_bytes = checked_add(name_bytes, bytes, "primitive name bytes")?;
+                if secondary_start == range.end && !primary {
+                    secondary_start = attribute_index;
+                }
+                let block = usize::from(attribute_index >= secondary_start);
+                name_bytes[block] = checked_add(name_bytes[block], bytes, "primitive name bytes")?;
             }
             let field_plans = (|| {
                 Ok::<_, StorePlanError>([
-                    capacity::<StoredAttribute>(range.len() as u64)?,
-                    capacity::<u8>(name_bytes)?,
+                    [
+                        capacity::<StoredAttribute>((secondary_start - range.start) as u64)?,
+                        capacity::<u8>(name_bytes[0])?,
+                    ],
+                    [
+                        capacity::<StoredAttribute>((range.end - secondary_start) as u64)?,
+                        capacity::<u8>(name_bytes[1])?,
+                    ],
                 ])
             })()
             .map_err(StoreRuntimeError::Plan)
             .map_err(TypedStorageBuildError::Control)?;
             let owner = control
                 .try_retain_storage_prepared(
-                    [field_plans[0]],
+                    [field_plans[0][0]],
                     0,
                     0,
                     |control| match self
@@ -550,6 +591,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                             primitive_index,
                             range.clone(),
                             shape,
+                            secondary_start,
                             field_plans,
                             control,
                         )
@@ -686,7 +728,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         primitive_index: usize,
         range: std::ops::Range<usize>,
         shape: PrimitiveShape,
-        plans: [CapacityPlan; 2],
+        secondary_start: usize,
+        plans: [[CapacityPlan; 2]; 2],
         control: &mut StoreOutputExecution<'_, O, PP, U, D>,
     ) -> GeometryConstructionResult<(StoredPrimitive, u64), StoreRuntimeError<D>, E>
     where
@@ -696,21 +739,128 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         D: Copy + Debug + Send + Sync + 'static,
     {
         let primitive = self.input.primitives()[primitive_index];
+        let mut state = AttributeWriteState::default();
+        let (primary, bytes) = self.build_attribute_block(
+            primitive_index,
+            range.start..secondary_start,
+            shape,
+            plans[0],
+            &mut state,
+            control,
+        )?;
+        let secondary = if secondary_start == range.end {
+            None
+        } else {
+            Some(
+                control
+                    .try_retain_storage_prepared(
+                        [plans[1][0]],
+                        0,
+                        0,
+                        |control| match self
+                            .build_attribute_block(
+                                primitive_index,
+                                secondary_start..range.end,
+                                shape,
+                                plans[1],
+                                &mut state,
+                                control,
+                            )
+                            .map_err(map_geometry_build)
+                        {
+                            Ok(built) => Ok(Ok(built)),
+                            Err(StoreOutputStorageBuildError::Runtime(cause)) => Err(cause),
+                            Err(StoreOutputStorageBuildError::Rejected(cause)) => Ok(Err(cause)),
+                        },
+                        |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
+                    )
+                    .map_err(retained_build_error)?,
+            )
+        };
+        if !shape.has_position
+            && matches!(primitive.indices(), Presence::Present(GeometryIndicesAuthoring::Slice(indices)) if !indices.is_empty())
+        {
+            state.inferred_vertices =
+                infer_missing_position(primitive, state.inferred_vertices, control)?;
+        }
+        control
+            .run_unit(|| {
+                if !shape.has_position && state.inferred_vertices != 0 {
+                    Err(GeometryAuthoringSemanticError::MissingPosition {
+                        primitive: primitive_index,
+                        vertex_count: state.inferred_vertices,
+                    })
+                } else {
+                    Ok(())
+                }
+            })
+            .map_err(StoreRuntimeError::from)
+            .map_err(TypedStorageBuildError::Control)??;
+        let RetainedPrimitiveTopology {
+            payload: topology,
+            boundary_corners,
+        } = retain_topology(primitive_index, primitive, shape, control)?;
+        let stored = control
+            .run_unit(
+                || -> GeometryBuildResult<StoredPrimitive, StoreRuntimeError<D>> {
+                    if let Some(boundary_corners) = boundary_corners
+                        && boundary_corners != shape.corner_count
+                    {
+                        return Err(GeometryAuthoringSemanticError::PolygonCornerCountMismatch {
+                            primitive: primitive_index,
+                            boundary_corners,
+                            corner_count: shape.corner_count,
+                        }
+                        .into());
+                    }
+                    Ok(StoredPrimitive::new(
+                        StoredPrimitiveView {
+                            topology: shape.topology,
+                            vertex_count: shape.vertex_count,
+                            corner_count: shape.corner_count,
+                            face_count: shape.face_count,
+                            material: primitive.material_assignment().map(|id| id.index()),
+                        },
+                        topology,
+                        primary,
+                        secondary,
+                    )?)
+                },
+            )
+            .map_err(StoreRuntimeError::from)
+            .map_err(TypedStorageBuildError::Control)??;
+        Ok((stored, bytes))
+    }
+
+    fn build_attribute_block<O, PP, U, D>(
+        &self,
+        primitive_index: usize,
+        range: std::ops::Range<usize>,
+        shape: PrimitiveShape,
+        plans: [CapacityPlan; 2],
+        state: &mut AttributeWriteState<'input>,
+        control: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    ) -> GeometryConstructionResult<(StoredAttributeBlock, u64), StoreRuntimeError<D>, E>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+        D: Copy + Debug + Send + Sync + 'static,
+    {
+        let primitive = self.input.primitives()[primitive_index];
         let mut attributes = allocate(plans[0])?;
-        let mut inferred_vertices = 0;
         let write_names = |mut control: &mut StoreOutputExecution<'_, O, PP, U, D>| -> GeometryConstructionResult<
             (Vec<u8>, u64),
             StoreRuntimeError<D>,
             E,
         > {
             let mut names = allocate(plans[1])?;
-            let mut previous_key: Option<(&AttributeSemantic, AttributeDomain)> = None;
             for attribute_index in range {
                 let attribute = &self.input.attributes()[attribute_index];
                 let (attribute_shape, source_origin) = control
                     .run_unit(|| {
                         let key = (attribute.semantic(), attribute.domain());
-                        if let Some(previous) = previous_key {
+                        if let Some(previous) = state.previous_key {
                             match previous.cmp(&key) {
                                 std::cmp::Ordering::Equal => {
                                     return Err(
@@ -760,9 +910,10 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     })
                     .map_err(StoreRuntimeError::from)
                     .map_err(TypedStorageBuildError::Control)??;
-                previous_key = Some((attribute.semantic(), attribute.domain()));
+                state.previous_key = Some((attribute.semantic(), attribute.domain()));
                 if attribute.domain() == AttributeDomain::Vertex {
-                    inferred_vertices = inferred_vertices.max(attribute_shape.element_count);
+                    state.inferred_vertices =
+                        state.inferred_vertices.max(attribute_shape.element_count);
                 }
                 let custom = match attribute.semantic() {
                     AttributeSemantic::Custom(name) => append_name(
@@ -827,59 +978,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     .map_err(retained_build_error)?,
             )
         };
-        if !shape.has_position
-            && matches!(primitive.indices(), Presence::Present(GeometryIndicesAuthoring::Slice(indices)) if !indices.is_empty())
-        {
-            inferred_vertices = infer_missing_position(primitive, inferred_vertices, control)?;
-        }
-        control
-            .run_unit(|| {
-                if !shape.has_position && inferred_vertices != 0 {
-                    Err(GeometryAuthoringSemanticError::MissingPosition {
-                        primitive: primitive_index,
-                        vertex_count: inferred_vertices,
-                    })
-                } else {
-                    Ok(())
-                }
-            })
-            .map_err(StoreRuntimeError::from)
-            .map_err(TypedStorageBuildError::Control)??;
-        let RetainedPrimitiveTopology {
-            payload: topology,
-            boundary_corners,
-        } = retain_topology(primitive_index, primitive, shape, control)?;
         let bytes = finish(&attributes, plans[0])?;
-        let stored = control
-            .run_unit(
-                || -> GeometryBuildResult<StoredPrimitive, StoreRuntimeError<D>> {
-                    if let Some(boundary_corners) = boundary_corners
-                        && boundary_corners != shape.corner_count
-                    {
-                        return Err(GeometryAuthoringSemanticError::PolygonCornerCountMismatch {
-                            primitive: primitive_index,
-                            boundary_corners,
-                            corner_count: shape.corner_count,
-                        }
-                        .into());
-                    }
-                    Ok(StoredPrimitive::new(
-                        StoredPrimitiveView {
-                            topology: shape.topology,
-                            vertex_count: shape.vertex_count,
-                            corner_count: shape.corner_count,
-                            face_count: shape.face_count,
-                            material: primitive.material_assignment().map(|id| id.index()),
-                        },
-                        topology,
-                        attributes,
-                        names,
-                    )?)
-                },
-            )
-            .map_err(StoreRuntimeError::from)
-            .map_err(TypedStorageBuildError::Control)??;
-        Ok((stored, bytes))
+        Ok((StoredAttributeBlock::new(attributes, names), bytes))
     }
 }
 
@@ -1184,6 +1284,13 @@ fn scalar_element_count(
     collection_count(count / usize::from(lanes), "attribute elements")
 }
 
+fn is_primary_semantic(semantic: &AttributeSemantic) -> bool {
+    matches!(
+        semantic,
+        AttributeSemantic::Position | AttributeSemantic::Normal | AttributeSemantic::Tangent
+    )
+}
+
 fn attribute_name_bytes<E>(
     attribute: &GeometryAttributeAuthoring<'_, E>,
 ) -> Result<u64, GeometryAuthoringSemanticError> {
@@ -1419,8 +1526,7 @@ fn geometry_work(lengths: [u64; 9], payload_work: u64) -> Result<u64, StorePlanE
 fn check_limits(
     lengths: [u64; 9],
     topology_count: u64,
-    name_owner_count: u64,
-    name_owner_work: u64,
+    attribute_owners: AttributeOwnerCounts,
     payload_work: u64,
     relations: u64,
     limits: SceneValidationLimits,
@@ -1480,9 +1586,17 @@ fn check_limits(
                     )?,
                     "geometry attribute payload headers",
                 )?,
+                checked_mul(
+                    attribute_owners.secondary_blocks,
+                    usize_count(
+                        std::mem::size_of::<StoredAttributeBlock>(),
+                        "secondary attribute block header",
+                    )?,
+                    "geometry secondary attribute block headers",
+                )?,
                 // Count the name payload's Vec data header, not shared allocation bookkeeping.
                 checked_mul(
-                    name_owner_count,
+                    attribute_owners.names,
                     usize_count(std::mem::size_of::<Vec<u8>>(), "name payload header")?,
                     "geometry name payload headers",
                 )?,
@@ -1515,7 +1629,7 @@ fn check_limits(
             lengths[MESHES],
             lengths[PRIMITIVES],
             lengths[ATTRIBUTES],
-            name_owner_work,
+            attribute_owners.measurement_work,
         ],
         "geometry measure work",
     )?;

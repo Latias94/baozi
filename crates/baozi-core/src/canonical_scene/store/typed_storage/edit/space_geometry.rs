@@ -18,7 +18,7 @@ use super::super::build::{
 };
 use super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::geometry::{BuiltPrimitiveRows, PrimitiveTable, PrimitiveTableBuilder};
-use super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
+use super::super::indices::{GeometryU32Pool, StoredAttributeBlock, StoredTopologyPayload};
 use super::super::{
     GeometryChanges, GeometryStorage, StoredAttribute, StoredAttributePayload,
     StoredAttributeSemantic, StoredPrimitive,
@@ -178,7 +178,7 @@ impl<'a> GeometrySpacePlan<'a> {
             })?;
             let mut first_changed = None;
             if !flip {
-                for (local, attribute) in primitive.attributes().iter().enumerate() {
+                for (local, attribute) in primitive.primary().attributes().iter().enumerate() {
                     if self
                         .values_changed(attribute, execution)
                         .map_err(map_build)?
@@ -215,7 +215,7 @@ impl<'a> GeometrySpacePlan<'a> {
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let capacity = capacity::<StoredAttribute>(primitive.attributes().len())
+        let capacity = capacity::<StoredAttribute>(primitive.primary().attributes().len())
             .map_err(StoreRuntimeError::Plan)?;
         execution
             .try_retain_storage_prepared::<_, _, Infallible, 1>(
@@ -223,34 +223,17 @@ impl<'a> GeometrySpacePlan<'a> {
                 0,
                 0,
                 |execution| {
-                    let mut attributes = allocate(capacity).map_err(map_build)?;
                     let flip = flip_triangles(primitive, self.conversion);
-                    for (local, attribute) in primitive.attributes().iter().enumerate() {
-                        let known_change = match first_changed {
-                            Some(first) if local <= first => Some(local == first),
-                            _ => None,
-                        };
-                        let payload =
-                            self.retain_payload(attribute, flip, known_change, execution)?;
-                        push(
-                            &mut attributes,
-                            capacity,
-                            StoredAttribute {
-                                semantic: attribute.semantic,
-                                tangent_conventions: attribute.tangent_conventions,
-                                source_origin: attribute.source_origin,
-                                domain: attribute.domain,
-                                lanes: attribute.lanes,
-                                element_count: attribute.element_count,
-                                payload,
-                            },
-                            execution,
-                        )
-                        .map_err(map_build)?;
-                    }
-                    let names = primitive
-                        .names_owner()
-                        .map(|owner| execution.try_share_storage(owner))
+                    let (primary, bytes) = self.retain_block(
+                        primitive.primary(),
+                        capacity,
+                        flip,
+                        first_changed,
+                        execution,
+                    )?;
+                    let secondary = primitive
+                        .secondary()
+                        .map(|owner| self.retain_secondary(owner, flip, execution))
                         .transpose()?;
                     let topology = if flip && primitive.corner_count != 0 {
                         Some(self.retain_topology(primitive, execution)?)
@@ -260,14 +243,98 @@ impl<'a> GeometrySpacePlan<'a> {
                             .map(|payload| execution.try_share_storage(payload))
                             .transpose()?
                     };
-                    let bytes = finish(&attributes, capacity).map_err(map_build)?;
                     let output = execution
                         .run_unit(|| {
-                            StoredPrimitive::new(primitive.view(), topology, attributes, names)
+                            StoredPrimitive::new(primitive.view(), topology, primary, secondary)
                         })?
                         .map_err(map_build)?;
                     Ok((output, bytes))
                 },
+                |prepared, _| Ok(prepared),
+            )
+            .map_err(StoreOutputStorageBuildError::into_runtime)
+    }
+
+    fn retain_block<O, PP, U, D>(
+        self,
+        source: &StoredAttributeBlock,
+        capacity: CapacityPlan,
+        flip: bool,
+        first_changed: Option<usize>,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    ) -> Result<(StoredAttributeBlock, u64), StoreRuntimeError<D>>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+        D: Copy + Debug + Send + Sync + 'static,
+    {
+        let mut attributes = allocate(capacity).map_err(map_build)?;
+        for (local, attribute) in source.attributes().iter().enumerate() {
+            let known_change = match first_changed {
+                Some(first) if local <= first => Some(local == first),
+                _ => None,
+            };
+            let payload = self.retain_payload(attribute, flip, known_change, execution)?;
+            push(
+                &mut attributes,
+                capacity,
+                StoredAttribute {
+                    semantic: attribute.semantic,
+                    tangent_conventions: attribute.tangent_conventions,
+                    source_origin: attribute.source_origin,
+                    domain: attribute.domain,
+                    lanes: attribute.lanes,
+                    element_count: attribute.element_count,
+                    payload,
+                },
+                execution,
+            )
+            .map_err(map_build)?;
+        }
+        let names = source
+            .names_owner()
+            .map(|owner| execution.try_share_storage(owner))
+            .transpose()?;
+        let bytes = finish(&attributes, capacity).map_err(map_build)?;
+        Ok((StoredAttributeBlock::new(attributes, names), bytes))
+    }
+
+    fn retain_secondary<O, PP, U, D>(
+        self,
+        source: &SharedRetainedStorage<StoredAttributeBlock>,
+        flip: bool,
+        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    ) -> Result<SharedRetainedStorage<StoredAttributeBlock>, StoreRuntimeError<D>>
+    where
+        O: OperationOwner,
+        PP: ProgressPhase,
+        U: ProgressUnit,
+        D: Copy + Debug + Send + Sync + 'static,
+    {
+        // Only the primary prefix has spatial semantics. Triangle winding preserves Face order.
+        let mut projects_corners = false;
+        if flip {
+            for attribute in source.as_ref().attributes() {
+                projects_corners = execution.run_unit(|| {
+                    attribute.domain == AttributeDomain::Corner && attribute.element_count != 0
+                })?;
+                if projects_corners {
+                    break;
+                }
+            }
+        }
+        if !projects_corners {
+            return execution.try_share_storage(source);
+        }
+        let capacity = capacity::<StoredAttribute>(source.as_ref().attributes().len())
+            .map_err(StoreRuntimeError::Plan)?;
+        execution
+            .try_retain_storage_prepared::<_, _, Infallible, 1>(
+                [capacity],
+                0,
+                0,
+                |execution| self.retain_block(source.as_ref(), capacity, flip, None, execution),
                 |prepared, _| Ok(prepared),
             )
             .map_err(StoreOutputStorageBuildError::into_runtime)

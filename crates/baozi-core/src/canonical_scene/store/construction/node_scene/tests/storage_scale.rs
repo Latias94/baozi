@@ -70,12 +70,22 @@ fn measured_scene(
     let attribute_row_bytes = geometry
         .primitives()
         .iter()
-        .map(|primitive| size_of_val(primitive.attributes()))
+        .map(|primitive| {
+            size_of_val(primitive.primary().attributes())
+                + primitive
+                    .secondary()
+                    .map_or(0, |block| size_of_val(block.as_ref().attributes()))
+        })
         .sum::<usize>();
     let attribute_name_bytes = geometry
         .primitives()
         .iter()
-        .map(|primitive| size_of_val(primitive.names()))
+        .map(|primitive| {
+            size_of_val(primitive.primary().names())
+                + primitive
+                    .secondary()
+                    .map_or(0, |block| size_of_val(block.as_ref().names()))
+        })
         .sum::<usize>();
     eprintln!(
         "typed-layout: node_rows={}, node_row_bytes={}, child_index_bytes={}, logical_mesh_row_bytes={}, \
@@ -597,7 +607,7 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
             .read_geometry()
             .primitives()
             .iter()
-            .map(|primitive| primitive.attributes().as_ptr())
+            .map(|primitive| primitive.field_backings())
             .collect();
         let position_backing = positions(&source).as_ptr();
         let index_backing = source
@@ -626,7 +636,7 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
                 .read_geometry()
                 .primitives()
                 .iter()
-                .map(|primitive| primitive.attributes().as_ptr())
+                .map(|primitive| primitive.field_backings())
                 .collect::<Vec<_>>(),
             geometry_backing
         );

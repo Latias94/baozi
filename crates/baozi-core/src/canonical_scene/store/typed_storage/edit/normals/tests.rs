@@ -340,7 +340,7 @@ fn geometry_with(
 }
 
 #[test]
-fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_ranges() {
+fn removing_tangents_compacts_primary_text_and_shares_secondary_name_ranges() {
     let mut fixtures = GeometryFixtures::new();
     let basis = "test:removed-basis";
     let encoding = "test:removed-sign";
@@ -375,6 +375,15 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
         });
     });
     let source = fixtures.finish(data);
+    let tangent_local = source.primitives()[1]
+        .attributes()
+        .iter()
+        .position(|attribute| attribute.semantic == Semantic::Tangent)
+        .unwrap();
+    let secondary = source.primitives()[1].secondary().unwrap().as_ref();
+    let secondary_owner = std::ptr::from_ref(secondary) as usize;
+    let secondary_names_owner =
+        std::ptr::from_ref(secondary.names_owner().unwrap().as_ref()) as usize;
     assert_eq!(
         source.validate_relations(
             &mut Control::default(),
@@ -395,7 +404,7 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
         &mut Control::default(),
     )
     .unwrap();
-    assert_eq!(plan.mapping(0).name_bytes, original_names.len());
+    assert_eq!(plan.mapping(0).primary_name_bytes, 0);
     let mut operation = fixture_operation();
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
@@ -415,14 +424,22 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
         ],
         source.directory_backing
     );
-    assert_ne!(
-        [
-            output.primitives()[1].attributes().as_ptr() as usize,
-            output.primitives()[1].names().as_ptr() as usize
-        ],
-        source.primitives()[1].fields_backing
+    let output_backings = output.primitives()[1].field_backings();
+    assert_ne!(output_backings[0], source.primitives()[1].fields_backing[0]);
+    assert_ne!(output_backings[1], source.primitives()[1].fields_backing[1]);
+    assert_eq!(
+        output_backings[2..],
+        source.primitives()[1].fields_backing[2..]
     );
-    assert_eq!(output.primitives()[1].names(), original_names);
+    assert!(output.primitives()[1].primary().names().is_empty());
+    assert!(output.primitives()[1].primary().names_owner().is_none());
+    let secondary = output.primitives()[1].secondary().unwrap().as_ref();
+    assert_eq!(std::ptr::from_ref(secondary) as usize, secondary_owner);
+    assert_eq!(
+        std::ptr::from_ref(secondary.names_owner().unwrap().as_ref()) as usize,
+        secondary_names_owner
+    );
+    assert_eq!(secondary.names(), original_names);
     assert!(
         output.primitives()[1]
             .attributes()
@@ -433,18 +450,21 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
         let Some(output_local) = output_local else {
             continue;
         };
-        let attribute = &output.primitives()[1].attributes()[output_local as usize];
+        let (attribute, names) = output.primitives()[1]
+            .attribute(output_local as usize)
+            .unwrap();
         if let Semantic::Custom(name) = attribute.semantic {
-            let Semantic::Custom(source_name) =
-                source.primitives()[1].attributes()[source_local].semantic
-            else {
+            let (source_attribute, source_names) =
+                source.primitives()[1].attribute(source_local).unwrap();
+            let Semantic::Custom(source_name) = source_attribute.semantic else {
                 unreachable!()
             };
+            assert_eq!(name.get(names), source_name.get(source_names));
+            assert_eq!(name, source_name);
             assert_eq!(
-                name.get(output.primitives()[1].names()),
-                source_name.get(source.primitives()[1].names())
+                names.as_ptr() as usize,
+                source.primitives()[1].fields_backing[3]
             );
-            assert_eq!(name.0.start() + removed_bytes, source_name.0.start());
         }
     }
     assert_eq!(
@@ -460,7 +480,7 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
         Ok(Ok(true))
     );
     assert_eq!(
-        &source.primitives()[1].names()[..basis.len()],
+        &source.primitives()[1].attribute(tangent_local).unwrap().1[..basis.len()],
         basis.as_bytes()
     );
     assert_eq!(
@@ -468,7 +488,10 @@ fn removing_tangents_removes_only_their_schema_text_and_rebases_surviving_name_r
         source.logical_meshes()[0].name.unwrap().0.start()
     );
     drop(source);
-    assert_eq!(output.primitives()[1].names(), original_names);
+    assert_eq!(
+        output.primitives()[1].secondary().unwrap().as_ref().names(),
+        original_names
+    );
     assert_eq!(
         output.logical_meshes()[0].name.unwrap().get(output.names()),
         Some("shared mesh")
@@ -561,7 +584,7 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     assert_eq!(plan.output_attribute(1, removed_attribute), None);
     let output_attribute = plan.output_attribute(2, retained_attribute).unwrap();
     assert_eq!(output_attribute, retained_attribute);
-    assert_eq!(plan.mapping(0).name_bytes, original_names.len());
+    assert_eq!(plan.mapping(0).primary_name_bytes, 0);
     let mut operation = fixture_operation();
     let output = operation
         .with_output_execution(|execution| plan.retain(execution))
@@ -571,9 +594,25 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     let source = source_facts;
     let output = &output;
     assert_eq!(output.names(), source.names());
-    assert_eq!(output.primitives()[1].names(), original_names);
+    assert!(output.primitives()[1].primary().names().is_empty());
+    assert!(output.primitives()[1].primary().names_owner().is_none());
     assert_eq!(
-        output.primitives()[2].names(),
+        output.primitives()[1].secondary().unwrap().as_ref().names(),
+        original_names
+    );
+    assert_eq!(
+        output.primitives()[1].field_backings()[2..],
+        source.primitives()[1].fields_backing[2..]
+    );
+    assert_eq!(
+        output.primitives()[2].field_backings(),
+        source.primitives()[2].fields_backing
+    );
+    let (row, names) = output.primitives()[2]
+        .attribute(output_attribute as usize)
+        .unwrap();
+    assert_eq!(
+        names,
         [retained_basis.as_bytes(), shared_encoding.as_bytes()].concat()
     );
     assert!(
@@ -592,7 +631,6 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
             .get(output_attribute as usize)
             .is_some()
     );
-    let row = &output.primitives()[2].attributes()[output_attribute as usize];
     assert_eq!(row.semantic, Semantic::Tangent);
     assert_eq!(row.domain, AttributeDomain::Corner);
     assert_eq!(row.lanes, 4);
@@ -612,16 +650,10 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     else {
         panic!("the sibling retains both schema declarations")
     };
-    assert_eq!(
-        basis.get(output.primitives()[2].names()),
-        Some(retained_basis)
-    );
+    assert_eq!(basis.get(names), Some(retained_basis));
     assert_eq!(basis_version.get(), 5);
     assert_eq!(basis.0.start(), 0);
-    assert_eq!(
-        encoding.get(output.primitives()[2].names()),
-        Some(shared_encoding)
-    );
+    assert_eq!(encoding.get(names), Some(shared_encoding));
     assert_eq!(encoding_version.get(), 7);
     assert_eq!(encoding.0.start(), retained_basis.len());
     assert!(std::ptr::eq(
@@ -687,7 +719,8 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 .unwrap();
             let output_attribute_count =
                 source.attribute_count() + usize::from(!normal) - usize::from(tangent);
-            let planned_name_bytes = plan.mapping(0).name_bytes;
+            let planned_primary_name_bytes = plan.mapping(0).primary_name_bytes;
+            let source_primary_name_bytes = source.primitives()[1].primary().names().len();
             let output_fields: Vec<Vec<_>> = source
                 .primitives()
                 .iter()
@@ -717,7 +750,7 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 geometry_relation_work(output).unwrap()
             );
             assert_eq!(output.names(), source.names());
-            assert_eq!(planned_name_bytes, source.primitives()[1].names().len());
+            assert_eq!(planned_primary_name_bytes, source_primary_name_bytes);
             assert_eq!(
                 [
                     output.logical_meshes().as_ptr() as usize,
@@ -726,12 +759,11 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 ],
                 source.directory_backing
             );
-            assert_ne!(
-                [
-                    output.primitives()[1].attributes().as_ptr() as usize,
-                    output.primitives()[1].names().as_ptr() as usize
-                ],
-                source.primitives()[1].fields_backing
+            let output_backings = output.primitives()[1].field_backings();
+            assert_ne!(output_backings[0], source.primitives()[1].fields_backing[0]);
+            assert_eq!(
+                output_backings[1..],
+                source.primitives()[1].fields_backing[1..]
             );
             assert_eq!(
                 output.names().as_ptr() as usize,
@@ -742,8 +774,8 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 source.logical_meshes()[0].name
             );
             assert_eq!(
-                output.primitives()[0].attributes().as_ptr() as usize,
-                source.primitives()[0].fields_backing[0]
+                output.primitives()[0].field_backings(),
+                source.primitives()[0].fields_backing
             );
             assert_eq!(
                 output.primitives().owner(0).unwrap() as *const _ as usize,
@@ -752,8 +784,8 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             assert_eq!(output.primitives()[1].corner_count, 6);
             assert_eq!(output.primitives()[1].face_count, 2);
             assert_eq!(
-                output.primitives()[2].attributes().as_ptr() as usize,
-                source.primitives()[2].fields_backing[0]
+                output.primitives()[2].field_backings(),
+                source.primitives()[2].fields_backing
             );
             assert_eq!(output.primitives()[2].topology, TopologyKind::Polygons);
             let attributes = output.primitives()[1].attributes();
@@ -857,7 +889,10 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                     ][..],
                 ),
             ] {
-                let Payload::DenseF32(values) = output.primitives()[row.0].attributes()[row.1]
+                let Payload::DenseF32(values) = output.primitives()[row.0]
+                    .attributes()
+                    .get(row.1)
+                    .unwrap()
                     .payload
                     .as_ref()
                 else {
@@ -946,13 +981,10 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 Some("shared mesh")
             );
             assert_eq!(output.mesh_instances().len(), 2);
-            for attribute in attributes {
+            for local in 0..attributes.len() {
+                let (attribute, names) = output.primitives()[1].attribute(local).unwrap();
                 if let Semantic::Custom(name) = attribute.semantic {
-                    assert!(
-                        name.get(output.primitives()[1].names())
-                            .unwrap()
-                            .starts_with("edit:")
-                    );
+                    assert!(name.get(names).unwrap().starts_with("edit:"));
                 }
             }
             let Payload::DenseF32(values) = attributes[0].payload.as_ref() else {
@@ -1013,7 +1045,10 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
             ),
             Ok(Ok(true))
         );
-        let Payload::DenseF64(values) = output.primitives()[1].attributes()[normal_row]
+        let Payload::DenseF64(values) = output.primitives()[1]
+            .attributes()
+            .get(normal_row)
+            .unwrap()
             .payload
             .as_ref()
         else {
@@ -1078,7 +1113,12 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
             indices,
             values,
             default,
-        } = source.primitives()[1].attributes()[1].payload.as_ref()
+        } = source.primitives()[1]
+            .attributes()
+            .get(1)
+            .unwrap()
+            .payload
+            .as_ref()
         else {
             unreachable!()
         };
@@ -1192,7 +1232,10 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
             indices,
             values,
             default,
-        } = output.primitives()[1].attributes()[output_row]
+        } = output.primitives()[1]
+            .attributes()
+            .get(output_row)
+            .unwrap()
             .payload
             .as_ref()
         else {
@@ -1245,8 +1288,8 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     let output = &output;
     assert!(output.primitives()[0].indices().is_none());
     assert_eq!(
-        output.primitives()[1].attributes().as_ptr() as usize,
-        source.primitives()[1].fields_backing[0]
+        output.primitives()[1].field_backings(),
+        source.primitives()[1].fields_backing
     );
     assert_eq!(
         output.primitives()[1].attributes()[2].semantic,

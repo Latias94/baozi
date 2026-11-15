@@ -65,10 +65,12 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
             },
             control,
         )?;
-        let attributes = source
+        let primitive = source
             .read_geometry()
-            .primitive_attributes(target)
+            .primitives()
+            .get(target)
             .ok_or(SceneEditCompileError::InvalidSource)?;
+        let attributes = primitive.primary().attributes();
         for attribute in attributes {
             if control.run_unit(|| {
                 replacement.normals.is_some()
@@ -90,9 +92,7 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
                 matches!(attribute.semantic, Semantic::Position | Semantic::Tangent)
                     || attribute.semantic == Semantic::Normal
                         && replacement.normals.is_none()
-                        && attribute.domain == replacement.normal_domain
-                    || attribute.semantic == Semantic::Texcoord(replacement.uv_set)
-                        && attribute.domain == replacement.uv_domain;
+                        && attribute.domain == replacement.normal_domain;
             if wide
                 && (normal_dependency && replacement.normals.is_some_and(|v| !v.is_f64())
                     || tangent_dependency && replacement.tangents.is_some_and(|v| !v.is_f64()))
@@ -107,6 +107,34 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
                 });
             }
         }
+        let uv = if replacement.tangents.is_some() {
+            control.run_unit(|| {
+                let secondary = primitive.secondary()?.as_ref();
+                let attributes = secondary.attributes();
+                let index = attributes
+                    .binary_search_by(|attribute| match attribute.semantic {
+                        Semantic::Texcoord(set) => (set, attribute.domain)
+                            .cmp(&(replacement.uv_set, replacement.uv_domain)),
+                        _ => std::cmp::Ordering::Greater,
+                    })
+                    .ok()?;
+                attributes.get(index)
+            })?
+        } else {
+            None
+        };
+        if replacement.tangents.is_some_and(|values| !values.is_f64())
+            && uv.is_some_and(|attribute| {
+                matches!(
+                    attribute.payload.as_ref(),
+                    Payload::DenseF64(_) | Payload::SparseF64 { .. }
+                )
+            })
+        {
+            return Err(SceneEditRejection::PrecisionLoss {
+                semantic: Kind::Texcoord,
+            });
+        }
         if replacement.normals.is_some_and(VectorValues::is_f64)
             && replacement.tangents.is_some_and(|v| !v.is_f64())
         {
@@ -119,11 +147,7 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
                 || attributes.iter().any(|a| {
                     a.semantic == Semantic::Normal && a.domain == replacement.normal_domain
                 });
-            let has_uv = attributes.iter().any(|a| {
-                a.semantic == Semantic::Texcoord(replacement.uv_set)
-                    && a.domain == replacement.uv_domain
-                    && a.lanes == 2
-            });
+            let has_uv = uv.is_some_and(|attribute| attribute.lanes == 2);
             if !has_normal || !has_uv {
                 return Err(SceneEditCompileError::InvalidSource.into());
             }

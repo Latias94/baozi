@@ -634,8 +634,8 @@ fn measure_counts_only_descriptor_lengths_and_write_checks_original_float_values
     let construction =
         GeometryConstruction::measure(input, SceneValidationLimits::default(), &mut measured)
             .unwrap();
-    // One top-level shape, mesh name length, primitive lengths, and attribute lengths.
-    assert_eq!(measured.completed, 4);
+    // Shape, mesh name, primitive lengths, attribute declaration and its owning block range.
+    assert_eq!(measured.completed, 5);
     let mut operation = fixture_operation();
     assert!(matches!(
         operation.with_output_execution(|execution| construction.retain(execution, &[])),
@@ -725,14 +725,22 @@ fn obj_projection_retains_shared_vertices_and_exact_field_and_corner_values() {
     );
     assert_eq!(primitive.indices(), Some(&indices[..]));
     assert_eq!(storage.mesh_instances()[0].owner_node.0, 3);
-    let StoredAttributePayload::DenseU32(groups) =
-        storage.primitives()[0].attributes()[3].payload.as_ref()
+    let StoredAttributePayload::DenseU32(groups) = storage.primitives()[0]
+        .attributes()
+        .get(3)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("face smoothing groups")
     };
     assert_eq!(groups, &[1, 0]);
-    let StoredAttributePayload::DenseF32(values) =
-        storage.primitives()[0].attributes()[1].payload.as_ref()
+    let StoredAttributePayload::DenseF32(values) = storage.primitives()[0]
+        .attributes()
+        .get(1)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("projected normal payload")
     };
@@ -747,8 +755,12 @@ fn obj_projection_retains_shared_vertices_and_exact_field_and_corner_values() {
             .map(|value| value.to_bits())
             .collect::<Vec<_>>()
     );
-    let StoredAttributePayload::DenseF32(values) =
-        storage.primitives()[0].attributes()[2].payload.as_ref()
+    let StoredAttributePayload::DenseF32(values) = storage.primitives()[0]
+        .attributes()
+        .get(2)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("projected UV payload")
     };
@@ -756,8 +768,12 @@ fn obj_projection_retains_shared_vertices_and_exact_field_and_corner_values() {
         &values[..],
         &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.5, 0.5, 0.0, 1.0, 1.0, 0.0]
     );
-    let StoredAttributePayload::DenseF32(values) =
-        storage.primitives()[0].attributes()[0].payload.as_ref()
+    let StoredAttributePayload::DenseF32(values) = storage.primitives()[0]
+        .attributes()
+        .get(0)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("shared vertex positions")
     };
@@ -868,8 +884,12 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
             >((storage, execution.consumed_work()? - before))
         })
         .unwrap();
-    let StoredAttributePayload::DenseF32(values) =
-        storage.primitives()[0].attributes()[0].payload.as_ref()
+    let StoredAttributePayload::DenseF32(values) = storage.primitives()[0]
+        .attributes()
+        .get(0)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("present empty projected field")
     };

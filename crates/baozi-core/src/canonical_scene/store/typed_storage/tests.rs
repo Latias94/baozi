@@ -248,8 +248,12 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
     let storage = geometry();
     let nodes = relation_nodes(2);
     let appearance = relation_appearance(0);
-    let StoredAttributePayload::DenseF32(positions) =
-        storage.primitives()[0].attributes()[0].payload.as_ref()
+    let StoredAttributePayload::DenseF32(positions) = storage.primitives()[0]
+        .attributes()
+        .get(0)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("F32 positions")
     };
@@ -265,14 +269,22 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
     assert_eq!(allocations.bytes_total, 0);
     assert_eq!(control.completed, 2);
     assert_eq!(geometry_relation_work(&storage), Some(2));
-    let StoredAttributePayload::DenseF32(positions) =
-        storage.primitives()[0].attributes()[0].payload.as_ref()
+    let StoredAttributePayload::DenseF32(positions) = storage.primitives()[0]
+        .attributes()
+        .get(0)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("F32 positions")
     };
     assert_eq!(positions.as_ptr(), before);
-    let StoredAttributePayload::DenseF64(masses) =
-        storage.primitives()[0].attributes()[3].payload.as_ref()
+    let StoredAttributePayload::DenseF64(masses) = storage.primitives()[0]
+        .attributes()
+        .get(3)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("F64 custom values")
     };
@@ -285,8 +297,12 @@ fn geometry_relations_borrow_actual_targets_without_allocating_or_changing_scala
         Ok(Ok(true))
     );
     assert_eq!(control.completed, 1);
-    let StoredAttributePayload::DenseF64(positions) =
-        storage.primitives()[0].attributes()[0].payload.as_ref()
+    let StoredAttributePayload::DenseF64(positions) = storage.primitives()[0]
+        .attributes()
+        .get(0)
+        .unwrap()
+        .payload
+        .as_ref()
     else {
         panic!("F64 positions")
     };

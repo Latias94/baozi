@@ -61,16 +61,17 @@ fn custom_fields(scene: &ValidatedScene) -> Vec<(String, usize, usize)> {
 }
 
 #[test]
-fn normal_edits_share_unchanged_custom_names_and_do_not_charge_their_length_again() {
+fn normal_edits_share_unchanged_custom_fields_without_charging_their_count_or_name_length() {
     let importer = Importer::new().unwrap();
     let request = importer
         .plan(&ImportRequest::new(), OptionCompileLimits::default())
         .unwrap();
     let mut observations = Vec::new();
-    for padding in [0, 40] {
-        let names = (0..4)
+    for (count, padding) in [(4, 0), (4, 40), (128, 0), (128, 40)] {
+        let mut names = (0..count)
             .map(|index| format!("_field_{index}_{}", "x".repeat(padding)))
             .collect::<Vec<_>>();
+        names.sort();
         let input = model(&names);
         let imported = request
             .read_bytes(
@@ -129,5 +130,7 @@ fn normal_edits_share_unchanged_custom_names_and_do_not_charge_their_length_agai
         }
         observations.push(runs);
     }
-    assert_eq!(observations[0], observations[1]);
+    for observation in &observations[1..] {
+        assert_eq!(&observations[0], observation);
+    }
 }
