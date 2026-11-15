@@ -113,4 +113,9 @@ boundary, with no speedup claim. Current complete 2x110 output/precision checks 
 Prepare remains 39.604/40.167 us versus 4.9375/5.1875 us and STL1 Import 96.521/94.771 us versus
 18.2495/17.813 us. The current numerical export and same-method RSS belong to this six-file
 source; they do not requalify the older package archives or demonstrate that accounting is the
-major cause. Refresh current large-OBJ cost attribution before reusing its older CPU shares.
+major cause. The [refreshed current OBJ capture](2026-11-15-current-obj-cost.md) subsequently
+finishes four serial native captures and 8,740 complete warmed import/drop calls, with first/last
+snapshot agreement. Grid has visible OBJ ancestry 89.27/89.86% and Core 9.96/9.50%. Index work
+still maps to real signed conversion/source bounds; the previously rejected token treatment is
+not reopened. Shared text qualification is the next bounded source question, with no new
+implementation or first-call explanation established by the CPU percentages.
