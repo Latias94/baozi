@@ -73,8 +73,8 @@ impl<D> StorageOwner<'_, D> {
 }
 
 impl<D> SelectedStorageRead<'_, D> {
-    pub(super) fn snapshot_staging_len(&self) -> usize {
-        self.0.dimension_snapshot_staging.len()
+    pub(super) fn snapshot_staging_len(&self) -> Option<usize> {
+        self.0.dimension_snapshot_staging.as_ref().map(Vec::len)
     }
 
     pub(super) fn view(&self) -> StorageView<'_, D> {
@@ -214,7 +214,11 @@ impl<D> DynamicStorage<D> {
             let state = source
                 .as_ref()
                 .ok_or(LedgerEvidenceError::SnapshotShapeMismatch)?;
-            if state.dimensions.len() != state.dimension_snapshot_staging.len() {
+            if state
+                .dimension_snapshot_staging
+                .as_ref()
+                .is_some_and(|staging| state.dimensions.len() != staging.len())
+            {
                 return Err(LedgerEvidenceError::SnapshotShapeMismatch);
             }
             let bytes =

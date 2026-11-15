@@ -275,7 +275,7 @@ fn callback_owned_storage_is_released_on_success_or_disposal_failure() {
         );
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert!(reservation.lock().unwrap().is_none());
-        let snapshot = finished.snapshot.as_ref();
+        let snapshot = finished.resources.as_ref();
 
         let bytes = snapshot.dimension(Dimension::Bytes as usize).unwrap();
         assert!(bytes.peak_live_bytes() >= baseline + 64);
@@ -322,7 +322,7 @@ fn final_cancellation_preserves_the_ordinary_completed_prefix_without_output() {
         StoreTerminalCause::Failure(_)
     ));
     let work = finished
-        .snapshot
+        .resources
         .as_ref()
         .dimension(Dimension::Work as usize)
         .unwrap();

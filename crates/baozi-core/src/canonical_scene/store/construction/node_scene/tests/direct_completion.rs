@@ -942,7 +942,7 @@ fn direct_foreign_operation_rejects_the_candidate_before_generation() {
         })
         .unwrap();
     assert!(local.output.is_none());
-    assert_failed_snapshot(local.snapshot.as_ref(), local.terminal_cause);
+    assert_failed_snapshot(local.resources.as_ref(), local.terminal_cause);
     drop((completed, local));
 }
 
@@ -1012,7 +1012,7 @@ fn direct_validate_cancellation_keeps_draft_built_and_original_control() {
             completed.control_cause,
             Some(ControlCause::Cancelled { origin }),
         );
-        assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+        assert_failed_snapshot(completed.resources.as_ref(), completed.terminal_cause);
         drop(completed);
     }
 }
@@ -1102,14 +1102,14 @@ fn invalid_direct_origin_releases_previously_built_geometry() {
     assert!(finished.output.is_none());
     assert!(
         finished
-            .snapshot
+            .resources
             .as_ref()
             .dimension(Dimension::RetainedBytes as usize)
             .unwrap()
             .peak_live_bytes()
             > 0
     );
-    assert_failed_snapshot(finished.snapshot.as_ref(), finished.terminal_cause);
+    assert_failed_snapshot(finished.resources.as_ref(), finished.terminal_cause);
     drop(finished);
 }
 
@@ -1187,7 +1187,7 @@ fn direct_appearance_relation_failure_preserves_coordinate_and_draft_owners() {
         )
         .unwrap();
     assert!(finished.output.is_none());
-    assert_failed_snapshot(finished.snapshot.as_ref(), finished.terminal_cause);
+    assert_failed_snapshot(finished.resources.as_ref(), finished.terminal_cause);
     drop(finished);
 }
 
@@ -1405,7 +1405,7 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                 assert!(completed.output.is_none());
                 assert!(completed.control_cause.is_none());
                 assert_eq!(generations.load(Ordering::Relaxed), 0);
-                assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+                assert_failed_snapshot(completed.resources.as_ref(), completed.terminal_cause);
                 drop(completed);
             }
         }
@@ -1527,7 +1527,7 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                 Some(ControlCause::Cancelled { origin })
             );
             assert_eq!(generations.load(Ordering::Relaxed), 0);
-            assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+            assert_failed_snapshot(completed.resources.as_ref(), completed.terminal_cause);
             drop(completed);
         }
     });
@@ -1633,7 +1633,7 @@ fn direct_known_work_lower_bound_rejects_before_any_deformation_sizing_action() 
         assert!(completed.output.is_none());
         assert!(completed.control_cause.is_none());
         assert_eq!(generations.load(Ordering::Relaxed), 0);
-        assert_failed_snapshot(completed.snapshot.as_ref(), completed.terminal_cause);
+        assert_failed_snapshot(completed.resources.as_ref(), completed.terminal_cause);
         drop(completed);
     });
 }

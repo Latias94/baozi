@@ -192,11 +192,11 @@ Scene generation; Normal/Tangent reports return that same address. Resolve it th
 - If the format participates in post-processing, exercise the supported direct operations on its
   imported Scene. Core's transaction holds the actual source borrow and original operation together;
   real source/table checks and private candidate identity reject substitution. Changed completion
-  reserves one generation and constructs an owning report before swapping the Scene once;
+  reserves one generation, commits changed owners, then returns the owning report;
   unchanged and returned errors preserve the original root and generation. Selected remaps use
   admitted typed target/Corner/Face buffers, while Space facts are inline. Resource evidence projects
-  attempted/completed work, invocation peak and scratch peak from the original snapshot, then
-  releases its backing. Public terminal live/reservation and administrative audits, Scene-publication
+  attempted/completed work, invocation peak and scratch peak from the qualified original completion,
+  without an intermediate dimension snapshot. Public terminal live/reservation and administrative audits, Scene-publication
   counts and evidence-member mirrors are removed; dispositions, generations and remap lengths retain
   their own semantic facts. Use the current `typed-scene-preparation-actions/v34` contract.
   Invocation errors retain their typed vocabulary/limits/runtime/finalization source chain, original

@@ -357,7 +357,7 @@ fn dropping_a_typed_candidate_releases_all_retained_storage() {
         .unwrap();
     assert!(completed.output.is_none());
     assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
-    assert!(completed.snapshot.as_ref().peak_live_bytes() >= retained);
+    assert!(completed.resources.as_ref().peak_live_bytes() >= retained);
 }
 
 #[test]

@@ -971,7 +971,7 @@ mod work_budget_tests {
         assert_eq!(*limit, 4);
         let resources = failure
             .resources()
-            .expect("startup admitted the actual terminal snapshot");
+            .expect("qualified completion retains the actual resource usage");
         assert_eq!(*dimension, PostProcessDimension::Work);
         assert!(std::error::Error::source(failure.cause()).is_some());
         assert_eq!(resources.attempted_work_actions(), 7);

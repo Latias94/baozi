@@ -270,7 +270,7 @@ fn unchanged_lengths_preserve_rows_and_payload_backing_with_exact_signed_zero() 
         .iter()
         .map(|binding| binding.strength.get().to_bits())
         .collect();
-    let report = publish_space_edit(&mut input, double_lengths().target(), None);
+    publish_space_edit(&mut input, double_lengths().target(), None);
     let appearance = &scene_tables(&input).appearance;
     assert_eq!(appearance.rows.as_ref().materials.as_ptr(), rows);
     assert_eq!(appearance.payloads.as_ref().image_bytes.as_ptr(), payload);
@@ -287,7 +287,6 @@ fn unchanged_lengths_preserve_rows_and_payload_backing_with_exact_signed_zero() 
     assert_appearance_relations(appearance);
     drop(sibling);
     drop(source.report);
-    drop(report);
     assert_eq!(
         scene_tables(&input)
             .appearance
@@ -419,7 +418,6 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
             );
         }
         assert_appearance_relations(appearance);
-        drop(result);
         polls.load(Ordering::Relaxed)
     };
     let polls = run(usize::MAX);

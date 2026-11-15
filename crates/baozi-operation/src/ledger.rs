@@ -28,7 +28,7 @@ use reservation::ReservationCore;
 pub(crate) use reservation::RetainedStorageAttribution;
 pub use reservation::RetainedStorageAttributionError;
 
-pub use snapshot::{DimensionSnapshot, LedgerSnapshot};
+pub use snapshot::{DimensionSnapshot, LedgerSnapshot, StoreResourceUsage};
 use snapshot::{take_final_snapshot, validate_final_snapshot_shape};
 
 #[cfg(test)]
@@ -330,7 +330,7 @@ struct DimensionEntry<D> {
 pub struct LedgerLimits<D> {
     dimensions: Vec<DimensionEntry<D>>,
     work_dimensions: Vec<WorkEntry<D>>,
-    dimension_snapshot_staging: Vec<DimensionSnapshot>,
+    dimension_snapshot_staging: Option<Vec<DimensionSnapshot>>,
     operation_live_byte_limit: u64,
     evidence_byte_limit: u64,
     current_administrative_bytes: u64,
@@ -363,16 +363,43 @@ impl<D: Copy> LedgerLimits<D> {
         )
     }
 
+    /// Admits the original numeric rows under the supplied evidence ceiling, without report backing.
+    pub fn for_resource_usage(
+        operation_live_byte_limit: u64,
+        evidence_byte_limit: u64,
+        dimensions: impl ExactSizeIterator<Item = (D, DimensionPolicy)>,
+    ) -> Result<Self, LedgerLimitsError<D>> {
+        Self::from_dimensions(
+            operation_live_byte_limit,
+            evidence_byte_limit,
+            dimensions,
+            None,
+        )
+    }
+
     /// Admits each actual numeric backing once under the independent evidence ceiling.
     pub fn with_evidence_byte_limit(
         operation_live_byte_limit: u64,
         evidence_byte_limit: u64,
         dimensions: impl ExactSizeIterator<Item = (D, DimensionPolicy)>,
     ) -> Result<Self, LedgerLimitsError<D>> {
+        Self::from_dimensions(
+            operation_live_byte_limit,
+            evidence_byte_limit,
+            dimensions,
+            Some(Vec::new()),
+        )
+    }
+
+    fn from_dimensions(
+        operation_live_byte_limit: u64,
+        evidence_byte_limit: u64,
+        dimensions: impl ExactSizeIterator<Item = (D, DimensionPolicy)>,
+        mut staging: Option<Vec<DimensionSnapshot>>,
+    ) -> Result<Self, LedgerLimitsError<D>> {
         let count = dimensions.len();
         let mut frozen = Vec::new();
         let mut work_dimensions = Vec::new();
-        let mut staging = Vec::new();
         let mut current_administrative_bytes = 0;
         // The same owned rows become the ledger. No immutable policy copy is constructed.
         macro_rules! admit {
@@ -389,7 +416,9 @@ impl<D: Copy> LedgerLimits<D> {
         }
         admit!(&mut frozen);
         admit!(&mut work_dimensions);
-        admit!(&mut staging);
+        if let Some(staging) = staging.as_mut() {
+            admit!(staging);
+        }
         for (dimension, policy) in dimensions {
             validate_dimension_policy(dimension, policy)?;
             frozen.push(DimensionEntry {
@@ -402,7 +431,9 @@ impl<D: Copy> LedgerLimits<D> {
                 policy: WorkPolicy::from(policy),
                 state: WorkDimensionState::default(),
             });
-            staging.push(DimensionSnapshot::default());
+            if let Some(staging) = staging.as_mut() {
+                staging.push(DimensionSnapshot::default());
+            }
         }
         Ok(Self {
             dimensions: frozen,
@@ -598,7 +629,7 @@ impl DimensionState {
 #[derive(Debug)]
 pub(crate) struct LedgerState<D> {
     dimensions: Vec<DimensionEntry<D>>,
-    dimension_snapshot_staging: Vec<DimensionSnapshot>,
+    dimension_snapshot_staging: Option<Vec<DimensionSnapshot>>,
     header: LedgerHeader,
 }
 
@@ -704,7 +735,10 @@ impl<D> LedgerTestProbe<D> {
     pub(crate) fn terminal_backing_capacity(&self) -> usize {
         self.state.upgrade().map_or(0, |state| {
             let state = lock(&state);
-            state.dimension_snapshot_staging.capacity()
+            state
+                .dimension_snapshot_staging
+                .as_ref()
+                .map_or(0, Vec::capacity)
         })
     }
 }
@@ -1034,7 +1068,13 @@ where
         let buffers = [
             capacity_bytes(&self.work.rows).ok()?,
             capacity_bytes(&storage.dimensions).ok()?,
-            capacity_bytes(&storage.dimension_snapshot_staging).ok()?,
+            storage
+                .dimension_snapshot_staging
+                .as_ref()
+                .map(capacity_bytes)
+                .transpose()
+                .ok()?
+                .unwrap_or(0),
             progress_bytes,
             if self.state.shared().is_some() {
                 u64::try_from(size_of::<Mutex<Option<LedgerState<D>>>>()).ok()?
@@ -1066,16 +1106,38 @@ where
     pub(crate) fn take_terminal_snapshot(
         &mut self,
         progress_bytes: u64,
-    ) -> (LedgerSnapshot, Option<LedgerCause<D>>) {
+    ) -> Result<(LedgerSnapshot, Option<LedgerCause<D>>), LedgerCause<D>> {
+        let cause = self.terminal_facts_cause(progress_bytes);
+        let snapshot = take_final_snapshot(&mut self.state.write(), &self.work)
+            .map_err(|fallback| cause.clone().unwrap_or(fallback))?;
+        Ok((snapshot, cause))
+    }
+
+    pub(crate) fn take_terminal_resource_usage(
+        &self,
+        progress_bytes: u64,
+        work_dimension: usize,
+        scratch_dimension: usize,
+    ) -> Result<(StoreResourceUsage, Option<LedgerCause<D>>), LedgerCause<D>> {
+        let cause = self.terminal_facts_cause(progress_bytes);
+        let usage = snapshot::resource_usage(
+            &self.state.read(),
+            &self.work,
+            work_dimension,
+            scratch_dimension,
+        )
+        .map_err(|fallback| cause.clone().unwrap_or(fallback))?;
+        Ok((usage, cause))
+    }
+
+    fn terminal_facts_cause(&self, progress_bytes: u64) -> Option<LedgerCause<D>> {
         let known = self.known_administrative_bytes(progress_bytes);
         let cause = self.terminal_residue_cause();
-        let mut storage = self.state.write();
-        let cause = cause.or_else(|| {
+        let storage = self.state.read();
+        cause.or_else(|| {
             (known != Some(storage.current_administrative_bytes))
                 .then_some(LedgerCause::FinalSnapshotShapeMismatch)
-        });
-        let snapshot = take_final_snapshot(&mut storage, &self.work);
-        (snapshot, cause)
+        })
     }
 
     #[cfg(test)]

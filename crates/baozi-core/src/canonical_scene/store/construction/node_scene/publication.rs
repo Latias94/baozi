@@ -68,7 +68,7 @@ impl SceneCandidate {
         });
         Ok(SceneDirectCompletion {
             scene,
-            snapshot: finished.snapshot,
+            snapshot: finished.resources,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
         })

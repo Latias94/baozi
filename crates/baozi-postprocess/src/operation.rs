@@ -36,7 +36,7 @@ pub enum PostProcessInvocationCause {
     Finalization(#[source] StoreCompletionError<PostProcessDimension>),
 }
 
-/// Owns the original cause when no qualified terminal snapshot is available.
+/// Owns the original cause when qualified terminal resource facts are unavailable.
 #[derive(Debug)]
 pub struct PostProcessInvocationFailure {
     cause: PostProcessInvocationCause,

@@ -26,8 +26,8 @@ use crate::scene_space::SceneSpaceField;
 use crate::space_conversion::TargetSpace;
 use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 use baozi_operation::{
-    ControlCause, FinalProgress, LedgerSnapshot, OperationOwner, ProgressPhase, ProgressUnit,
-    StoreCompletionError, StoreTerminalCause,
+    ControlCause, FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, StoreCompletionError,
+    StoreResourceUsage, StoreTerminalCause,
 };
 use thiserror::Error;
 
@@ -88,10 +88,12 @@ where
             evidence,
         } = candidate;
         let Self { input, operation } = self;
-        let finished =
-            operation.finish_output(Some((origin, (changes, evidence))), None, progress, || {
-                reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
-            })?;
+        let finished = operation.finish_output_with_usage(
+            Some((origin, (changes, evidence))),
+            None,
+            progress,
+            || reserve().map_err(|_| SceneEditGenerationRejection.stable_code()),
+        )?;
         let evidence = finished.output.map(|((changes, evidence), generation)| {
             let generation = generation.into_id();
             let evidence = handoff(evidence, generation);
@@ -103,7 +105,7 @@ where
         });
         Ok(SceneEditDirectCompletion {
             evidence,
-            snapshot: finished.snapshot,
+            resources: finished.resources,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
         })
@@ -114,21 +116,23 @@ where
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
     ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>> {
-        let finished = self.operation.finish_without_output(requested, progress)?;
+        let finished = self
+            .operation
+            .finish_without_output_with_usage(requested, progress)?;
         Ok(SceneEditDirectCompletion {
             evidence: None,
-            snapshot: finished.snapshot,
+            resources: finished.resources,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
         })
     }
 }
 
-/// Accepted evidence for the already updated Scene and the original operation's terminal snapshot.
-#[must_use = "the direct completion owns its actual output and terminal storage"]
+/// Accepted evidence and resource facts from the original operation's qualified completion.
+#[must_use = "the direct completion owns its actual output evidence"]
 pub struct SceneEditDirectCompletion<E = std::convert::Infallible> {
     pub evidence: Option<E>,
-    pub snapshot: RetainedStorage<LedgerSnapshot>,
+    pub resources: StoreResourceUsage,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
 }

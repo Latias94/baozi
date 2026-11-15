@@ -1,10 +1,6 @@
 use std::fmt;
 
-use baozi_operation::{ControlCause, LedgerSnapshot};
-
-use baozi_operation::__retained_store_integration::authority::RetainedStorage;
-
-use super::PostProcessDimension;
+use baozi_operation::{ControlCause, StoreResourceUsage};
 
 /// Bounded resource facts owned independently of the invocation and its local runtime.
 ///
@@ -24,27 +20,17 @@ impl PostProcessResourceEvidence {
         super::runtime::WORK_ACTION_CONTRACT
     }
 
-    pub(crate) fn from_snapshot(
-        snapshot: RetainedStorage<LedgerSnapshot>,
+    pub(crate) fn from_usage(
+        usage: StoreResourceUsage,
         terminal_control_cause: Option<ControlCause>,
     ) -> Self {
-        let facts = snapshot.as_ref();
-        let work = facts
-            .dimension(PostProcessDimension::Work as usize)
-            .expect("the original work role exists");
-        let scratch = facts
-            .dimension(PostProcessDimension::ScratchBytes as usize)
-            .expect("the original scratch role exists");
-        let resources = Self {
-            peak_live_bytes: facts.peak_live_bytes(),
-            peak_staging_bytes: scratch.peak_live_bytes(),
-            attempted_work_actions: work.attempted(),
-            consumed_work_actions: work.consumed(),
+        Self {
+            peak_live_bytes: usage.peak_live_bytes(),
+            peak_staging_bytes: usage.peak_staging_bytes(),
+            attempted_work_actions: usage.attempted_work(),
+            consumed_work_actions: usage.consumed_work(),
             terminal_control_cause,
-        };
-        // Release the snapshot backing after copying the invocation's work and peak facts.
-        drop(snapshot);
-        resources
+        }
     }
 
     pub(crate) fn preparation(attempted: u64, consumed: u64, peak_staging: u64) -> Self {

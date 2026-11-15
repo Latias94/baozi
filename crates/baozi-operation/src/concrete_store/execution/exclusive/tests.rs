@@ -493,7 +493,7 @@ fn importer_return_settles_the_original_caught_unwind_without_polling() {
         if cause.class() == StorePreparationFailureClass::ProductGraph && cause.code() == ABANDONED)
     );
     let work = finished
-        .snapshot
+        .resources
         .as_ref()
         .dimension(keys.work_dimension)
         .unwrap();

@@ -397,12 +397,7 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
         let finished = operation
             .finish_without_output(Some(0x5343_1201), final_progress())
             .unwrap();
-        let work = finished
-            .snapshot
-            .as_ref()
-            .dimension(policy.work_dimension)
-            .unwrap();
-        let completed = work.consumed() - before_work.1;
+        let completed = finished.resources.consumed_work() - before_work.1;
         if cancelled {
             assert!(
                 completed > 0 && completed < 20,
@@ -415,7 +410,10 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
         } else {
             assert_eq!(completed, 2 + 12 + 6);
         }
-        assert_eq!(work.attempted() - before_work.0, completed);
+        assert_eq!(
+            finished.resources.attempted_work() - before_work.0,
+            completed
+        );
         drop(finished);
 
         assert_eq!(
@@ -902,11 +900,8 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
             .finish_without_output(Some(0x5343_1201), final_progress())
             .unwrap();
         let work = completed
-            .snapshot
-            .as_ref()
-            .dimension(policy.work_dimension)
-            .unwrap()
-            .consumed()
+            .resources
+            .consumed_work()
             .checked_sub(before)
             .unwrap();
         drop(completed);
@@ -1054,7 +1049,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
 }
 
 #[test]
-fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
+fn final_cancellation_releases_retained_remaps_and_preserves_the_source() {
     use baozi_operation::{CancellationOrigin, CancellationSignal, ControlCause};
     use std::sync::{
         Arc,
@@ -1091,28 +1086,43 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
         ..SceneGeometryReplacement::new(target)
     }];
     let stop = Arc::new(AtomicBool::new(false));
-    let (mut operation, policy, evidence_dimension) = direct_scene_edit_operation(
-        &mut input,
-        OperationControl::default().with_cancellation(Stop(Arc::clone(&stop))),
-    );
-    let mut mappings = operation
-        .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
-        })
-        .unwrap();
-    let candidate = operation
-        .build_geometry(
-            &edits,
-            mappings.scratch(),
-            SceneValidationLimits::default(),
-            evidence_dimension,
-        )
-        .unwrap();
-    drop(mappings);
-    stop.store(true, Ordering::Relaxed);
-    let completed = operation
-        .complete_geometry(candidate, final_progress())
-        .unwrap();
+    let mut completed = None;
+    let released = allocation_counter::measure(|| {
+        let (mut operation, policy, evidence_dimension) = direct_scene_edit_operation(
+            &mut input,
+            OperationControl::default().with_cancellation(Stop(Arc::clone(&stop))),
+        );
+        let mut mappings = operation
+            .with_action_execution(|_, execution| {
+                SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
+            })
+            .unwrap();
+        let candidate = operation
+            .build_geometry(
+                &edits,
+                mappings.scratch(),
+                SceneValidationLimits::default(),
+                evidence_dimension,
+            )
+            .unwrap();
+        drop(mappings);
+        let evidence_bytes = operation
+            .operation
+            .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                execution
+                    .dimension_state(evidence_dimension)
+                    .map(|state| state.live_bytes())
+            })
+            .unwrap();
+        assert!(evidence_bytes > 0);
+        stop.store(true, Ordering::Relaxed);
+        let finished = operation
+            .complete_geometry(candidate, final_progress())
+            .unwrap();
+        assert!(finished.resources.peak_live_bytes() >= evidence_bytes);
+        completed = Some(finished);
+    });
+    let completed = completed.unwrap();
     assert!(completed.evidence.is_none());
     assert!(matches!(
         completed.control_cause,
@@ -1120,12 +1130,8 @@ fn final_cancellation_drops_retained_remaps_before_the_terminal_snapshot() {
             origin: CancellationOrigin::Signal
         })
     ));
-    let evidence = completed
-        .snapshot
-        .as_ref()
-        .dimension(evidence_dimension)
-        .unwrap();
-    assert!(evidence.peak_live_bytes() > 0);
+    assert_eq!(released.count_current, 0);
+    assert_eq!(released.bytes_current, 0);
 
     assert_eq!(input.generation(), generation);
     let geometry = input.as_node_scene().read_geometry();

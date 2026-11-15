@@ -350,7 +350,7 @@ fn retain_controlled_space(
             RetainedEdit {
                 completed: SceneEditDirectCompletion {
                     evidence: None,
-                    snapshot: completed.snapshot,
+                    resources: completed.resources,
                     terminal_cause: completed.terminal_cause,
                     control_cause: completed.control_cause,
                 },
@@ -383,13 +383,8 @@ fn assert_cancelled_edit(result: &RetainedEdit) {
             }))
         ));
     }
-    let work = result
-        .completed
-        .snapshot
-        .as_ref()
-        .dimension(TestDimension::Work as usize)
-        .unwrap();
-    assert!(work.attempted() >= work.consumed());
+    let resources = &result.completed.resources;
+    assert!(resources.attempted_work() >= resources.consumed_work());
 }
 
 fn space_profile_facts(
@@ -1243,7 +1238,7 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
             )
         })
         .collect();
-    let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+    publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
     let profile = &scene_tables(&input).profile;
     assert_eq!(
         scene_tables(&input).nodes.as_ref().nodes.as_ptr(),
@@ -1284,7 +1279,6 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
         })
         .collect();
     assert_eq!(declarations_after, declarations_before);
-    drop(output);
     drop(source_report);
 }
 
@@ -1333,7 +1327,7 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
     let generation_before = input.generation();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
     let nodes_before = scene_tables(&input).nodes.as_ref().nodes.as_ptr();
-    let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+    publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
     let tables = scene_tables(&input);
     assert_eq!(
         scene_tables(&input).nodes.as_ref().nodes.as_ptr(),
@@ -1372,7 +1366,6 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
         scene_tables(&input).spatial.as_ref().space,
         SceneSpace::STANDARD_TARGET
     );
-    drop(output);
     drop(source_report);
 }
 
@@ -1438,7 +1431,7 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
         .as_ref()
         .morph_values
         .as_ptr();
-    let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+    publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
     let tables = scene_tables(&input);
     assert_ne!(
         scene_tables(&input)
@@ -1485,7 +1478,6 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
     let validation_facts = plan;
     drop(source_report);
     assert_valid_profile(scene_tables(&input), validation_facts);
-    drop(output);
 }
 
 #[test]
@@ -1542,7 +1534,7 @@ fn winding_and_declaration_edits_preserve_populated_deformation_and_animation_wi
             .morph_values
             .as_ptr();
         let nodes_before = scene_tables(&input).nodes.as_ref().nodes.as_ptr();
-        let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+        publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
         let tables = scene_tables(&input);
         assert_eq!(
             scene_tables(&input)
@@ -1568,7 +1560,6 @@ fn winding_and_declaration_edits_preserve_populated_deformation_and_animation_wi
             assert_eq!(numeric_payload_bits(&input), numeric_before);
         }
         assert_valid_profile(tables, plan);
-        drop(output);
         drop(source_report);
     }
 }
@@ -1682,7 +1673,6 @@ fn interrupted_space_graph_releases_rebuilt_owners_and_preserves_the_source_acco
                 }
             }
         }
-        drop(result);
         polls.load(Ordering::Relaxed)
     };
     let polls = run(usize::MAX);
@@ -1744,7 +1734,7 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
     let light_intensity = scene_tables(&input).spatial.as_ref().lights[0]
         .intensity()
         .to_bits();
-    let output = publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
+    publish_space_edit(&mut input, conversion.target(), Some(conversion.source()));
     let tables = scene_tables(&input);
     assert_eq!(
         tables
@@ -1784,5 +1774,4 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
     let validation_facts = plan;
     drop(source_report);
     assert_valid_profile(scene_tables(&input), validation_facts);
-    drop(output);
 }

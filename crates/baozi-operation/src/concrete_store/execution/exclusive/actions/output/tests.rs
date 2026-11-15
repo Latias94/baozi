@@ -121,7 +121,7 @@ fn inline_storage_destroys_payload_before_refund_and_outlives_the_completed_ledg
             assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
             assert!(!probe.is_available());
             let retained = finished
-                .snapshot
+                .resources
                 .as_ref()
                 .dimension(keys.retained_dimension)
                 .unwrap();
@@ -249,13 +249,13 @@ fn shared_output_budget_follows_the_last_alias_before_operation_completion() {
             .finish_without_output(None, test_final_progress())
             .unwrap();
         let retained = finished
-            .snapshot
+            .resources
             .as_ref()
             .dimension(keys.retained_dimension)
             .unwrap();
         assert_eq!(retained.peak_live_bytes(), bytes);
         let work = finished
-            .snapshot
+            .resources
             .as_ref()
             .dimension(keys.work_dimension)
             .unwrap();
@@ -318,7 +318,7 @@ fn output_reservations_cannot_grow_above_their_current_admitted_shape() {
             .finish_without_output(None, test_final_progress())
             .unwrap();
         let work = finished
-            .snapshot
+            .resources
             .as_ref()
             .dimension(keys.work_dimension)
             .unwrap();
@@ -783,7 +783,7 @@ fn builder_panics_release_pending_without_completing_the_panicking_action() {
             assert_eq!(finished.control_cause, None);
         }
         let work = finished
-            .snapshot
+            .resources
             .as_ref()
             .dimension(keys.work_dimension)
             .unwrap();

@@ -38,7 +38,7 @@ fn with_actual_host<R>(
         .finish_without_output(None, test_final_progress())
         .unwrap();
     let work = finished
-        .snapshot
+        .resources
         .as_ref()
         .dimension(keys.work_dimension)
         .unwrap();

@@ -67,7 +67,7 @@ fn completed_shared_output_keeps_no_strong_ledger_edge() {
     let derived = source.share();
     let probe = ledger.test_shared_probe();
     ledger.finish_direct_output().unwrap();
-    let (snapshot, cause) = ledger.take_terminal_snapshot(0);
+    let (snapshot, cause) = ledger.take_terminal_snapshot(0).unwrap();
     assert_eq!(cause, None);
     assert_eq!(
         snapshot.peak_live_bytes(),

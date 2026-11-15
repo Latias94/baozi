@@ -34,7 +34,7 @@ pub mod __retained_store_integration {
             StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary, StoreInvocation,
             StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
             StoreOutputExecution, StoreOutputOrigin, StoreOutputStorageBuildControl,
-            StoreOutputStorageBuildError, StoreStorageObservation,
+            StoreOutputStorageBuildError, StoreResourceUsage, StoreStorageObservation,
         };
         pub use crate::ledger::RetainedStorageAttributionError;
         pub use crate::retained::{RetainedStorage, SharedRetainedStorage};
@@ -50,6 +50,6 @@ pub use coordinator::{FinalProgress, PublicationCause};
 pub use ledger::{
     CounterClass, DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT, DimensionPolicy, DimensionSnapshot,
     LedgerCause, LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimits, LedgerLimitsError,
-    LedgerSnapshot,
+    LedgerSnapshot, StoreResourceUsage,
 };
 pub use owner::OperationOwner;

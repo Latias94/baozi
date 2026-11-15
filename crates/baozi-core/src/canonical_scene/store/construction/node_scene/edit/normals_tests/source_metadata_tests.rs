@@ -387,7 +387,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         .metadata_entries
         .as_ptr();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
-    let output = publish_space_edit(&mut input, target, None);
+    publish_space_edit(&mut input, target, None);
     assert_valid_profile(scene_tables(&input), plan);
     assert_eq!(
         metadata_backing(&scene_tables(&input).profile),
@@ -436,5 +436,4 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
             .index(),
         2
     );
-    drop(output);
 }

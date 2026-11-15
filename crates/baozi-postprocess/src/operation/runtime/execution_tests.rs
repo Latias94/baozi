@@ -88,11 +88,13 @@ fn assert_failed_prefix(
             })
         );
     }
-    let facts = operation.snapshot.as_ref();
-    let work = facts
-        .dimension(PostProcessDimension::Work as usize)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (attempted, consumed));
+    assert_eq!(
+        (
+            operation.resources.attempted_work(),
+            operation.resources.consumed_work(),
+        ),
+        (attempted, consumed)
+    );
 }
 
 #[test]
@@ -327,22 +329,20 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
             } else {
                 assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
             }
-            let facts = finished.snapshot.as_ref();
-            let work = facts
-                .dimension(PostProcessDimension::Work as usize)
-                .unwrap();
             assert_eq!(
-                (work.attempted(), work.consumed()),
+                (
+                    finished.resources.attempted_work(),
+                    finished.resources.consumed_work(),
+                ),
                 (initial + 3, initial + 3)
             );
-            let expected = facts.peak_live_bytes();
-            let resources = PostProcessResourceEvidence::from_snapshot(
-                finished.snapshot,
-                finished.control_cause,
-            );
-            assert_eq!(resources.peak_live_bytes(), expected);
+            let resources =
+                PostProcessResourceEvidence::from_usage(finished.resources, finished.control_cause);
+            assert_eq!(resources.peak_live_bytes(), 0);
+            assert_eq!(resources.peak_staging_bytes(), 0);
             assert_eq!(resources.attempted_work_actions(), initial + 3);
             assert_eq!(resources.consumed_work_actions(), initial + 3);
+            assert_eq!(resources.terminal_control_cause(), None);
             assert_eq!(
                 resources.work_action_contract(),
                 "typed-scene-preparation-actions/v34"
@@ -599,16 +599,15 @@ fn scratch_allocation_between_leaves_reuses_the_same_invocation_budget_after_dro
     assert!(operation.evidence.is_none());
     assert_eq!(operation.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(operation.control_cause, None);
-    let facts = operation.snapshot.as_ref();
-    let scratch = facts
-        .dimension(PostProcessDimension::ScratchBytes as usize)
-        .unwrap();
-    assert!(scratch.peak_live_bytes() > 0);
-    let work = facts
-        .dimension(PostProcessDimension::Work as usize)
-        .unwrap();
+    let resources =
+        PostProcessResourceEvidence::from_usage(operation.resources, operation.control_cause);
+    assert_eq!(resources.peak_staging_bytes(), scratch_limit);
+    assert_eq!(resources.peak_live_bytes(), scratch_limit);
     assert_eq!(
-        (work.attempted(), work.consumed()),
+        (
+            resources.attempted_work_actions(),
+            resources.consumed_work_actions(),
+        ),
         (initial + 3, initial + 3)
     );
 }
@@ -862,35 +861,82 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
     }
 }
 
+fn zero_live_storage_plan() -> RuntimePlan {
+    RuntimePlan {
+        limits: LedgerLimits::for_resource_usage(
+            0,
+            MAX_BYTES,
+            [
+                PostProcessDimension::Work,
+                PostProcessDimension::ScratchBytes,
+                PostProcessDimension::SceneOutput,
+                PostProcessDimension::OutcomeEvidence,
+            ]
+            .into_iter()
+            .map(|dimension| {
+                let policy = if dimension == PostProcessDimension::Work {
+                    DimensionPolicy::counter(MAX_WORK, MAX_WORK)
+                } else {
+                    DimensionPolicy::reservable_bytes(0, 0, MAX_BYTES)
+                };
+                (dimension, policy)
+            }),
+        )
+        .unwrap(),
+    }
+}
+
+#[test]
+fn empty_usage_completion_accepts_zero_live_storage_budget() {
+    let (mut scene, import) = test_fixtures::canonical_triangle_import().into_parts();
+    let generation = scene.generation();
+    let operation = zero_live_storage_plan()
+        .start(&mut scene, PostProcessControl::default().into_runtime())
+        .expect("empty usage startup has no live storage to admit");
+    let finished = operation
+        .finish_without_output(None, final_progress())
+        .unwrap();
+    assert!(finished.evidence.is_none());
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    assert_eq!(finished.control_cause, None);
+    assert_eq!(scene.generation(), generation);
+    assert!(import.matches_scene(&scene));
+    drop(scene);
+    drop(import);
+    assert_eq!(finished.resources.peak_live_bytes(), 0);
+    assert_eq!(finished.resources.peak_staging_bytes(), 0);
+    assert_eq!(finished.resources.attempted_work(), 0);
+    assert_eq!(finished.resources.consumed_work(), 0);
+}
+
 #[test]
 fn invocation_classification_leaves_the_original_error_owned_after_host_and_source_exit() {
     let error = {
-        let mut scene = test_fixtures::canonical_triangle_scene();
-        let plan = RuntimePlan {
-            limits: LedgerLimits::new(
-                0,
-                [
-                    PostProcessDimension::Work,
-                    PostProcessDimension::ScratchBytes,
-                    PostProcessDimension::SceneOutput,
-                    PostProcessDimension::OutcomeEvidence,
-                ]
-                .into_iter()
-                .map(|dimension| {
-                    let policy = if dimension == PostProcessDimension::Work {
-                        DimensionPolicy::counter(MAX_WORK, MAX_WORK)
-                    } else {
-                        DimensionPolicy::reservable_bytes(0, 0, MAX_BYTES)
-                    };
-                    (dimension, policy)
-                }),
-            )
-            .unwrap(),
-        };
-        match plan.start(&mut scene, PostProcessControl::default().into_runtime()) {
-            Err(error) => error,
-            Ok(_) => panic!("the terminal snapshot must obey its real live storage budget"),
-        }
+        let (mut scene, import) = test_fixtures::canonical_triangle_import().into_parts();
+        let generation = scene.generation();
+        let mut operation = zero_live_storage_plan()
+            .start(&mut scene, PostProcessControl::default().into_runtime())
+            .expect("empty usage startup has no live storage to admit");
+        let cause = operation
+            .with_action_execution(|_, active| ScratchVec::<u8>::new(active, 1).map(drop))
+            .expect_err("real scratch capacity must be rejected before allocation");
+        let finished = operation
+            .finish_without_output(None, final_progress())
+            .unwrap();
+        assert!(finished.evidence.is_none());
+        assert!(matches!(
+            finished.terminal_cause,
+            StoreTerminalCause::Failure(cause)
+                if cause.class() == StorePreparationFailureClass::Ledger
+        ));
+        assert_eq!(finished.control_cause, None);
+        assert_eq!(finished.resources.peak_live_bytes(), 0);
+        assert_eq!(finished.resources.peak_staging_bytes(), 0);
+        assert_eq!(finished.resources.attempted_work(), 0);
+        assert_eq!(finished.resources.consumed_work(), 0);
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        PostProcessInvocationFailure::runtime(cause)
     };
     let mut destination = None;
     {

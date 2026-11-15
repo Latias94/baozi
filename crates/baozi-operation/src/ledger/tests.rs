@@ -37,11 +37,12 @@ fn storage_backings<D>(storage: &DynamicStorage<D>) -> [(usize, usize, usize); 2
             state.dimensions.len(),
             state.dimensions.capacity(),
         ),
-        (
-            state.dimension_snapshot_staging.as_ptr() as usize,
-            state.dimension_snapshot_staging.len(),
-            state.dimension_snapshot_staging.capacity(),
-        ),
+        state
+            .dimension_snapshot_staging
+            .as_ref()
+            .map_or((0, 0, 0), |staging| {
+                (staging.as_ptr() as usize, staging.len(), staging.capacity())
+            }),
     ]
 }
 
@@ -524,7 +525,7 @@ fn finalization_never_enters_the_evidence_allocator() {
             ledger.dimension_state(BYTES).unwrap().current_live_bytes(),
             u64::from(retain)
         );
-        let (snapshot, cause) = ledger.take_terminal_snapshot(0);
+        let (snapshot, cause) = ledger.take_terminal_snapshot(0).unwrap();
         assert_eq!(
             ledger.known_administrative_bytes(0),
             Some(expected - snapshot.owned_backing_capacity().unwrap())
@@ -629,7 +630,7 @@ fn actual_progress_growth_failure_restores_owned_capacity_and_latches_control() 
         }
         assert_eq!(coordinator.poll(), Err(error));
         assert_eq!(coordinator.known_administrative_bytes(), Some(before));
-        let (_snapshot, cause) = coordinator.take_terminal_snapshot();
+        let (_snapshot, cause) = coordinator.take_terminal_snapshot().unwrap();
         assert!(cause.is_none());
     }
 }

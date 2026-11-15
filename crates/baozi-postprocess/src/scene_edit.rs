@@ -197,8 +197,8 @@ pub(crate) fn finish_changed<'scene, C, E>(
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Frozen(completed.terminal_cause));
-    let resources = PostProcessResourceEvidence::from_snapshot(
-        completed.snapshot,
+    let resources = PostProcessResourceEvidence::from_usage(
+        completed.resources,
         completed.control_cause.clone(),
     );
     if let StoreTerminalCause::Failure(failure) = completed.terminal_cause {
@@ -256,10 +256,8 @@ fn finish_no_output<E>(
     };
     #[cfg(test)]
     cleanup_tests::record(Event::Frozen(finished.terminal_cause));
-    let resources = PostProcessResourceEvidence::from_snapshot(
-        finished.snapshot,
-        finished.control_cause.clone(),
-    );
+    let resources =
+        PostProcessResourceEvidence::from_usage(finished.resources, finished.control_cause.clone());
     match finished.terminal_cause {
         StoreTerminalCause::Success => Ok(EditTerminal::Unchanged { resources }),
         cause @ StoreTerminalCause::Failure(_) => Err(EditFailure::terminal(
@@ -513,6 +511,112 @@ mod error_tests {
                 origin: baozi_operation::CancellationOrigin::Signal,
             })
         );
+    }
+
+    #[test]
+    fn actual_report_storage_rejection_keeps_the_original_scene_and_completed_usage() {
+        use baozi_core::__scene_integration::integration::{
+            SceneGeometryPlanStorage, SceneGeometryReplacement, SceneVectorValues,
+        };
+        use baozi_operation::{CounterClass, DimensionPolicy, LedgerCause};
+
+        let (mut scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
+        let generation = scene.generation();
+        let target = scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let plan = crate::operation::runtime::plan_runtime().unwrap();
+        let mut transaction = plan
+            .start(
+                &mut scene,
+                crate::PostProcessControl::default().into_runtime(),
+            )
+            .unwrap();
+        let mappings = transaction
+            .with_action_execution(|_, runtime| {
+                runtime.tighten_dimension_policy(
+                    PostProcessDimension::OutcomeEvidence as usize,
+                    DimensionPolicy::reservable_bytes(0, 0, 0),
+                )?;
+                SceneGeometryPlanStorage::try_new(
+                    runtime,
+                    PostProcessDimension::ScratchBytes as usize,
+                    1,
+                )
+            })
+            .unwrap();
+        let replacements = [SceneGeometryReplacement {
+            normals: Some(SceneVectorValues::F64(&[[0.0, 0.0, 1.0]; 3])),
+            ..SceneGeometryReplacement::new(target)
+        }];
+        let candidate = build_changed(
+            &mut transaction,
+            PreparedEdit {
+                replacements: &replacements,
+                mappings,
+                limits: SceneValidationLimits::default(),
+            },
+        );
+        assert!(matches!(
+            &candidate,
+            Err(SceneEditRejection::Runtime(StoreRuntimeError::Ledger(
+                LedgerCause::LimitExceeded {
+                    dimension: PostProcessDimension::OutcomeEvidence,
+                    class: CounterClass::Live,
+                    value,
+                    limit: 0,
+                }
+            ))) if *value > 0
+        ));
+        let mut invocation_error = None;
+        let result = finish_changed(
+            candidate,
+            transaction,
+            &mut invocation_error,
+            |transaction, candidate| transaction.complete_geometry(candidate, final_progress()),
+        );
+        let failure = match result {
+            Err(EditFailure::Semantic(failure)) => crate::PreparationFailure::from(failure),
+            _ => panic!("real report storage rejection must retain its original ledger cause"),
+        };
+        assert!(invocation_error.is_none());
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        assert!(
+            scene
+                .primitive(target)
+                .unwrap()
+                .normals(baozi_core::AttributeDomain::Corner)
+                .is_none()
+        );
+        drop(scene);
+        drop(import);
+        assert!(matches!(
+            failure.cause(),
+            crate::PreparationCause::Runtime(StoreRuntimeError::Ledger(
+                LedgerCause::LimitExceeded {
+                    dimension: PostProcessDimension::OutcomeEvidence,
+                    class: CounterClass::Live,
+                    value,
+                    limit: 0,
+                }
+            )) if *value > 0
+        ));
+        assert!(std::error::Error::source(failure.cause()).is_some());
+        let resources = failure.resources().unwrap();
+        assert!(resources.peak_staging_bytes() > 0);
+        assert!(resources.peak_live_bytes() >= resources.peak_staging_bytes());
+        assert!(resources.consumed_work_actions() > 0);
+        assert_eq!(
+            resources.attempted_work_actions(),
+            resources.consumed_work_actions()
+        );
+        assert_eq!(resources.terminal_control_cause(), None);
     }
 
     #[test]

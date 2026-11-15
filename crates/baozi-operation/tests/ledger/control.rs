@@ -29,7 +29,7 @@ fn progress_observers_can_release_same_ledger_storage_without_blocking() {
                 FinalProgress::new(ObserverPhase::Publish, Unit::Work, 1),
             )
             .unwrap()
-            .snapshot
+            .resources
     });
     assert!(slot.lock().unwrap().is_none());
     assert_eq!(
@@ -69,7 +69,7 @@ fn cancellation_callback_can_release_same_ledger_storage_without_blocking() {
                 FinalProgress::new(ObserverPhase::Publish, Unit::Work, 1),
             )
             .unwrap()
-            .snapshot
+            .resources
     });
     assert!(slot.lock().unwrap().is_none());
     assert_eq!(
@@ -116,7 +116,7 @@ fn final_observer_can_release_the_same_direct_ledger_storage_without_blocking() 
                 FinalProgress::new(ObserverPhase::Publish, Unit::Work, 7),
             )
             .unwrap()
-            .snapshot
+            .resources
     });
     assert!(slot.lock().unwrap().is_none());
     assert_eq!(
@@ -182,7 +182,7 @@ fn assert_final_control_failure(
         StoreTerminalCause::Failure(_)
     ));
     assert!(finished.output.is_none());
-    let snapshot = finished.snapshot.as_ref();
+    let snapshot = finished.resources.as_ref();
     assert_eq!(
         snapshot
             .dimension(Dimension::OutputBytes as usize)

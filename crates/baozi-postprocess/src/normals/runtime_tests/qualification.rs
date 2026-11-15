@@ -36,6 +36,10 @@ fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
                 .unwrap(),
             (0, 0, 0)
         );
+        active.tighten_dimension_policy(
+            PostProcessDimension::SceneOutput as usize,
+            DimensionPolicy::reservable_bytes(0, 0, 0),
+        )?;
         body(source, active)
     })
 }
@@ -62,15 +66,13 @@ fn finish(
     } else {
         assert_eq!(operation.control_cause, None);
     }
-    let facts = operation.snapshot.as_ref();
-    let work = facts
-        .dimension(PostProcessDimension::Work as usize)
-        .unwrap();
-    assert_eq!((work.attempted(), work.consumed()), (attempted, consumed));
-    let output = facts
-        .dimension(PostProcessDimension::SceneOutput as usize)
-        .unwrap();
-    assert_eq!(output.peak_live_bytes(), 0);
+    assert_eq!(
+        (
+            operation.resources.attempted_work(),
+            operation.resources.consumed_work(),
+        ),
+        (attempted, consumed)
+    );
 }
 
 fn assert_cancelled(result: Result<(), input::InputError>) {
@@ -339,11 +341,10 @@ fn direct_accumulator_admission_rejects_without_retrying_the_general_algorithm()
     let generation = scene.generation();
     let ids = [0_u32, 1, 2, 0, 1, 2];
     let workspace_limit = 8 * std::mem::size_of::<[f32; 3]>() as u64;
-    let snapshot_bytes = runtime::test_startup_scratch_bytes(&mut scene);
+    let startup_scratch = runtime::test_startup_scratch_bytes(&mut scene);
     let (operation, completed) =
         with_operation(&mut scene, PostProcessControl::default(), |operation| {
-            // The idle transaction's retained peak measures the snapshot scratch backing.
-            let limit = snapshot_bytes + workspace_limit;
+            let limit = startup_scratch + workspace_limit;
             let mut returned_output = false;
             let result: Result<(), input::InputError> =
                 with_initial_work(operation, |source, active| {

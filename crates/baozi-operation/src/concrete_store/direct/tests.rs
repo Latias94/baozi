@@ -29,20 +29,32 @@ fn try_operation(
 }
 
 fn limits(retained_byte_limit: u64) -> LedgerLimits<TestDimension> {
-    LedgerLimits::new(
-        4096,
-        [
-            (
-                TestDimension::ScratchBytes,
-                DimensionPolicy::reservable_bytes(4096, 4096, 4096),
-            ),
-            (
-                TestDimension::RetainedBytes,
-                DimensionPolicy::reservable_bytes(4096, 4096, retained_byte_limit),
-            ),
-            (TestDimension::Work, DimensionPolicy::counter(128, 128)),
-        ]
-        .into_iter(),
+    LedgerLimits::new(4096, dimensions(retained_byte_limit).into_iter()).unwrap()
+}
+
+fn dimensions(retained_byte_limit: u64) -> [(TestDimension, DimensionPolicy); 3] {
+    [
+        (
+            TestDimension::ScratchBytes,
+            DimensionPolicy::reservable_bytes(4096, 4096, 4096),
+        ),
+        (
+            TestDimension::RetainedBytes,
+            DimensionPolicy::reservable_bytes(4096, 4096, retained_byte_limit),
+        ),
+        (TestDimension::Work, DimensionPolicy::counter(128, 128)),
+    ]
+}
+
+fn usage_operation(
+    control: OperationControl<TestProgress, TestUnit>,
+    operation_byte_limit: u64,
+) -> TestOperation {
+    TestOperation::try_new(
+        control,
+        LedgerLimits::for_resource_usage(operation_byte_limit, 4096, dimensions(4096).into_iter())
+            .unwrap(),
+        policy(),
     )
     .unwrap()
 }
@@ -129,7 +141,7 @@ fn startup_admits_failure_storage_before_polling_cancellation() {
     assert!(polls.load(Ordering::Relaxed) > 0);
     assert!(
         finished
-            .snapshot
+            .resources
             .as_ref()
             .dimension(bytes)
             .unwrap()
@@ -284,7 +296,7 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
     ));
     assert!(
         finished
-            .snapshot
+            .resources
             .as_ref()
             .dimension(retained)
             .unwrap()
@@ -333,7 +345,7 @@ fn output_bounded_actions_forward_captured_cost_and_preserve_the_completed_prefi
             .unwrap();
         assert!(finished.output.is_none());
         assert_eq!(finished.control_cause, control_cause);
-        let state = finished.snapshot.as_ref().dimension(work).unwrap();
+        let state = finished.resources.as_ref().dimension(work).unwrap();
         assert_eq!(state.attempted(), initial.attempted() + completed);
         assert_eq!(state.consumed(), initial.consumed() + completed);
     }
@@ -412,7 +424,7 @@ fn direct_output_and_typed_snapshot_drop_independently_without_retaining_the_led
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         assert_eq!(finished.control_cause, None);
         assert!(!probe.is_available());
-        let snapshot: crate::retained::RetainedStorage<crate::LedgerSnapshot> = finished.snapshot;
+        let snapshot: crate::retained::RetainedStorage<crate::LedgerSnapshot> = finished.resources;
         let (candidate, generation) = finished.output.unwrap();
         assert_eq!(generation, 29);
         assert_eq!(drops.load(Ordering::Relaxed), 0);
@@ -551,7 +563,7 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
     let (storage, generation) = finished.output.unwrap();
     assert_eq!(generation, 11);
     assert!(!source_probe.is_available());
-    drop(finished.snapshot);
+    drop(finished.resources);
     let (mut target, _, _) = operation(OperationControl::default());
     let retained = TestDimension::RetainedBytes as usize;
     let before = target.dimension_state(retained).unwrap().live_bytes();
@@ -573,7 +585,7 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     let (shared, generation) = finished.output.unwrap();
     assert_eq!(generation, 12);
-    drop((storage, finished.snapshot));
+    drop((storage, finished.resources));
     assert_eq!(*shared.as_ref(), 37);
 }
 
@@ -610,7 +622,7 @@ fn no_output_success_settles_action_work_and_retains_only_the_admitted_snapshot(
     assert!(finished.output.is_none());
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(finished.control_cause, None);
-    let work = finished.snapshot.as_ref().dimension(work).unwrap();
+    let work = finished.resources.as_ref().dimension(work).unwrap();
     assert_eq!(work.attempted(), initial.attempted() + 1);
     assert_eq!(work.consumed(), initial.consumed() + 1);
     drop(finished);
@@ -789,4 +801,125 @@ fn consuming_failure_discards_terminal_backing_while_scratch_keeps_ledger_alive(
         drop(scratch);
         assert!(!probe.is_available());
     }
+}
+
+#[test]
+fn usage_startup_needs_no_terminal_storage_and_full_finish_rejects_missing_backing() {
+    let operation = usage_operation(OperationControl::default(), 0);
+    assert!(operation.terminal_storage.is_none());
+    let finished = operation
+        .finish_without_output_with_usage(None, progress())
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    assert_eq!(finished.resources.peak_live_bytes(), 0);
+    assert_eq!(finished.resources.peak_staging_bytes(), 0);
+    assert_eq!(finished.resources.attempted_work(), 0);
+    assert_eq!(finished.resources.consumed_work(), 0);
+
+    let operation = usage_operation(OperationControl::default(), 0);
+    assert!(matches!(
+        operation.finish_without_output(None, progress()),
+        Err(StoreCompletionError::Ledger(
+            LedgerCause::FinalSnapshotShapeMismatch
+        ))
+    ));
+
+    let mut operation = usage_operation(OperationControl::default(), 4096);
+    let (candidate, origin) = operation
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            let candidate = execution
+                .try_retain_storage::<_, Infallible, 0>([], 1, 0, |control| {
+                    Ok((control.run_unit(|| 37_u64)?, 0))
+                })
+                .map_err(StoreOutputStorageBuildError::into_runtime)?;
+            Ok((candidate, execution.origin()))
+        })
+        .unwrap();
+    let probe = operation.test_shared_probe();
+    assert!(matches!(
+        operation.finish_output(Some((origin, candidate)), None, progress(), || Ok(())),
+        Err(StoreCompletionError::Ledger(
+            LedgerCause::FinalSnapshotShapeMismatch
+        ))
+    ));
+    assert!(!probe.is_available());
+}
+
+#[test]
+fn usage_output_observes_original_roles_and_destroys_the_ledger_before_returning_owners() {
+    let mut operation = usage_operation(OperationControl::default(), 4096);
+    let bytes = TestDimension::ScratchBytes as usize;
+    let scratch = operation
+        .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            execution.run_action([bytes], [3], 1, || ())?;
+            execution.allocate_bytes(bytes, 64)
+        })
+        .unwrap();
+    assert_eq!(scratch.as_ref().capacity(), 64);
+    let (candidate, origin) = operation
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            let candidate = execution
+                .try_retain_storage::<_, Infallible, 0>([], 1, 0, |control| {
+                    Ok((control.run_unit(|| 37_u64)?, 0))
+                })
+                .map_err(StoreOutputStorageBuildError::into_runtime)?;
+            Ok((candidate, execution.origin()))
+        })
+        .unwrap();
+    let header = crate::retained::SharedRetainedStorage::<u64>::header_bytes().unwrap();
+    let probe = operation.test_shared_probe();
+    assert_eq!(probe.terminal_backing_capacity(), 0);
+    drop(scratch);
+    let generations = AtomicUsize::new(0);
+    let finished = operation
+        .finish_output_with_usage(Some((origin, candidate)), None, progress(), || {
+            generations.fetch_add(1, Ordering::Relaxed);
+            Ok(29)
+        })
+        .unwrap();
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    assert_eq!(finished.control_cause, None);
+    assert_eq!(generations.load(Ordering::Relaxed), 1);
+    assert!(!probe.is_available());
+    assert_eq!(finished.resources.peak_live_bytes(), 64 + header);
+    assert_eq!(finished.resources.peak_staging_bytes(), 64);
+    assert_eq!(finished.resources.attempted_work(), 1);
+    assert_eq!(finished.resources.consumed_work(), 1);
+    let (candidate, generation) = finished.output.unwrap();
+    assert_eq!(generation, 29);
+    assert_eq!(*candidate.as_ref(), 37);
+}
+
+#[test]
+fn usage_without_output_keeps_attempted_work_and_the_completed_prefix_of_a_handled_rejection() {
+    let mut operation = usage_operation(OperationControl::default(), 4096);
+    let result = operation
+        .with_output_execution::<(), StoreOutputStorageBuildError<u8, TestDimension>>(
+            |execution| {
+                execution.try_retain_storage::<(), u8, 0>([], 5, 0, |control| {
+                    control.run_unit(|| ())?;
+                    control.run_unit(|| ())?;
+                    Err(StoreOutputStorageBuildError::Rejected(41))
+                })?;
+                Ok(())
+            },
+        );
+    assert!(matches!(
+        result,
+        Err(StoreOutputStorageBuildError::Rejected(41))
+    ));
+    let finished = operation
+        .finish_without_output_with_usage(Some(41), progress())
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::Requested && cause.code() == 41
+    ));
+    assert_eq!(finished.control_cause, None);
+    assert_eq!(finished.resources.attempted_work(), 5);
+    assert_eq!(finished.resources.consumed_work(), 2);
+    assert_eq!(finished.resources.peak_staging_bytes(), 0);
 }

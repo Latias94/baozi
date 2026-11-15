@@ -4,8 +4,8 @@ use baozi_operation::__retained_store_integration::authority::{
     RetainedStorage, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreRuntimeError,
-    StoreTerminalCause,
+    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreResourceUsage,
+    StoreRuntimeError, StoreTerminalCause,
 };
 
 use crate::SceneValidationLimits;
@@ -144,7 +144,7 @@ impl<'input> NodeSceneTestTransaction<'input> {
                     authoring_rejection,
                     completed: SceneDirectCompletion {
                         scene: None,
-                        snapshot: finished.snapshot,
+                        snapshot: finished.resources,
                         terminal_cause: finished.terminal_cause,
                         control_cause: finished.control_cause,
                     },
@@ -285,9 +285,8 @@ impl NodeSceneConstructionTerminal {
 }
 
 pub(in crate::canonical_scene::store) struct SceneSpaceEditTestReport {
-    pub(in crate::canonical_scene::store) snapshot: RetainedStorage<LedgerSnapshot>,
+    pub(in crate::canonical_scene::store) resources: StoreResourceUsage,
     pub(in crate::canonical_scene::store) terminal_cause: StoreTerminalCause,
-    pub(in crate::canonical_scene::store) work_dimension: usize,
     pub(in crate::canonical_scene::store) evidence:
         super::edit::transaction::SceneSpaceConversionEvidence,
 }
@@ -306,7 +305,26 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
         attempted_work: u64::MAX,
         consumed_work: u64::MAX,
     };
-    let (ledger, policy) = execution_plan(limits).expect("direct edit execution plan");
+    let ledger = LedgerLimits::for_resource_usage(
+        limits.operation_live_bytes,
+        baozi_operation::DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT,
+        [(
+            TestDimension::SceneOutput,
+            DimensionPolicy::reservable_bytes(
+                limits.attempted_work,
+                limits.consumed_work,
+                limits.dimension_live_bytes,
+            ),
+        )]
+        .into_iter(),
+    )
+    .expect("direct edit execution plan");
+    let policy = StoreExecutionPolicy {
+        work_dimension: 0,
+        scratch_dimension: 0,
+        retained_dimension: 0,
+        semantic_bytes_dimension: None,
+    };
     let mut operation =
         SceneEditTransaction::<super::super::SceneConstructionOwner, _, _, _>::try_new(
             input,
@@ -326,9 +344,8 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
         .evidence
         .expect("the accepted space fixture must return its evidence");
     SceneSpaceEditTestReport {
-        snapshot: completed.snapshot,
+        resources: completed.resources,
         terminal_cause: completed.terminal_cause,
-        work_dimension: policy.work_dimension,
         evidence,
     }
 }

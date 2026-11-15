@@ -129,7 +129,7 @@ fn direct_operation_and_finished_snapshot_can_move_between_threads() {
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         assert!(finished.output.is_none());
         let work = finished
-            .snapshot
+            .resources
             .as_ref()
             .dimension(keys.work_dimension)
             .unwrap();

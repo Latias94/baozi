@@ -65,7 +65,7 @@ fn no_output_completion_preserves_the_literal_work_prefix_without_commitments() 
     assert!(finished.output.is_none());
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     let work = finished
-        .snapshot
+        .resources
         .as_ref()
         .dimension(Dimension::Records as usize)
         .unwrap();
@@ -95,7 +95,7 @@ fn real_payload_and_snapshot_survive_either_drop_order() {
             .unwrap();
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         let (payload, generation) = finished.output.unwrap();
-        let snapshot = finished.snapshot;
+        let snapshot = finished.resources;
         assert_eq!(generation, 7);
         assert!(
             snapshot
@@ -199,7 +199,7 @@ fn denied_capacity_preserves_live_usage_and_the_terminal_failure() {
         StoreTerminalCause::Failure(_)
     ));
     let output = finished
-        .snapshot
+        .resources
         .as_ref()
         .dimension(Dimension::OutputBytes as usize)
         .unwrap();

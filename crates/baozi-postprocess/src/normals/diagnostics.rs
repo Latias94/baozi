@@ -102,7 +102,7 @@ fn sample<P: PositionSource>(label: &str, positions: P, indices: &[u32], groups:
     clippy::result_large_err,
     reason = "the diagnostic measures the real host with its inline accounting and control causes"
 )]
-fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
+fn direct_action_executor_with_empty_actions_preserves_exact_work_usage() {
     use crate::PostProcessDimension;
     use baozi_operation::{StoreRuntimeError, StoreTerminalCause};
 
@@ -147,12 +147,8 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_snapshot() {
         assert!(finished.evidence.is_none());
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         assert_eq!(finished.control_cause, None);
-        let facts = finished.snapshot.as_ref();
-        let terminal = facts
-            .dimension(PostProcessDimension::Work as usize)
-            .expect("final ordinary work");
-        assert_eq!(terminal.attempted(), state.0);
-        assert_eq!(terminal.consumed(), state.1);
+        assert_eq!(finished.resources.attempted_work(), state.0);
+        assert_eq!(finished.resources.consumed_work(), state.1);
         if iteration >= 3 {
             samples.push(elapsed);
         }

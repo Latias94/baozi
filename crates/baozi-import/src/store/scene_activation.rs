@@ -258,7 +258,7 @@ pub(crate) fn finish_scene(
         })?;
     Ok(ImportStoreTerminalOutcome::Failure {
         evidence: ImportLedgerSnapshot::from_admitted_snapshot(
-            finished.snapshot,
+            finished.resources,
             finished.terminal_cause,
         ),
         control_cause: control_cause.or(finished.control_cause),

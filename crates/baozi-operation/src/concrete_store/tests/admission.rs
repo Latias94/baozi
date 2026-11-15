@@ -103,7 +103,7 @@ fn unused_storage_reservations_roll_back_on_drop_and_unwind() {
         assert!(finished.output.is_none());
         assert_eq!(
             finished
-                .snapshot
+                .resources
                 .as_ref()
                 .dimension(keys.retained_dimension)
                 .unwrap()

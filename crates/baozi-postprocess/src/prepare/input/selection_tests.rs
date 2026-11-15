@@ -362,12 +362,11 @@ fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
         StoreTerminalCause::Failure(_)
     ));
     assert!(finished.evidence.is_none());
-    let facts = finished.snapshot.as_ref();
-    let work = facts
-        .dimension(PostProcessDimension::Work as usize)
-        .unwrap();
     assert_eq!(
-        (work.attempted(), work.consumed()),
+        (
+            finished.resources.attempted_work(),
+            finished.resources.consumed_work(),
+        ),
         (before.0 + 2, before.1 + 1)
     );
 }
@@ -431,11 +430,7 @@ fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
         StoreTerminalCause::Failure(_)
     ));
     assert!(finished.evidence.is_none());
-    let facts = finished.snapshot.as_ref();
-    let scratch = facts
-        .dimension(PostProcessDimension::ScratchBytes as usize)
-        .unwrap();
-    assert_eq!(scratch.peak_live_bytes(), live);
+    assert_eq!(finished.resources.peak_staging_bytes(), live);
 }
 
 fn many_fixture() -> baozi_import::ImportReport {
@@ -796,12 +791,11 @@ fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup
         StoreTerminalCause::Failure(_)
     ));
     assert!(finished.evidence.is_none());
-    let facts = finished.snapshot.as_ref();
-    let work = facts
-        .dimension(PostProcessDimension::Work as usize)
-        .unwrap();
     assert_eq!(
-        (work.attempted(), work.consumed()),
+        (
+            finished.resources.attempted_work(),
+            finished.resources.consumed_work(),
+        ),
         (completed.0, completed.1)
     );
 }

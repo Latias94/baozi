@@ -151,12 +151,9 @@ fn record_edit_measurement(
     allocations: AllocationInfo,
 ) -> u64 {
     assert_eq!(report.terminal_cause, StoreTerminalCause::Success);
-    let snapshot = report.snapshot.as_ref();
-    let work = snapshot
-        .dimension(report.work_dimension)
-        .expect("direct edit work dimension");
-    assert!(work.attempted() >= work.consumed());
-    assert!(work.consumed() > 0);
+    let usage = report.resources;
+    assert!(usage.attempted_work() >= usage.consumed_work());
+    assert!(usage.consumed_work() > 0);
     assert!(allocations.count_total > 0);
     let evidence = &report.evidence;
     assert_ne!(evidence.input_generation(), evidence.output_generation());
@@ -166,11 +163,11 @@ fn record_edit_measurement(
         allocations.bytes_total,
         allocations.bytes_max,
         allocations.bytes_current,
-        snapshot.peak_live_bytes(),
-        work.attempted(),
-        work.consumed(),
+        usage.peak_live_bytes(),
+        usage.attempted_work(),
+        usage.consumed_work(),
     );
-    work.consumed()
+    usage.consumed_work()
 }
 
 fn positions(scene: &ValidatedScene) -> &[f32] {
@@ -507,7 +504,6 @@ fn deep_and_wide_node_pipeline_work_scales_linearly() {
             let generation = source.generation();
             drop(source);
             assert_eq!(edited.evidence.output_generation(), generation);
-            drop(edited);
 
             assert!(build_work > 0 && edit_work > 0);
             if let Some([previous_build, previous_edit]) = previous_work {
@@ -700,7 +696,6 @@ fn shared_eight_mib_points_payload_node_edit_scale() {
         let generation = source.generation();
         drop(source);
         assert_eq!(edited.evidence.output_generation(), generation);
-        drop(edited);
     }
 }
 
@@ -805,7 +800,6 @@ fn shared_encoded_image_payload_space_edit_scale() {
         let generation = source.generation();
         drop(source);
         assert_eq!(edited.evidence.output_generation(), generation);
-        drop(edited);
     }
 }
 
@@ -1038,7 +1032,6 @@ fn influence_and_metadata_validation_scale() {
             let generation = source.generation();
             drop(source);
             assert_eq!(edited.evidence.output_generation(), generation);
-            drop(edited);
         }
     }
 }

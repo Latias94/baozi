@@ -355,19 +355,19 @@ storage owner. Remap lengths come from those buffers; Space report facts are inl
 Their fixed `SceneTableChanges` has nine optional owner slots; appearance payloads and profile
 sources stay in the Scene and have no edit slots. All construction, actual relations, budget and
 cancellation checks, terminal progress and final polling, extension/control-owner disposal,
-generation reservation, ledger completion and snapshot extraction precede mutation of the source.
+generation reservation, ledger completion and resource extraction precede mutation of the source.
 Core then replaces staged owners, updates generation and drops retired owners only after the root
 is coherent. Input-sized work never moves into those fixed owner replacements.
 
 The final generation binds evidence by ownership moves only. `SceneEditDirectCompletion<E>` returns
 typed `completion.evidence` for the already updated Scene and no new Scene. PP wraps it without a
 root swap, post-completion remap allocation or fallible wrong-kind check. Every returned failure,
-including terminal snapshot failure, and unchanged success leaves the original contents and
+including terminal resource-extraction failure, and unchanged success leaves the original contents and
 generation in place. Retired storage releases under its actual owner, without reopening the
-completed ledger or revising the snapshot.
+completed ledger or revising the frozen observations.
 
-Postprocess copies attempted/completed work, invocation peak and `ScratchBytes` peak from the
-original admitted snapshot, then destroys its backing before releasing attribution. Import retains
+Postprocess retains attempted/completed work, invocation peak and `ScratchBytes` peak from the
+original qualified completion, with no intermediate dimension snapshot. Import retains
 its snapshot because public evidence exposes typed dimension rows and the invocation peak; it has no numerical phase
 query. Postprocess's `peak_staging_bytes()` remains the `ScratchBytes` dimension peak, not a
 Planning-phase observation. Neither path publishes a separate numerical record, reserves protected
@@ -379,7 +379,7 @@ describe only surviving work and peak facts. Private current-live, reservation, 
 metadata-coverage and quiescence state still govern real admission and completion.
 
 The independent evidence-storage byte limit remains hard. It bounds actual ledger rows, progress
-state when observed and terminal staging; output snapshot backing is also admitted inside the
+state when observed and actual terminal staging; Import snapshot backing is also admitted inside the
 invocation's live-byte total. Remaining headers and backing capacities still use `CapacityPlan` and
 actual-capacity reconciliation. Removing public audit fields removes no private evidence ownership,
 limit or cleanup obligation. Exact byte-limit boundaries describe the actual representation, not
@@ -422,7 +422,7 @@ resources.
 
 Runtime errors carry their original typed dimension. Postprocess public diagnostics can inspect
 that dimension directly after source/runtime destruction. Scalar resource observations own their
-actual counters and release the admitted snapshot backing; they need no key-domain anchor or
+actual counters without constructing an unused full report; they need no key-domain anchor or
 resolution directory. `PostProcessInvocationCause` distinguishes Limits, Runtime and Finalization,
 preserving original error sources, cleanup control and preparation counters. There is no catalog
 creation failure, process-local Store key brand, canonical key encoding or generic default tied to
@@ -472,6 +472,12 @@ The candidate's actual operation identity, work/storage quiescence and final con
 and validation work; actual sharing and typed evidence copying remain. Import uses fixed enum
 diagnostic rows in closed ordinal order and no Store accounting catalog or terminal-only
 dimensions. Edits use their own closed ordinal rows too.
+Only Import exports its actual dimension report. Edit completion reads the four retained
+work/peak facts from the same qualified owner without creating a terminal dimension vector,
+reserving its backing or binding an intermediate snapshot. Real work integrity, row shape,
+live/reservation cleanup, administrative coverage, final control and generation checks are shared
+with full-report completion. Removing report-only storage does not fabricate its former budget
+failure or retain a dummy reservation; real output/evidence/scratch capacities remain admitted.
 The preparation action contract is `typed-scene-preparation-actions/v34`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning a storage handle introduces no numerical micro-actions.
@@ -617,15 +623,16 @@ Negative:
 | Parser scope completion | forgotten zero/full scopes and incomplete callbacks cannot yield success | parser work and finalization contract tests |
 | Container lifetime | same-session growth remains admitted; foreign-session growth has no allocation side effects; payload drops before reservation | metered-storage identity, growth, and drop tests |
 | Ownership/evidence separation | aliases share one active attribution; completed output keeps no strong ledger or inherited quota | last-alias, weak-lifetime and multi-generation tests |
-| Terminal availability | every finalizable operation moves its admitted snapshot; local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |
+| Terminal availability | every finalizable operation returns its actual requested observations; full reports move admitted backing and local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |
 
 ## Acceptance Criteria
 
 - Every admitted operation has one ledger and domain-owned dimension rows in closed ordinal order.
 - Numerical phase accounting and reusable work-layout bindings are absent; lifecycle evidence and
   observer progress retain their actual boundaries and control behavior.
-- Terminal completion moves the original admitted dense staging into a nongeneric snapshot,
-  preserves private metadata/backing coverage, and creates no interim full snapshot or fallback owner.
+- Full-report completion moves original admitted staging into a nongeneric snapshot; edit completion
+  retains four scalar observations without that staging. Both preserve private metadata/backing
+  coverage and create no interim snapshot or fallback owner.
 - Import execution borrows disjoint capabilities from an ordinary admitted state slot, without a
   whole-owner `RefCell`, saved parser host, or second work backend.
 - Direct parser services and retained-storage builders preserve ordered admission, completed prefixes,

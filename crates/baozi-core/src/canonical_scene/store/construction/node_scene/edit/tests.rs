@@ -178,11 +178,9 @@ use crate::canonical_scene::store::construction::{
     SceneConstructionOwner, SceneConstructionPhase, SceneConstructionUnit, TestDimension,
     final_progress,
 };
-use baozi_operation::__retained_store_integration::authority::{
-    RetainedStorage, StoreExecutionPolicy,
-};
+use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
 use baozi_operation::{
-    DimensionPolicy, LedgerLimits, LedgerSnapshot, OperationControl, StoreTerminalCause,
+    DimensionPolicy, LedgerLimits, OperationControl, StoreResourceUsage, StoreTerminalCause,
 };
 
 pub(super) type EditOperation<'scene> = super::transaction::SceneEditTransaction<
@@ -203,8 +201,9 @@ pub(super) fn direct_scene_edit_operation<'scene>(
         TestDimension::Work,
         TestDimension::OutcomeEvidence,
     ];
-    let limits = LedgerLimits::new(
+    let limits = LedgerLimits::for_resource_usage(
         8 << 20,
+        baozi_operation::DEFAULT_LEDGER_EVIDENCE_BYTE_LIMIT,
         dimensions.into_iter().map(|dimension| {
             (
                 dimension,
@@ -225,7 +224,7 @@ pub(super) fn direct_scene_edit_operation<'scene>(
 
 pub(super) struct PublishedEdit<E> {
     pub(super) evidence: E,
-    pub(super) snapshot: RetainedStorage<LedgerSnapshot>,
+    pub(super) resources: StoreResourceUsage,
 }
 
 pub(super) fn publish_selected_edit(
@@ -305,6 +304,6 @@ fn finish_edit<E>(
         .expect("the accepted edit returns evidence");
     PublishedEdit {
         evidence,
-        snapshot: completion.snapshot,
+        resources: completion.resources,
     }
 }

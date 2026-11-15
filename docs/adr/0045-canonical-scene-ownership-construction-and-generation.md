@@ -147,7 +147,8 @@ candidate/assembly `publish` API and its publication-result wrappers are removed
 `SceneDirectCompletion` carries its optional newly constructed Scene, terminal/control causes and
 `RetainedStorage<LedgerSnapshot>` containing the original admitted dense dimension staging.
 `SceneEditDirectCompletion<E>` instead carries optional typed evidence for the already updated
-Scene, the same terminal facts and the original snapshot; it carries no new Scene. Its default
+Scene, the same terminal causes and four original resource facts; it carries no new Scene or
+intermediate dimension snapshot. Its default
 evidence type is `Infallible` for no-output completion. Numerical phase removal changes none of the
 source, generation, precision or physical-lifetime obligations above; actual metadata and exact-limit
 boundaries follow ADR 0047.
@@ -258,8 +259,8 @@ these obligations.
 Mapping storage, replacement descriptors and prepared scratch end before the transaction is consumed.
 Every input-sized write, descriptor shift, metadata remap and required relation check is complete
 under bounded work/control before terminal completion. Terminal progress and final polling,
-extension/control-owner disposal, generation reservation, local ledger completion and original
-snapshot extraction all succeed before any source owner changes. Core then replaces the fixed
+extension/control-owner disposal, generation reservation, local ledger completion and qualified
+resource extraction all succeed before any source owner changes. Core then replaces the fixed
 set of staged domain owners, assigns the accepted generation, and only afterward destroys retired
 owners. It performs no allocation, callback, semantic revalidation or fallible kind check in those
 owner replacements. Unchanged owners never leave the Scene.
@@ -268,7 +269,7 @@ Consuming completion releases the mutable Scene borrow and returns only typed ow
 terminal facts for that already updated Scene. Postprocess forms its complete report without swapping
 a root. Geometry and Space cannot return a wrong-kind error after terminal success because their
 candidate and evidence types are distinct. Returned errors, cancellation, generation exhaustion,
-ledger or terminal snapshot failure and pre-commit unwind preserve the original contents and
+ledger or terminal resource-extraction failure and pre-commit unwind preserve the original contents and
 generation. Canonical execution that discovers no change uses `finish_without_output`, still
 checking work, cleanup and control
 without issuing a generation. The earlier lean selection path consumes read-only control without
@@ -634,8 +635,9 @@ Corner/Face origin buffers, or inline Space facts; fresh import creates no evide
 Scene counts. Changed and no-output completion use the same direct operation and original numerical
 ledger. Requested semantic rejection remains provisional under the first trusted runtime cause.
 Completion retires retained attribution, destroys the common ledger before returned storage owners
-can drop weak attribution edges, and moves the originally admitted snapshot backing. Postprocess
-copies scalar resource facts and releases that snapshot owner immediately; table and evidence backing
+can drop weak attribution edges, and extracts the original resource facts. Import moves its
+originally admitted dimension snapshot backing; Postprocess retains only work and peak scalars,
+without creating an intermediate snapshot owner. Table and evidence backing
 remain owned until their last real owners release storage. Startup or completion failure retains its
 original typed cause without fabricating a terminal snapshot. `StoreCompletionError<D>` carries the
 exact local Ledger cause. Core separately preserves generation exhaustion; neither failure

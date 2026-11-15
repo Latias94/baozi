@@ -75,7 +75,6 @@ fn chained_space_edits_preserve_source_records_and_invalidate_old_generation_han
     assert_eq!(scene.nodes().len(), 1);
     drop(scene);
     drop(original.report);
-    drop(first);
     assert_eq!(second.evidence.source(), TargetSpace::STANDARD);
     assert_eq!(
         second.evidence.target(),
@@ -84,48 +83,34 @@ fn chained_space_edits_preserve_source_records_and_invalidate_old_generation_han
 }
 
 #[test]
-fn scene_and_report_release_orders_preserve_spatial_values_and_independent_facts() {
-    for scene_first in [true, false] {
-        let original = build_populated_spatial_scene(&AtomicU64::new(1000));
-        let mut scene = ValidatedScene::from_node_scene(original.scene);
-        let node_backing = scene.as_node_scene().read_nodes().nodes.as_ptr();
-        let target = target(1.0, FrontFaceWinding::Clockwise);
-        let PublishedEdit { evidence, snapshot } = publish_space_edit(&mut scene, target, None);
-        assert_eq!(
-            scene.as_node_scene().read_nodes().nodes.as_ptr(),
-            node_backing
-        );
-        let assert_spatial = |scene: &ValidatedScene| {
-            let spatial = scene.as_node_scene().tables.spatial.as_ref();
-            assert_eq!(spatial.cameras.len(), 1);
-            assert_eq!(spatial.lights.len(), 1);
-            assert_eq!(spatial.lights[0].kind().range(), Some(50.0));
-            assert_eq!(spatial.lights[0].intensity().to_bits(), 10.0_f32.to_bits());
-            assert_eq!(scene.as_node_scene().read_nodes().nodes.len(), 2);
-        };
-        assert_spatial(&scene);
-        assert!(
-            snapshot
-                .as_ref()
-                .dimension(TestDimension::Work as usize)
-                .is_some_and(|dimension| dimension.consumed() > 0)
-        );
-        if scene_first {
-            drop(scene);
-            drop(original.report);
-            drop(snapshot);
-            assert_eq!(evidence.target(), target);
-            assert_eq!(evidence.triangle_corner_order(), [0, 2, 1]);
-            assert_ne!(evidence.input_generation(), evidence.output_generation());
-        } else {
-            assert_eq!(evidence.target(), target);
-            assert_eq!(evidence.triangle_corner_order(), [0, 2, 1]);
-            drop(snapshot);
-            assert_spatial(&scene);
-            drop(scene);
-            drop(original.report);
-        }
-    }
+fn spatial_evidence_and_resource_facts_survive_scene_release() {
+    let original = build_populated_spatial_scene(&AtomicU64::new(1000));
+    let mut scene = ValidatedScene::from_node_scene(original.scene);
+    let node_backing = scene.as_node_scene().read_nodes().nodes.as_ptr();
+    let target = target(1.0, FrontFaceWinding::Clockwise);
+    let PublishedEdit {
+        evidence,
+        resources,
+    } = publish_space_edit(&mut scene, target, None);
+    assert_eq!(
+        scene.as_node_scene().read_nodes().nodes.as_ptr(),
+        node_backing
+    );
+    let spatial = scene.as_node_scene().tables.spatial.as_ref();
+    assert_eq!(spatial.cameras.len(), 1);
+    assert_eq!(spatial.lights.len(), 1);
+    assert_eq!(spatial.lights[0].kind().range(), Some(50.0));
+    assert_eq!(spatial.lights[0].intensity().to_bits(), 10.0_f32.to_bits());
+    assert_eq!(scene.as_node_scene().read_nodes().nodes.len(), 2);
+    drop(scene);
+    drop(original.report);
+    assert_eq!(evidence.target(), target);
+    assert_eq!(evidence.triangle_corner_order(), [0, 2, 1]);
+    assert_ne!(evidence.input_generation(), evidence.output_generation());
+    assert!(resources.peak_live_bytes() > 0);
+    assert!(resources.peak_staging_bytes() <= resources.peak_live_bytes());
+    assert!(resources.attempted_work() >= resources.consumed_work());
+    assert!(resources.consumed_work() > 0);
 }
 
 #[test]

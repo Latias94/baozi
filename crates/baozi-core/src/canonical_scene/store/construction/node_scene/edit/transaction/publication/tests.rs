@@ -107,7 +107,7 @@ fn assert_original_source(input: &ValidatedScene, generation: SceneGenerationId)
 }
 
 #[test]
-fn inline_space_facts_survive_scene_and_snapshot() {
+fn inline_space_facts_survive_scene_and_source_report() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let input_generation = input.generation();
@@ -126,7 +126,7 @@ fn inline_space_facts_survive_scene_and_snapshot() {
     drop(input);
     drop(original.report);
 
-    drop(completed.snapshot);
+    assert!(completed.resources.consumed_work() > 0);
 
     assert_eq!(evidence.input_generation(), input_generation);
     assert_eq!(evidence.output_generation(), output_generation);
@@ -435,13 +435,12 @@ fn generation_exhaustion_returns_the_typed_code_and_releases_the_unpublished_can
     drop(completed);
     assert_original_source(&input, generation);
 
-    let sibling = publish_space_edit(
+    publish_space_edit(
         &mut input,
         TargetSpace::STANDARD,
         Some(TargetSpace::STANDARD),
     );
 
-    drop(sibling);
     drop(input);
     drop(original.report);
 }
@@ -624,19 +623,13 @@ fn dropping_a_candidate_or_completion_preserves_the_actual_source_owner() {
 fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);
-    let (mut probe, policy, _) =
-        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let (mut probe, _, _) = direct_scene_edit_operation(&mut input, OperationControl::default());
     let candidate = build_space(&mut probe);
     drop(candidate);
     let completed = probe
         .finish_without_output(Some(0x5343_1201), final_progress())
         .unwrap();
-    let total = completed
-        .snapshot
-        .as_ref()
-        .dimension(policy.work_dimension)
-        .unwrap()
-        .consumed();
+    let total = completed.resources.consumed_work();
     let maximum = total - 1;
     drop(completed);
     let (mut operation, _, _) =
@@ -658,15 +651,7 @@ fn direct_edit_keeps_the_cumulative_preflight_and_actual_write_work_limit() {
     let completed = operation
         .finish_without_output(Some(cause.stable_code()), final_progress())
         .unwrap();
-    assert!(
-        completed
-            .snapshot
-            .as_ref()
-            .dimension(policy.work_dimension)
-            .unwrap()
-            .consumed()
-            <= maximum
-    );
+    assert!(completed.resources.consumed_work() <= maximum);
     drop(completed);
     drop(input);
     drop(original.report);

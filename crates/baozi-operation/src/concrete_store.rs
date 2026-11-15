@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use crate::capacity::{CapacityPlan, CapacityPlanError};
 use crate::control::{ControlCause, OperationControl, ProgressPhase, ProgressUnit};
 use crate::coordinator::FinalProgress;
+pub use crate::ledger::StoreResourceUsage;
 use crate::ledger::{DimensionPolicy, LedgerCause, LiveReservation};
 use crate::owner::OperationOwner;
 

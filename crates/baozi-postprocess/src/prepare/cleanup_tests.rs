@@ -840,7 +840,7 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     assert_eq!(before.2, 0);
     assert_eq!(trace.work_after_tightening, Some(before));
     let resources = failure.resources().unwrap();
-    assert!(trace.startup_scratch_bytes > 0);
+    assert_eq!(trace.startup_scratch_bytes, 0);
     assert_eq!(resources.attempted_work_actions(), before.0);
     assert_eq!(resources.consumed_work_actions(), before.1);
 }
@@ -890,7 +890,7 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
     assert_eq!(*class, CounterClass::Consumed);
     assert_eq!((*value, *limit), (before.1 + 2, before.1 + 1));
     let resources = failure.resources().unwrap();
-    assert!(trace.startup_scratch_bytes > 0);
+    assert_eq!(trace.startup_scratch_bytes, 0);
     assert_eq!(resources.attempted_work_actions(), before.0 + 2);
     assert_eq!(resources.consumed_work_actions(), before.1 + 1);
 }

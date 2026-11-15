@@ -114,14 +114,16 @@ matching candidate once, returning `SceneEditDirectCompletion<SceneGeometrySelec
    candidate and resumes ordinary unwind without changing sibling physical ownership.
 4. Complete the original numerical ledger and preserve any exact local Ledger cause. Retire
    operation attribution while surviving backing remains actually owned, then extract the original
-   admitted snapshot backing. A ledger or terminal snapshot failure still leaves the original Scene
-   untouched. Destroy the common ledger before returned owners can drop weak attribution edges;
-   binding the extracted snapshot to its admitted owner requires no further allocation or admission.
+   work/scratch and invocation peak facts. Exact terminal residue, administrative coverage and
+   progress-storage checks still run; rejection leaves the original Scene untouched. Destroy the
+   common ledger before returned owners can drop weak attribution edges. Edits allocate no
+   dimension snapshot merely to project and destroy it; actual Import dimension reports retain
+   their separately admitted full-snapshot backing.
 5. Bind the accepted generation to typed evidence by infallible ownership moves. Replace the
    staged domain owners with a fixed set of prepared owner replacements, set the Scene generation,
    then destroy retired owners after the new root is coherent. No input-sized writes, remapping,
    validation, allocation, callback or fallible kind check belongs in this commit. Return
-   `completion.evidence`, terminal causes and snapshot, ending the mutable Scene borrow. The
+   `completion.evidence`, terminal causes and resource facts, ending the mutable Scene borrow. The
    completion contains no new Scene; PP forms the public report from the already updated Scene.
 
 Geometry and Space candidates cannot be passed to the other kind's completion method. Typed
@@ -146,7 +148,7 @@ ledger or candidate. These are actual unchanged exits, not retries after changed
 ### Invocation Errors and Resource Evidence
 
 `PostProcessRunError::Invocation` owns `PostProcessInvocationFailure` when no qualified terminal
-snapshot is available. Its `cause()` preserves the original source chain:
+resource facts are available. Its `cause()` preserves the original source chain:
 
 | Cause | Original evidence |
 | --- | --- |
@@ -156,12 +158,13 @@ snapshot is available. Its `cause()` preserves the original source chain:
 
 `control_cause()` retains detailed startup or unstarted-control cleanup rejection when available.
 `preparation_resources()` retains a real earlier discovery prefix. Failure to obtain a qualified
-terminal snapshot exposes the original invocation error without fabricating counters. Body errors
+terminal completion exposes the original invocation error without fabricating counters. Body errors
 retain their specific source/precision/limit cause and successfully captured resource evidence.
 
-`PostProcessResourceEvidence` copies scalar observations from the original admitted
-`RetainedStorage<LedgerSnapshot>` and promptly drops its backing. It retains attempted/completed
-work, invocation peak and scratch peak. Private current-live, reservation, quiescence and
+`PostProcessResourceEvidence` retains the four scalar observations extracted from the original
+qualified consuming completion: attempted/completed work, invocation peak and scratch peak.
+The unused dimension report, backing allocation, dedicated reservation and projection are absent
+on edit operations. Private current-live, reservation, quiescence and
 evidence-storage state still enforce real limits and cleanup. Work counters retain non-refundable attempts and actual
 normally completed prefixes. A normally returned semantic error completes its admitted action;
 an unwind does not fabricate completion. Read-only discovery exposes its actual bounded counters
@@ -686,7 +689,7 @@ These are integration obligations, not results claimed by this document update.
 - Bounded work and cancellation cover preparation, evidence copying and actual relation validation.
   Requested rejection cannot overwrite a first trusted runtime cause.
 - Final control rejection, extension disposal failure, generation exhaustion, foreign candidate,
-  ledger or terminal snapshot failure leaves the original Scene intact and exposes no accepted remap.
+  ledger or terminal resource capture failure leaves the original Scene intact and exposes no accepted remap.
   Core commits changed owners and generation before dropping retired owners; PP then wraps typed
   evidence without a root swap or a fallible wrong-kind branch.
 - An unchanged canonical invocation still settles work, cleanup and control
@@ -694,7 +697,7 @@ These are integration obligations, not results claimed by this document update.
 - Mixed selections rebind every selected output target; repeated Corner images, empty Face ranges
   and endpoint rejection retain their actual semantics.
 - Typed limits/runtime/completion source chains remain usable after source/runtime drop. Invocation
-  errors without qualified evidence expose no fabricated terminal resource snapshot.
+  errors without qualified completion expose no fabricated terminal resource facts.
 - Scene and report/evidence owners release actual storage before checked charge release in either
   drop order. Partial local construction ends before unused root admission rolls back.
 - Core owns the actual mutable source and operation together through consuming completion; short

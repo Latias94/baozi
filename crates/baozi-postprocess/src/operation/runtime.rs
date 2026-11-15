@@ -78,12 +78,7 @@ pub(crate) fn with_test_operation<T>(
 #[cfg(test)]
 pub(crate) fn test_startup_scratch_bytes(scene: &mut ValidatedScene) -> u64 {
     let (finished, ()) = with_test_operation(scene, crate::PostProcessControl::default(), |_| ());
-    finished
-        .snapshot
-        .as_ref()
-        .dimension(PostProcessDimension::ScratchBytes as usize)
-        .expect("the idle transaction retains its actual scratch peak")
-        .peak_live_bytes()
+    finished.resources.peak_staging_bytes()
 }
 
 #[allow(
@@ -119,7 +114,7 @@ pub(crate) fn plan_selected_runtime(
             DimensionPolicy::reservable_bytes(0, 0, budgets.storage_bytes),
         ),
     ];
-    let limits = match LedgerLimits::with_evidence_byte_limit(
+    let limits = match LedgerLimits::for_resource_usage(
         budgets.storage_bytes,
         budgets.storage_bytes,
         policies.into_iter(),
