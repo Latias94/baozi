@@ -100,6 +100,17 @@ unresolved rather than being replaced by the separate Space gains.
 
 ## Causes located without an effective production repair
 
+The [unchanged ordinary first-use study](2026-11-15-ordinary-first-use-cost.md) now
+separates main-image demand from remaining execution on the qualified `2ab9bbc` binaries.
+All 920 complete output checks pass. Three baseline children agree on 26 newly mapped main
+pages for OBJ1 Prepare and 55 for STL1 Import. Touching only those pages before the original
+clock removes all new main-page mappings and changes medians from 30.021/36.3545 to
+16.1665/19.2085 us and 77.5835/72.937 to 42.792/43.729 us respectively. This is a diagnostic
+intervention, not product warming or an accepted speedup. Separate allocator entry durations
+are about 1.1/4.8 us; they exclude caller accounting and cannot explain the whole gap.
+Same-observer SDK process counts retain an execution difference after image touches, with
+kernel/query costs explicitly included. No new source treatment is selected from those counts.
+
 **Small first-use execution has a concrete executable-image contribution.** An
 intervention on the actual ordinary extraction binary removes two recorded minor
 faults by touching the reader-entry and extraction-continuation pages. It changes

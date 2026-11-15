@@ -29,6 +29,17 @@ budget and ownership requirements intact. Historical product-priority updates
 below do not turn an unachieved gate into a pass. The latest qualified source below still has
 four repeated small-model timing failures against that gate.
 
+**Latest locating evidence, 2026-11-15:** The
+[unchanged ordinary first-use observations](../reviews/2026-11-15-ordinary-first-use-cost.md)
+pass 920 complete output checks without rebuilding either qualified executable. Touching only
+the actual new main-image pages before the original clocks changes OBJ1 Prepare from about
+30–36 to 16–19 us and STL1 Import from 73–78 to 43–44 us. This establishes an image-demand
+contribution, not a production optimization. Separate allocator-entry and process-counter
+observations retain their own overhead and show remaining execution work; no unpriced layout,
+allocator or accounting rewrite follows. Bounded source readers compare actual STL Import and
+OBJ Prepare responsibilities with Assimp before another implementation. Current source remains
+`a8f7dbf`; complete 110-path/RSS qualification remains the preceding `2ab9bbc` checkpoint below.
+
 **Latest shared ownership qualification, 2026-11-15:** The
 [primitive-local attribute replacement](../reviews/2026-11-15-primitive-local-attributes.md)
 completes the [shared R7–R11 implementation](2026-11-15-primitive-local-attributes-plan.md).
