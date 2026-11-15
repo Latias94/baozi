@@ -5,7 +5,7 @@ use super::{
 use crate::ledger::{RetainedStorageAttribution, RetainedStorageAttributionError};
 use std::mem::size_of;
 
-/// Inline host-owned storage, destroyed before its original invocation attribution.
+/// Inline host-owned storage, destroyed before any backing attribution it owns.
 ///
 /// Its containing allocation covers this inline header. No consuming or mutable payload
 /// accessor can move backing out of its attributed owner. Known host payloads use ordinary
@@ -65,7 +65,7 @@ impl<T> AsRef<T> for SharedRetainedStorage<T> {
 }
 
 impl<T> RetainedStorage<T> {
-    pub(crate) fn new(value: T, attribution: RetainedStorageAttribution) -> Self {
+    pub(crate) fn new(value: T, attribution: Option<RetainedStorageAttribution>) -> Self {
         Self {
             inner: RetainedFinalOwnerInner::armed(value, attribution),
         }
@@ -73,11 +73,10 @@ impl<T> RetainedStorage<T> {
 
     /// Classifies the same owner for completion without detaching its original attribution.
     pub fn prepare_retained_output(&mut self) -> Result<(), RetainedStorageAttributionError> {
-        self.inner
-            .attribution
-            .as_mut()
-            .expect("live storage owns its attribution")
-            .retain_for_output()
+        match self.inner.attribution.as_mut() {
+            Some(attribution) => attribution.retain_for_output(),
+            None => Ok(()),
+        }
     }
 }
 

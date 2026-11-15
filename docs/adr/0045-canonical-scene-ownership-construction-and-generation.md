@@ -622,6 +622,11 @@ pools or accounting authority. Final shared
 release frees the header, destroys payload/backing, then releases attribution; inline owners destroy
 payload before attribution.
 
+A closed inline value without actual backing carries no physical attribution. Its factory still
+enforces the original work, semantic, source, capacity and control rules; candidate identity is
+owned by the whole operation. Real backing and every shared header retain their admitted owner.
+Mutable zero-byte scratch capabilities remain independently attributed and may block completion.
+
 All semantic domains use these typed owners under the same Scene root. The root retains actual tables
 and its generation, without an account handle, publication-lineage receipt, record directory,
 serialized count mirror, canonical slot map or second owner registry. Sharing uses the transaction's

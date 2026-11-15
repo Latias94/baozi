@@ -95,6 +95,16 @@ The inline typed-storage factory uses the original output executor's preparation
 sticky causes, caught-panic ineligibility and actual-capacity reconciliation. Binding a valid
 inline owner introduces no header allocation or later fallible admission.
 
+A closed inline factory with a zero backing envelope has no storage to reserve or attribute.
+It still performs preparation, admitted semantic/work actions, checked construction, actual
+capacity verification and control/terminal handling. Nonzero returned capacity cannot fit that
+zero envelope and rejects. A nonzero envelope that produces zero backing releases its unused
+admission before returning. The inline value remains ordinarily owned with no attribution;
+shared owners retain attribution because their allocation header is real. Mutable zero-byte
+scratch reservations remain active, invocation-bound capabilities that can grow. They are not
+normalized away with final closed values. Ledger promotion and reservable-role errors are no
+longer fabricated solely for an inline factory that creates no storage.
+
 Primitive-local custom and namespaced tangent text has its own immutable retained backing.
 Nonempty text admits its actual shared header and Vec capacity before writing; an empty text
 domain needs no allocation. Reconstructing attribute descriptors shares unchanged name storage,

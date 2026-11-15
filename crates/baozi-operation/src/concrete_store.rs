@@ -128,7 +128,7 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
     where
         D: Send + Sync + 'static,
     {
-        crate::retained::RetainedStorage::new(value, self.raw.take_storage_owner())
+        crate::retained::RetainedStorage::new(value, Some(self.raw.take_storage_owner()))
     }
 }
 

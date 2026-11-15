@@ -847,6 +847,97 @@ fn usage_startup_needs_no_terminal_storage_and_full_finish_rejects_missing_backi
 }
 
 #[test]
+fn zero_backing_inline_output_uses_no_storage_admission_or_shared_ledger() {
+    let probe = usage_operation(OperationControl::default(), 0);
+    let evidence = probe
+        .coordinator
+        .as_ref()
+        .unwrap()
+        .known_administrative_bytes()
+        .unwrap();
+    drop(probe);
+    for counter_only in [false, true] {
+        let mut rows = dimensions(0);
+        if counter_only {
+            rows[1].1 = DimensionPolicy::counter(0, 0);
+        }
+        let mut operation = TestOperation::try_new(
+            OperationControl::default(),
+            LedgerLimits::for_resource_usage(0, evidence, rows.into_iter()).unwrap(),
+            policy(),
+        )
+        .unwrap();
+        assert_eq!(
+            operation
+                .coordinator
+                .as_ref()
+                .unwrap()
+                .known_administrative_bytes(),
+            Some(evidence)
+        );
+        let (mut value, origin) = operation
+            .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+                let value = execution
+                    .try_retain_inline_storage::<_, Infallible, 0>([], 1, 0, |control| {
+                        Ok((control.run_unit(|| 37_u64)?, 0))
+                    })
+                    .map_err(StoreOutputStorageBuildError::into_runtime)?;
+                Ok((value, execution.origin()))
+            })
+            .expect("a zero-backing value creates no storage or shared-ledger evidence");
+        value.prepare_retained_output().unwrap();
+        assert_eq!(
+            operation
+                .coordinator
+                .as_ref()
+                .unwrap()
+                .known_administrative_bytes(),
+            Some(evidence)
+        );
+        let completed = operation
+            .finish_output_with_usage(Some((origin, value)), None, progress(), || Ok(19))
+            .unwrap();
+        assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
+        assert_eq!(completed.resources.attempted_work(), 1);
+        assert_eq!(completed.resources.consumed_work(), 1);
+        assert_eq!(completed.resources.peak_live_bytes(), 0);
+        let (value, generation) = completed.output.unwrap();
+        assert_eq!(*value.as_ref(), 37);
+        assert_eq!(generation, 19);
+    }
+}
+
+#[test]
+fn zero_inline_envelope_rejects_reported_backing_and_keeps_completed_work() {
+    let mut operation = usage_operation(OperationControl::default(), 0);
+    let result =
+        operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            execution
+                .try_retain_inline_storage::<_, Infallible, 0>([], 1, 0, |control| {
+                    let bytes = control.run_unit(|| vec![7_u8])?;
+                    let actual = bytes.capacity() as u64;
+                    Ok((bytes, actual))
+                })
+                .map_err(StoreOutputStorageBuildError::into_runtime)
+        });
+    assert!(matches!(
+        result,
+        Err(StoreRuntimeError::ConstructionInvariantUnverified)
+    ));
+    let completed = operation
+        .finish_without_output_with_usage(Some(91), progress())
+        .unwrap();
+    assert!(matches!(
+        completed.terminal_cause,
+        StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::ProductGraph
+    ));
+    assert_eq!(completed.resources.attempted_work(), 1);
+    assert_eq!(completed.resources.consumed_work(), 1);
+    assert_eq!(completed.resources.peak_live_bytes(), 0);
+}
+
+#[test]
 fn usage_output_observes_original_roles_and_destroys_the_ledger_before_returning_owners() {
     let mut operation = usage_operation(OperationControl::default(), 4096);
     let bytes = TestDimension::ScratchBytes as usize;

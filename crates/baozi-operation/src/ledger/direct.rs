@@ -108,7 +108,7 @@ mod tests {
     fn retained_output(ledger: &mut Ledger<Owner, usize>) -> RetainedStorage<Vec<u8>> {
         let mut attribution = ledger.reserve(BYTES, 7).unwrap();
         attribution.retain_for_output().unwrap();
-        RetainedStorage::new(vec![42; 7], attribution.take_storage_owner())
+        RetainedStorage::new(vec![42; 7], Some(attribution.take_storage_owner()))
     }
 
     fn assert_rejected_unchanged(ledger: &mut Ledger<Owner, usize>, cause: LedgerCause<usize>) {

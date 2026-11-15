@@ -362,8 +362,11 @@ impl<
             prepare,
             build,
         )?;
-        SharedRetainedStorage::try_new(value, attribution)
-            .map_err(|cause| map_allocation_error(&cause).into())
+        SharedRetainedStorage::try_new(
+            value,
+            attribution.expect("shared storage owns an admitted allocation header"),
+        )
+        .map_err(|cause| map_allocation_error(&cause).into())
     }
 
     /// Uses the same admitted preparation and build protocol with an inline owner.
@@ -404,7 +407,7 @@ impl<
             Prepared,
             &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<(T, RetainedStorageAttribution), StoreOutputStorageBuildError<R, D>> {
+    ) -> Result<(T, Option<RetainedStorageAttribution>), StoreOutputStorageBuildError<R, D>> {
         self.checkpoint().map_err(StoreRuntimeError::from)?;
         if semantic_bytes > work {
             return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
@@ -424,10 +427,15 @@ impl<
                 .ok_or(StoreRuntimeError::AccountingOverflow)?;
         }
         self.charge_semantic_bytes(semantic_bytes)?;
-        let mut reservation = self
-            .actions
-            .context
-            .reserve_backing(self.policy.retained_dimension, bytes)?;
+        let mut reservation = if bytes == 0 {
+            None
+        } else {
+            Some(
+                self.actions
+                    .context
+                    .reserve_backing(self.policy.retained_dimension, bytes)?,
+            )
+        };
         let mut frame = None;
         let built = catch_unwind(AssertUnwindSafe(|| {
             let prepared = prepare(self)?;
@@ -515,7 +523,7 @@ impl<
         let (value, backing_bytes) = match built {
             Ok(Ok(value)) => value,
             Ok(Err(cause)) => {
-                reservation.release_storage(());
+                drop(reservation);
                 return Err(self
                     .sticky
                     .clone()
@@ -524,13 +532,14 @@ impl<
             Err(payload) => {
                 let cause = self.reject(StoreRuntimeError::BuilderPanicked);
                 // The closed builder's partial values were destroyed while unwinding the body.
-                reservation.release_storage(());
+                drop(reservation);
                 crate::control::discard_untrusted_panic_payload(payload);
                 return Err(StoreRuntimeError::from(cause).into());
             }
         };
         if let Some(cause) = self.sticky.clone() {
-            reservation.release_storage(value);
+            drop(value);
+            drop(reservation);
             return Err(cause.into());
         }
         let actual = (|| {
@@ -540,18 +549,30 @@ impl<
             if actual_bytes > bytes {
                 return Err(StoreRuntimeError::ConstructionInvariantUnverified);
             }
-            self.actions.resize(&mut reservation, actual_bytes)
+            if let Some(reservation) = reservation.as_mut() {
+                self.actions.resize(reservation, actual_bytes)?;
+            }
+            Ok(actual_bytes)
         })();
-        if let Err(cause) = actual {
-            let cause = self.reject(cause);
-            reservation.release_storage(value);
-            return Err(StoreRuntimeError::from(cause).into());
+        let actual = match actual {
+            Ok(actual) => actual,
+            Err(cause) => {
+                let cause = self.reject(cause);
+                drop(value);
+                drop(reservation);
+                return Err(StoreRuntimeError::from(cause).into());
+            }
+        };
+        if actual == 0 {
+            drop(reservation);
+            return Ok((value, None));
         }
+        let mut reservation = reservation.expect("positive backing has prior admission");
         if let Err(cause) = reservation.raw.retain_for_output() {
             reservation.release_storage(value);
             return Err(StoreRuntimeError::Ledger(cause).into());
         }
-        Ok((value, reservation.raw.take_storage_owner()))
+        Ok((value, Some(reservation.raw.take_storage_owner())))
     }
 }
 

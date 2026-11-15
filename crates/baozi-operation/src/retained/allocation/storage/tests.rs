@@ -145,7 +145,7 @@ fn replacing_a_child_preserves_parent_backing_and_both_original_attributions() {
         (children.capacity() * size_of::<SharedRetainedStorage<ObserveDrop>>()) as u64;
     let mut reservation = source.reserve(0, parent_bytes).unwrap();
     reservation.retain_for_output().unwrap();
-    let mut parent = RetainedStorage::new(children, reservation.take_storage_owner());
+    let mut parent = RetainedStorage::new(children, Some(reservation.take_storage_owner()));
     let backing = parent.as_ref().as_ptr();
     let capacity = parent.as_ref().capacity();
     let replacement_probe = edit.test_shared_probe();
@@ -222,7 +222,7 @@ fn inline_payload_precedes_refund_during_normal_and_unwind_cleanup_without_a_sha
                 observed: observed.clone(),
                 drops: drops.clone(),
             },
-            reservation.take_storage_owner(),
+            Some(reservation.take_storage_owner()),
         );
         drop(reservation);
         drop(ledger);

@@ -27,7 +27,23 @@ run or an improvement on selected paths cannot complete that broader goal while
 any required current path still exceeds 3x. Keep the precision, source, control,
 budget and ownership requirements intact. Historical product-priority updates
 below do not turn an unachieved gate into a pass. The latest qualified source below has
-six repeated small-model timing failures against that gate.
+four repeated small-model timing failures against that gate.
+
+**Latest complete qualification, 2026-11-16:** The
+[physical inline attribution repair](../reviews/2026-11-16-physical-inline-attribution.md)
+removes storage admission and attribution only when a closed inline value has no backing or
+shared header. A real zero-backing construction no longer fails by allocating unnecessary
+shared-ledger administration; actual backing, mutable scratch, work/control and candidate origin
+keep their original rules. Workspace2,903/six skips,29docs, strict checks, independent consumers,
+ten actual archives/441Rust members and937 frozen inputs pass. Both reversed32-path comparisons
+have zero repeated gains or regressions. The two complete110 rounds pass all oracles, with47/46
+above1.2x and5/5above3x; the same four small-model identities repeat. Current OBJ1 memory
+Prepare is38.4995/39.1245us versus5.4165/5.5210; STL1 Import90.2085/90.9165us versus
+18.5210/16.1040. Five same-method RSS cases pass3x; GLB32/STL1024 remain above1.2x.
+Two new bounded readers establish no new major removable stage: OBJ Prepare is independent of
+Import startup, and STL numerical values are decoded/finite-checked once. Their smaller borrowing,
+fixed-graph-policy and writer-local relation options are unpriced simplifications, not established
+repairs for the main gap. The parent goal and timing acceptance remain unfinished.
 
 **Latest complete qualification and ownership repair, 2026-11-15:** The
 [independent descriptor blocks](../reviews/2026-11-15-field-descriptor-ownership.md) complete

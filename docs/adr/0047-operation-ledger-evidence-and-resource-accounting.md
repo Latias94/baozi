@@ -310,6 +310,16 @@ domain-header allocation. Numeric/topology payloads still use actual shared head
 attribution when prepared/source descriptors share them. Unchanged domain owners stay in the Scene;
 they are neither cloned into a complete edit Scene nor newly charged to the edit.
 
+Final inline attribution exists only for checked actual backing. A zero backing envelope creates
+no reservation and no shared-ledger promotion; preparation, semantic/work admission, caught-panic
+handling, capacity checks, final control and candidate origin remain. Positive actual capacity
+against a zero envelope rejects. An admitted positive envelope ending with zero actual backing
+releases that admission and returns an unattributed inline value. Byte-only scratch reservations,
+including zero-byte reservations that can grow, retain their original identity and quiescence
+obligations. A shared owner always admits its actual header. A zero-output-only factory no longer
+fails solely because an unused zero-byte reservation would require administrative backing or
+a reservable storage role; real storage keeps its existing pre-allocation policy checks.
+
 Import's retained admission registers output attribution before allocating its evidence storage.
 The containing owners keep the same reservations through terminal preparation, so this path does
 not require a second unmetered walk over every diagnostic or resource request at finalization.

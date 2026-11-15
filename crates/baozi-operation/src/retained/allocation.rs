@@ -39,10 +39,10 @@ impl<T> RetainedFinalOwnerInner<T> {
         }
     }
 
-    fn armed(value: T, attribution: RetainedStorageAttribution) -> Self {
+    fn armed(value: T, attribution: Option<RetainedStorageAttribution>) -> Self {
         Self {
             value: Some(value),
-            attribution: Some(attribution),
+            attribution,
             #[cfg(test)]
             share_calls: AtomicUsize::new(0),
         }
