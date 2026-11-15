@@ -29,6 +29,17 @@ budget and ownership requirements intact. Historical product-priority updates
 below do not turn an unachieved gate into a pass. The latest qualified source below still has
 four repeated small-model timing failures against that gate.
 
+**New shared ownership finding, 2026-11-15:** The
+[single-target scale reproduction](../reviews/2026-11-15-single-target-geometry-scale.md)
+passes42children/336completeoperations. Generating one three-vertex Normal consumes
+40→81950 actions and1,412→3,605,452 invocation-owned peak bytes as unrelated primitives
+grow1→8192; first and final target have identical counters/storage. Numerical data and
+unchanged buffer addresses are preserved. The global flat description owner is actual
+unrelated work. The [primitive-local attribute plan](2026-11-15-primitive-local-attributes-plan.md)
+owns the next shared R7–R11 implementation and explicit global-index interface migration.
+No production refactor is implemented yet; all880 ordinary source inputs still match and
+the original110/RSS performance requirements remain active.
+
 **Later bounded contrast, 2026-11-15:** A
 [single output-region factory catch](../reviews/2026-11-15-output-region-catch.md)
 preserves the inspected public error and physical/work cleanup contracts, passing 1,775

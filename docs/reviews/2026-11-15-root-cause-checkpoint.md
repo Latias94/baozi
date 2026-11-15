@@ -78,6 +78,17 @@ passes 1,068 Core/Postprocess tests but is neutral in ordinary comparison and is
 All 880 qualified production inputs match d7f2322 again. None of these static simplifications
 or nominal median differences is retained as a performance improvement.
 
+The [subsequent public single-target scale reproduction](2026-11-15-single-target-geometry-scale.md)
+establishes a separate shared representation cause. Generating only one three-vertex Normal
+still consumes `10N+30` actions and peaks at `440N+972` invocation-owned bytes as unrelated
+primitive count N grows. First and final targets have identical counters and memory; all
+42 children / 336 complete operations preserve numerical values and untouched allocations.
+At N8192, subsequent complete calls are about1.27ms versus Assimp's26–29us. This is a diagnostic
+workload, not an original110-path result or a new speedup. The actual flat global descriptor
+writer and its observable global-number interfaces now have a
+[concrete ownership replacement plan](../plans/2026-11-15-primitive-local-attributes-plan.md).
+It differs from prior domain-header/catch/layout trials and does not yet solve small first use.
+
 ## Evidence from responsibility cuts
 
 | Responsibility examined | Actual decision | Measured result |
