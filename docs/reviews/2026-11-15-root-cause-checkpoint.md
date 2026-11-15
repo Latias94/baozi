@@ -13,6 +13,15 @@ repeated small-model identities, and 40/38 above 1.2x. Five same-method RSS case
 is justified by the closed writer boundary and does not solve the large first-call difference.
 The sections below retain their named historical source and observation identities.
 
+The [subsequent thread-context contrast](2026-11-15-first-thread-state.md) leaves this runtime
+unchanged and narrows first-use attribution. On a new worker, one process-level equivalent
+call changes OBJ1 Prepare from about 40 us / 25 faults to about 6 us / zero faults, and STL1
+Import from about 100 us / 53 faults to about 20 us / five faults. All 828 children and 1,932
+analytical checks pass. The large component therefore follows process reuse despite a new
+worker; the inspected 20/36-KiB frames alone do not justify a stack or thread-state rewrite.
+Shared mappings, allocator pages, cache and prediction remain unseparated. No product warming
+or ordinary speedup is adopted.
+
 ## Evidence from responsibility cuts
 
 | Responsibility examined | Actual decision | Measured result |
