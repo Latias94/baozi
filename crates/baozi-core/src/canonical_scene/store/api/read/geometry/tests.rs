@@ -181,6 +181,59 @@ fn attribute(scene: &ValidatedScene) -> AttributeRef<'_> {
 }
 
 #[test]
+fn attribute_handles_resolve_by_primitive_and_local_field() {
+    let scene = attribute_scene(
+        AttributeData::DenseF32 {
+            lanes: 1,
+            values: &[7.0, 11.0],
+        },
+        2,
+    );
+    let primitive = scene.meshes().next().unwrap().primitives().nth(1).unwrap();
+    let field = attribute(&scene);
+    let handle: crate::AttributeId = field.id();
+    assert_eq!(handle.primitive(), primitive.id());
+    assert_eq!(handle.generation(), scene.generation());
+    assert_eq!(handle.local(), 1);
+    let resolved = scene.attribute(handle).unwrap();
+    assert_eq!(resolved.id(), handle);
+    assert_eq!(
+        resolved.semantic(),
+        AttributeSemanticRef::Custom("test:element")
+    );
+    assert!(matches!(
+        resolved.data(),
+        AttributeData::DenseF32 { lanes: 1, values } if values == [7.0, 11.0]
+    ));
+    let first = scene.meshes().next().unwrap().primitives().next().unwrap();
+    assert_eq!(first.positions().unwrap().id().local(), 0);
+    assert_eq!(primitive.positions().unwrap().id().local(), 0);
+    assert_ne!(
+        first.positions().unwrap().id(),
+        primitive.positions().unwrap().id()
+    );
+    assert_eq!(
+        scene.attribute(primitive.id().attribute(2)).unwrap_err(),
+        SceneLookupError::OutOfRange {
+            kind: SceneEntityKind::Attribute,
+            length: 2,
+        }
+    );
+    let other = attribute_scene(
+        AttributeData::DenseF32 {
+            lanes: 1,
+            values: &[7.0, 11.0],
+        },
+        2,
+    );
+    assert!(matches!(
+        other.attribute(handle),
+        Err(SceneLookupError::GenerationMismatch { expected, actual, .. })
+        if expected == other.generation() && actual == scene.generation()
+    ));
+}
+
+#[test]
 fn dense_elements_borrow_all_four_scalar_types_without_changing_bits() {
     let floats = [-0.0, f32::from_bits(1), 0.5, 1.0, -2.0, f32::MAX];
     let doubles = [

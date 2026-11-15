@@ -83,6 +83,7 @@ pub enum SceneEntityKind {
     MeshInstance,
     LogicalMesh,
     Primitive,
+    Attribute,
     MorphTarget,
     Material,
     Image,
@@ -101,6 +102,7 @@ impl fmt::Display for SceneEntityKind {
             Self::MeshInstance => "mesh instance",
             Self::LogicalMesh => "logical mesh",
             Self::Primitive => "primitive",
+            Self::Attribute => "attribute",
             Self::MorphTarget => "morph target",
             Self::Material => "material",
             Self::Image => "image",
@@ -480,6 +482,41 @@ define_owner_qualified_identity!(
     PrimitiveId,
     Primitive
 );
+
+/// A generation-qualified primitive and one field local to that primitive.
+///
+/// This handle does not expose a Scene-wide attribute ordinal. Membership is checked
+/// when resolved through [`ValidatedScene::attribute`](crate::ValidatedScene::attribute).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AttributeId {
+    primitive: PrimitiveId,
+    local: u32,
+}
+
+impl AttributeId {
+    pub const fn primitive(self) -> PrimitiveId {
+        self.primitive
+    }
+
+    pub const fn local(self) -> u32 {
+        self.local
+    }
+
+    pub const fn generation(self) -> SceneGenerationId {
+        self.primitive.generation()
+    }
+}
+
+impl PrimitiveId {
+    /// Forms a local field handle; resolving it checks the primitive and field membership.
+    pub const fn attribute(self, local: u32) -> AttributeId {
+        AttributeId {
+            primitive: self,
+            local,
+        }
+    }
+}
+
 define_owner_qualified_identity!(
     /// A generation- and logical-mesh-qualified handle to a morph target.
     MorphTargetLocalIndex,

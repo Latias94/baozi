@@ -151,8 +151,8 @@ pub use geometry::{PrimitiveTopologies, TopologyKind};
 pub use identity::AnimationClipId;
 pub use identity::SceneGenerationId;
 pub use identity::{
-    CameraId, ImageId, LightId, LogicalMeshId, MaterialId, MeshInstanceId, NodeId, PrimitiveId,
-    SamplerId, SceneEntityKind, SceneLookupError, TextureId,
+    AttributeId, CameraId, ImageId, LightId, LogicalMeshId, MaterialId, MeshInstanceId, NodeId,
+    PrimitiveId, SamplerId, SceneEntityKind, SceneLookupError, TextureId,
 };
 pub use identity::{MorphTargetId, SkinId};
 pub use image::{MipmapFilter, SamplerState, TexelFilter, TextureAddressMode};

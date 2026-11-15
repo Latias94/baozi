@@ -10,7 +10,7 @@ use super::{ValidatedScene, checked_index};
 use crate::attribute::AttributeDomain;
 use crate::geometry::TopologyKind;
 use crate::identity::{
-    LogicalMeshId, MeshInstanceId, PrimitiveId, SceneEntityKind, SceneLookupError,
+    AttributeId, LogicalMeshId, MeshInstanceId, PrimitiveId, SceneEntityKind, SceneLookupError,
 };
 
 #[cfg(test)]
@@ -146,24 +146,26 @@ pub enum AttributeElement<'s> {
 /// Scene's lifetime independently of the temporary view used to read them.
 #[derive(Clone, Copy)]
 pub struct AttributeRef<'s> {
-    metadata_owner: super::EntityMetadataOwner,
+    primitive: PrimitiveRef<'s>,
+    local: usize,
     attribute: &'s StoredAttribute,
     names: &'s [u8],
 }
 
 impl<'s> AttributeRef<'s> {
-    fn from_stored(scene: &'s ValidatedScene, row: usize) -> Self {
-        let storage = tables(scene);
+    fn from_stored(primitive: PrimitiveRef<'s>, local: usize) -> Self {
+        let storage = tables(primitive.scene);
+        let row = primitive.read().attributes.start() + local;
         Self {
-            metadata_owner: super::EntityMetadataOwner::new(
-                scene,
-                crate::canonical_scene::store::production::CanonicalProfileOwner::Attribute(
-                    row as u32,
-                ),
-            ),
+            primitive,
+            local,
             attribute: &storage.attributes()[row],
             names: storage.names(),
         }
+    }
+
+    pub fn id(self) -> AttributeId {
+        self.primitive.id().attribute(self.local as u32)
     }
 
     pub fn semantic(&self) -> AttributeSemanticRef<'s> {
@@ -181,8 +183,13 @@ impl<'s> AttributeRef<'s> {
             ),
         }
     }
-    pub const fn metadata_owner(&self) -> super::EntityMetadataOwner {
-        self.metadata_owner
+    pub fn metadata_owner(&self) -> super::EntityMetadataOwner {
+        super::EntityMetadataOwner::new(
+            self.primitive.scene,
+            crate::canonical_scene::store::production::CanonicalProfileOwner::Attribute(
+                (self.primitive.read().attributes.start() + self.local) as u32,
+            ),
+        )
     }
     pub const fn domain(&self) -> AttributeDomain {
         self.attribute.domain
@@ -525,10 +532,7 @@ impl<'s> PrimitiveRef<'s> {
     pub fn attributes(
         self,
     ) -> impl ExactSizeIterator<Item = AttributeRef<'s>> + DoubleEndedIterator + Clone + 's {
-        let primitive = self.read();
-        let offset = primitive.attributes.start();
-        (offset..offset + primitive.attributes.len())
-            .map(move |row| AttributeRef::from_stored(self.scene, row))
+        (0..self.read().attributes.len()).map(move |local| AttributeRef::from_stored(self, local))
     }
     /// Looks up an exact semantic/domain pair in O(attribute count), without copying its values.
     pub fn attribute(
@@ -662,6 +666,18 @@ impl ValidatedScene {
             self.mesh_count(),
         )?;
         self.mesh(id.logical_mesh())?.primitive(id)
+    }
+    /// Resolves a field through its generation-qualified primitive and local position.
+    pub fn attribute(&self, id: AttributeId) -> Result<AttributeRef<'_>, SceneLookupError> {
+        let primitive = self.primitive(id.primitive())?;
+        let local = checked_index(
+            self,
+            SceneEntityKind::Attribute,
+            id.generation(),
+            id.local(),
+            primitive.read().attributes.len(),
+        )?;
+        Ok(AttributeRef::from_stored(primitive, local))
     }
     pub fn mesh_instance(
         &self,

@@ -44,7 +44,7 @@ pub use baozi_core::{
     SceneValidationDomain, SceneValidationError, SceneValidationLimit, TextureStrengthRequirement,
 };
 pub use baozi_core::{
-    AttributeData, AttributeDomain, AttributeElement, AttributeRef, AttributeSemantic,
+    AttributeData, AttributeDomain, AttributeElement, AttributeId, AttributeRef, AttributeSemantic,
     AttributeSemanticKind, AttributeSemanticRef, AuthoredTransform, AuthoredTransformError,
     AuthoredTransformKind, Axis, CameraId, CameraProjection, CameraRef, CustomAttributeSemantic,
     FrontFaceWinding, Handedness, ImageId, ImageRef, LightId, LightKind, LightRef, LogicalMeshId,
