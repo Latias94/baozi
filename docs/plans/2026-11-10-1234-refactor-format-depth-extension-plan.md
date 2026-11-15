@@ -29,6 +29,19 @@ budget and ownership requirements intact. Historical product-priority updates
 below do not turn an unachieved gate into a pass. The latest qualified source below still has
 four repeated small-model timing failures against that gate.
 
+**Latest complete qualification, 2026-11-15:** The
+[work-equivalence and snapshot-export investigation](../reviews/2026-11-15-work-equivalence-and-snapshot-export.md)
+qualifies current runtime `017e95a3`: 2,888 workspace tests/six skips, 29 docs,
+strict checks, independent consumers and ten actual archives/440 exact Rust members.
+Both original 110-path rounds pass all oracles; 48/46 exceed 1.2x and 4/5 exceed
+3x, retaining the same four small-model identities. Five same-method RSS cases pass.
+OBJ1 memory Prepare is 37.6045/36.791 us versus 5.375/5.3125; STL1 memory Import
+is 76.958/84.0205 us versus 14.8125/15.6045. Two independent source readers find no
+new major repeated production stage. The newly eligible full-counter export has
+3.792/3.542-us directly measured spans on STL1, without establishing a principal repair.
+All diagnostic markers are removed, 895 source/manifest inputs match, and the exact ordinary
+binary is reproduced. No new metric/API framework is selected. The original goal stays active.
+
 **Latest locating evidence, 2026-11-15:** The
 [unchanged ordinary first-use observations](../reviews/2026-11-15-ordinary-first-use-cost.md)
 pass 920 complete output checks without rebuilding either qualified executable. Touching only

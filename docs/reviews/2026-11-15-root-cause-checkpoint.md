@@ -1,14 +1,19 @@
 # Separate demonstrated performance causes from removable design debt
 
-The latest qualified runtime is recorded in the [resource writer closure report](2026-11-15-resource-writer-closure.md).
-The complete source-depth, independent-consumer,
-archive, control, budget and precision checks pass, but the parent performance goal is unfinished.
-The current results establish a format-local cause for part of Grid128's gap. They do not establish
-a language-wide limit, a missing thread pool, or a single common check that explains small models.
+The latest qualified runtime is `017e95a3`, recorded in the
+[complete work-equivalence report](2026-11-15-work-equivalence-and-snapshot-export.md).
+The complete source-depth, independent-consumer, archive, control, budget and precision
+checks pass, but the parent performance goal is unfinished. Both original 110-path rounds
+retain four repeated small-model failures; all five prescribed RSS cases pass.
+Two fresh independent source readers establish no new major repeated production stage.
+The new full-counter-export diagnostic measures a few microseconds, without selecting a
+principal repair. All temporary markers are removed and the exact ordinary binary is reproduced.
+These findings do not establish a language-wide limit, a missing thread pool, or a single
+common check that explains small models.
 
-The latest source removes the private resource graph final structural replay. All current behavior,
+The earlier resource-writer source removes the private resource graph final structural replay. Its behavior,
 independent consumers and ten actual archives pass; its two affected ordinary rounds have zero
-repeated gains/regressions. Current complete rounds have 5/5 ratios above 3x, with the same four
+repeated gains/regressions. That checkpoint's complete rounds have 5/5 ratios above 3x, with the same four
 repeated small-model identities, and 40/38 above 1.2x. Five same-method RSS cases pass. The deletion
 is justified by the closed writer boundary and does not solve the large first-call difference.
 The sections below retain their named historical source and observation identities.

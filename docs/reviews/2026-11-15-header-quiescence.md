@@ -91,9 +91,11 @@ work, but these measurements do not establish an ordinary speedup.
 The large first-use difference remains open; 1.2x is not met. This cut adds no interface
 restriction or execution machinery, so its value is the simpler ownership boundary.
 Do not retry it through another wrapper, inline annotation, layout or batch arrangement.
-The latest full 110-path/RSS/archive qualification still belongs to `2ab9bbc`, not this
-candidate. Further work compares complete STL Import and OBJ Prepare responsibilities
-with Assimp before selecting another treatment.
+A subsequent [complete qualification](2026-11-15-work-equivalence-and-snapshot-export.md)
+covers this exact ordinary binary with both full 110-path rounds, all five RSS cases
+and current actual archives. All oracles pass, but the same four small-model timing
+identities remain above 3x in both rounds. Independent complete-work readers and a
+narrow numerical-export diagnostic establish no new principal latency repair.
 
 Machine-local `header-quiescence-20261115-*` retains qualification receipts, build/source
 identities, exact patch, linked bodies, four complete reports and paired decisions.

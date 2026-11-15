@@ -6,6 +6,17 @@ first-use execution cost, and required work whose implementation remains more
 expensive than Assimp. Source-level redundancy alone does not establish a timing
 improvement.
 
+The latest [complete work-equivalence qualification](2026-11-15-work-equivalence-and-snapshot-export.md)
+belongs to `017e95a3`. Both original 110-path rounds pass every oracle, retaining four
+repeated small-model timing failures; all five RSS cases pass. OBJ1 memory Prepare is
+37.6045/36.791 us versus 5.375/5.3125, and STL1 memory Import 76.958/84.0205 us
+versus 14.8125/15.6045. Two independent readers find no duplicate full Scene validation,
+format-option recompilation or second normal generation. A new six-span diagnostic prices
+eligible full-counter export at 3.792/3.542 us on STL1, excluding its coupled live-row
+initialization and later destruction. It does not establish a principal latency repair.
+All markers are removed, all 895 frozen inputs match, and the exact ordinary binary is
+reproduced. The earlier named observations below keep their source and measurement identities.
+
 ## Causes with a measured repair
 
 These are separate matched experiments on their stated source revisions.
