@@ -307,7 +307,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                                 .primitives()
                                 .owner(row)
                                 .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-                            storage.share_storage(owner)?
+                            owner.share()
                         };
                         builder
                             .push(primitive, capacity, storage.execution())

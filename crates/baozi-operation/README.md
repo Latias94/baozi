@@ -33,8 +33,9 @@ replaces only its own envelope with its checked actual contribution. Nested chil
 remain in that same total. The original preparation, semantic-byte charges, work forecasts,
 completed prefixes, bounded control and exact exhaustion remain in force.
 Domain values are ordinary inline data; `SharedOutputStorage<T>` uses a fallible ordinary `Arc<T>`
-allocation with its actual header layout admitted. Sharing checkpoints and clones that allocation
-without a new capacity charge or numerical clone protocol.
+allocation with its actual header layout admitted. Sharing an existing immutable allocation clones
+its ordinary Arc without a new capacity charge, numerical action or control service. Real factory
+entries, bounded row/descriptor actions and consuming completion retain cancellation checks.
 Zero-byte growable scratch reservations retain their original identity and must end before completion.
 
 `StoreOutputExecution::with_output_storage` builds one contained output on the existing executor.

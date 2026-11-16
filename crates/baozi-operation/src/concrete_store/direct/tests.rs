@@ -565,11 +565,10 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
     let before = target.dimension_state(retained).unwrap().live_bytes();
     let (shared, origin) = target
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            let shared = execution.with_output_storage(|output| output.share_storage(&storage))?;
-            Ok((shared, execution.origin()))
+            Ok((storage.share(), execution.origin()))
         })
         .unwrap();
-    assert!(std::ptr::eq(storage.as_ref(), shared.as_ref().as_ref()));
+    assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
     let shared_work = target.dimension_state(work).unwrap();
     assert_eq!((shared_work.attempted(), shared_work.consumed()), (0, 0));
     assert_eq!(
@@ -581,7 +580,6 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     let (shared, generation) = finished.output.unwrap();
-    let shared = shared.into_inner();
     assert_eq!(generation, 12);
     drop(storage);
     assert_eq!(*shared.as_ref(), 37);

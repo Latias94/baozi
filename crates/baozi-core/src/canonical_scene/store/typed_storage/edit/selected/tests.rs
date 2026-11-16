@@ -841,6 +841,105 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
 }
 
 #[test]
+fn shared_primitive_rows_keep_the_bounded_cancellation_frontier() {
+    use baozi_operation::{
+        CancellationOrigin, CancellationSignal, ControlCause, FinalProgress, OperationControl,
+    };
+    use std::cell::Cell;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct CancelAfterEntry {
+        seen: Arc<AtomicU64>,
+        stop: Arc<AtomicU64>,
+    }
+    impl CancellationSignal for CancelAfterEntry {
+        fn is_cancelled(&self) -> bool {
+            self.seen.fetch_add(1, Ordering::SeqCst) >= self.stop.load(Ordering::SeqCst)
+        }
+    }
+
+    const SHARED_PREFIX: usize = 257;
+    let source = source(SHARED_PREFIX + 2, TopologyKind::TriangleList);
+    let original = fixtures::geometry_facts(&source);
+    let mut edits: Vec<_> = requests(SHARED_PREFIX + 2)
+        .into_iter()
+        .skip(SHARED_PREFIX)
+        .collect();
+    for edit in &mut edits {
+        edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
+    }
+    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+    let plan = GeometrySelectionPlan::try_new(
+        &source,
+        SceneGeometryPlanScratch::for_test(&mut rows),
+        &mut Control::default(),
+    )
+    .unwrap();
+    assert_eq!(plan.reconstructed_primitive_count(), 2);
+    assert!(plan.row_capacity.is_some());
+
+    let generation_reserved = Cell::new(false);
+    let allocations = allocation_counter::measure(|| {
+        let seen = Arc::new(AtomicU64::new(0));
+        let stop = Arc::new(AtomicU64::new(u64::MAX));
+        let control = OperationControl::default().with_cancellation(CancelAfterEntry {
+            seen: Arc::clone(&seen),
+            stop: Arc::clone(&stop),
+        });
+        let mut operation = fixtures::fixture_operation_with_control(control);
+        seen.store(0, Ordering::SeqCst);
+        stop.store(2, Ordering::SeqCst);
+        let result = operation.with_output_execution(|execution| {
+            execution.with_output_storage(|storage| plan.retain(storage))
+        });
+        assert!(matches!(
+            result,
+            Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            }))
+        ));
+        // Region and directory entry polls precede 256 actual pushes. The next push polls
+        // before admission; cloning its existing owner is not an independent control step.
+        assert_eq!(seen.load(Ordering::SeqCst), 3);
+        let finished = operation
+            .finish_output::<(), ()>(
+                None,
+                Some(1),
+                FinalProgress::new(
+                    crate::canonical_scene::store::construction::SceneConstructionPhase::Validation,
+                    crate::canonical_scene::store::construction::SceneConstructionUnit::WorkUnits,
+                    1,
+                ),
+                || {
+                    generation_reserved.set(true);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert!(finished.output.is_none());
+        assert_eq!(finished.resources.attempted_work(), 256);
+        assert_eq!(finished.resources.consumed_work(), 256);
+        assert!(finished.resources.peak_live_bytes() > 0);
+    });
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
+    assert!(!generation_reserved.get());
+    for (primitive, original) in source.primitives().iter().zip(original.primitives()) {
+        let attributes = primitive.attributes();
+        assert_eq!(attributes.len(), 1);
+        assert!(std::ptr::eq(
+            attributes[0].payload.as_ref(),
+            original.attributes()[0].payload.as_ref(),
+        ));
+        let Payload::DenseF64(values) = attributes[0].payload.as_ref() else {
+            panic!("source positions retain their width")
+        };
+        assert_eq!(values[1].to_bits(), (-0.0_f64).to_bits());
+    }
+}
+
+#[test]
 fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);

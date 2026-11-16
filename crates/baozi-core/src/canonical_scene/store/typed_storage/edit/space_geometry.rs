@@ -191,12 +191,11 @@ impl<'a> GeometrySpacePlan<'a> {
             let owner = if flip || first_changed.is_some() {
                 self.retain_primitive(primitive, first_changed, storage)?
             } else {
-                storage.share_storage(
-                    self.source
-                        .primitives()
-                        .owner(row)
-                        .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
-                )?
+                self.source
+                    .primitives()
+                    .owner(row)
+                    .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?
+                    .share()
             };
             output
                 .push(owner, capacity, storage.execution())
@@ -240,10 +239,7 @@ impl<'a> GeometrySpacePlan<'a> {
                     let topology = if flip && primitive.corner_count != 0 {
                         Some(self.retain_topology(primitive, storage)?)
                     } else {
-                        primitive
-                            .topology_payload()
-                            .map(|payload| storage.share_storage(payload))
-                            .transpose()?
+                        primitive.topology_payload().map(SharedOutputStorage::share)
                     };
                     let output = storage
                         .execution()
@@ -295,10 +291,7 @@ impl<'a> GeometrySpacePlan<'a> {
             )
             .map_err(map_build)?;
         }
-        let names = source
-            .names_owner()
-            .map(|owner| storage.share_storage(owner))
-            .transpose()?;
+        let names = source.names_owner().map(SharedOutputStorage::share);
         let bytes = finish(&attributes, capacity).map_err(map_build)?;
         Ok((StoredAttributeBlock::new(attributes, names), bytes))
     }
@@ -328,7 +321,7 @@ impl<'a> GeometrySpacePlan<'a> {
             }
         }
         if !projects_corners {
-            return storage.share_storage(source);
+            return Ok(source.share());
         }
         let capacity = capacity::<StoredAttribute>(source.as_ref().attributes().len())
             .map_err(StoreRuntimeError::Plan)?;
@@ -387,7 +380,7 @@ impl<'a> GeometrySpacePlan<'a> {
                 .map_err(map_build)?,
         };
         if !changed && !remap {
-            return storage.share_storage(&attribute.payload);
+            return Ok(attribute.payload.share());
         }
         let spatial = spatial.filter(|_| changed);
         let capacities =

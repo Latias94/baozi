@@ -174,16 +174,6 @@ impl<
         }
     }
 
-    pub fn share_storage<T: Send + Sync + 'static>(
-        &mut self,
-        source: &SharedOutputStorage<T>,
-    ) -> Result<SharedOutputStorage<T>, StoreRuntimeError<D>> {
-        self.execution
-            .checkpoint()
-            .map_err(StoreRuntimeError::from)?;
-        Ok(source.share())
-    }
-
     pub fn build_inline<T, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],

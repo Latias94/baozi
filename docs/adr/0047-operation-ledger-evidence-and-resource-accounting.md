@@ -331,7 +331,9 @@ sticky causes, caught-action-panic ineligibility and exact exhaustion remain in 
 
 Scene domain headers are ordinary inline values. Immutable fields use fallible
 `SharedOutputStorage<T>` backed by ordinary `Arc<T>` with its actual header layout admitted to the
-root. Source sharing checkpoints and clones the physical handle without a new capacity charge.
+root. Source sharing clones the physical handle directly without a new capacity charge, numerical
+action or executor checkpoint. Repeated aliases accompany actual bounded descriptor/row writes;
+factory entries, successful region exit and consuming completion retain their control checks.
 Unchanged domain values stay in the Scene; a candidate stages only changed values. The old
 per-field `try_retain_storage*`, `try_retain_inline_storage*`, `try_share_storage` and
 `SharedRetainedStorage<T>` protocol, including its final-owner extraction and late-classification
@@ -655,8 +657,10 @@ last-owner release remain mandatory.
 
 The v14 edit contract additionally removes encoded evidence root words, generic record validation,
 finite publication startup and protected terminal-record construction. Actual allocation sharing
-keeps its control checkpoint without a numerical clone unit; concrete evidence copying retains its
-real work units. A successful exact work budget
+has no numerical clone unit or separate control service; concrete evidence copying retains its
+real work units. Cancellation may be observed at the next required weighted/factory/exit/terminal
+frontier rather than before an alias, without changing first-observed-trusted-cause precedence.
+A successful exact work budget
 covers all actual actions without a hidden terminal-record reserve. Changed construction and any
 remaining relation sizing, initialization and actual relations remain cumulative on the
 original ledger. There is at most one accepted changed-domain commit per consuming edit completion.

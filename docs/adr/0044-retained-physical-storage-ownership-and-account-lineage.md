@@ -116,9 +116,11 @@ text with rebased ranges. Coordinate conversion shares the original text because
 name. The last real alias releases that backing, independently of descriptor and numeric owners.
 
 Complete immutable fields use `SharedOutputStorage<T>`, an ordinary fallibly allocated `Arc<T>`
-without field attribution or a special destructor protocol. A payload clone performs its existing
-control checkpoint and shares the real immutable owner without a new capacity charge or numerical
-sharing transaction. Existing source backing is independent of the new candidate's reservation.
+without field attribution or a special destructor protocol. A payload clone shares the real immutable
+owner directly, without a new capacity charge, numerical sharing transaction or executor call.
+Repeated descriptor and primitive aliases accompany bounded actual row actions; factory entries,
+successful execution exit and consuming completion retain their control checks. Existing source
+backing is independent of the new candidate's reservation.
 IO/dependency/evidence owners and node/relation scratch retain separate reservations for their actual
 lifetimes. Independent inline leases use `RetainedStorage<T>` through `reservation.bind_storage`.
 Selected edit evidence instead binds its own reservation into `StoreBuiltOutput` until the original

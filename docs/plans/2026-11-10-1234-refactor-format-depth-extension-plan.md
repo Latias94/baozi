@@ -20,6 +20,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent immutable-sharing simplification, 2026-11-16:** The
+[plain sharing change](../reviews/2026-11-16-plain-storage-shares.md) removes the
+executor's alias-only checkpoint method and migrates all eleven production
+callers to ordinary Arc sharing. Real factories, bounded row actions, execution
+exit and consuming completion retain control. A real 257-row-prefix cancellation
+test keeps the 256-credit bound, complete physical cleanup and zero publication.
+Workspace 2,890/six skips, 29 docs, strict checks, Assets 145/one skip and Scene ten
+pass. Two ordinary 32-memory-path comparisons have zero qualifying gains or
+regressions; no speedup or equivalence is claimed. This source has no new complete
+110-path/RSS/archive qualification. The complete source authority below remains
+`4293c8ac`; R10/U9 and their original criteria remain active.
+
 **Latest source authority — selection-row integration, 2026-11-16:**
 
 The [combined selection-row integration](../reviews/2026-11-16-selection-row-integrated.md)

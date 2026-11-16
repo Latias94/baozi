@@ -305,12 +305,11 @@ fn generation_panic_unwinds_the_candidate_and_keeps_its_shared_source_usable() {
     let before_share = sibling.dimension(keys.retained_dimension);
     let (shared, origin) = sibling
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            let shared = execution.with_output_storage(|output| output.share_storage(&storage))?;
-            Ok((shared, execution.origin()))
+            Ok((storage.share(), execution.origin()))
         })
         .unwrap();
     assert_eq!(sibling.dimension(keys.retained_dimension), before_share);
-    assert!(std::ptr::eq(storage.as_ref(), shared.as_ref().as_ref()));
+    assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
     let finished = sibling
         .finish_output(Some((origin, shared)), None, test_final_progress(), || {
             Ok(8)
@@ -347,12 +346,8 @@ fn foreign_candidate_is_rejected_between_invocations_with_identical_labels() {
         .unwrap();
     let (storage, _) = source.output.unwrap();
     let storage = storage.into_inner();
-    let (mut target, _) = direct_operation(OperationControl::default(), 32);
-    let candidate = target
-        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            execution.with_output_storage(|output| output.share_storage(&storage))
-        })
-        .unwrap();
+    let (target, _) = direct_operation(OperationControl::default(), 32);
+    let candidate = storage.share();
     drop(storage);
     let generations = AtomicUsize::new(0);
     let finished = target
@@ -406,12 +401,10 @@ fn shared_typed_owner_keeps_the_payload_until_the_last_actual_owner_drops() {
         let (mut target, _) = direct_operation(OperationControl::default(), 32);
         let (shared, origin) = target
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-                let shared =
-                    execution.with_output_storage(|output| output.share_storage(&storage))?;
-                Ok((shared, execution.origin()))
+                Ok((storage.share(), execution.origin()))
             })
             .unwrap();
-        assert!(std::ptr::eq(storage.as_ref(), shared.as_ref().as_ref()));
+        assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
         let finished = target
             .finish_output(Some((origin, shared)), None, test_final_progress(), || {
                 Ok(8)
@@ -419,7 +412,6 @@ fn shared_typed_owner_keeps_the_payload_until_the_last_actual_owner_drops() {
             .unwrap();
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         let (shared, generation) = finished.output.unwrap();
-        let shared = shared.into_inner();
         assert_eq!(generation, 8);
         assert_eq!(shared.as_ref().values, [11, 17, 23]);
         assert_eq!(drops.load(Ordering::SeqCst), 0);

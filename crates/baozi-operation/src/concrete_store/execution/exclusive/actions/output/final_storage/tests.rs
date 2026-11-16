@@ -809,7 +809,7 @@ fn plain_shared_alias_survives_success_and_root_drop_and_is_not_recharged_by_an_
                 TestDimension::RetainedBytes,
                 DimensionPolicy::reservable_bytes(0, 0, 0),
             ),
-            (TestDimension::Work, DimensionPolicy::counter(8, 8)),
+            (TestDimension::Work, DimensionPolicy::counter(0, 0)),
         ]
         .into_iter(),
     )
@@ -817,14 +817,12 @@ fn plain_shared_alias_survives_success_and_root_drop_and_is_not_recharged_by_an_
     let mut edit =
         TestOperation::try_new(OperationControl::default(), limits, execution_policy(keys))
             .unwrap();
-    let (root, origin) = edit
+    let (shared, origin) = edit
         .with_output_execution::<_, RuntimeError>(|execution| {
-            let root = execution
-                .with_output_storage::<_, RuntimeError>(|storage| storage.share_storage(&alias))?;
-            Ok((root, execution.origin()))
+            Ok((alias.share(), execution.origin()))
         })
         .unwrap();
-    assert!(std::ptr::eq(root.as_ref().as_ref(), alias.as_ref()));
+    assert!(std::ptr::eq(shared.as_ref(), alias.as_ref()));
     assert_eq!(
         edit.dimension(keys.retained_dimension)
             .unwrap()
@@ -832,7 +830,9 @@ fn plain_shared_alias_survives_success_and_root_drop_and_is_not_recharged_by_an_
         0
     );
     let finished = edit
-        .finish_output(Some((origin, root)), None, test_final_progress(), || Ok(8))
+        .finish_output(Some((origin, shared)), None, test_final_progress(), || {
+            Ok(8)
+        })
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(finished.resources.peak_live_bytes(), 0);
@@ -843,8 +843,7 @@ fn plain_shared_alias_survives_success_and_root_drop_and_is_not_recharged_by_an_
         ),
         (0, 0)
     );
-    let (root, _) = finished.output.unwrap();
-    let edited = root.into_inner();
+    let (edited, _) = finished.output.unwrap();
     drop(alias);
     assert_eq!(edited.as_ref().bytes, [23]);
     assert!(drops.lock().unwrap().is_empty());

@@ -49,10 +49,7 @@ where
                     .write_primary(primary, edit)
                     .map_err(map_build)?;
                     if share_names {
-                        primary
-                            .names_owner()
-                            .map(|owner| storage.share_storage(owner))
-                            .transpose()?
+                        primary.names_owner().map(SharedOutputStorage::share)
                     } else {
                         finish(&names, capacities[1]).map_err(map_build)?;
                         None
@@ -91,7 +88,7 @@ where
                     Some(owner) if mapping.project_secondary => {
                         Some(retain_secondary(owner.as_ref(), edit, storage)?)
                     }
-                    Some(owner) => Some(storage.share_storage(owner)?),
+                    Some(owner) => Some(owner.share()),
                     None => None,
                 };
                 let mut row = source.view();
@@ -107,10 +104,7 @@ where
                         .map_err(|_| map_build(overflow()))?;
                     Some(retain_topology(source, origins, storage)?)
                 } else {
-                    source
-                        .topology_payload()
-                        .map(|payload| storage.share_storage(payload))
-                        .transpose()?
+                    source.topology_payload().map(SharedOutputStorage::share)
                 };
                 storage
                     .execution()
@@ -194,9 +188,7 @@ where
                         .map_err(TypedStorageBuildError::Control)?
                 } else {
                     // Exact field ownership decides sharing.
-                    self.storage
-                        .share_storage(&attribute.payload)
-                        .map_err(TypedStorageBuildError::Control)?
+                    attribute.payload.share()
                 };
                 let semantic = match attribute.semantic {
                     Semantic::Custom(name) => Semantic::Custom(self.name(source, name)?),
@@ -323,10 +315,7 @@ where
                         .attribute(source, AttributeOutput::Source(attribute), edit)
                         .map_err(map_build)?;
                 }
-                let names = source
-                    .names_owner()
-                    .map(|owner| storage.share_storage(owner))
-                    .transpose()?;
+                let names = source.names_owner().map(SharedOutputStorage::share);
                 let bytes = finish(&attributes, plan).map_err(map_build)?;
                 Ok((StoredAttributeBlock::new(attributes, names), bytes))
             },

@@ -198,61 +198,50 @@ impl Deref for PrimitiveFacts {
 }
 
 pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage) -> GeometryFacts {
-    let mut operation = fixture_operation();
-    let facts = operation
-        .with_output_execution(|execution| {
-            execution.with_output_storage(|storage| {
-                let mut primitives = Vec::new();
-                for row in source.primitives() {
-                    let mut attributes = Vec::new();
-                    for attribute in row.attributes() {
-                        attributes.push(StoredAttribute {
-                            source_origin: attribute.source_origin,
-                            semantic: attribute.semantic,
-                            tangent_conventions: attribute.tangent_conventions,
-                            domain: attribute.domain,
-                            lanes: attribute.lanes,
-                            element_count: attribute.element_count,
-                            payload: storage.share_storage(&attribute.payload)?,
-                        });
-                    }
-                    let topology = row
-                        .topology_payload()
-                        .map(|owner| storage.share_storage(owner))
-                        .transpose()?;
-                    primitives.push(PrimitiveFacts {
-                        row: row.view(),
-                        topology,
-                        attributes,
-                        primary_count: row.primary().attributes().len(),
-                        names: [
-                            row.primary().names().to_vec(),
-                            row.secondary()
-                                .map_or_else(Vec::new, |owner| owner.as_ref().names().to_vec()),
-                        ],
-                        owner_backing: row as *const StoredPrimitive as usize,
-                        fields_backing: row.field_backings(),
-                    });
-                }
-                Ok::<_, StoreRuntimeError<Dimension>>(GeometryFacts {
-                    logical_meshes: source.logical_meshes().to_vec(),
-                    primitives,
-                    mesh_instances: source.mesh_instances().to_vec(),
-                    names: source.names().to_vec(),
-                    directory_backing: [
-                        source.logical_meshes().as_ptr() as usize,
-                        source.mesh_instances().as_ptr() as usize,
-                        source.names().as_ptr() as usize,
-                    ],
-                    primitives_backing: source
-                        .primitives()
-                        .owner(0)
-                        .map_or(0, |owner| owner as *const _ as usize),
-                })
-            })
-        })
-        .unwrap();
-    finish_output(operation, facts)
+    let mut primitives = Vec::new();
+    for row in source.primitives() {
+        let mut attributes = Vec::new();
+        for attribute in row.attributes() {
+            attributes.push(StoredAttribute {
+                source_origin: attribute.source_origin,
+                semantic: attribute.semantic,
+                tangent_conventions: attribute.tangent_conventions,
+                domain: attribute.domain,
+                lanes: attribute.lanes,
+                element_count: attribute.element_count,
+                payload: attribute.payload.share(),
+            });
+        }
+        let topology = row.topology_payload().map(SharedOutputStorage::share);
+        primitives.push(PrimitiveFacts {
+            row: row.view(),
+            topology,
+            attributes,
+            primary_count: row.primary().attributes().len(),
+            names: [
+                row.primary().names().to_vec(),
+                row.secondary()
+                    .map_or_else(Vec::new, |owner| owner.as_ref().names().to_vec()),
+            ],
+            owner_backing: row as *const StoredPrimitive as usize,
+            fields_backing: row.field_backings(),
+        });
+    }
+    GeometryFacts {
+        logical_meshes: source.logical_meshes().to_vec(),
+        primitives,
+        mesh_instances: source.mesh_instances().to_vec(),
+        names: source.names().to_vec(),
+        directory_backing: [
+            source.logical_meshes().as_ptr() as usize,
+            source.mesh_instances().as_ptr() as usize,
+            source.names().as_ptr() as usize,
+        ],
+        primitives_backing: source
+            .primitives()
+            .owner(0)
+            .map_or(0, |owner| owner as *const _ as usize),
+    }
 }
 
 pub(in crate::canonical_scene::store) struct GeometryFixture {
@@ -642,8 +631,7 @@ impl GeometryFixtures {
                                                     )
                                                     .unwrap();
                                                 for attribute in source.primary().attributes() {
-                                                    let payload = storage
-                                                        .share_storage(&attribute.payload)?;
+                                                    let payload = attribute.payload.share();
                                                     push(
                                                         &mut attributes,
                                                         plan,
@@ -664,16 +652,13 @@ impl GeometryFixtures {
                                                 let names = source
                                                     .primary()
                                                     .names_owner()
-                                                    .map(|owner| storage.share_storage(owner))
-                                                    .transpose()?;
+                                                    .map(SharedOutputStorage::share);
                                                 let secondary = source
                                                     .secondary()
-                                                    .map(|owner| storage.share_storage(owner))
-                                                    .transpose()?;
+                                                    .map(SharedOutputStorage::share);
                                                 let topology = source
                                                     .topology_payload()
-                                                    .map(|owner| storage.share_storage(owner))
-                                                    .transpose()?;
+                                                    .map(SharedOutputStorage::share);
                                                 let bytes =
                                                     finish::<_, Infallible>(&attributes, plan)
                                                         .unwrap();
