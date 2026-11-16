@@ -20,7 +20,23 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current closed-writer contract, 2026-11-17:** The
+**Latest complete source authority — inline factories and closed writers, 2026-11-17:**
+Runtime `971c3f05`, normal `5221bb03`, owns the
+[current complete qualification](../reviews/2026-11-17-inline-factory-qualification.md).
+All original oracles pass in two 110-path rounds. Above 3x there are 3/4 paths;
+the same three repeat (OBJ1 Prepare file/memory, STL1 memory Import), with
+STL1 memory Extract at 1.6040/0.5000 microseconds in round two. Above 1.2x
+there are 43/42 paths, 41 repeating. All five same-method whole-child RSS
+ratios are below 3x; GLB32 and STL1024 remain above 1.2x. Ten actual archives
+match 443 Rust members byte-for-byte, twelve feature consumers execute,
+independent format eight and direct glTF eight/one skip pass. All 1,067
+distinct inputs across ordinary and qualification manifests match committed
+Git blobs. Workspace 2,907/six skips, 29 docs, strict/consumer/fuzz/fmt checks
+pass. Neither the original timing goal nor the 1.2x aspiration is met;
+R10/U9 and the parent goal remain active. Attribute the remaining paths on
+this exact executable; historical native observations retain their own identities.
+
+**Closed-writer contract, 2026-11-17:** The
 [closed-writer change](../reviews/2026-11-17-closed-factory-writers.md) removes
 only the exact factory leaf's recovery state for a writer suppressing control
 errors or catching Core action panics. Actual closed Core writers propagate
@@ -31,8 +47,9 @@ event state, root cleanup and failed-edit preservation remain. Workspace
 original 32-memory comparisons pass all oracles with zero qualifying gains
 or regressions; GLB32 Extract's nominal 1.0620/1.3540-microsecond increases
 remain explicit. Keep this complete protocol deletion for its prespecified
-product simplification, without a speedup or equivalence claim. Current-source
-full-110/RSS/package qualification follows; R10/U9 and the parent goal remain active.
+product simplification, without a speedup or equivalence claim. The current
+complete qualification above supplies full-110/RSS/packages and preserves the
+remaining timing failures. R10/U9 and the parent goal remain active.
 
 **Preceding inline factory consolidation, 2026-11-17:** The
 [geometry](../reviews/2026-11-17-geometry-one-envelope.md) and
@@ -44,9 +61,9 @@ consumers and fuzz checks. Its two reversed 32-memory comparisons record one
 qualifying gain, OBJ16384 Import (2,360.6875/2,437.9380 to
 2,245.4375/2,282.7295 microseconds), and zero qualifying regressions; the
 removed wrapper's exclusive cost is not established. Small-model differences
-remain. Current-source full-110/RSS/package qualification covers these
+remain. The current full-110/RSS/package qualification covers these
 consolidations together with the closed-writer retirement above, avoiding
-duplicate final campaigns. The preceding complete source authority is
+duplicate final campaigns. The preceding complete source authority was
 [89ff7ea9](../reviews/2026-11-16-sparse-selected-qualification.md);
 these paired comparisons do not replace it. R10/U9 and the parent goal remain active.
 
