@@ -194,8 +194,16 @@ Public terminal live/reservation and administrative audits, Scene-publication co
 evidence-member mirrors are removed. Disposition, generations, target rows and remap lengths expose
 their own semantic facts. Space facts remain inline. The private evidence-storage byte limit,
 `CapacityPlan` admission and returned-capacity checks remain hard boundaries.
-The current work contract is `typed-scene-preparation-actions/v35`, with semantic catalog revision 2.
+The current work contract is `typed-scene-preparation-actions/v36`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
+
+Version36 retains the first discovered changed-item binding through owned input
+preparation instead of rediscovering it after a mutable Scene attachment. The
+same original operation moves into the transaction once source borrows end.
+Ordered target IDs retain public lookup and no selection allocation; unordered
+selection retains its existing backing under continuous actual-capacity coverage.
+Read-only completion creates no canonical operation. Removed binding, selection
+rebuild and sorting actions have no synthetic replacements.
 
 Version31 stages only changed uniquely owned domains. Unchanged domain headers stay in the actual
 Scene instead of participating in whole-Scene reconstruction; shared numeric/topology payloads retain
@@ -300,7 +308,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v35"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v36"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner

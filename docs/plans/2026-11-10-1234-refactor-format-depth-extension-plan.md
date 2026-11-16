@@ -20,6 +20,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent discovery-binding refactor, 2026-11-16:** The
+[Prepare change](../reviews/2026-11-16-prepare-discovery-binding.md) keeps the first
+discovered field binding and existing unordered selection backing through owned
+preparation, then attaches the mutable Scene to the same original operation.
+It removes canonical selection rebuilding and repeated sorting/field binding;
+ordered IDs retain ordinary public lookup without a new Vec. Final workspace
+2,892/six skips, strict checks and real consumers/fuzz pass. Two ordinary 32-path
+comparisons have zero qualifying gains/regressions; no cold-call repair or
+equivalence is claimed. New actual packages, complete 110-path and RSS
+qualification are open. R10/U9 and the original requirements remain active;
+the complete source authority below still belongs to `4293c8ac`.
+
 **Subsequent immutable-sharing simplification, 2026-11-16:** The
 [plain sharing change](../reviews/2026-11-16-plain-storage-shares.md) removes the
 executor's alias-only checkpoint method and migrates all eleven production

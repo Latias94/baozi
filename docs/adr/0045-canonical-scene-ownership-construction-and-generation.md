@@ -224,9 +224,10 @@ members, or raw allocation/accounting authority.
 
 A published Scene exposes immutable reads. Canonical changes require exclusive access through
 `SceneEditTransaction<'scene, O, PP, U, D>`, which owns the actual `&mut ValidatedScene` and one
-original `DirectStoreOperation` from startup through completion. Its private fields
-cannot be replaced or extracted. `try_new(input, control, limits, policy)` starts that operation
-under independent invocation limits. `with_action_execution` lends the stored source and a short
+original `DirectStoreOperation` through completion. Its private fields
+cannot be replaced or extracted. `from_operation(input, operation)` consumes that existing
+invocation after any immutable input preparation, retaining its original limits, work, control
+and storage. There is no separate transaction-starting constructor. `with_action_execution` lends the stored source and a short
 action execution capability; neither short borrow escapes that callback. It exposes no raw
 operation or mutable transaction.
 
@@ -570,8 +571,16 @@ their historical counts. Fresh geometry, appearance and animation final relation
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v35` contract describes the concrete
+`typed-scene-preparation-actions/v36` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
+Postprocess can prepare owned numerical values while borrowing the source Scene
+immutably on that same standalone operation. `SceneEditTransaction::from_operation`
+then consumes it and attaches the mutable Scene after the source borrows end.
+This move retains its original ledger, policies, work, control and scratch owners;
+it performs no source qualification or invocation restart. Candidate construction
+still qualifies every actual replacement and its destination dependencies before
+consuming completion. First-item field discovery survives preparation rather than
+being discarded at early transaction creation.
 Primitive-local descriptors have a bounded Position/Normal/Tangent block and an independently
 shared remaining block, in the same checked canonical order. Each block resolves text against its
 own separate immutable name owner. Normal/Tangent edits without topology origins reconstruct only

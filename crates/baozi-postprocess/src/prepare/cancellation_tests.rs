@@ -29,13 +29,17 @@ fn fixture(mixed: bool) -> baozi_import::ImportReport {
 
 #[test]
 fn cancellation_during_later_preparation_validation_and_publication_returns_original() {
-    for whole_scene in [false, true] {
+    for mode in 0..3 {
+        let whole_scene = mode == 2;
         let polls = Arc::new(AtomicUsize::new(0));
         let (mut scene, _) = fixture(whole_scene).into_parts();
-        let targets: Vec<_> = scene
+        let mut targets: Vec<_> = scene
             .meshes()
             .flat_map(|m| m.primitives().map(|p| p.id()))
             .collect();
+        if mode == 1 {
+            targets.reverse();
+        }
         let options = TrianglePreparationOptions {
             normals: Some(crate::NormalOptions::default()),
             ..Default::default()
@@ -65,10 +69,13 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
             completed - 1,
         ] {
             let (mut scene, import) = fixture(whole_scene).into_parts();
-            let targets: Vec<_> = scene
+            let mut targets: Vec<_> = scene
                 .meshes()
                 .flat_map(|m| m.primitives().map(|p| p.id()))
                 .collect();
+            if mode == 1 {
+                targets.reverse();
+            }
             let positions: Vec<_> = scene
                 .meshes()
                 .flat_map(|m| m.primitives())

@@ -5,7 +5,7 @@ use baozi_core::__scene_integration::integration::SceneEditDirectCompletion;
 use baozi_core::__scene_integration::integration::SceneEditTransaction;
 use baozi_core::ValidatedScene;
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStoreReservation, StoreActionExecution, StoreExecutionPolicy,
+    DirectStoreOperation, RetainedStoreReservation, StoreActionExecution, StoreExecutionPolicy,
 };
 use baozi_operation::{
     CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, StoreRuntimeError,
@@ -19,8 +19,14 @@ use super::{
 pub(crate) const MAX_WORK: u64 = 100_000_000;
 pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const REJECTION_CODE: u32 = 0x5050_0001;
-pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v35";
+pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v36";
 
+pub(crate) type DirectEditOperation = DirectStoreOperation<
+    PostProcessOwner,
+    PostProcessProgressPhase,
+    PostProcessProgressUnit,
+    PostProcessDimension,
+>;
 pub(crate) type DirectEditTransaction<'scene> = SceneEditTransaction<
     'scene,
     PostProcessOwner,
@@ -44,9 +50,20 @@ impl RuntimePlan {
         source: &'scene mut ValidatedScene,
         control: RuntimePostProcessControl,
     ) -> Result<DirectEditTransaction<'scene>, EditInvocationError> {
+        self.start_operation(control)
+            .map(|operation| DirectEditTransaction::from_operation(source, operation))
+    }
+
+    #[allow(
+        clippy::result_large_err,
+        reason = "startup failures preserve original inline cause and resources without allocating"
+    )]
+    pub(crate) fn start_operation(
+        self,
+        control: RuntimePostProcessControl,
+    ) -> Result<DirectEditOperation, EditInvocationError> {
         let Self { limits } = self;
-        DirectEditTransaction::try_new(
-            source,
+        DirectEditOperation::try_new(
             control,
             limits,
             StoreExecutionPolicy {

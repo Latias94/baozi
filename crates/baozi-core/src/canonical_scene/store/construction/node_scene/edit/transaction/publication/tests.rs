@@ -110,6 +110,76 @@ fn assert_original_source(input: &ValidatedScene, generation: SceneGenerationId)
 }
 
 #[test]
+fn late_scene_attachment_keeps_original_work_and_live_scratch() {
+    use super::super::super::tests::direct_scene_edit_runtime;
+    use crate::canonical_scene::store::construction::TestDimension;
+
+    let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
+    let mut input = ValidatedScene::from_node_scene(original.scene);
+    let generation = input.generation();
+    let (mut original, policy, evidence_dimension) =
+        direct_scene_edit_runtime(OperationControl::default());
+    let target = original
+        .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            execution.begin_action(1)?;
+            let target = input
+                .meshes()
+                .next()
+                .unwrap()
+                .primitives()
+                .next()
+                .unwrap()
+                .id();
+            execution.complete_action()?;
+            Ok(target)
+        })
+        .unwrap();
+    let scratch = original
+        .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            execution.allocate_bytes(policy.scratch_dimension, 64)
+        })
+        .unwrap();
+    let bytes = scratch.as_ref().capacity() as u64;
+    let mut transaction = EditOperation::from_operation(&mut input, original);
+    transaction
+        .operation
+        .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            assert_eq!(execution.work_counters(policy.work_dimension)?, (1, 1));
+            assert_eq!(
+                execution
+                    .dimension_state(policy.scratch_dimension)?
+                    .live_bytes(),
+                bytes
+            );
+            Ok(())
+        })
+        .unwrap();
+    drop(scratch);
+    transaction
+        .operation
+        .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            assert_eq!(
+                execution
+                    .dimension_state(policy.scratch_dimension)?
+                    .live_bytes(),
+                0
+            );
+            Ok(())
+        })
+        .unwrap();
+    let candidate = build_geometry(&mut transaction, evidence_dimension);
+    let finished = transaction
+        .complete_geometry(candidate, final_progress())
+        .unwrap();
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    let evidence = finished.evidence.unwrap();
+    assert_eq!(evidence.target(0).unwrap().input_target(), target);
+    assert!(finished.resources.consumed_work() > 1);
+    assert!(finished.resources.peak_staging_bytes() >= bytes);
+    assert_ne!(input.generation(), generation);
+}
+
+#[test]
 fn inline_space_facts_survive_scene() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut input = ValidatedScene::from_node_scene(original.scene);

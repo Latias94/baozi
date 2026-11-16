@@ -543,7 +543,7 @@ without creating a terminal dimension vector, reserving its backing or binding a
 snapshot. Real work row shape, live/reservation cleanup, administrative coverage, final control and
 generation checks remain. Removing report-only storage does not fabricate its former budget failure
 or retain a dummy reservation; real output/evidence/scratch capacities remain admitted.
-The preparation action contract is `typed-scene-preparation-actions/v35`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v36`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning a storage handle introduces no numerical micro-actions.
 The independent nonspatial descriptor block is shared on Normal/Tangent edits without
@@ -556,6 +556,15 @@ Version35 combines prepared replacement views and their computed mappings in one
 selection allocation. Capturing the immutable requests consumes actual bounded push actions;
 computing their mappings retains its real actions. The deleted replacement allocation,
 separate append region and mapping-only initialization have no synthetic work or polls.
+Version36 carries read-only discovery's first field binding into numerical
+preparation before attaching the mutable Scene to the same original operation.
+Ordered IDs retain normal public lookups without selection storage. An unordered
+selection's existing Vec remains host-covered until its actual capacity is admitted
+to original-operation scratch, before numerical allocations; the same Vec then
+dies before that reservation releases. The ledger includes its overlap with
+prepared payloads, so prefix/current peak composition remains truthful. Removed
+canonical selection rebuilding, sorting and repeated field discovery receive no
+compatibility charges. Summary and all-unchanged requests create no ledger.
 Surviving allocation admission, completed prefixes, cleanup and first-failure rules remain.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
 topology summary and consume no discovery actions; the deleted per-primitive scan is not charged.

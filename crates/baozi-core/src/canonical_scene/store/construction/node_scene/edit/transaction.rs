@@ -39,12 +39,11 @@ use crate::canonical_scene::store::typed_storage::edit::space_spatial::SpatialSp
 use crate::identity::{PrimitiveId, SceneGenerationId};
 use crate::space_conversion::{SourceSpaceError, TargetSpace};
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, StoreActionExecution, StoreBuiltOutput, StoreExecutionPolicy,
-    StoreOutputExecution, StoreOutputOrigin, StoreOutputStorage,
+    DirectStoreOperation, StoreActionExecution, StoreBuiltOutput, StoreOutputExecution,
+    StoreOutputOrigin, StoreOutputStorage,
 };
 use baozi_operation::{
-    LedgerLimits, OperationControl, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
-    StoreWorkError,
+    OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError, StoreWorkError,
 };
 use thiserror::Error;
 
@@ -334,15 +333,13 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    /// Starts one invocation with exclusive access to this exact Scene.
-    pub fn try_new(
+    /// Attaches the Scene after source-only preparation on the same original invocation.
+    /// Existing work, control state and live storage owners continue without restarting.
+    pub fn from_operation(
         input: &'scene mut ValidatedScene,
-        control: OperationControl<PP, U>,
-        limits: LedgerLimits<D>,
-        policy: StoreExecutionPolicy,
-    ) -> Result<Self, StoreRuntimeError<D>> {
-        let operation = DirectStoreOperation::try_new(control, limits, policy)?;
-        Ok(Self { input, operation })
+        operation: DirectStoreOperation<O, PP, U, D>,
+    ) -> Self {
+        Self { input, operation }
     }
 
     /// Lends the stored source and a short execution region on the original operation.
@@ -656,7 +653,7 @@ mod tests {
         let second_address = &second_scene as *const ValidatedScene;
         let (mut transaction, _, _) = super::super::tests::direct_scene_edit_operation(
             &mut first_scene,
-            OperationControl::default(),
+            baozi_operation::OperationControl::default(),
         );
         transaction
             .with_action_execution(|source, _| {

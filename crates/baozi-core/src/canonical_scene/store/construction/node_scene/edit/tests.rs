@@ -195,6 +195,21 @@ pub(super) fn direct_scene_edit_operation<'scene>(
     input: &'scene mut crate::ValidatedScene,
     control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
 ) -> (EditOperation<'scene>, StoreExecutionPolicy, usize) {
+    let (operation, policy, evidence) = direct_scene_edit_runtime(control);
+    (
+        EditOperation::from_operation(input, operation),
+        policy,
+        evidence,
+    )
+}
+
+pub(super) fn direct_scene_edit_runtime(
+    control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
+) -> (
+    crate::canonical_scene::store::construction::SceneDirectOperation,
+    StoreExecutionPolicy,
+    usize,
+) {
     let dimensions = [
         TestDimension::ScratchBytes,
         TestDimension::SceneOutput,
@@ -218,7 +233,10 @@ pub(super) fn direct_scene_edit_operation<'scene>(
         retained_dimension: dimensions[1] as usize,
         semantic_bytes_dimension: None,
     };
-    let operation = EditOperation::try_new(input, control, limits, policy).unwrap();
+    let operation = crate::canonical_scene::store::construction::SceneDirectOperation::try_new(
+        control, limits, policy,
+    )
+    .unwrap();
     (operation, policy, dimensions[3] as usize)
 }
 

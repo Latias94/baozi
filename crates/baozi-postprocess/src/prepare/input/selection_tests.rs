@@ -1,15 +1,20 @@
+#![allow(
+    clippy::result_large_err,
+    reason = "test hooks preserve the original inline preparation and runtime causes"
+)]
+
 use super::super::cleanup_tests::Event as CleanupEvent;
 use super::*;
-use crate::PostProcessDimension;
-use crate::operation::runtime::{MAX_WORK, with_test_operation};
+use crate::{PostProcessControl, PostProcessRunDisposition, SceneEditLimitUnit};
 use baozi_operation::{
-    CancellationSignal, CapacityPlan, CounterClass, DimensionPolicy, LedgerCause,
-    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError, StoreTerminalCause,
+    CancellationSignal, CounterClass, DimensionPolicy, LedgerCause,
+    MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError,
 };
 use std::cell::RefCell;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Leaf {
+pub(in crate::prepare) enum Leaf {
+    InitialLookup,
     Lookup,
     Append,
     Comparison,
@@ -19,9 +24,12 @@ pub(super) enum Leaf {
 
 #[derive(Clone, Copy)]
 enum Fault {
+    Observe,
     Deny(Leaf, usize),
     CancelLookup(usize),
     CancelLookupError,
+    DenyAdoption,
+    DenyNumericStorage,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +37,9 @@ enum Event {
     Before(Leaf),
     Entered(Leaf),
     Returned(Leaf, bool),
-    Validation,
+    Binding(PrimitiveId),
+    BeforeAdoption,
+    Adopted,
     Cleanup(CleanupEvent),
 }
 
@@ -47,12 +57,12 @@ struct Trace {
     storage: Option<Snapshot>,
     frontier: Option<Snapshot>,
     rejected: Option<Snapshot>,
+    adoption: Option<Snapshot>,
     semantic_error: Option<baozi_core::SceneLookupError>,
     current: Option<Leaf>,
     events: Vec<Event>,
     polls: usize,
     cancelled: bool,
-    startup_scratch_bytes: Option<u64>,
 }
 
 thread_local! {
@@ -60,55 +70,49 @@ thread_local! {
 }
 
 impl Trace {
-    fn snapshot(&self, operation: &ActiveRuntime<'_>, values: &[PrimitiveRef<'_>]) -> Snapshot {
+    fn snapshot(&self, work: (u64, u64), values: &[PrimitiveRef<'_>]) -> Snapshot {
         Snapshot {
             readers: values.iter().map(|primitive| primitive.id()).collect(),
             address: values.as_ptr() as usize,
             capacity: self.storage.as_ref().map_or(0, |storage| storage.capacity),
-            work: operation
-                .work_counters(PostProcessDimension::Work as usize)
-                .unwrap(),
+            work,
             polls: self.polls,
             event_index: self.events.len(),
         }
     }
 
-    fn assert_storage_released(&self, expected: &[PrimitiveId]) {
-        let storage = self.storage.as_ref().expect("actual Many allocation");
-        let frontier = self.frontier.as_ref().expect("the designated frontier ran");
-        assert_eq!(frontier.readers, expected);
-        assert_eq!(frontier.address, storage.address);
-        assert_eq!(frontier.capacity, storage.capacity);
-        assert!(storage.capacity >= expected.len());
-        let drops: Vec<_> = self
-            .events
+    fn selection_drops(&self) -> Vec<(usize, usize, usize)> {
+        self.events
             .iter()
             .filter_map(|event| match event {
-                Event::Cleanup(CleanupEvent::ScratchDropped {
+                Event::Cleanup(CleanupEvent::PreparationSelectionDropped {
                     address,
                     len,
                     capacity,
                 }) => Some((*address, *len, *capacity)),
                 _ => None,
             })
-            .collect();
-        assert_eq!(drops, [(storage.address, expected.len(), storage.capacity)]);
-        assert!(!self.events.iter().any(|event| matches!(
-            event,
-            Event::Validation
-                | Event::Cleanup(
-                    CleanupEvent::BuildStarted
-                        | CleanupEvent::PreparedEditDropped
-                        | CleanupEvent::Preparing(_)
-                )
-        )));
+            .collect()
     }
 
     fn assert_stopped(&self, leaf: Leaf, expected: &[PrimitiveId]) {
-        self.assert_storage_released(expected);
-        let frontier = self.frontier.as_ref().unwrap();
-        let storage = self.storage.as_ref().unwrap();
-        let completed = self.events[..frontier.event_index]
+        let storage = self
+            .storage
+            .as_ref()
+            .expect("the actual unordered allocation");
+        let frontier = self
+            .frontier
+            .as_ref()
+            .expect("the designated real frontier ran");
+        assert_eq!(frontier.readers, expected);
+        assert_eq!(frontier.address, storage.address);
+        assert_eq!(frontier.capacity, storage.capacity);
+        assert!(storage.capacity >= expected.len());
+        assert_eq!(
+            self.selection_drops(),
+            [(storage.address, expected.len(), storage.capacity)]
+        );
+        let completed = self.events[storage.event_index..frontier.event_index]
             .iter()
             .filter(|event| matches!(event, Event::Returned(_, true)))
             .count() as u64;
@@ -122,27 +126,35 @@ impl Trace {
             .filter(|event| !matches!(event, Event::Cleanup(_)))
             .collect();
         assert_eq!(later, [Event::Before(leaf), Event::Returned(leaf, false)]);
-        let rejected = self.rejected.as_ref().expect("actual leaf rejection");
+        let rejected = self.rejected.as_ref().expect("the actual leaf rejection");
         assert_eq!(rejected.readers, frontier.readers);
         assert_eq!(rejected.address, frontier.address);
         assert_eq!(rejected.capacity, frontier.capacity);
         assert!(self.current.is_none());
+        assert!(!self.events.iter().any(|event| matches!(
+            event,
+            Event::Binding(_)
+                | Event::BeforeAdoption
+                | Event::Adopted
+                | Event::Cleanup(CleanupEvent::BuildStarted | CleanupEvent::Preparing(_))
+        )));
     }
 }
 
-pub(super) fn storage_ready(operation: &ActiveRuntime<'_>, values: &Vec<PrimitiveRef<'_>>) {
+pub(in crate::prepare) fn storage_ready(work: (u64, u64), values: &Vec<PrimitiveRef<'_>>) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace else { return };
         assert!(trace.storage.is_none());
         assert!(values.is_empty());
-        let mut storage = trace.snapshot(operation, values);
+        let mut storage = trace.snapshot(work, values);
         storage.capacity = values.capacity();
         trace.storage = Some(storage);
     });
 }
 
-pub(super) fn before_leaf(
-    operation: &mut ActiveRuntime<'_>,
+pub(in crate::prepare) fn before_leaf(
+    maximum: &mut u64,
+    work: (u64, u64),
     leaf: Leaf,
     values: &[PrimitiveRef<'_>],
 ) {
@@ -161,26 +173,15 @@ pub(super) fn before_leaf(
                         == occurrence
             }
             Fault::CancelLookup(prefix) => leaf == Leaf::Lookup && values.len() == prefix,
-            Fault::CancelLookupError => false,
+            _ => false,
         };
         if targeted {
             assert!(trace.frontier.is_none());
-            let mut frontier = trace.snapshot(operation, values);
+            let mut frontier = trace.snapshot(work, values);
             frontier.event_index -= 1;
-            assert_eq!(frontier.work.0, frontier.work.1);
+            assert_eq!(work.0, work.1);
             if matches!(trace.fault, Fault::Deny(..)) {
-                operation
-                    .tighten_dimension_policy(
-                        PostProcessDimension::Work as usize,
-                        DimensionPolicy::counter(MAX_WORK, frontier.work.1),
-                    )
-                    .expect("retain the actual completed prefix and deny the next admission");
-                assert_eq!(
-                    operation
-                        .work_counters(PostProcessDimension::Work as usize)
-                        .unwrap(),
-                    frontier.work
-                );
+                *maximum = work.1;
             } else {
                 trace.cancelled = true;
             }
@@ -189,7 +190,7 @@ pub(super) fn before_leaf(
     });
 }
 
-pub(super) fn entered_leaf() {
+pub(in crate::prepare) fn entered_leaf() {
     TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
             trace.events.push(Event::Entered(trace.current.unwrap()));
@@ -197,8 +198,8 @@ pub(super) fn entered_leaf() {
     });
 }
 
-pub(super) fn returned_leaf(
-    operation: &ActiveRuntime<'_>,
+pub(in crate::prepare) fn returned_leaf(
+    work: (u64, u64),
     values: &[PrimitiveRef<'_>],
     returned: bool,
 ) {
@@ -207,48 +208,101 @@ pub(super) fn returned_leaf(
         let leaf = trace.current.take().unwrap();
         trace.events.push(Event::Returned(leaf, returned));
         if !returned {
-            trace.rejected = Some(trace.snapshot(operation, values));
+            trace.rejected = Some(trace.snapshot(work, values));
         }
     });
 }
 
-pub(super) fn lookup_returned(
-    operation: &ActiveRuntime<'_>,
+pub(in crate::prepare) fn lookup_returned<T>(
+    work: (u64, u64),
     values: &[PrimitiveRef<'_>],
-    result: &Result<
-        Result<PrimitiveRef<'_>, baozi_core::SceneLookupError>,
-        StoreRuntimeError<PostProcessDimension>,
-    >,
+    result: &Result<Result<T, baozi_core::SceneLookupError>, PreparationCause>,
 ) {
-    returned_leaf(operation, values, result.is_ok());
+    returned_leaf(work, values, result.is_ok());
     let Ok(Err(cause)) = result else { return };
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace else { return };
         if matches!(trace.fault, Fault::CancelLookupError) {
             assert!(trace.frontier.is_none());
-            let mut frontier = trace.snapshot(operation, values);
-            frontier.event_index = trace.events.len() - 3;
             trace.semantic_error = Some(*cause);
-            trace.frontier = Some(frontier);
+            trace.frontier = Some(trace.snapshot(work, values));
             trace.cancelled = true;
         }
     });
 }
 
-pub(super) fn validation_started() {
+pub(in crate::prepare) fn binding_started(target: PrimitiveId) {
     TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
-            trace.events.push(Event::Validation);
+            trace.events.push(Event::Binding(target));
         }
     });
+}
+
+pub(in crate::prepare) fn before_adoption(
+    operation: &mut ActiveRuntime<'_>,
+    values: &Vec<PrimitiveRef<'_>>,
+    bytes: u64,
+) -> Result<(), StoreRuntimeError<crate::PostProcessDimension>> {
+    TRACE.with_borrow_mut(|trace| {
+        let Some(trace) = trace else { return Ok(()) };
+        let storage = trace
+            .storage
+            .as_ref()
+            .expect("host-owned unordered storage");
+        assert_eq!(values.as_ptr() as usize, storage.address);
+        assert_eq!(values.capacity(), storage.capacity);
+        assert_eq!(
+            bytes,
+            (values.capacity() * size_of::<PrimitiveRef<'_>>()) as u64
+        );
+        let work = operation.work_counters(crate::PostProcessDimension::Work as usize)?;
+        assert_eq!(
+            work,
+            (0, 0),
+            "adoption precedes every numeric/prepared action"
+        );
+        trace.events.push(Event::BeforeAdoption);
+        trace.adoption = Some(trace.snapshot(work, values));
+        if matches!(trace.fault, Fault::DenyAdoption) {
+            operation.tighten_dimension_policy(
+                crate::PostProcessDimension::ScratchBytes as usize,
+                DimensionPolicy::reservable_bytes(0, 0, 0),
+            )?;
+        }
+        Ok(())
+    })
+}
+
+pub(in crate::prepare) fn adopted(
+    operation: &mut ActiveRuntime<'_>,
+    values: &Vec<PrimitiveRef<'_>>,
+    bytes: u64,
+) -> Result<(), StoreRuntimeError<crate::PostProcessDimension>> {
+    TRACE.with_borrow_mut(|trace| {
+        let Some(trace) = trace else { return Ok(()) };
+        let adoption = trace.adoption.as_ref().unwrap();
+        assert_eq!(values.as_ptr() as usize, adoption.address);
+        assert_eq!(values.capacity(), adoption.capacity);
+        assert_eq!(
+            operation.work_counters(crate::PostProcessDimension::Work as usize)?,
+            (0, 0)
+        );
+        trace.events.push(Event::Adopted);
+        if matches!(trace.fault, Fault::DenyNumericStorage) {
+            // Tightening must accept the same Vec's existing charge, then deny its real overlap.
+            operation.tighten_dimension_policy(
+                crate::PostProcessDimension::ScratchBytes as usize,
+                DimensionPolicy::reservable_bytes(0, 0, bytes),
+            )?;
+        }
+        Ok(())
+    })
 }
 
 pub(in crate::prepare) fn record_cleanup(event: CleanupEvent) {
     TRACE.with_borrow_mut(|trace| {
         if let Some(trace) = trace {
-            if let CleanupEvent::StartupScratch { bytes } = event {
-                assert!(trace.startup_scratch_bytes.replace(bytes).is_none());
-            }
             trace.events.push(Event::Cleanup(event));
         }
     });
@@ -266,12 +320,12 @@ impl Recording {
                         storage: None,
                         frontier: None,
                         rejected: None,
+                        adoption: None,
                         semantic_error: None,
                         current: None,
                         events: Vec::new(),
                         polls: 0,
                         cancelled: false,
-                        startup_scratch_bytes: None,
                     })
                     .is_none()
             );
@@ -302,133 +356,6 @@ impl CancellationSignal for SelectionCancellation {
             trace.cancelled
         })
     }
-}
-
-#[test]
-fn denied_reader_sort_swap_keeps_the_completed_comparison_and_original_order() {
-    let (mut scene, _import) = crate::test_fixtures::import_obj(
-        b"v 0 0 0\nv 1 0 0\nv 0 1 0\no first\nf 1 2 3\no second\nf 1 3 2\n",
-    )
-    .into_parts();
-    let original: Vec<_> = scene_primitives(&scene)
-        .map(|primitive| primitive.id())
-        .collect();
-    assert_eq!(original.len(), 2);
-    let original = [original[0], original[1]];
-    assert!(original[0] < original[1]);
-    let (finished, before) = with_test_operation(
-        &mut scene,
-        crate::PostProcessControl::default(),
-        |operation| {
-            let mut before = (0, 0);
-            let result = operation.with_action_execution(|source, active| {
-                before = active.work_counters(PostProcessDimension::Work as usize)?;
-                assert_eq!(before.0, before.1);
-                active.tighten_dimension_policy(
-                    PostProcessDimension::Work as usize,
-                    DimensionPolicy::counter(MAX_WORK, before.1 + 1),
-                )?;
-                let mut selected = original.map(|target| source.primitive(target).unwrap());
-                let result = sort_selected(&mut selected, active);
-                assert_eq!(selected.map(|primitive| primitive.id()), original);
-                assert!(matches!(
-                    &result,
-                    Err(PreparationCause::Runtime(StoreRuntimeError::Ledger(
-                        LedgerCause::LimitExceeded {
-                            dimension,
-                            class: CounterClass::Consumed,
-                            value,
-                            limit,
-                        }
-                    ))) if *dimension == PostProcessDimension::Work
-                        && (*value, *limit) == (before.1 + 2, before.1 + 1)
-                ));
-                assert_eq!(
-                    active
-                        .work_counters(PostProcessDimension::Work as usize)
-                        .unwrap(),
-                    (before.0 + 2, before.1 + 1)
-                );
-                result
-            });
-            assert!(matches!(result, Err(PreparationCause::Runtime(_))));
-            before
-        },
-    );
-    assert!(matches!(
-        finished.terminal_cause,
-        StoreTerminalCause::Failure(_)
-    ));
-    assert!(finished.evidence.is_none());
-    assert_eq!(
-        (
-            finished.resources.attempted_work(),
-            finished.resources.consumed_work(),
-        ),
-        (before.0 + 2, before.1 + 1)
-    );
-}
-
-#[test]
-fn denied_many_reader_storage_precedes_the_first_invalid_lookup() {
-    let mut scene = crate::test_fixtures::canonical_triangle_scene();
-    let foreign = crate::test_fixtures::canonical_triangle_scene();
-    let valid = scene
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap()
-        .id();
-    let invalid = foreign
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap()
-        .id();
-    assert_ne!(valid.generation(), invalid.generation());
-    let live = crate::operation::runtime::test_startup_scratch_bytes(&mut scene);
-    let (finished, ()) = with_test_operation(
-        &mut scene,
-        crate::PostProcessControl::default(),
-        |operation| {
-            let result = operation.with_action_execution(|source, active| {
-                let before = active.work_counters(PostProcessDimension::Work as usize)?;
-                active.tighten_dimension_policy(
-                    PostProcessDimension::ScratchBytes as usize,
-                    DimensionPolicy::reservable_bytes(0, 0, live),
-                )?;
-                let result = SelectedPrimitives::resolve(
-                    source,
-                    Selection::Explicit(&[invalid, valid]),
-                    active,
-                );
-                assert!(matches!(
-                    &result,
-                    Err(PreparationCause::Runtime(StoreRuntimeError::Ledger(
-                        LedgerCause::LimitExceeded {
-                            dimension,
-                            class: CounterClass::Live,
-                            value,
-                            limit,
-                        }
-                    ))) if *dimension == PostProcessDimension::ScratchBytes && *limit == live && *value > live
-                ));
-                assert_eq!(active.work_counters(PostProcessDimension::Work as usize).unwrap(), before);
-                result.map(|_| ())
-            });
-            assert!(matches!(result, Err(PreparationCause::Runtime(_))));
-        },
-    );
-    assert!(matches!(
-        finished.terminal_cause,
-        StoreTerminalCause::Failure(_)
-    ));
-    assert!(finished.evidence.is_none());
-    assert_eq!(finished.resources.peak_staging_bytes(), live);
 }
 
 fn many_fixture() -> baozi_import::ImportReport {
@@ -505,82 +432,34 @@ fn owned_unattached_failure(
     failure
 }
 
-pub(in crate::prepare) fn canonical_selection_failure(
-    scene: &mut ValidatedScene,
-    targets: &[PrimitiveId],
-    control: crate::PostProcessControl,
-) -> crate::PostProcessRunError {
-    // Exercise the real canonical producer and direct rejection on one source-bound operation.
-    // Public lean discovery has separate exact-budget and cancellation coverage.
-    let options = TrianglePreparationOptions::default();
-    let generation = scene.generation();
-    let plan = crate::operation::runtime::plan_selected_runtime(options.budgets).unwrap();
-    let startup_scratch = crate::operation::runtime::test_startup_scratch_bytes(scene);
-    let mut transaction = plan.start(scene, control.into_runtime()).unwrap();
-    super::super::cleanup_tests::record(CleanupEvent::StartupScratch {
-        bytes: startup_scratch,
-    });
-    let cause = match transaction.with_action_execution(|source, active| {
-        prepare(source, Selection::Explicit(targets), options, active)
-    }) {
-        Err(cause) => cause,
-        Ok(_) => panic!("the designated canonical preparation leaf must reject"),
-    };
-    let mut invocation_error = None;
-    let result = crate::scene_edit::finish_read_only(
-        transaction,
-        Some(crate::operation::runtime::REJECTION_CODE),
-        &mut invocation_error,
-    );
-    super::super::finish_preparation(
-        scene,
-        super::super::Invocation::Preparation,
-        options,
-        generation,
-        result,
-        &mut invocation_error,
-        Some(cause),
-    )
-    .expect_err("the designated canonical selection leaf must reject")
-}
-
 #[test]
-fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
-    let foreign = crate::test_fixtures::canonical_triangle_scene();
-    let invalid = foreign
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap()
-        .id();
+fn actual_discovery_selection_denies_each_leaf_before_its_closure() {
     for leaf in [
         Leaf::Lookup,
         Leaf::Append,
         Leaf::Comparison,
+        Leaf::Swap,
         Leaf::Duplicate,
     ] {
         let (mut scene, import) = many_fixture().into_parts();
         let original = source_snapshot(&scene);
-        assert_eq!(original.len(), 3);
         let authored = [original[0].target, original[1].target, original[2].target];
-        assert!(authored.windows(2).all(|pair| pair[0] < pair[1]));
-        assert_ne!(scene.generation(), invalid.generation());
-        let (targets, occurrence, expected) = match leaf {
-            Leaf::Lookup => ([authored[0], invalid, authored[2]], 2, vec![authored[0]]),
-            Leaf::Append => (authored, 2, vec![authored[0]]),
-            Leaf::Comparison => (authored, 2, authored.to_vec()),
-            Leaf::Duplicate => (
-                [authored[2], authored[0], authored[0]],
-                1,
-                vec![authored[0], authored[0], authored[2]],
-            ),
-            Leaf::Swap => unreachable!("the retained direct-sort test covers swap admission"),
+        let targets = [authored[2], authored[0], authored[1]];
+        let (occurrence, expected) = match leaf {
+            Leaf::Lookup | Leaf::Append => (2, vec![authored[2]]),
+            Leaf::Comparison => (2, targets.to_vec()),
+            Leaf::Swap => (1, targets.to_vec()),
+            Leaf::Duplicate => (1, authored.to_vec()),
+            Leaf::InitialLookup => unreachable!(),
         };
         let recording = Recording::start(Fault::Deny(leaf, occurrence));
-        let failure =
-            canonical_selection_failure(&mut scene, &targets, crate::PostProcessControl::default());
+        let error = super::super::prepare_triangles(
+            &mut scene,
+            &targets,
+            TrianglePreparationOptions::default(),
+            PostProcessControl::default(),
+        )
+        .unwrap_err();
         let trace = recording.finish();
         trace.assert_stopped(leaf, &expected);
         let before = trace.frontier.as_ref().unwrap().work;
@@ -588,90 +467,49 @@ fn actual_many_selection_denies_each_remaining_leaf_before_its_closure() {
             trace.rejected.as_ref().unwrap().work,
             (before.0 + 1, before.1)
         );
-        if leaf == Leaf::Append {
-            assert_eq!(
-                trace.events[trace.frontier.as_ref().unwrap().event_index - 1],
-                Event::Returned(Leaf::Lookup, true)
-            );
-        }
-        if leaf == Leaf::Comparison {
-            assert_eq!(
-                trace
-                    .events
-                    .iter()
-                    .filter(|event| **event == Event::Returned(Leaf::Comparison, true))
-                    .count(),
-                1
-            );
-        }
-        if leaf == Leaf::Duplicate {
-            assert!(
-                trace
-                    .events
-                    .contains(&Event::Returned(Leaf::Comparison, true))
-            );
-            assert!(trace.events.contains(&Event::Returned(Leaf::Swap, true)));
-        }
-        let failure = owned_unattached_failure(scene, failure, import, &original);
-        let PreparationCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
-            dimension,
-            class,
-            value,
-            limit,
-        })) = failure.cause()
-        else {
-            panic!("{leaf:?} must retain the original numerical rejection: {failure:?}");
-        };
-        assert_eq!(*dimension, PostProcessDimension::Work);
-        assert_eq!(*class, CounterClass::Consumed);
-        assert_eq!((*value, *limit), (before.1 + 1, before.1));
+        let failure = owned_unattached_failure(scene, error, import, &original);
+        assert!(matches!(failure.cause(), PreparationCause::Limit {
+            resource: "preparation work", unit: SceneEditLimitUnit::WorkActions, actual, maximum,
+        } if (*actual, *maximum) == (before.0 + 1, before.1)));
         let resources = failure.resources().unwrap();
         assert_eq!(resources.attempted_work_actions(), before.0 + 1);
         assert_eq!(resources.consumed_work_actions(), before.1);
-        let requested = CapacityPlan::for_type::<PrimitiveRef<'_>>(0, 0, targets.len())
-            .unwrap()
-            .envelope_delta_bytes()
-            .unwrap();
         let actual =
             (trace.storage.as_ref().unwrap().capacity * size_of::<PrimitiveRef<'_>>()) as u64;
-        assert_eq!(
-            resources.peak_staging_bytes(),
-            trace.startup_scratch_bytes.unwrap() + requested.max(actual)
-        );
+        assert_eq!(resources.peak_staging_bytes(), actual);
     }
 }
 
 #[test]
-fn actual_many_lookup_cancellation_preserves_the_completed_reader_prefix() {
+fn actual_discovery_lookup_cancellation_preserves_the_completed_reader_prefix() {
     let (mut scene, import) = many_fixture().into_parts();
     let original = source_snapshot(&scene);
-    assert_eq!(original.len(), 3);
     let authored = [original[0].target, original[1].target, original[2].target];
-    assert_eq!(MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS % 2, 0);
-    let prefix = MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS / 2;
-    let targets: Vec<_> = authored.into_iter().cycle().take(prefix + 2).collect();
+    let interval = MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
+    let count = interval / 2 + 1;
+    assert_eq!((interval - count - 1) % 2, 0);
+    let prefix = (interval - count - 1) / 2;
+    let targets: Vec<_> = authored.into_iter().cycle().take(count).collect();
     let recording = Recording::start(Fault::CancelLookup(prefix));
-    let failure = canonical_selection_failure(
+    let error = super::super::prepare_triangles(
         &mut scene,
         &targets,
-        crate::PostProcessControl::default().with_cancellation_signal(SelectionCancellation),
-    );
+        TrianglePreparationOptions::default(),
+        PostProcessControl::default().with_cancellation_signal(SelectionCancellation),
+    )
+    .unwrap_err();
     let trace = recording.finish();
     trace.assert_stopped(Leaf::Lookup, &targets[..prefix]);
     let frontier = trace.frontier.as_ref().unwrap();
-    let storage = trace.storage.as_ref().unwrap();
-    assert!(!frontier.readers.is_empty());
-    assert_eq!(
-        frontier.work,
-        (
-            storage.work.0 + 2 * prefix as u64,
-            storage.work.1 + 2 * prefix as u64,
-        )
-    );
     let rejected = trace.rejected.as_ref().unwrap();
+    assert_eq!(frontier.work, (interval as u64, interval as u64));
     assert_eq!(rejected.work, frontier.work);
     assert_eq!(rejected.polls, frontier.polls + 1);
-    let failure = owned_unattached_failure(scene, failure, import, &original);
+    assert_eq!(
+        trace.polls, rejected.polls,
+        "known-error cleanup does not poll"
+    );
+    let failure = owned_unattached_failure(scene, error, import, &original);
     assert!(matches!(
         failure.cause(),
         PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
@@ -679,120 +517,297 @@ fn actual_many_lookup_cancellation_preserves_the_completed_reader_prefix() {
         })
     ));
     let resources = failure.resources().unwrap();
-    assert_eq!(resources.attempted_work_actions(), frontier.work.0);
-    assert_eq!(resources.consumed_work_actions(), frontier.work.1);
-    let requested = CapacityPlan::for_type::<PrimitiveRef<'_>>(0, 0, targets.len())
-        .unwrap()
-        .envelope_delta_bytes()
-        .unwrap();
-    let actual = (storage.capacity * size_of::<PrimitiveRef<'_>>()) as u64;
-    assert_eq!(
-        resources.peak_staging_bytes(),
-        trace.startup_scratch_bytes.unwrap() + requested.max(actual)
-    );
+    assert_eq!(resources.attempted_work_actions(), interval as u64);
+    assert_eq!(resources.consumed_work_actions(), interval as u64);
 }
 
 #[test]
-fn actual_many_semantic_lookup_error_completes_before_projection_without_cleanup_poll() {
+fn initial_lookup_error_completes_before_duplicate_semantics_storage_and_cleanup() {
+    let foreign = crate::test_fixtures::canonical_triangle_scene();
+    let invalid = scene_primitives(&foreign).next().unwrap().id();
     let (mut scene, import) = many_fixture().into_parts();
     let original = source_snapshot(&scene);
-    assert_eq!(original.len(), 3);
-    let foreign = crate::test_fixtures::canonical_triangle_scene();
-    let invalid = foreign
-        .meshes()
-        .next()
-        .unwrap()
-        .primitives()
-        .next()
-        .unwrap()
-        .id();
-    let expected_error = baozi_core::SceneLookupError::GenerationMismatch {
+    let expected = baozi_core::SceneLookupError::GenerationMismatch {
         kind: baozi_core::SceneEntityKind::Primitive,
         expected: scene.generation(),
         actual: invalid.generation(),
     };
-    assert_ne!(scene.generation(), invalid.generation());
-    let targets = [original[0].target, invalid, original[2].target];
+    let targets = [original[0].target, original[0].target, invalid];
     let recording = Recording::start(Fault::CancelLookupError);
-    let (finished, completed) = with_test_operation(
+    let error = super::super::prepare_triangles(
         &mut scene,
-        crate::PostProcessControl::default().with_cancellation_signal(SelectionCancellation),
-        |operation| {
-            let mut completed = (0, 0);
-            let mut polls_at_error = 0;
-            let result = operation.with_action_execution(|source, active| {
-                let result =
-                    SelectedPrimitives::resolve(source, Selection::Explicit(&targets), active);
-                assert!(matches!(
-                    &result,
-                    Err(PreparationCause::Target(cause)) if *cause == expected_error
-                ));
-                TRACE.with_borrow(|trace| {
-                    let trace = trace.as_ref().unwrap();
-                    let frontier = trace.frontier.as_ref().unwrap();
-                    assert_eq!(trace.semantic_error, Some(expected_error));
-                    assert!(trace.cancelled);
-                    completed = frontier.work;
-                    polls_at_error = frontier.polls;
-                    assert_eq!(trace.polls, polls_at_error);
-                });
-                assert_eq!(
-                    active
-                        .work_counters(PostProcessDimension::Work as usize)
-                        .unwrap(),
-                    completed
-                );
-                result.map(|_| ())
-            });
-            assert!(matches!(
-                result,
-                Err(PreparationCause::Target(cause)) if cause == expected_error
-            ));
-            TRACE.with_borrow(|trace| {
-                assert_eq!(
-                    trace.as_ref().unwrap().polls,
-                    polls_at_error,
-                    "known-error region cleanup must not poll"
-                );
-            });
-            completed
+        &targets,
+        TrianglePreparationOptions {
+            budgets: super::super::PostProcessBudgets {
+                storage_bytes: 0,
+                ..Default::default()
+            },
+            ..Default::default()
         },
-    );
+        PostProcessControl::default().with_cancellation_signal(SelectionCancellation),
+    )
+    .unwrap_err();
     let trace = recording.finish();
-    trace.assert_storage_released(&[original[0].target]);
-    assert!(trace.rejected.is_none());
-    assert!(trace.current.is_none());
-    let frontier = trace.frontier.as_ref().unwrap();
-    let storage = trace.storage.as_ref().unwrap();
-    assert_eq!(completed, (storage.work.0 + 3, storage.work.1 + 3));
-    let later: Vec<_> = trace.events[frontier.event_index..]
-        .iter()
-        .copied()
-        .filter(|event| !matches!(event, Event::Cleanup(_)))
-        .collect();
+    let returned = trace.frontier.as_ref().unwrap();
     assert_eq!(
-        later,
-        [
-            Event::Before(Leaf::Lookup),
-            Event::Entered(Leaf::Lookup),
-            Event::Returned(Leaf::Lookup, true),
-        ]
+        returned.work,
+        (3, 3),
+        "semantic-error leaves complete normally"
     );
-    assert_eq!(source_snapshot(&scene), original);
-    assert!(import.matches_scene(&scene));
-    drop(scene);
-    drop(import);
-    drop(foreign);
-    assert!(matches!(
-        finished.terminal_cause,
-        StoreTerminalCause::Failure(_)
-    ));
-    assert!(finished.evidence.is_none());
+    assert_eq!(
+        trace.polls, returned.polls,
+        "failed discovery does not add a cleanup poll"
+    );
+    assert_eq!(trace.semantic_error, Some(expected));
+    assert!(trace.storage.is_none());
+    assert!(trace.selection_drops().is_empty());
+    assert!(
+        !trace
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Binding(_) | Event::BeforeAdoption))
+    );
+    let failure = owned_unattached_failure(scene, error, import, &original);
+    assert!(matches!(failure.cause(), PreparationCause::Target(cause) if *cause == expected));
+    let resources = failure.resources().unwrap();
     assert_eq!(
         (
-            finished.resources.attempted_work(),
-            finished.resources.consumed_work(),
+            resources.attempted_work_actions(),
+            resources.consumed_work_actions()
         ),
-        (completed.0, completed.1)
+        (3, 3)
     );
+    assert_eq!(resources.peak_staging_bytes(), 0);
+}
+
+#[test]
+fn unordered_backing_stays_identical_through_adoption_and_failure_release() {
+    for fault in [Fault::DenyAdoption, Fault::DenyNumericStorage] {
+        let (mut scene, import) = many_fixture().into_parts();
+        let original = source_snapshot(&scene);
+        let targets = [original[2].target, original[0].target, original[1].target];
+        let recording = Recording::start(fault);
+        let error = super::super::prepare_triangles(
+            &mut scene,
+            &targets,
+            TrianglePreparationOptions {
+                normals: Some(crate::NormalOptions::default()),
+                ..Default::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap_err();
+        let trace = recording.finish();
+        let storage = trace.storage.as_ref().unwrap();
+        let adoption = trace.adoption.as_ref().unwrap();
+        let actual = (storage.capacity * size_of::<PrimitiveRef<'_>>()) as u64;
+        assert_eq!(adoption.work, (0, 0));
+        assert_eq!(
+            (adoption.address, adoption.capacity),
+            (storage.address, storage.capacity)
+        );
+        assert_eq!(
+            adoption.readers,
+            original.iter().map(|p| p.target).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            trace.selection_drops(),
+            [(storage.address, targets.len(), storage.capacity)]
+        );
+        assert_eq!(
+            trace.events.contains(&Event::Adopted),
+            matches!(fault, Fault::DenyNumericStorage)
+        );
+        assert!(!trace.events.iter().any(|event| matches!(
+            event,
+            Event::Cleanup(CleanupEvent::ScratchDropped { .. } | CleanupEvent::BuildStarted)
+        )));
+        let failure = owned_unattached_failure(scene, error, import, &original);
+        let source = match (fault, failure.cause()) {
+            (Fault::DenyAdoption, PreparationCause::Runtime(source)) => source,
+            (
+                Fault::DenyNumericStorage,
+                PreparationCause::Normal(crate::NormalCause::Runtime { source }),
+            ) => source,
+            _ => panic!("original stage retains its capacity admission failure: {failure:?}"),
+        };
+        let StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+            dimension,
+            class,
+            value,
+            limit,
+        }) = source
+        else {
+            panic!("original capacity admission failure: {failure:?}")
+        };
+        assert_eq!(*dimension, crate::PostProcessDimension::ScratchBytes);
+        assert_eq!(*class, CounterClass::Live);
+        match fault {
+            Fault::DenyAdoption => assert_eq!((*value, *limit), (actual, 0)),
+            Fault::DenyNumericStorage => {
+                assert_eq!(*limit, actual);
+                let normal_bytes = baozi_operation::CapacityPlan::for_type::<[f32; 3]>(0, 0, 3)
+                    .unwrap()
+                    .envelope_delta_bytes()
+                    .unwrap();
+                assert_eq!(*value, actual + normal_bytes);
+            }
+            _ => unreachable!(),
+        }
+        let resources = failure.resources().unwrap();
+        assert_eq!(resources.peak_staging_bytes(), actual);
+        assert_eq!(
+            resources.attempted_work_actions(),
+            resources.consumed_work_actions()
+        );
+        let drop_index = trace
+            .events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    Event::Cleanup(CleanupEvent::PreparationSelectionDropped { .. })
+                )
+            })
+            .unwrap();
+        let frozen = trace
+            .events
+            .iter()
+            .position(|event| matches!(event, Event::Cleanup(CleanupEvent::Frozen(_))))
+            .unwrap();
+        assert!(
+            drop_index < frozen,
+            "backing and reservation are gone before ledger completion"
+        );
+    }
+}
+
+#[test]
+fn ordered_unchanged_selection_has_no_backing_or_ledger_scratch() {
+    let (mut scene, import) = many_fixture().into_parts();
+    let original = source_snapshot(&scene);
+    let targets: Vec<_> = original.iter().map(|p| p.target).collect();
+    let recording = Recording::start(Fault::Observe);
+    let report = super::super::prepare_triangles(
+        &mut scene,
+        &targets,
+        TrianglePreparationOptions {
+            budgets: super::super::PostProcessBudgets {
+                storage_bytes: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        PostProcessControl::default(),
+    )
+    .unwrap();
+    let trace = recording.finish();
+    assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
+    assert_eq!(
+        report.resources().attempted_work_actions(),
+        3 * targets.len() as u64
+    );
+    assert_eq!(
+        report.resources().consumed_work_actions(),
+        3 * targets.len() as u64
+    );
+    assert_eq!(report.resources().peak_staging_bytes(), 0);
+    assert!(trace.storage.is_none());
+    assert!(trace.adoption.is_none());
+    assert!(trace.selection_drops().is_empty());
+    assert_eq!(source_snapshot(&scene), original);
+    assert!(import.matches_scene(&scene));
+}
+
+#[test]
+fn retained_first_binding_and_id_only_prefix_preserve_canonical_changed_tail_order() {
+    for mode in 0..3 {
+        let (mut scene, _) = crate::test_fixtures::import_obj(
+            b"v -0.0 0 0\nv 1 0 0\nv 0 1 0\nvn -0.0 0 1\n\
+              o first\nf 1//1 2//1 3//1\no second\nf 1//1 3//1 2//1\n\
+              o changed\nf 1 2 3\no suffix\nf 2//1 1//1 3//1\n",
+        )
+        .into_parts();
+        let original = source_snapshot(&scene);
+        assert_eq!(original.len(), 4);
+        let mut targets: Vec<_> = original.iter().map(|p| p.target).collect();
+        if mode == 1 {
+            targets.reverse();
+        }
+        let options = TrianglePreparationOptions {
+            normals: Some(crate::NormalOptions::default()),
+            ..Default::default()
+        };
+        let recording = Recording::start(Fault::Observe);
+        let report = if mode == 2 {
+            super::super::prepare_scene_triangles(
+                &mut scene,
+                options,
+                PostProcessControl::default(),
+            )
+        } else {
+            super::super::prepare_triangles(
+                &mut scene,
+                &targets,
+                options,
+                PostProcessControl::default(),
+            )
+        }
+        .unwrap();
+        let trace = recording.finish();
+        let geometry = crate::test_fixtures::geometry(&report);
+        assert_eq!(geometry.len(), original.len());
+        for (index, item) in geometry.targets().enumerate() {
+            assert_eq!(item.input_target(), original[index].target);
+            assert_eq!(
+                item.disposition(),
+                if index == 2 {
+                    PostProcessRunDisposition::Changed
+                } else {
+                    PostProcessRunDisposition::Unchanged
+                }
+            );
+            assert_eq!(
+                trace
+                    .events
+                    .iter()
+                    .filter(|event| **event == Event::Binding(original[index].target))
+                    .count(),
+                1,
+                "the first changed binding is consumed, and the prefix is not spatially rebound"
+            );
+        }
+        let current = source_snapshot(&scene);
+        for index in [0, 1, 3] {
+            assert_eq!(current[index].attributes, original[index].attributes);
+        }
+        assert!(
+            geometry
+                .target(2)
+                .unwrap()
+                .output_normal_attribute()
+                .is_some()
+        );
+        if mode == 1 {
+            let storage = trace.storage.as_ref().unwrap();
+            let adoption = trace.adoption.as_ref().unwrap();
+            assert_eq!(
+                (adoption.address, adoption.capacity),
+                (storage.address, storage.capacity)
+            );
+            assert_eq!(
+                trace.selection_drops(),
+                [(storage.address, targets.len(), storage.capacity)]
+            );
+            let actual = (storage.capacity * size_of::<PrimitiveRef<'_>>()) as u64;
+            assert!(
+                report.resources().peak_staging_bytes() > actual,
+                "selection overlaps real numeric/prepared storage"
+            );
+        } else {
+            assert!(trace.storage.is_none());
+            assert!(trace.adoption.is_none());
+        }
+        assert!(report.matches_scene(&scene));
+    }
 }

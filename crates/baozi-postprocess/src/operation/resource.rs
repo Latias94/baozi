@@ -43,7 +43,8 @@ impl PostProcessResourceEvidence {
         }
     }
 
-    /// The preparation scratch was destroyed before canonical execution began.
+    /// Host-only peaks precede ledger work. Any selection backing that survives discovery is
+    /// admitted by that same ledger before overlapping numeric or prepared storage is allocated.
     pub(crate) fn prepend_preparation(&mut self, prefix: &Self) {
         self.peak_live_bytes = self.peak_live_bytes.max(prefix.peak_live_bytes);
         self.attempted_work_actions = self

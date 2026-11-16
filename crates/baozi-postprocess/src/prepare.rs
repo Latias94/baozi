@@ -276,93 +276,137 @@ pub(crate) fn run(
     control: PostProcessControl,
     invocation: Invocation,
 ) -> Result<PostProcessReport, PostProcessRunError> {
-    let mut host = lean::Host::new(control.into_runtime(), options.budgets.max_work_actions);
-    let inspected = host.inspect(&*input, selection, options);
-    let (control, prefix) = host.into_parts();
-    #[cfg(test)]
-    cleanup_tests::record(cleanup_tests::Event::PreparationPrefix {
-        attempted: prefix.attempted_work_actions(),
-        consumed: prefix.consumed_work_actions(),
-    });
-    match inspected {
-        Ok(true) => run_canonical(input, selection, options, control, invocation, prefix),
-        result => {
-            #[cfg(test)]
-            if result.is_ok() {
-                cleanup_tests::preparation_returned(&input::PreparedSelection::Unchanged);
+    let (prepared, runtime_options, source_generation, prefix) = {
+        let scene = &*input;
+        let mut host = lean::Host::new(control.into_runtime(), options.budgets.max_work_actions);
+        let inspected = host.inspect(scene, selection, options);
+        let (control, prefix) = host.into_parts();
+        #[cfg(test)]
+        cleanup_tests::record(cleanup_tests::Event::PreparationPrefix {
+            attempted: prefix.attempted_work_actions(),
+            consumed: prefix.consumed_work_actions(),
+        });
+        match inspected {
+            Ok(Some(discovery)) => {
+                let source_generation = scene.generation();
+                let mut options = options;
+                options.budgets.max_work_actions -= prefix.attempted_work_actions();
+                let prepared = prepare_unbound(scene, discovery, selection, options, control);
+                (prepared, options, source_generation, prefix)
             }
-            let closed = control.finish_read_only(
-                result
-                    .is_ok()
-                    .then(crate::operation::runtime::final_progress),
-            );
-            let cause = match (result, closed) {
-                (_, Err(cause)) => Some(
-                    if matches!(
-                        cause,
-                        baozi_operation::ControlCause::Cancelled {
-                            origin: baozi_operation::CancellationOrigin::Observer
-                        }
-                    ) {
-                        PreparationCause::FinalControl
-                    } else {
-                        baozi_operation::StoreRuntimeError::Control(cause).into()
-                    },
-                ),
-                (Err(cause), Ok(())) => Some(cause),
-                (Ok(_), Ok(())) => None,
-            };
-            if let Some(cause) = cause {
-                return Err(failure(
-                    PreparationFailure {
-                        cause,
-                        resources: Some(prefix),
-                    },
-                    invocation,
-                ));
+            result => {
+                #[cfg(test)]
+                if result.is_ok() {
+                    cleanup_tests::preparation_returned(None);
+                }
+                let closed = control.finish_read_only(
+                    result
+                        .is_ok()
+                        .then(crate::operation::runtime::final_progress),
+                );
+                let cause = match (result, closed) {
+                    (_, Err(cause)) => Some(
+                        if matches!(
+                            cause,
+                            baozi_operation::ControlCause::Cancelled {
+                                origin: baozi_operation::CancellationOrigin::Observer
+                            }
+                        ) {
+                            PreparationCause::FinalControl
+                        } else {
+                            baozi_operation::StoreRuntimeError::Control(cause).into()
+                        },
+                    ),
+                    (Err(cause), Ok(())) => Some(cause),
+                    (Ok(_), Ok(())) => None,
+                };
+                if let Some(cause) = cause {
+                    return Err(failure(
+                        PreparationFailure {
+                            cause,
+                            resources: Some(prefix),
+                        },
+                        invocation,
+                    ));
+                }
+                let generation = scene.generation();
+                let report = report_for(invocation, options, generation, generation, prefix, None);
+                return Ok(report);
             }
-            let generation = input.generation();
-            let report = report_for(invocation, options, generation, generation, prefix, None);
-            Ok(report)
         }
-    }
+    };
+    run_prepared(
+        input,
+        prepared,
+        runtime_options,
+        options,
+        invocation,
+        source_generation,
+        prefix,
+    )
 }
 
-#[inline(never)]
 #[allow(clippy::result_large_err)]
-fn run_canonical(
-    input: &mut ValidatedScene,
+fn prepare_unbound<'scene, I: Iterator<Item = baozi_core::PrimitiveRef<'scene>> + Clone>(
+    scene: &'scene ValidatedScene,
+    discovery: lean::Discovery<'scene, '_, I>,
     selection: Selection<'_>,
-    mut options: TrianglePreparationOptions,
+    options: TrianglePreparationOptions,
     control: crate::operation::RuntimePostProcessControl,
-    invocation: Invocation,
-    prefix: PostProcessResourceEvidence,
-) -> Result<PostProcessReport, PostProcessRunError> {
-    let requested_options = options;
-    options.budgets.max_work_actions -= prefix.attempted_work_actions();
+) -> Result<OwnedPreparation, crate::operation::runtime::EditInvocationError> {
     let plan = match crate::operation::runtime::plan_selected_runtime(options.budgets) {
         Ok(plan) => plan,
         Err(failure) => {
-            return Err(PostProcessRunError::Invocation {
-                failure: failure
-                    .finish_unstarted(control)
-                    .with_preparation_resources(prefix),
-            });
+            drop(discovery);
+            return Err(failure.finish_unstarted(control));
         }
     };
-    let source_generation = input.generation();
+    let mut operation = match plan.start_operation(control) {
+        Ok(operation) => operation,
+        Err(failure) => {
+            drop(discovery);
+            return Err(failure);
+        }
+    };
+    let prepared = operation.with_action_execution(|runtime| {
+        let prepared = input::prepare(scene, discovery, selection, options, runtime)?;
+        #[cfg(test)]
+        cleanup_tests::preparation_returned(Some(&prepared));
+        Ok::<_, PreparationCause>(prepared)
+    });
+    Ok((operation, prepared))
+}
+
+type OwnedPreparation = (
+    crate::operation::runtime::DirectEditOperation,
+    Result<crate::operation::runtime::ScratchVec<input::PreparedPrimitive>, PreparationCause>,
+);
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments, clippy::result_large_err)]
+fn run_prepared(
+    input: &mut ValidatedScene,
+    prepared: Result<OwnedPreparation, crate::operation::runtime::EditInvocationError>,
+    options: TrianglePreparationOptions,
+    requested_options: TrianglePreparationOptions,
+    invocation: Invocation,
+    source_generation: baozi_core::SceneGenerationId,
+    prefix: PostProcessResourceEvidence,
+) -> Result<PostProcessReport, PostProcessRunError> {
     let (result, mut invocation_failure, body_cause) = {
         let mut invocation_error = None;
         let mut body_cause = None;
-        let mut result = execute_selected(
-            input,
-            selection,
-            options,
-            control,
-            plan,
-            &mut invocation_error,
-            &mut body_cause,
-        );
+        let mut result = match prepared {
+            Ok((operation, prepared)) => execute_prepared(
+                input,
+                operation,
+                prepared,
+                options,
+                &mut invocation_error,
+                &mut body_cause,
+            ),
+            Err(cause) => Err(EditFailure::invocation(cause, &mut invocation_error)),
+        };
         let mut invocation_failure = None;
         match &mut result {
             Ok(EditTerminal::Unchanged { resources } | EditTerminal::Changed { resources, .. }) => {
@@ -394,38 +438,29 @@ fn run_canonical(
     )
 }
 
-#[allow(clippy::too_many_arguments, clippy::result_large_err)]
-fn execute_selected(
+#[allow(clippy::result_large_err)]
+fn execute_prepared(
     source: &mut ValidatedScene,
-    selection: Selection<'_>,
+    operation: crate::operation::runtime::DirectEditOperation,
+    prepared: Result<
+        crate::operation::runtime::ScratchVec<input::PreparedPrimitive>,
+        PreparationCause,
+    >,
     options: TrianglePreparationOptions,
-    control: crate::operation::RuntimePostProcessControl,
-    plan: crate::operation::runtime::RuntimePlan,
     invocation_error: &mut Option<crate::operation::runtime::EditInvocationError>,
     body_cause: &mut Option<PreparationCause>,
 ) -> Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure> {
-    let mut transaction = match plan.start(source, control) {
-        Ok(transaction) => transaction,
-        Err(cause) => return Err(EditFailure::invocation(cause, invocation_error)),
-    };
-    let prepared = transaction.with_action_execution(|source, runtime| {
-        let prepared = input::prepare(source, selection, options, runtime)?;
-        #[cfg(test)]
-        cleanup_tests::preparation_returned(&prepared);
-        Ok::<_, PreparationCause>(prepared)
-    });
+    let mut transaction =
+        crate::operation::runtime::DirectEditTransaction::from_operation(source, operation);
     let prepared = match prepared {
-        Ok(input::PreparedSelection::Prepared(prepared)) => prepared,
-        result => {
-            let requested = match result {
-                Ok(input::PreparedSelection::Unchanged) => None,
-                Err(cause) => {
-                    *body_cause = Some(cause);
-                    Some(REJECTION_CODE)
-                }
-                Ok(input::PreparedSelection::Prepared(_)) => unreachable!(),
-            };
-            return crate::scene_edit::finish_read_only(transaction, requested, invocation_error);
+        Ok(prepared) => prepared,
+        Err(cause) => {
+            *body_cause = Some(cause);
+            return crate::scene_edit::finish_read_only(
+                transaction,
+                Some(REJECTION_CODE),
+                invocation_error,
+            );
         }
     };
     let candidate = {
@@ -897,14 +932,17 @@ mod work_budget_tests {
         let PostProcessRunError::Preparation { failure } = &failure else {
             panic!("selected preparation failure")
         };
-        let PreparationCause::Runtime(baozi_operation::StoreRuntimeError::Ledger(
-            baozi_operation::LedgerCause::LimitExceeded {
-                class: baozi_operation::CounterClass::Attempted,
-                dimension,
-                value,
-                limit,
-            },
-        )) = failure.cause()
+        let PreparationCause::Triangulation(crate::TriangulationCause::Runtime {
+            source:
+                baozi_operation::StoreRuntimeError::Ledger(
+                    baozi_operation::LedgerCause::LimitExceeded {
+                        class: baozi_operation::CounterClass::Attempted,
+                        dimension,
+                        value,
+                        limit,
+                    },
+                ),
+        }) = failure.cause()
         else {
             panic!("the actual denied work admission must remain typed: {failure:?}")
         };

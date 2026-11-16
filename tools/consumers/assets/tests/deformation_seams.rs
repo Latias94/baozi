@@ -1258,7 +1258,7 @@ fn default_source_completion_keeps_the_folded_edge_flat_after_owner_destruction(
     assert!(output.metrics.postprocess_work_actions > 0);
     assert_eq!(
         output.metrics.postprocess_work_action_contract,
-        Some("typed-scene-preparation-actions/v35")
+        Some("typed-scene-preparation-actions/v36")
     );
     assert!(output.metrics.max_postprocess_peak_live_bytes > 0);
     let asset = output.asset;

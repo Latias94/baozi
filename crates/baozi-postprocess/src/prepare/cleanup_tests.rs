@@ -45,9 +45,6 @@ pub(crate) enum Event {
         attempted: u64,
         consumed: u64,
     },
-    StartupScratch {
-        bytes: u64,
-    },
     PreparationCancellationObserved,
     FinalProgressCancelled,
     ObserverDropped,
@@ -82,7 +79,6 @@ struct Trace {
     pending_target: Option<PrimitiveId>,
     prefix_targets: Vec<PrimitiveId>,
     preparation_prefix: Option<(u64, u64)>,
-    startup_scratch_bytes: u64,
 }
 
 thread_local! {
@@ -101,18 +97,18 @@ pub(crate) fn record(event: Event) {
             {
                 trace.preparation_prefix = Some((attempted, consumed));
             }
-            if let Event::StartupScratch { bytes } = event {
-                trace.startup_scratch_bytes = bytes;
-            }
             trace.events.push(event);
         }
     });
 }
 
-pub(super) fn before_prepared_output(
+pub(super) fn before_prepared_output<
+    'scene,
+    I: Iterator<Item = baozi_core::PrimitiveRef<'scene>> + Clone,
+>(
     operation: &mut ActiveRuntime<'_>,
     prepared: &input::PreparedPrimitive,
-    selected: &input::SelectedPrimitives<'_>,
+    selected: &lean::SelectionCursor<'scene, '_, I>,
 ) -> Result<(), StoreRuntimeError<PostProcessDimension>> {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
@@ -154,7 +150,7 @@ pub(super) fn before_prepared_output(
                 + origins.face_offsets.values().capacity() * size_of::<u32>(),
         )
         .unwrap();
-        trace.live_capacity_bytes = trace.startup_scratch_bytes + payload_capacity_bytes;
+        trace.live_capacity_bytes = payload_capacity_bytes;
         trace.output_reservation_bytes =
             CapacityPlan::for_type::<input::PreparedPrimitive>(0, 0, selected.len())
                 .unwrap()
@@ -220,14 +216,14 @@ pub(super) fn prepared_prefix_ready(
     })
 }
 
-pub(super) fn preparation_returned(prepared: &input::PreparedSelection) {
+pub(super) fn preparation_returned(prepared: Option<&ScratchVec<input::PreparedPrimitive>>) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace.as_mut().filter(|trace| trace.frontier.is_some()) else {
             return;
         };
         let changed = match prepared {
-            input::PreparedSelection::Unchanged => false,
-            input::PreparedSelection::Prepared(output) => {
+            None => false,
+            Some(output) => {
                 trace.buffers.push(Buffer {
                     name: "prepared",
                     address: output.values().as_ptr() as usize,
@@ -399,6 +395,11 @@ impl Trace {
                 .enumerate()
                 .filter_map(|(index, event)| match *event {
                     Event::ScratchDropped {
+                        address,
+                        len,
+                        capacity,
+                    }
+                    | Event::PreparationSelectionDropped {
                         address,
                         len,
                         capacity,
@@ -780,11 +781,13 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     assert_eq!(original[2].topology, baozi_core::TopologyKind::Polygons);
     let targets = [original[2].target, original[0].target, original[1].target];
     let recording = Recording::start_at(Frontier::OutputStorage);
-    let failure = input::selection_tests::canonical_selection_failure(
+    let failure = prepare_triangles(
         &mut scene,
         &targets,
+        TrianglePreparationOptions::default(),
         PostProcessControl::default(),
-    );
+    )
+    .unwrap_err();
     let trace = recording.finish();
     trace.assert_unattached();
     assert_eq!(trace.pending_target, Some(original[2].target));
@@ -816,9 +819,10 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     let before = trace.work_before.unwrap();
     assert_eq!(trace.work_after_tightening, Some(before));
     let resources = failure.resources().unwrap();
-    assert_eq!(trace.startup_scratch_bytes, 0);
-    assert_eq!(resources.attempted_work_actions(), before.0);
-    assert_eq!(resources.consumed_work_actions(), before.1);
+    let prefix = trace.preparation_prefix();
+    assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0);
+    assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1);
+    assert!(resources.peak_staging_bytes() >= trace.live_capacity_bytes);
 }
 
 #[test]
@@ -827,11 +831,13 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
     let original = primitive_snapshots(&scene);
     let targets = [original[2].target, original[1].target, original[0].target];
     let recording = Recording::start_at(Frontier::BackfillAppend);
-    let failure = input::selection_tests::canonical_selection_failure(
+    let failure = prepare_triangles(
         &mut scene,
         &targets,
+        TrianglePreparationOptions::default(),
         PostProcessControl::default(),
-    );
+    )
+    .unwrap_err();
     let trace = recording.finish();
     trace.assert_unattached();
     assert_eq!(trace.pending_target, Some(original[2].target));
@@ -865,9 +871,9 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
     assert_eq!(*class, CounterClass::Consumed);
     assert_eq!((*value, *limit), (before.1 + 2, before.1 + 1));
     let resources = failure.resources().unwrap();
-    assert_eq!(trace.startup_scratch_bytes, 0);
-    assert_eq!(resources.attempted_work_actions(), before.0 + 2);
-    assert_eq!(resources.consumed_work_actions(), before.1 + 1);
+    let prefix = trace.preparation_prefix();
+    assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0 + 2);
+    assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1 + 1);
 }
 
 struct CancelAfterPreparation;

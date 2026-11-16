@@ -18,124 +18,70 @@ use baozi_core::{
 
 #[cfg(test)]
 pub(super) mod selection_tests;
-#[cfg(test)]
-use selection_tests::{Leaf, before_leaf, entered_leaf, returned_leaf};
-
-pub(super) enum SelectedPrimitives<'scene> {
-    Empty,
-    One([PrimitiveRef<'scene>; 1]),
-    Many(ScratchVec<PrimitiveRef<'scene>>),
-    Scene(&'scene ValidatedScene),
-}
-
 // Validated logical meshes own nonempty primitive ranges, so each next() is bounded.
-pub(super) fn scene_primitives(scene: &ValidatedScene) -> impl Iterator<Item = PrimitiveRef<'_>> {
+pub(super) fn scene_primitives<'scene>(
+    scene: &'scene ValidatedScene,
+) -> impl Iterator<Item = PrimitiveRef<'scene>> + Clone + use<'scene> {
     scene.meshes().flat_map(|mesh| mesh.primitives())
 }
 
-impl<'scene> SelectedPrimitives<'scene> {
-    fn resolve(
-        scene: &'scene ValidatedScene,
-        selection: Selection<'_>,
-        operation: &mut ActiveRuntime<'_>,
-    ) -> Result<Self, PreparationCause> {
-        let targets = match selection {
-            Selection::Scene => return Ok(Self::Scene(scene)),
-            Selection::Explicit(targets) => targets,
+pub(super) struct BoundPrimitive<'scene> {
+    pub primitive: PrimitiveRef<'scene>,
+    pub topology: TopologyKind,
+    pub faces: u32,
+    pub spatial: Option<SpatialBindings<'scene>>,
+}
+
+#[derive(Default)]
+pub(super) struct SpatialBindings<'scene> {
+    positions: Option<AttributeRef<'scene>>,
+    selected_normal: Option<AttributeRef<'scene>>,
+    normal_count: usize,
+    tangent_count: usize,
+    normal_wide: bool,
+    tangent_wide: bool,
+}
+
+impl<'scene> SpatialBindings<'scene> {
+    pub(super) fn visit(
+        &mut self,
+        attributes: &mut impl Iterator<Item = AttributeRef<'scene>>,
+        options: TrianglePreparationOptions,
+    ) -> bool {
+        let Some(attribute) = attributes.next() else {
+            return false;
         };
-        match targets {
-            [] => Ok(Self::Empty),
-            [target] => {
-                let primitive = run_unit(operation, || scene.primitive(*target))?
-                    .map_err(PreparationCause::Target)?;
-                Ok(Self::One([primitive]))
-            }
-            _ => {
-                let mut selected = ScratchVec::new(operation, targets.len())?;
-                #[cfg(test)]
-                selection_tests::storage_ready(operation, selected.values());
-                for &target in targets {
-                    #[cfg(test)]
-                    before_leaf(operation, Leaf::Lookup, selected.values());
-                    let primitive = run_unit(operation, || {
-                        #[cfg(test)]
-                        entered_leaf();
-                        scene.primitive(target)
-                    });
-                    #[cfg(test)]
-                    selection_tests::lookup_returned(operation, selected.values(), &primitive);
-                    let primitive = primitive?.map_err(PreparationCause::Target)?;
-                    #[cfg(test)]
-                    before_leaf(operation, Leaf::Append, selected.values());
-                    let appended = run_unit(operation, || {
-                        #[cfg(test)]
-                        entered_leaf();
-                        selected.values_mut().push(primitive)
-                    });
-                    #[cfg(test)]
-                    returned_leaf(operation, selected.values(), appended.is_ok());
-                    appended?;
+        match attribute.semantic() {
+            AttributeSemanticRef::Position => self.positions = Some(attribute),
+            AttributeSemanticRef::Normal => {
+                self.normal_count += 1;
+                self.normal_wide |= is_wide(attribute);
+                if matches!(options.tangents, TangentPolicy::Generate(t) if t.normal_domain == attribute.domain())
+                {
+                    self.selected_normal = Some(attribute);
                 }
-                sort_selected(selected.values_mut(), operation)?;
-                for pair in selected.values().windows(2) {
-                    #[cfg(test)]
-                    before_leaf(operation, Leaf::Duplicate, selected.values());
-                    let duplicate = run_unit(operation, || {
-                        #[cfg(test)]
-                        entered_leaf();
-                        pair[0].id() == pair[1].id()
-                    });
-                    #[cfg(test)]
-                    returned_leaf(operation, selected.values(), duplicate.is_ok());
-                    if duplicate? {
-                        return Err(PreparationCause::DuplicateTarget);
-                    }
-                }
-                Ok(Self::Many(selected))
             }
+            AttributeSemanticRef::Tangent => {
+                self.tangent_count += 1;
+                self.tangent_wide |= is_wide(attribute);
+            }
+            // Canonical order puts the bounded spatial prefix before every other field.
+            _ => return false,
         }
+        true
     }
 
-    pub(super) fn len(&self) -> usize {
-        match self {
-            Self::Empty => 0,
-            Self::One(_) => 1,
-            Self::Many(selected) => selected.values().len(),
-            Self::Scene(scene) => scene.primitive_count(),
-        }
-    }
-
-    fn iter(&self) -> impl Iterator<Item = PrimitiveRef<'scene>> {
-        let (values, scene): (&[PrimitiveRef<'scene>], Option<&'scene ValidatedScene>) = match self
-        {
-            Self::Empty => (&[], None),
-            Self::One(selected) => (selected, None),
-            Self::Many(selected) => (selected.values(), None),
-            Self::Scene(scene) => (&[], Some(*scene)),
-        };
-        values
-            .iter()
-            .copied()
-            .chain(scene.into_iter().flat_map(scene_primitives))
-    }
-
-    fn next<I: Iterator>(
-        &self,
-        primitives: &mut I,
-        operation: &mut ActiveRuntime<'_>,
-    ) -> Result<Option<I::Item>, PreparationCause> {
-        match self {
-            Self::Scene(_) => Ok(run_unit(operation, || primitives.next())?),
-            _ => Ok(primitives.next()),
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn scratch_values(&self) -> Option<&Vec<PrimitiveRef<'scene>>> {
-        match self {
-            Self::Many(selected) => Some(selected.values()),
-            Self::Empty | Self::One(_) | Self::Scene(_) => None,
-        }
+    pub(super) fn changes(&self, options: TrianglePreparationOptions) -> bool {
+        options
+            .normals
+            .is_some_and(|o| self.normal_count == 0 || o.existing == ExistingNormals::Replace)
+            || match options.tangents {
+                TangentPolicy::Preserve => false,
+                TangentPolicy::Remove => self.tangent_count != 0,
+                TangentPolicy::Generate(t) => {
+                    self.tangent_count == 0 || t.existing == ExistingTangents::Replace
+                }
+            }
     }
 }
 
@@ -149,11 +95,6 @@ pub(super) struct PreparedPrimitive {
     pub normal_domain: AttributeDomain,
     pub uv_set: u32,
     pub uv_domain: AttributeDomain,
-}
-
-pub(super) enum PreparedSelection {
-    Unchanged,
-    Prepared(ScratchVec<PreparedPrimitive>),
 }
 
 impl PreparedPrimitive {
@@ -189,31 +130,51 @@ impl PreparedPrimitive {
     }
 }
 
-pub(super) fn prepare(
-    scene: &ValidatedScene,
+pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
+    scene: &'scene ValidatedScene,
+    discovery: super::lean::Discovery<'scene, '_, I>,
     selection: Selection<'_>,
     options: TrianglePreparationOptions,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<PreparedSelection, PreparationCause> {
-    let selected = SelectedPrimitives::resolve(scene, selection, operation)?;
-    #[cfg(test)]
-    selection_tests::validation_started();
+) -> Result<ScratchVec<PreparedPrimitive>, PreparationCause> {
+    let super::lean::Discovery {
+        first,
+        mut selected,
+        first_index,
+    } = discovery;
+    // This is the first storage admission: the host-covered Vec keeps its original backing.
+    selected.adopt(operation)?;
     let mut output: Option<ScratchVec<PreparedPrimitive>> = None;
-    let mut primitives = selected.iter().enumerate();
-    while let Some((index, primitive)) = selected.next(&mut primitives, operation)? {
+    let mut first = Some(first);
+    loop {
+        let BoundPrimitive {
+            primitive,
+            topology,
+            faces,
+            spatial,
+        } = match first.take() {
+            Some(first) => first,
+            None => {
+                let Some(primitive) = selected.next(scene, operation)? else {
+                    break;
+                };
+                let (topology, faces) =
+                    run_unit(operation, || (primitive.topology(), primitive.face_count()))?;
+                BoundPrimitive {
+                    primitive,
+                    topology,
+                    faces,
+                    spatial: None,
+                }
+            }
+        };
         let target = run_unit(operation, || primitive.id())?;
-        let (topology, corners, faces, indices, sizes, mut attributes) =
-            run_unit(operation, || {
-                (
-                    primitive.topology(),
-                    primitive.corner_count(),
-                    primitive.face_count(),
-                    primitive.indices(),
-                    primitive.polygon_face_sizes(),
-                    primitive.attributes(),
-                )
-            })?;
-        if !selection.prepares(topology, options.lowering)? || faces == 0 {
+        if !selection.prepares(topology, options.lowering)?
+            || faces == 0
+            || topology == TopologyKind::TriangleList
+                && options.normals.is_none()
+                && options.tangents == TangentPolicy::Preserve
+        {
             if let Some(output) = &mut output {
                 run_unit(operation, || {
                     output
@@ -223,39 +184,47 @@ pub(super) fn prepare(
             }
             continue;
         }
-        let (mut positions, mut selected_normal) = (None, None);
-        let (mut normal_count, mut tangent_count) = (0, 0);
-        let (mut normal_wide, mut tangent_wide) = (false, false);
+        let spatial = match spatial {
+            Some(spatial) => spatial,
+            None => {
+                let mut spatial = SpatialBindings::default();
+                let mut attributes = primitive.attributes();
+                #[cfg(test)]
+                selection_tests::binding_started(target);
+                while run_unit(operation, || spatial.visit(&mut attributes, options))? {}
+                spatial
+            }
+        };
+        // Only actual replacements require Position and dependency qualification.
+        if topology == TopologyKind::TriangleList && !spatial.changes(options) {
+            if let Some(output) = &mut output {
+                run_unit(operation, || {
+                    output
+                        .values_mut()
+                        .push(PreparedPrimitive::unchanged(target))
+                })?;
+            }
+            continue;
+        }
+        let SpatialBindings {
+            positions,
+            selected_normal,
+            normal_count,
+            tangent_count,
+            normal_wide,
+            tangent_wide,
+        } = spatial;
+        let (corners, indices, sizes) = run_unit(operation, || {
+            (
+                primitive.corner_count(),
+                primitive.indices(),
+                primitive.polygon_face_sizes(),
+            )
+        })?;
         let tangent_options = match options.tangents {
             TangentPolicy::Generate(t) => Some(t),
             _ => None,
         };
-        loop {
-            if !run_unit(operation, || {
-                let Some(a) = attributes.next() else {
-                    return false;
-                };
-                match a.semantic() {
-                    AttributeSemanticRef::Position => positions = Some(a),
-                    AttributeSemanticRef::Normal => {
-                        normal_count += 1;
-                        normal_wide |= is_wide(a);
-                        if tangent_options.is_some_and(|t| t.normal_domain == a.domain()) {
-                            selected_normal = Some(a);
-                        }
-                    }
-                    AttributeSemanticRef::Tangent => {
-                        tangent_count += 1;
-                        tangent_wide |= is_wide(a);
-                    }
-                    // Canonical order puts the bounded spatial prefix before every other field.
-                    _ => return false,
-                }
-                true
-            })? {
-                break;
-            }
-        }
         let positions = positions
             .filter(|a| a.domain() == AttributeDomain::Vertex && a.lanes() == 3 && floating(*a))
             .ok_or(PreparationCause::Normal(NormalCause::Positions))?;
@@ -315,16 +284,6 @@ pub(super) fn prepare(
                 face_offsets,
             })
         };
-        if origins.is_none() && !generate_normal && !generate_tangent && !remove_tangents {
-            if let Some(output) = &mut output {
-                run_unit(operation, || {
-                    output
-                        .values_mut()
-                        .push(PreparedPrimitive::unchanged(target))
-                })?;
-            }
-            continue;
-        }
         let count = origins
             .as_ref()
             .map_or(corners as usize, |o| o.triangles.values().len() * 3);
@@ -491,9 +450,8 @@ pub(super) fn prepare(
                 #[cfg(test)]
                 super::cleanup_tests::before_prepared_output(operation, &prepared, &selected)?;
                 let mut output = ScratchVec::new(operation, selected.len())?;
-                let mut previous = selected.iter().take(index);
-                while let Some(previous) = selected.next(&mut previous, operation)? {
-                    let target = run_unit(operation, || previous.id())?;
+                let mut previous = selected.prefix(first_index);
+                while let Some(target) = previous.next(operation)? {
                     run_unit(operation, || {
                         output
                             .values_mut()
@@ -507,10 +465,7 @@ pub(super) fn prepare(
         };
         run_unit(operation, || output.values_mut().push(prepared))?;
     }
-    Ok(match output {
-        Some(output) => PreparedSelection::Prepared(output),
-        None => PreparedSelection::Unchanged,
-    })
+    Ok(output.expect("discovery retained the first actual replacement"))
 }
 
 fn floating(a: AttributeRef<'_>) -> bool {
@@ -527,79 +482,4 @@ fn is_wide(a: AttributeRef<'_>) -> bool {
         a.data(),
         AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. }
     )
-}
-fn sort_selected(
-    values: &mut [PrimitiveRef<'_>],
-    operation: &mut ActiveRuntime<'_>,
-) -> Result<(), PreparationCause> {
-    fn sift(
-        values: &mut [PrimitiveRef<'_>],
-        mut root: usize,
-        end: usize,
-        operation: &mut ActiveRuntime<'_>,
-    ) -> Result<(), PreparationCause> {
-        while let Some(left) = root
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(1))
-            .filter(|&n| n < end)
-        {
-            let child = if left + 1 < end && {
-                #[cfg(test)]
-                before_leaf(operation, Leaf::Comparison, values);
-                let comparison = run_unit(operation, || {
-                    #[cfg(test)]
-                    entered_leaf();
-                    values[left].id() < values[left + 1].id()
-                });
-                #[cfg(test)]
-                returned_leaf(operation, values, comparison.is_ok());
-                comparison?
-            } {
-                left + 1
-            } else {
-                left
-            };
-            #[cfg(test)]
-            before_leaf(operation, Leaf::Comparison, values);
-            let comparison = run_unit(operation, || {
-                #[cfg(test)]
-                entered_leaf();
-                values[root].id() < values[child].id()
-            });
-            #[cfg(test)]
-            returned_leaf(operation, values, comparison.is_ok());
-            if !comparison? {
-                break;
-            }
-            #[cfg(test)]
-            before_leaf(operation, Leaf::Swap, values);
-            let swapped = run_unit(operation, || {
-                #[cfg(test)]
-                entered_leaf();
-                values.swap(root, child)
-            });
-            #[cfg(test)]
-            returned_leaf(operation, values, swapped.is_ok());
-            swapped?;
-            root = child;
-        }
-        Ok(())
-    }
-    for root in (0..values.len() / 2).rev() {
-        sift(values, root, values.len(), operation)?;
-    }
-    for end in (1..values.len()).rev() {
-        #[cfg(test)]
-        before_leaf(operation, Leaf::Swap, values);
-        let swapped = run_unit(operation, || {
-            #[cfg(test)]
-            entered_leaf();
-            values.swap(0, end)
-        });
-        #[cfg(test)]
-        returned_leaf(operation, values, swapped.is_ok());
-        swapped?;
-        sift(values, 0, end, operation)?;
-    }
-    Ok(())
 }

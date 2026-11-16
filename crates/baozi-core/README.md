@@ -50,8 +50,8 @@ completion; the public evidence then owns ordinary remap buffers without an inac
 
 A completed Scene or report carries no persistent quota account or strong invocation ledger.
 Several retained results can collectively exceed any one invocation's storage limit.
-The internal `SceneEditTransaction` owns the exact source borrow and original operation from
-startup through consuming completion; changed output receives a new generation, while
+The internal `SceneEditTransaction` attaches the exact mutable source after immutable preparation
+on the original operation and owns both through consuming completion. Changed output receives a new generation, while
 unchanged and failed edits preserve the caller's source. Shared immutable fields keep their
 actual storage alive independently of the source Scene or its report. Sharing existing source
 backing adds no new capacity charge; after completion, its last physical owner determines release.

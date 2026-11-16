@@ -345,7 +345,7 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
             assert_eq!(resources.terminal_control_cause(), None);
             assert_eq!(
                 resources.work_action_contract(),
-                "typed-scene-preparation-actions/v35"
+                "typed-scene-preparation-actions/v36"
             );
             assert_eq!(scene.generation(), generation);
             resources

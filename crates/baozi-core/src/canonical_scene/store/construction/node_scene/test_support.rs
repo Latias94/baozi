@@ -323,14 +323,9 @@ pub(in crate::canonical_scene::store) fn publish_space_edit_for_test(
         retained_dimension: 0,
         semantic_bytes_dimension: None,
     };
-    let mut operation =
-        SceneEditTransaction::<super::super::SceneConstructionOwner, _, _, _>::try_new(
-            input,
-            OperationControl::default(),
-            ledger,
-            policy,
-        )
+    let operation = SceneDirectOperation::try_new(OperationControl::default(), ledger, policy)
         .expect("direct space edit startup");
+    let mut operation = SceneEditTransaction::from_operation(input, operation);
     let candidate = operation
         .build_space(target, assumptions, SceneValidationLimits::default())
         .expect("direct space materialization and central validation")
