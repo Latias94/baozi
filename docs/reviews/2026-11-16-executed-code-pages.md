@@ -90,3 +90,30 @@ The complete 19-path patch is withdrawn exactly. This narrows the conclusion: re
 runtime-family dependency reduces whole-image code, but does not establish a smaller executed
 endpoint footprint or a stable ordinary gain. Do not promote a wider erasure from the static
 range sum alone.
+
+## Code observed before the endpoint
+
+Reuse the three accepted captures to qualify main-image interval locations and VM code-fault
+pages before and inside each original endpoint. Count the union of those observed pages;
+do not move the clock or warm up the endpoint. This distinguishes a small number of new
+faults from a small executed footprint.
+
+| Endpoint | Pages observed before the call | Pages observed inside the call | Inside pages also observed before | Inside pages not observed before |
+| --- | ---: | ---: | ---: | ---: |
+| Assimp STL1 Import | 23 | 13 | 10 | 3 |
+| Baozi STL1 Import | 39 | 65 | 20 | 45 |
+| Baozi OBJ1 Prepare | 106 | 32 | 8 | 24 |
+
+Assimp's three interval code faults do not mean the import uses only three code pages: ten
+of its thirteen observed interval pages have already appeared in pre-call work. Baozi's
+recorded per-call footprint is still larger. These observations come from interval entry
+locations and VM faults, not a complete basic-block coverage export. A page absent from the
+pre-call observations is not proof that it was never executed or resident. The equality
+between the last column and fault counts in these captures is not a general identity.
+
+The machine-local `native-preendpoint-page-overlap-20261116.json` retains all page sets and
+counts. No new trace, ordinary sample, prewarming, code change or inferred fault-cost
+subtraction is introduced. The withdrawn exact-leaf candidate's subsequent OBJ capture has
+23 code faults and one constant fault, versus the accepted capture's 24 code faults; its
+[follow-up](2026-11-16-exact-factory-leaf.md#native-footprint-follow-up) does not establish a
+stable ordinary gain or change the withdrawal decision.

@@ -124,6 +124,25 @@ neighboring type/layout variant from whole-image size alone. A next responsibili
 locate a reduction in actual per-call work or executed footprint, with its complete replacement
 owner established.
 
+A second follow-up uses the same withdrawn executable for the original OBJ1 memory Prepare.
+It tests whether the preceding Import could leave more of the candidate's later preparation
+code resident. The target, recorder and original oracle succeed; the main-image UUID matches,
+all non-time JSON agrees with the accepted capture, and the identified call has no exported
+gap timestamps. No source is reapplied or rebuilt, and the retention decision stays unchanged.
+
+| Single traced OBJ1 Prepare call | Accepted reference | Withdrawn candidate |
+| --- | ---: | ---: |
+| User-space instructions | 40,168 | 40,132 |
+| Page Cache Hits in code | 24 | 23 |
+| Page Cache Hits in constants | 0 | 1 |
+
+The raw candidate VM table has 24 Page Cache Hits in total. Qualifying their addresses against
+the actual candidate Mach-O sections identifies **23 code pages and one constant page**;
+the raw total must not be described as 24 code faults. This is one fewer recorded code fault,
+not unchanged code demand for this endpoint. It does not establish a stable ordinary gain or
+resurrect the candidate. The local `exact-leaf-obj-followup-20261116` receipt, summary and
+section-verification JSON retain the complete correction without replacing the original trace.
+
 ## Exact withdrawal and evidence
 
 Before withdrawal, all 606 candidate runtime input hashes match the measured build. Verify
