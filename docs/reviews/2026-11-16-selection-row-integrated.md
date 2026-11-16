@@ -174,3 +174,29 @@ Local `current-selection-row-prepare-20261116-*` retains the actual recording,
 original worker JSON/oracle, UUID/function starts, endpoint/user/main counts,
 page operations and unchanged-source verification. Its native evidence applies
 to current `4293c8ac`; older `cf5c0ab3` traces keep their historical identity.
+
+## Owned numerical input: changed premises, no selected rewrite
+
+A bounded source audit revisits the previously recorded scratch-to-final numerical
+copy after pending-root accounting. Two old premises no longer apply: shared final
+fields have no per-field attribution, and the finite scalar pool stores `Vec<T>`,
+not `Vec<Finite<T>>`. Safe consuming flattening of generated tuple vectors is
+available. Generated Normal values and completed OBJ segment Positions nevertheless
+still enter through borrowed views and copy into a new canonical Vec. Binary STL
+does not supply an already decoded complete numeric Vec to adopt.
+
+An existing-method gap is not a reason that the copy must remain. A complete
+replacement must consume the actual owner, transfer its already live backing
+from Scratch to Output without double admission or an uncovered interval, admit
+the real new shared header, qualify destination predicates and preserve the
+prepared/selection/evidence/failed-Scene lifetimes. Current resizing and output
+classification do not perform that cross-dimension transfer. Normal generation's
+predicate also differs from attachment, so successful generation cannot silently
+replace destination qualification.
+
+The audit establishes those changed premises and remaining concrete obligations;
+it does not establish a complete small handoff implementation or an impossibility.
+The native inclusive instruction counts do not separately price numerical copying.
+No new registry, provider framework, unsafe conversion, validation bypass or
+performance candidate is selected by this source-only result. The bounded report
+is `.git/baozi-review/format-depth-execution/owned-numeric-after-pending-root-20261116.md`.
