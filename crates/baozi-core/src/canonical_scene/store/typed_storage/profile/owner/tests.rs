@@ -60,7 +60,7 @@ fn owner_membership_uses_direct_nodes_and_actual_primitive_fields() {
         mesh_instances: Vec::new(),
         names: Vec::new(),
     });
-    let layout = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+    let counts = ProfileOwnerCounts {
         nodes: 3,
         cameras: 0,
         lights: 0,
@@ -77,9 +77,8 @@ fn owner_membership_uses_direct_nodes_and_actual_primitive_fields() {
         morph_deltas: 0,
         animation_clips: 0,
         animation_channels: 0,
-    })
-    .unwrap();
-    let catalog = ProfileOwnerCatalog::new(&geometry, layout);
+    };
+    let catalog = ProfileOwnerCatalog::new(&geometry, counts);
     for (local, stored) in [(0, 1), (1, 2), (2, 3)] {
         assert_eq!(
             catalog
@@ -95,14 +94,8 @@ fn owner_membership_uses_direct_nodes_and_actual_primitive_fields() {
             Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner: actual }) if actual == owner
         ));
     }
-    let empty_nodes = ProfileOwnerCatalog::new(
-        &geometry,
-        ProfileOwnerLayout::try_new(ProfileOwnerCounts {
-            nodes: 0,
-            ..layout.counts
-        })
-        .unwrap(),
-    );
+    let empty_nodes =
+        ProfileOwnerCatalog::new(&geometry, ProfileOwnerCounts { nodes: 0, ..counts });
     let owner = ProfileOwner::Node(NodeLocalId::new(0));
     assert!(matches!(
         empty_nodes.normalize(owner),

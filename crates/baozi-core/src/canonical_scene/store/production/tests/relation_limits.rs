@@ -32,7 +32,7 @@ use crate::canonical_scene::store::production::{
 };
 use crate::canonical_scene::store::production::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
-    ProfileOwnerCatalog, ProfileOwnerCounts, ProfileOwnerLayout,
+    ProfileOwnerCatalog, ProfileOwnerCounts,
 };
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
@@ -521,7 +521,7 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
         DeformationAuthoringBatch::empty(),
         AnimationAuthoringBatch::empty(),
     );
-    let layout = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+    let counts = ProfileOwnerCounts {
         nodes: 1,
         cameras: 0,
         lights: 0,
@@ -539,8 +539,7 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
         morph_deltas: 0,
         animation_clips: 0,
         animation_channels: 0,
-    })
-    .expect("the actual fixture owner layout is representable");
+    };
     let geometry =
         crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
             .finish(
@@ -551,7 +550,7 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
                 names: Vec::new(),
             },
         );
-    let owners = ProfileOwnerCatalog::new(&geometry, layout);
+    let owners = ProfileOwnerCatalog::new(&geometry, counts);
     let baseline = ProfileConstruction::measure(
         profile.batch(),
         owners,

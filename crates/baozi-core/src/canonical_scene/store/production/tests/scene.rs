@@ -18,12 +18,11 @@ use super::super::{
     DeformationAuthoringBatch, DeformationConstruction, GeometryAuthoringBatch, ImageAuthoring,
     ImageLocalId, LightLocalId, MaterialAuthoring, MaterialBindingAuthoring, NodeAuthoringBatch,
     NodeAuthoringNode, NodeLocalId, Presence, ProfileAuthoringBatch, ProfileOwnerCatalog,
-    ProfileOwnerCounts, ProfileOwnerLayout, SamplerAuthoring, SamplerLocalId,
-    SceneAuthoringAggregateError, SceneAuthoringAggregateLimit, SceneAuthoringBatch,
-    SceneInputEnvelopeError, SpatialAuthoringBatch, SpatialConstruction, TextureAuthoring,
-    TextureLocalId, animation_metrics, appearance_metrics, deformation_metrics, geometry_metrics,
-    node_metrics, profile_metrics, remaining_limits_after, spatial_metrics,
-    validate_scene_input_envelope,
+    ProfileOwnerCounts, SamplerAuthoring, SamplerLocalId, SceneAuthoringAggregateError,
+    SceneAuthoringAggregateLimit, SceneAuthoringBatch, SceneInputEnvelopeError,
+    SpatialAuthoringBatch, SpatialConstruction, TextureAuthoring, TextureLocalId,
+    animation_metrics, appearance_metrics, deformation_metrics, geometry_metrics, node_metrics,
+    profile_metrics, remaining_limits_after, spatial_metrics, validate_scene_input_envelope,
 };
 use super::{MetadataAuthoringBatch, TestControl, measure_node_shape, profile_fixture, trs};
 use crate::LocalAxes;
@@ -456,7 +455,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         .0;
     let animation_batch = AnimationConstruction::measure(animation_input, defaults, &mut control)
         .expect("animation construction metrics are representable");
-    let profile_layout = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+    let profile_counts = ProfileOwnerCounts {
         nodes: u32::try_from(node_batch.authored_node_count()).unwrap(),
         cameras: spatial_batch.camera_count(),
         lights: spatial_batch.light_count(),
@@ -474,9 +473,8 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         morph_deltas: u32::try_from(deformation.morph_deltas.len()).unwrap(),
         animation_clips: animation_batch.row_counts()[0] as u32,
         animation_channels: animation_batch.row_counts()[1] as u32,
-    })
-    .expect("profile owner layout is representable");
-    let profile_owners = ProfileOwnerCatalog::new(geometry, profile_layout);
+    };
+    let profile_owners = ProfileOwnerCatalog::new(geometry, profile_counts);
     let profile_batch =
         ProfileConstruction::measure(profile.batch(), profile_owners, defaults, &mut control)
             .expect("profile descriptors are measurable independently");

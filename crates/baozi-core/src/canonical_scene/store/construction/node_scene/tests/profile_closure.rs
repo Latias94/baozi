@@ -113,8 +113,8 @@ fn operation(
     .unwrap()
 }
 
-fn layout(nodes: usize) -> ProfileOwnerLayout {
-    ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+fn counts(nodes: usize) -> ProfileOwnerCounts {
+    ProfileOwnerCounts {
         nodes: u32::try_from(nodes).unwrap(),
         cameras: 0,
         lights: 0,
@@ -132,8 +132,7 @@ fn layout(nodes: usize) -> ProfileOwnerLayout {
         morph_deltas: 0,
         animation_clips: 0,
         animation_channels: 0,
-    })
-    .unwrap()
+    }
 }
 
 fn retain(
@@ -156,7 +155,7 @@ fn retain(
         .with_output_execution(|execution| {
             let construction = match ProfileConstruction::measure(
                 input,
-                ProfileOwnerCatalog::new(&geometry, layout(authored_node_count)),
+                ProfileOwnerCatalog::new(&geometry, counts(authored_node_count)),
                 limits,
                 &mut ScopedAuthoringControl::new(execution),
             ) {

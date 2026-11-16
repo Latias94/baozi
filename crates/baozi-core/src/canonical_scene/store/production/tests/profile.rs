@@ -4,8 +4,8 @@ use crate::canonical_scene::store::production::{
     CanonicalAuthoringControl, MetadataAuthoringBatch, MetadataAuthoringEntry,
     ObservedResourceAuthoring, ProfileAuthoringBatch, ProfileAuthoringFailure,
     ProfileAuthoringLimit, ProfileAuthoringSemanticError, ProfileOwner, ProfileOwnerCatalog,
-    ProfileOwnerCounts, ProfileOwnerLayout, ResourceIdentityLocalId, ResourceIdentityStability,
-    SessionOpaqueReason, SourceIdentityAuthoring, StableResourceIdentityFixture,
+    ProfileOwnerCounts, ResourceIdentityLocalId, ResourceIdentityStability, SessionOpaqueReason,
+    SourceIdentityAuthoring, StableResourceIdentityFixture,
     classify_stable_resource_identity_fixture,
 };
 
@@ -199,7 +199,7 @@ fn with_input<R>(body: impl FnOnce(ProfileAuthoringBatch<'_>, ProfileOwnerCatalo
         );
     body(
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&entries)),
-        ProfileOwnerCatalog::new(&geometry, ProfileOwnerLayout::try_new(COUNTS).unwrap()),
+        ProfileOwnerCatalog::new(&geometry, COUNTS),
     )
 }
 
@@ -488,11 +488,10 @@ fn metadata_limits_are_inclusive_and_reject_the_original_descriptor() {
 
 #[test]
 fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
-    let layout = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+    let counts = ProfileOwnerCounts {
         nodes: u32::MAX,
         ..COUNTS
-    })
-    .unwrap();
+    };
     let geometry =
         crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
             .finish(
@@ -508,7 +507,7 @@ fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
         result = Some(
             ProfileConstruction::measure(
                 ProfileAuthoringBatch::empty(),
-                ProfileOwnerCatalog::new(&geometry, layout),
+                ProfileOwnerCatalog::new(&geometry, counts),
                 SceneValidationLimits::default().with_max_scratch_bytes(0),
                 &mut MeasureControl::default(),
             )

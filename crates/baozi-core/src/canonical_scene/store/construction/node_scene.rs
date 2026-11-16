@@ -193,11 +193,11 @@ impl SceneEvidenceCounts {
         })
     }
 
-    pub(in crate::canonical_scene::store) fn profile_owner_layout(
+    pub(in crate::canonical_scene::store) fn profile_owner_counts(
         self,
-    ) -> Option<crate::canonical_scene::store::production::ProfileOwnerLayout> {
-        use crate::canonical_scene::store::production::{ProfileOwnerCounts, ProfileOwnerLayout};
-        ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+    ) -> Option<crate::canonical_scene::store::production::ProfileOwnerCounts> {
+        use crate::canonical_scene::store::production::ProfileOwnerCounts;
+        Some(ProfileOwnerCounts {
             nodes: self.node_count.checked_sub(1)?,
             cameras: self.camera_count,
             lights: self.light_count,
@@ -216,7 +216,6 @@ impl SceneEvidenceCounts {
             animation_clips: self.animation_clip_count,
             animation_channels: self.animation_channel_count,
         })
-        .ok()
     }
 }
 /// Actual owners accepted together by the Scene relation closure.

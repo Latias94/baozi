@@ -56,6 +56,16 @@ Baozi also faults three main constant pages; Assimp faults one main cstring
 page. The different external-image instruction totals remain part of the
 whole endpoint and cannot be omitted by comparing only application images.
 
+Intersecting and merging the already exported VM event intervals gives
+345,623 ns of main-code-fault coverage within Baozi's 421,001 ns trace
+interval, about 82.1%. Its complete observed VM-event union covers
+376,083 ns, about 89.3%. Assimp's corresponding values are 36,084 ns
+(55.2%) and 49,085 ns (75.0%) within 65,417 ns. Overlapping intervals
+are merged rather than added. The complements are not asserted to equal
+CPU execution time, and instrumentation can affect the events themselves.
+This describes the recorded timeline; it is not ordinary fault latency,
+a source-stage price or the savings from removing a code page.
+
 The exported cycle ratio is about 2.045x in these instrumented calls. Neither
 it nor fault-event durations are an ordinary elapsed-cost estimate.
 

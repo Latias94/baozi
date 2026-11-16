@@ -531,13 +531,13 @@ fn metadata_backing(profile: &ProfileStorage) -> [usize; 3] {
 
 #[derive(Clone, Copy)]
 struct ProfileValidationFacts {
-    output_layout: crate::canonical_scene::store::production::ProfileOwnerLayout,
+    output_counts: crate::canonical_scene::store::production::ProfileOwnerCounts,
     rewrites_payloads: bool,
 }
 impl From<NodeSceneEditProfilePlan<'_>> for ProfileValidationFacts {
     fn from(plan: NodeSceneEditProfilePlan<'_>) -> Self {
         Self {
-            output_layout: plan.output_layout,
+            output_counts: plan.output_counts,
             rewrites_payloads: plan
                 .rewrite
                 .is_some_and(|rewrite| rewrite.metadata.rewrites_payloads()),
@@ -545,16 +545,16 @@ impl From<NodeSceneEditProfilePlan<'_>> for ProfileValidationFacts {
     }
 }
 fn assert_valid_profile(tables: &SceneTables, plan: impl Into<ProfileValidationFacts>) {
-    let layout = super::SceneEvidenceCounts::from_tables(tables)
+    let counts = super::SceneEvidenceCounts::from_tables(tables)
         .unwrap()
-        .profile_owner_layout()
+        .profile_owner_counts()
         .unwrap();
-    assert_eq!(layout, plan.into().output_layout);
+    assert_eq!(counts, plan.into().output_counts);
     let mut control = Control::default();
     assert_eq!(
         tables.profile.state.validate_metadata_relations(
             &mut control,
-            layout,
+            counts,
             tables.profile.sources.sources.len(),
             |primitive, local| tables
                 .geometry

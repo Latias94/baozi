@@ -20,6 +20,16 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent profile count cleanup, 2026-11-17:** The
+[count cleanup](../reviews/2026-11-17-profile-owner-counts.md) deletes the
+private, always-Ok `ProfileOwnerLayout` wrapper and its fictitious failure
+propagation. Fresh length conversions, synthetic-root subtraction and all
+owner/relation comparisons remain. Core743/four skips, strict Core checks,
+Import/Postprocess all-target/all-feature checks and fmt/diff pass. No
+performance gain or new complete-source qualification is claimed; the
+following authority retains its actual runtime identity. The original goal
+remains active.
+
 **Latest complete source authority — inline factories and closed writers, 2026-11-17:**
 Runtime `971c3f05`, normal `5221bb03`, owns the
 [current complete qualification](../reviews/2026-11-17-inline-factory-qualification.md).

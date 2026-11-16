@@ -31,7 +31,7 @@ pub(super) use super::typed_storage::profile::error::{
 };
 pub(super) use super::typed_storage::profile::owner::{
     CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerCatalog, ProfileOwnerCatalogError,
-    ProfileOwnerCounts, ProfileOwnerLayout,
+    ProfileOwnerCounts,
 };
 pub(super) use super::typed_storage::spatial::construction::SpatialConstruction;
 pub(super) use super::typed_storage::spatial::{

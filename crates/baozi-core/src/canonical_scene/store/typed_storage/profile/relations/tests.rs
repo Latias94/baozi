@@ -23,8 +23,8 @@ impl TypedStorageValidationControl for Control {
     }
 }
 
-fn owner_layout() -> ProfileOwnerLayout {
-    ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+fn owner_counts() -> ProfileOwnerCounts {
+    ProfileOwnerCounts {
         nodes: 1,
         cameras: 0,
         lights: 0,
@@ -42,8 +42,7 @@ fn owner_layout() -> ProfileOwnerLayout {
         morph_deltas: 0,
         animation_clips: 0,
         animation_channels: 0,
-    })
-    .unwrap()
+    }
 }
 
 fn entry(owner: CanonicalMetadataOwner) -> StoredMetadataEntry {
@@ -67,7 +66,7 @@ fn source_metadata_has_its_own_membership_domain() {
         validate_metadata_owners(
             &mut Control::default(),
             &entries,
-            owner_layout(),
+            owner_counts(),
             2,
             |_, _| false
         ),
@@ -79,7 +78,7 @@ fn source_metadata_has_its_own_membership_domain() {
             validate_metadata_owners(
                 &mut Control::default(),
                 &entries,
-                owner_layout(),
+                owner_counts(),
                 2,
                 |_, _| false
             ),
@@ -99,7 +98,7 @@ fn metadata_entity_membership_rejects_synthetic_node_zero_and_absent_domains() {
             validate_metadata_owners(
                 &mut Control::default(),
                 &[entry(CanonicalMetadataOwner::Entity(owner))],
-                owner_layout(),
+                owner_counts(),
                 2,
                 |_, _| false,
             ),
@@ -120,7 +119,7 @@ fn metadata_membership_observes_control_for_each_actual_entry() {
             ..Control::default()
         };
         assert_eq!(
-            validate_metadata_owners(&mut reject, &entries, owner_layout(), 1, |_, _| false),
+            validate_metadata_owners(&mut reject, &entries, owner_counts(), 1, |_, _| false),
             Err(position),
         );
         let mut stop = Control {
@@ -128,7 +127,7 @@ fn metadata_membership_observes_control_for_each_actual_entry() {
             ..Control::default()
         };
         assert_eq!(
-            validate_metadata_owners(&mut stop, &entries, owner_layout(), 1, |_, _| false),
+            validate_metadata_owners(&mut stop, &entries, owner_counts(), 1, |_, _| false),
             Ok(Ok(false)),
         );
         assert_eq!(reject.completed, position);

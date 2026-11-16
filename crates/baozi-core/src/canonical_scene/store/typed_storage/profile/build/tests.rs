@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 
-use super::super::owner::{ProfileOwnerCounts, ProfileOwnerLayout};
+use super::super::owner::ProfileOwnerCounts;
 use super::*;
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
@@ -86,7 +86,7 @@ fn catalog(
 ) -> ProfileOwnerCatalog<'_> {
     ProfileOwnerCatalog::new(
         geometry,
-        ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+        ProfileOwnerCounts {
             nodes: 0,
             cameras: 0,
             lights: 0,
@@ -104,8 +104,7 @@ fn catalog(
             morph_deltas: 0,
             animation_clips: 0,
             animation_channels: 0,
-        })
-        .unwrap(),
+        },
     )
 }
 

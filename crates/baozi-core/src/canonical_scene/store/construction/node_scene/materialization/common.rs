@@ -15,9 +15,9 @@ use crate::canonical_scene::store::production::input::{
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringFailure, AppearanceConstruction, DeformationConstruction,
-    ProfileOwnerCatalog, ProfileOwnerCounts, ProfileOwnerLayout, ScopedAuthoringControl,
-    SpatialAuthoringFailure, SpatialConstruction, animation_metrics, appearance_metrics,
-    deformation_metrics, node_metrics, profile_metrics, remaining_limits_after, spatial_metrics,
+    ProfileOwnerCatalog, ProfileOwnerCounts, ScopedAuthoringControl, SpatialAuthoringFailure,
+    SpatialConstruction, animation_metrics, appearance_metrics, deformation_metrics, node_metrics,
+    profile_metrics, remaining_limits_after, spatial_metrics,
 };
 use crate::canonical_scene::store::typed_storage::animation::build::{
     AnimationConstruction, AnimationStorageBuildError,
@@ -268,7 +268,7 @@ where
             )
         })
     };
-    let owners = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+    let owners = ProfileOwnerCounts {
         nodes: count(nodes.authored_node_count())?,
         cameras: count(spatial.cameras.len())?,
         lights: count(spatial.lights.len())?,
@@ -286,8 +286,7 @@ where
         morph_deltas: count(deformation.morph_deltas.len())?,
         animation_clips: count(animation.clips.len())?,
         animation_channels: count(animation.channels.len())?,
-    })
-    .map_err(NodeSceneConstructionRejection::ProfileOwnerCatalog)?;
+    };
     let profile = ProfileConstruction::measure(
         input.profile,
         ProfileOwnerCatalog::new(&geometry, owners),

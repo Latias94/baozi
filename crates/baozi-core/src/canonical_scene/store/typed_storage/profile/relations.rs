@@ -1,7 +1,7 @@
 //! Close rewritten metadata owners against actual retained destination domains.
 
 use super::*;
-use crate::canonical_scene::store::production::ProfileOwnerLayout;
+use crate::canonical_scene::store::production::ProfileOwnerCounts;
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,14 +15,14 @@ impl ProfileState {
     >(
         &self,
         control: &mut C,
-        actual_layout: ProfileOwnerLayout,
+        actual_counts: ProfileOwnerCounts,
         source_count: usize,
         contains_attribute: impl Fn(u32, u32) -> bool + Copy,
     ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
         validate_metadata_owners(
             control,
             &self.metadata_entries,
-            actual_layout,
+            actual_counts,
             source_count,
             contains_attribute,
         )
@@ -32,13 +32,13 @@ impl ProfileState {
 fn validate_metadata_owners<C: TypedStorageValidationControl>(
     control: &mut C,
     entries: &[StoredMetadataEntry],
-    layout: ProfileOwnerLayout,
+    counts: ProfileOwnerCounts,
     source_count: usize,
     contains_attribute: impl Fn(u32, u32) -> bool + Copy,
 ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
     for row in entries {
         match control.run_unit(|| match row.owner {
-            CanonicalMetadataOwner::Entity(owner) => layout.contains(owner, contains_attribute),
+            CanonicalMetadataOwner::Entity(owner) => counts.contains(owner, contains_attribute),
             CanonicalMetadataOwner::SourceObject(index) => (index as usize) < source_count,
         })? {
             Some(true) => {}

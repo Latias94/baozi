@@ -11,7 +11,7 @@ use super::super::geometry::map_storage_build;
 use super::super::{SceneEvidenceCounts, SceneStorage};
 use super::plan::NodeSceneEditPlanError;
 use crate::canonical_scene::store::production::{
-    CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerLayout,
+    CanonicalMetadataOwner, CanonicalProfileOwner, ProfileOwnerCounts,
 };
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes, finish,
@@ -145,7 +145,7 @@ impl<D, F: FnMut() -> Result<(), NodeSceneEditPlanError<D>>> TypedStorageBuildCo
 
 #[derive(Clone, Copy)]
 pub(super) struct NodeSceneEditProfilePlan<'scene> {
-    output_layout: ProfileOwnerLayout,
+    output_counts: ProfileOwnerCounts,
     rewrite: Option<ProfileStateRewrite<'scene>>,
 }
 
@@ -168,7 +168,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         };
         state.validate_metadata_relations(
             control,
-            self.output_layout,
+            self.output_counts,
             source_count,
             |primitive, local| rewrite.targets.contains_output_attribute(primitive, local),
         )
@@ -183,10 +183,10 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
         let invalid = || NodeSceneEditPlanError::InvalidSource {
             reason: "profile records disagree with the final Scene layout",
         };
-        let output_layout = output.profile_owner_layout().ok_or_else(invalid)?;
+        let output_counts = output.profile_owner_counts().ok_or_else(invalid)?;
         if matches!(targets, ProfileEditTargets::Space) {
             return Ok(Self {
-                output_layout,
+                output_counts,
                 rewrite: None,
             });
         }
@@ -200,7 +200,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
             })?;
         if !changes_metadata {
             return Ok(Self {
-                output_layout,
+                output_counts,
                 rewrite: None,
             });
         }
@@ -211,7 +211,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                     _ => invalid(),
                 })?;
         Ok(Self {
-            output_layout,
+            output_counts,
             rewrite: if metadata.changes_owners() {
                 Some(ProfileStateRewrite {
                     targets,
@@ -233,7 +233,7 @@ impl ProfileStateRewrite<'_> {
     fn build_state<C: TypedStorageBuildControl>(
         self,
         input: &SceneStorage,
-        output_layout: ProfileOwnerLayout,
+        output_counts: ProfileOwnerCounts,
         control: &mut C,
     ) -> BuildResult<(ProfileState, u64), C::Error> {
         let source = &input.tables.profile.state;
@@ -252,7 +252,7 @@ impl ProfileStateRewrite<'_> {
                             let Some(owner) = self.targets.output_owner(owner) else {
                                 return Ok(None);
                             };
-                            if !output_layout.contains(owner, |primitive, local| {
+                            if !output_counts.contains(owner, |primitive, local| {
                                 self.targets.contains_output_attribute(primitive, local)
                             }) {
                                 return Err(TypedStorageBuildError::Invariant);
@@ -306,7 +306,7 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let output_layout = plan.output_layout;
+    let output_counts = plan.output_counts;
     let Some(plan) = plan.rewrite else {
         return Ok(ProfileChanges::default());
     };
@@ -333,7 +333,7 @@ where
             plan.state.capacities(),
             0,
             0,
-            |storage| Ok(plan.build_state(input, output_layout, storage.execution())),
+            |storage| Ok(plan.build_state(input, output_counts, storage.execution())),
             |prepared, _control| prepared.map_err(map_storage_build),
         )
         .map_err(StoreOutputStorageBuildError::into_runtime)?;

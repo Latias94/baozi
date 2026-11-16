@@ -53,19 +53,7 @@ pub(in crate::canonical_scene::store) struct ProfileOwnerCounts {
     pub(in crate::canonical_scene::store) animation_channels: u32,
 }
 
-/// Actual destination domains, used only to validate supplied owner addresses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::canonical_scene::store) struct ProfileOwnerLayout {
-    counts: ProfileOwnerCounts,
-}
-
-impl ProfileOwnerLayout {
-    pub(in crate::canonical_scene::store) fn try_new(
-        counts: ProfileOwnerCounts,
-    ) -> Result<Self, ProfileOwnerCatalogError> {
-        Ok(Self { counts })
-    }
-
+impl ProfileOwnerCounts {
     pub(in crate::canonical_scene::store) fn contains(
         self,
         owner: CanonicalProfileOwner,
@@ -73,27 +61,25 @@ impl ProfileOwnerLayout {
     ) -> bool {
         match owner {
             CanonicalProfileOwner::Scene | CanonicalProfileOwner::SyntheticRoot => true,
-            CanonicalProfileOwner::Node(index) => index != 0 && index <= self.counts.nodes,
-            CanonicalProfileOwner::Camera(index) => index < self.counts.cameras,
-            CanonicalProfileOwner::Light(index) => index < self.counts.lights,
-            CanonicalProfileOwner::Image(index) => index < self.counts.images,
-            CanonicalProfileOwner::Sampler(index) => index < self.counts.samplers,
-            CanonicalProfileOwner::Texture(index) => index < self.counts.textures,
-            CanonicalProfileOwner::TextureBinding(index) => index < self.counts.texture_bindings,
-            CanonicalProfileOwner::Material(index) => index < self.counts.materials,
-            CanonicalProfileOwner::LogicalMesh(index) => index < self.counts.logical_meshes,
-            CanonicalProfileOwner::Primitive(index) => index < self.counts.primitives,
+            CanonicalProfileOwner::Node(index) => index != 0 && index <= self.nodes,
+            CanonicalProfileOwner::Camera(index) => index < self.cameras,
+            CanonicalProfileOwner::Light(index) => index < self.lights,
+            CanonicalProfileOwner::Image(index) => index < self.images,
+            CanonicalProfileOwner::Sampler(index) => index < self.samplers,
+            CanonicalProfileOwner::Texture(index) => index < self.textures,
+            CanonicalProfileOwner::TextureBinding(index) => index < self.texture_bindings,
+            CanonicalProfileOwner::Material(index) => index < self.materials,
+            CanonicalProfileOwner::LogicalMesh(index) => index < self.logical_meshes,
+            CanonicalProfileOwner::Primitive(index) => index < self.primitives,
             CanonicalProfileOwner::Attribute { primitive, local } => {
-                primitive < self.counts.primitives && contains_attribute(primitive, local)
+                primitive < self.primitives && contains_attribute(primitive, local)
             }
-            CanonicalProfileOwner::MeshInstance(index) => index < self.counts.mesh_instances,
-            CanonicalProfileOwner::Skin(index) => index < self.counts.skins,
-            CanonicalProfileOwner::MorphDefinition(index) => index < self.counts.morph_definitions,
-            CanonicalProfileOwner::MorphDelta(index) => index < self.counts.morph_deltas,
-            CanonicalProfileOwner::AnimationClip(index) => index < self.counts.animation_clips,
-            CanonicalProfileOwner::AnimationChannel(index) => {
-                index < self.counts.animation_channels
-            }
+            CanonicalProfileOwner::MeshInstance(index) => index < self.mesh_instances,
+            CanonicalProfileOwner::Skin(index) => index < self.skins,
+            CanonicalProfileOwner::MorphDefinition(index) => index < self.morph_definitions,
+            CanonicalProfileOwner::MorphDelta(index) => index < self.morph_deltas,
+            CanonicalProfileOwner::AnimationClip(index) => index < self.animation_clips,
+            CanonicalProfileOwner::AnimationChannel(index) => index < self.animation_channels,
         }
     }
 }
@@ -102,14 +88,14 @@ impl ProfileOwnerLayout {
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct ProfileOwnerCatalog<'nodes> {
     geometry: &'nodes GeometryStorage,
-    layout: ProfileOwnerLayout,
+    counts: ProfileOwnerCounts,
 }
 
 impl std::fmt::Debug for ProfileOwnerCatalog<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ProfileOwnerCatalog")
-            .field("layout", &self.layout)
+            .field("counts", &self.counts)
             .finish_non_exhaustive()
     }
 }
@@ -117,9 +103,9 @@ impl std::fmt::Debug for ProfileOwnerCatalog<'_> {
 impl<'nodes> ProfileOwnerCatalog<'nodes> {
     pub(in crate::canonical_scene::store) const fn new(
         geometry: &'nodes GeometryStorage,
-        layout: ProfileOwnerLayout,
+        counts: ProfileOwnerCounts,
     ) -> Self {
-        Self { geometry, layout }
+        Self { geometry, counts }
     }
 
     pub(in crate::canonical_scene::store) fn normalize(
@@ -130,7 +116,7 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
             ProfileOwner::Scene => CanonicalProfileOwner::Scene,
             ProfileOwner::SyntheticRoot => CanonicalProfileOwner::SyntheticRoot,
             ProfileOwner::Node(local) => CanonicalProfileOwner::Node(
-                authoring_node_index(local.index(), self.layout.counts.nodes as usize)
+                authoring_node_index(local.index(), self.counts.nodes as usize)
                     .ok_or(ProfileAuthoringSemanticError::OwnerOutOfRange { owner })?,
             ),
             ProfileOwner::Camera(index) => CanonicalProfileOwner::Camera(index),
@@ -152,7 +138,7 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
             ProfileOwner::AnimationClip(index) => CanonicalProfileOwner::AnimationClip(index),
             ProfileOwner::AnimationChannel(index) => CanonicalProfileOwner::AnimationChannel(index),
         };
-        if !self.layout.contains(canonical, |primitive, local| {
+        if !self.counts.contains(canonical, |primitive, local| {
             self.geometry
                 .primitive_attributes(primitive as usize)
                 .is_some_and(|attributes| (local as usize) < attributes.len())
