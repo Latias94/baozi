@@ -5,6 +5,7 @@ use std::fmt;
 
 use baozi_operation::CapacityPlan;
 
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::CanonicalAuthoringControl;
 use crate::canonical_scene::store::production::input::{
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
@@ -13,7 +14,6 @@ use crate::canonical_scene::store::schema::{
     NODE_SCENE_MATRIX_SCALAR_COUNT, NODE_SCENE_TRS_SCALAR_COUNT,
 };
 use crate::entity::AuthoredTransformKind;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::NodeStorageShape;
 use super::{NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError};
@@ -166,7 +166,6 @@ type CompilationResult<T, C> =
 struct CompilationContext<'control, C: CanonicalAuthoringControl> {
     control: &'control mut C,
     limits: SceneValidationLimits,
-    work_since_poll: u64,
     edges: u64,
     references: u64,
     semantic_cells: u64,
@@ -177,7 +176,6 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
         Self {
             control,
             limits,
-            work_since_poll: 0,
             edges: 0,
             references: 0,
             semantic_cells: 0,
@@ -185,9 +183,7 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
     }
 
     fn poll_now(&mut self) -> CompilationResult<(), C> {
-        self.control.poll().map_err(NodeAuthoringFailure::Control)?;
-        self.work_since_poll = 0;
-        Ok(())
+        self.control.poll().map_err(NodeAuthoringFailure::Control)
     }
 
     fn finish(&mut self) -> CompilationResult<(), C> {
@@ -195,19 +191,9 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
     }
 
     fn run_unit<R>(&mut self, action: impl FnMut() -> R) -> CompilationResult<R, C> {
-        let outcome = self
-            .control
+        self.control
             .run_unit(action)
-            .map_err(NodeAuthoringFailure::Control)?;
-        self.work_since_poll = self.work_since_poll.checked_add(1).ok_or(
-            NodeAuthoringSemanticError::AccountingOverflow {
-                dimension: "validation work poll interval",
-            },
-        )?;
-        if self.work_since_poll == SCENE_VALIDATION_POLL_INTERVAL {
-            self.poll_now()?;
-        }
-        Ok(outcome)
+            .map_err(NodeAuthoringFailure::Control)
     }
 
     fn run_semantic_unit<R>(

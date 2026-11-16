@@ -17,6 +17,7 @@ use super::*;
 
 mod animation;
 mod appearance;
+mod cadence;
 mod deformation;
 mod geometry;
 mod profile;
@@ -873,34 +874,6 @@ fn initial_cancellation_and_control_budget_rejection_are_control_failures() {
         ))
     ));
     assert_eq!(budget.reserves, 0);
-}
-
-#[test]
-fn periodic_cancellation_releases_live_scratch() {
-    let nodes = vec![trs(Presence::Absent); 64];
-    let roots = (0_u32..64).map(NodeLocalId::new).collect::<Vec<_>>();
-    let mut control = TestControl {
-        cancel_on_poll: Some(2),
-        ..TestControl::default()
-    };
-
-    let allocations = allocation_counter::measure(|| {
-        assert!(matches!(
-            compile(
-                Presence::Present(&roots),
-                &nodes,
-                SceneValidationLimits::default(),
-                &mut control,
-            ),
-            Err(NodeAuthoringFailure::Control(TestControlError::Cancelled))
-        ));
-    });
-    assert_eq!(control.work, crate::SCENE_VALIDATION_POLL_INTERVAL);
-    assert_eq!(control.reserves, 1);
-    assert_eq!(control.live.get(), 0);
-    assert_eq!(control.current_bytes.get(), 0);
-    assert_eq!(allocations.count_current, 0);
-    assert_eq!(allocations.bytes_current, 0);
 }
 
 #[test]

@@ -2,10 +2,10 @@
 
 use baozi_operation::StorePlanError;
 
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::CanonicalAuthoringControl;
 use crate::canonical_scene::store::production::input::spatial::SpatialAuthoringBatch;
 use crate::entity::{CameraProjection, LightKindCategory};
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::SpatialStorageShape;
 use super::{SpatialAuthoringFailure, SpatialAuthoringLimit, SpatialAuthoringSemanticError};
@@ -52,7 +52,6 @@ impl<'input> SpatialConstruction<'input> {
             semantic_cells,
             limits.max_payload_cells(),
         )?;
-        let mut work = 0_u64;
         for camera in input.cameras() {
             let cells = control
                 .run_copy_unit(|| {
@@ -72,10 +71,6 @@ impl<'input> SpatialConstruction<'input> {
                 semantic_cells,
                 limits.max_payload_cells(),
             )?;
-            work += 1;
-            if work.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
-                control.poll().map_err(SpatialAuthoringFailure::Control)?;
-            }
         }
         for light in input.lights() {
             let cells = control
@@ -95,10 +90,6 @@ impl<'input> SpatialConstruction<'input> {
                 semantic_cells,
                 limits.max_payload_cells(),
             )?;
-            work += 1;
-            if work.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
-                control.poll().map_err(SpatialAuthoringFailure::Control)?;
-            }
         }
         control.poll().map_err(SpatialAuthoringFailure::Control)?;
         Ok(Self {

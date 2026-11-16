@@ -17,6 +17,9 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeE
 /// therefore admits attempted work immediately before that action and advances consumed work only
 /// after it returns normally. The trait remains private to canonical Scene construction and
 /// intentionally exposes no raw ledger key, progress channel, or terminal owner.
+/// The operation owns the shared weighted cancellation cadence; callers retain explicit entry,
+/// scratch and completion checkpoints. A completed semantic error precedes a later checkpoint,
+/// while an already observed runtime failure still prevents the action from returning a value.
 pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
     type Error: Error + Send + Sync + 'static;
     type Reservation;
@@ -42,10 +45,9 @@ pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
 
 /// Action-scoped adapter over the operation's numeric output execution.
 ///
-/// Explicit validator polls delegate to the operation-owned checkpoint cadence. Validators retain
-/// their scheduling shape without introducing a second work counter or permitting scratch work to
-/// cross a pending cancellation checkpoint. The execution borrow stays inside the authoring
-/// callback while reservations remain owned by the resulting private plans.
+/// Actions and explicit checkpoints use the operation's same weighted debt. No per-domain work
+/// counter schedules another cadence. The execution borrow stays inside the authoring callback
+/// while reservations remain owned by the resulting private plans.
 pub(in crate::canonical_scene::store) struct ScopedAuthoringControl<'borrow, 'op, O, PP, U, D>
 where
     O: OperationOwner,

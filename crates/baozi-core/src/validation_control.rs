@@ -1,8 +1,3 @@
-/// Maximum conservative control-cost credits between two cooperative cancellation polls.
-/// Geometry source checks charge one credit per scalar or index, even when one work action
-/// searches a nonempty chunk of at most 32 values.
-pub const SCENE_VALIDATION_POLL_INTERVAL: u64 = 256;
-
 /// Immutable limits applied by canonical authoring and central validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SceneValidationLimits {

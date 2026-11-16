@@ -30,6 +30,19 @@ runtime hashes, behavior checks and actual archive bytes are verified. The paire
 Extract regression remains documented and unattributed. U9 and the parent goal remain active
 and unachieved.
 
+**Subsequent bounded shared cleanup, 2026-11-16:** The
+[sole Core cadence](../reviews/2026-11-16-core-cooperative-cadence.md) removes seven domains'
+second periodic counters, three descriptor wrappers and the duplicate public interval constant.
+The same Operation owns weighted debt, actual admission/completion and bounded cancellation.
+Real-executor tests explicitly cover node/profile semantic-versus-unobserved-control ordering,
+exact prefixes, physical release and zero publication. Workspace2,886/six skips,29docs, strict
+checks, Assets145/one skip, Scene10 and fuzz16/bins pass. Two reversed32-memory-path comparisons
+pass every oracle, with one qualifying GLB32 Extract decrease and zero qualifying regressions;
+the extraction implementation is unchanged and the effect is unattributed. OBJ1 Prepare is
+31.5205/37.2915us versus Assimp5.0205/6.0000; STL1 Import76.8960/72.5415 versus14.7500/16.0625.
+No principal latency repair or new complete110/RSS/archive qualification follows. Current full
+qualification remains `c95d8e7d`; the parent goal remains active.
+
 **Previous bounded-text source authority, 2026-11-16:** The
 [bounded-text qualification](../reviews/2026-11-16-bounded-text-qualification.md) covers runtime
 `66e680f3`, ordinary SHA-256 `aaa88eff…`, with two complete 110-path rounds, five RSS cases and

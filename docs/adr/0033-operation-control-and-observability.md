@@ -127,6 +127,13 @@ loops count actual fixed-cost leaves, including inner steps of input-sized rows,
 immediate completed work before a due poll. The morph VEC3 path uses vector-row ordinals,
 rather than a scalar-buffer length whose stride can skip the intended frontier.
 
+Core authoring delegates periodic scheduling to this same operation debt, with no per-domain
+counter. A normally completed semantic rejection returns before any later checkpoint; a runtime
+failure already observed during admission/completion still wins. Successful stage exits and
+the final publication gate keep their checks. Cancellation requested after a successful poll
+therefore cannot produce a successful final publication, but need not replace a semantic error
+already returned by the action. Exact historical private poll counts are not a separate contract.
+
 On cancellation, the coordinator stops work and returns a typed control cause. The owning operation
 discards unpublished staging, releases live reservations, and finalizes its own failure retaining
 prior diagnostics and ledger evidence. Post-process cancellation leaves the input `ValidatedScene`

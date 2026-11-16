@@ -9,7 +9,6 @@ use baozi_operation::{
     DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, StoreTerminalCause,
 };
 
-use crate::SCENE_VALIDATION_POLL_INTERVAL;
 use crate::appearance::{
     AlphaMode, AppearanceBuildError, ClearcoatFactors, ColorInterpretation, EmissionFactors,
     LegacyMaterialFactors, MaterialFactorGroup, MaterialFactors, MaterialSemantics,
@@ -925,34 +924,6 @@ fn measurement_control_denial_and_each_poll_preserve_the_exact_prefix_without_sc
             assert_eq!(control.current_bytes.get(), 0);
         }
     });
-}
-
-#[test]
-fn periodic_measurement_polls_stop_at_the_original_descriptor_prefix() {
-    let images = vec![
-        ImageAuthoring::encoded(&[9], Presence::Absent);
-        (2 * SCENE_VALIDATION_POLL_INTERVAL + 3) as usize
-    ];
-    for poll in [2, 3] {
-        let mut control = TestControl {
-            cancel_on_poll: Some(poll),
-            ..TestControl::default()
-        };
-        assert!(matches!(
-            AppearanceConstruction::measure(
-                AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
-                ResourceSnapshotAuthoringTable::empty(),
-                SceneValidationLimits::default(),
-                &mut control,
-            ),
-            Err(AppearanceAuthoringFailure::Control(
-                TestControlError::Cancelled
-            ))
-        ));
-        assert_eq!(control.work, (poll - 1) * SCENE_VALIDATION_POLL_INTERVAL);
-        assert_eq!(control.reserves, 0);
-        assert_eq!(control.current_bytes.get(), 0);
-    }
 }
 
 #[test]

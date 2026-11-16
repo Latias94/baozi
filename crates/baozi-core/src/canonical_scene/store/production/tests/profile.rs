@@ -16,6 +16,8 @@ use crate::namespaced::NamespacedName;
 use crate::provenance::{ContentDigest, ResourceIdentity, SourceObjectKind, SourceObjectLocator};
 use crate::{FormatId, SceneValidationLimits};
 
+use super::cadence::{CancelAfterPoll, finish_cancelled};
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("profile measurement interrupted")]
 struct Interrupted;
@@ -98,6 +100,74 @@ fn vocabulary() -> &'static Vocabulary {
         locator: SourceObjectLocator::indexed(SourceObjectKind::Document, u64::MAX),
         key: NamespacedName::new("test:value").unwrap(),
     })
+}
+
+#[test]
+fn completed_profile_semantic_error_precedes_unobserved_cancellation() {
+    use baozi_operation::OperationControl;
+
+    use crate::canonical_scene::store::construction::node_scene::{
+        NodeSceneConstructionRejection, SceneConstructionRejection,
+    };
+    use crate::canonical_scene::store::production::control::ScopedAuthoringControl;
+    use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+        Dimension, fixture_operation_with_control,
+    };
+
+    with_input(|_, owners| {
+        let vocabulary = vocabulary();
+        // One collection descriptor and 255 entries put the rejection on completed action 256.
+        let mut entries = vec![
+            MetadataAuthoringEntry::new(
+                ProfileOwner::Scene,
+                &vocabulary.key,
+                ExtensionValueRef::String("x"),
+            );
+            255
+        ];
+        entries[254] = MetadataAuthoringEntry::new(
+            ProfileOwner::Scene,
+            &vocabulary.key,
+            ExtensionValueRef::String("xx"),
+        );
+        let input = ProfileAuthoringBatch::new(&[], &[], MetadataAuthoringBatch::new(&entries));
+        let signal = CancelAfterPoll::new();
+        let mut operation = fixture_operation_with_control(
+            OperationControl::default().with_cancellation(signal.clone()),
+        );
+        let mut consumed = 0;
+        let rejection = operation
+            .with_output_execution::<(), SceneConstructionRejection<Dimension>>(|execution| {
+                signal.arm_after_polls(1);
+                let result = ProfileConstruction::measure(
+                    input,
+                    owners,
+                    SceneValidationLimits::default().with_max_metadata_string_bytes(1),
+                    &mut ScopedAuthoringControl::new(execution),
+                );
+                assert!(matches!(
+                    &result,
+                    Err(ProfileAuthoringFailure::Semantic(
+                        ProfileAuthoringSemanticError::LimitExceeded {
+                            limit: ProfileAuthoringLimit::MetadataStringBytes,
+                            actual: 2,
+                            maximum: 1,
+                        }
+                    ))
+                ));
+                consumed = execution.consumed_work().unwrap();
+                result
+                    .map(drop)
+                    .map_err(NodeSceneConstructionRejection::ProfileAuthoring)
+                    .map_err(Into::into)
+            })
+            .unwrap_err();
+        assert_eq!(consumed, 256);
+        assert!(signal.is_requested());
+        assert!(rejection.control_cause().is_none());
+        assert!(rejection.scene_validation_error().is_some());
+        finish_cancelled(operation, rejection.stable_code(), 256);
+    });
 }
 
 fn with_input<R>(body: impl FnOnce(ProfileAuthoringBatch<'_>, ProfileOwnerCatalog<'_>) -> R) -> R {

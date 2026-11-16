@@ -11,6 +11,7 @@ use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
 };
 
+use crate::SceneValidationLimits;
 use crate::attribute::{
     AttributeDomain, AttributeSemantic, AttributeSemanticKind, TangentBasisConvention,
     TangentConventions, TangentConventionsValidationError, TangentHandednessEncoding,
@@ -24,7 +25,6 @@ use crate::canonical_scene::store::production::input::geometry::{
 };
 use crate::entity::validate_entity_name_str;
 use crate::geometry::TopologyKind;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
@@ -189,7 +189,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         let mut topology_count = 0;
         let mut attribute_owners = AttributeOwnerCounts::default();
         check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
-        let mut measured = 1_u64;
         for mesh in input.logical_meshes() {
             let bytes = control
                 .run_copy_unit(|| {
@@ -204,7 +203,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 .map_err(GeometryAuthoringFailure::Control)??;
             lengths[NAMES] = checked_add(lengths[NAMES], bytes, "geometry name bytes")?;
             check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
-            measure_checkpoint(control, &mut measured)?;
         }
         let directory_name_bytes = lengths[NAMES];
         for primitive in input.primitives() {
@@ -240,7 +238,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 checked_sum([lengths[U32], indices, boundaries], "geometry u32 scalars")?;
             relations = checked_add(relations, material, "geometry relations")?;
             check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
-            measure_checkpoint(control, &mut measured)?;
         }
         let mut block_owners = input.primitives().iter();
         let mut block_owner_range = None;
@@ -268,7 +265,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 block_owner_range = Some((start, start + u64::from(range.count())));
                 secondary_started = false;
                 owner_has_names = false;
-                measure_checkpoint(control, &mut measured)?;
             }
             if block_owner_range
                 .is_some_and(|(start, end)| start <= index as u64 && (index as u64) < end)
@@ -294,14 +290,11 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             lengths[NAMES] = checked_add(lengths[NAMES], name_bytes, "geometry name bytes")?;
             relations = checked_add(relations, source_origin, "geometry relations")?;
             check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
-            measure_checkpoint(control, &mut measured)?;
         }
         geometry_capacities(lengths).map_err(|_| overflow("typed geometry capacity shape"))?;
         let (canonical_bytes, semantic_cells) =
             check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
-        if !measured.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
-            control.poll().map_err(GeometryAuthoringFailure::Control)?;
-        }
+        control.poll().map_err(GeometryAuthoringFailure::Control)?;
         Ok(Self {
             input,
             source_count,
@@ -1561,17 +1554,6 @@ fn check_limits(
         enforce_limit(limit, actual, maximum)?;
     }
     Ok((bytes, cells))
-}
-
-fn measure_checkpoint<C: CanonicalAuthoringControl>(
-    control: &mut C,
-    measured: &mut u64,
-) -> Result<(), GeometryAuthoringFailure<C::Error>> {
-    *measured += 1;
-    if measured.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
-        control.poll().map_err(GeometryAuthoringFailure::Control)?;
-    }
-    Ok(())
 }
 
 fn overflow(dimension: &'static str) -> GeometryAuthoringSemanticError {

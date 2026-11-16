@@ -7,9 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use baozi_core::{
-    AttributeData, DigestAlgorithm, EntityMetadataOwner, MorphDeltaData,
-    SCENE_VALIDATION_POLL_INTERVAL, SceneSnapshot, SceneSnapshotLimits, SourceObjectLocatorRef,
-    ValidatedScene,
+    AttributeData, DigestAlgorithm, EntityMetadataOwner, MorphDeltaData, SceneSnapshot,
+    SceneSnapshotLimits, SourceObjectLocatorRef, ValidatedScene,
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeDomain, AttributeSemantic,
@@ -37,14 +36,15 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_operation::{
-    CancellationOrigin, CancellationSignal, ControlCause, ProgressDecision, ProgressEvent,
+    CancellationOrigin, CancellationSignal, ControlCause, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS,
+    ProgressDecision, ProgressEvent,
 };
 
 const FORMAT: &str = "dev.baozi.test.checked-deformation";
 const PATH: &str = "models/mesh.checked-deformation";
 const SOURCE: &[u8] = b"independent deformation authoring";
 const OBJECT_DIGEST: [u8; 32] = [0x5a; 32];
-const VALIDATION_INFLUENCES: u32 = SCENE_VALIDATION_POLL_INTERVAL as u32 * 8;
+const VALIDATION_INFLUENCES: u32 = MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u32 * 8;
 const CANCEL_DURING_VALIDATION_POLL: usize = 12;
 
 #[derive(Debug, Clone, Copy)]

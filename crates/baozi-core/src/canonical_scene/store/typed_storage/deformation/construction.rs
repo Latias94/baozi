@@ -4,12 +4,12 @@ use std::fmt;
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::input::deformation::{
     DeformationAuthoringBatch, MorphDeltaPayloadAuthoring,
 };
 use crate::canonical_scene::store::production::{CanonicalAuthoringControl, Presence};
 use crate::canonical_scene::store::typed_storage::GeometryStorage;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::DeformationStorageShape;
 use super::{
@@ -87,18 +87,20 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             correction_count: 0,
             roots_and_selections: 0,
         };
-        let mut meter = DescriptorMeter { control, work: 0 };
         let mut shape = facts.check(limits)?;
         for &skin in input.skins() {
-            let (joints, binds, names, correction, root) = meter.unit(|| {
-                Ok((
-                    count(skin.joints().len(), "skin joints")?,
-                    count(skin.inverse_bind_matrices().len(), "inverse-bind matrices")?,
-                    name_length(skin.name())?,
-                    u64::from(skin.matrix_spaces().correction().is_some()),
-                    u64::from(matches!(skin.skeleton_root(), Presence::Present(_))),
-                ))
-            })?;
+            let (joints, binds, names, correction, root) = control
+                .run_copy_unit(|| {
+                    Ok((
+                        count(skin.joints().len(), "skin joints")?,
+                        count(skin.inverse_bind_matrices().len(), "inverse-bind matrices")?,
+                        name_length(skin.name())?,
+                        u64::from(skin.matrix_spaces().correction().is_some()),
+                        u64::from(matches!(skin.skeleton_root(), Presence::Present(_))),
+                    ))
+                })
+                .map_err(DeformationAuthoringFailure::Control)?
+                .map_err(DeformationAuthoringFailure::Semantic)?;
             facts.add_payload(0, joints)?;
             facts.add_payload(1, binds)?;
             facts.add_payload(2, names)?;
@@ -107,31 +109,39 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             shape = facts.check(limits)?;
         }
         for &definition in input.morph_target_definitions() {
-            let bytes = meter.unit(|| name_length(definition.name()))?;
+            let bytes = control
+                .run_copy_unit(|| name_length(definition.name()))
+                .map_err(DeformationAuthoringFailure::Control)?
+                .map_err(DeformationAuthoringFailure::Semantic)?;
             facts.add_payload(2, bytes)?;
             shape = facts.check(limits)?;
         }
         for &logical in input.logical_meshes() {
-            let weights =
-                meter.unit(|| count(logical.default_weights().len(), "default morph weights"))?;
+            let weights = control
+                .run_copy_unit(|| count(logical.default_weights().len(), "default morph weights"))
+                .map_err(DeformationAuthoringFailure::Control)?
+                .map_err(DeformationAuthoringFailure::Semantic)?;
             facts.add_payload(7, weights)?;
             shape = facts.check(limits)?;
         }
         for &primitive in input.primitives() {
-            let (offsets, influences, targets) = meter.unit(|| {
-                let (offsets, influences) = match primitive.influences() {
-                    Presence::Absent => (0, 0),
-                    Presence::Present(rows) => (
-                        count(rows.vertex_offsets().len(), "influence row offsets")?,
-                        count(rows.influences().len(), "influences")?,
-                    ),
-                };
-                Ok((
-                    offsets,
-                    influences,
-                    count(primitive.morph_targets().len(), "morph targets")?,
-                ))
-            })?;
+            let (offsets, influences, targets) = control
+                .run_copy_unit(|| {
+                    let (offsets, influences) = match primitive.influences() {
+                        Presence::Absent => (0, 0),
+                        Presence::Present(rows) => (
+                            count(rows.vertex_offsets().len(), "influence row offsets")?,
+                            count(rows.influences().len(), "influences")?,
+                        ),
+                    };
+                    Ok((
+                        offsets,
+                        influences,
+                        count(primitive.morph_targets().len(), "morph targets")?,
+                    ))
+                })
+                .map_err(DeformationAuthoringFailure::Control)?
+                .map_err(DeformationAuthoringFailure::Semantic)?;
             facts.add_payload(3, offsets)?;
             for column in 4..=6 {
                 facts.add_payload(column, influences)?;
@@ -139,21 +149,27 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             facts.add_rows(4, targets)?;
             shape = facts.check(limits)?;
             for &target in primitive.morph_targets() {
-                let deltas = meter.unit(|| count(target.deltas().len(), "morph deltas"))?;
+                let deltas = control
+                    .run_copy_unit(|| count(target.deltas().len(), "morph deltas"))
+                    .map_err(DeformationAuthoringFailure::Control)?
+                    .map_err(DeformationAuthoringFailure::Semantic)?;
                 facts.add_rows(5, deltas)?;
                 shape = facts.check(limits)?;
                 for &delta in target.deltas() {
-                    let (values, indices) = meter.unit(|| match delta.payload() {
-                        MorphDeltaPayloadAuthoring::Dense { values } => {
-                            Ok((count(values.len(), "morph delta values")?, 0))
-                        }
-                        MorphDeltaPayloadAuthoring::Sparse {
-                            indices, values, ..
-                        } => Ok((
-                            count(values.len(), "morph delta values")?,
-                            count(indices.len(), "morph sparse indices")?,
-                        )),
-                    })?;
+                    let (values, indices) = control
+                        .run_copy_unit(|| match delta.payload() {
+                            MorphDeltaPayloadAuthoring::Dense { values } => {
+                                Ok((count(values.len(), "morph delta values")?, 0))
+                            }
+                            MorphDeltaPayloadAuthoring::Sparse {
+                                indices, values, ..
+                            } => Ok((
+                                count(values.len(), "morph delta values")?,
+                                count(indices.len(), "morph sparse indices")?,
+                            )),
+                        })
+                        .map_err(DeformationAuthoringFailure::Control)?
+                        .map_err(DeformationAuthoringFailure::Semantic)?;
                     facts.add_payload(8, values)?;
                     facts.add_payload(9, indices)?;
                     shape = facts.check(limits)?;
@@ -161,23 +177,25 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
             }
         }
         for &instance in input.mesh_instances() {
-            let (weights, selection) = meter.unit(|| {
-                Ok((
-                    match instance.morph_weights() {
-                        Presence::Absent => 0,
-                        Presence::Present(weights) => {
-                            count(weights.len(), "instance morph weights")?
-                        }
-                    },
-                    u64::from(matches!(instance.skin(), Presence::Present(_))),
-                ))
-            })?;
+            let (weights, selection) = control
+                .run_copy_unit(|| {
+                    Ok((
+                        match instance.morph_weights() {
+                            Presence::Absent => 0,
+                            Presence::Present(weights) => {
+                                count(weights.len(), "instance morph weights")?
+                            }
+                        },
+                        u64::from(matches!(instance.skin(), Presence::Present(_))),
+                    ))
+                })
+                .map_err(DeformationAuthoringFailure::Control)?
+                .map_err(DeformationAuthoringFailure::Semantic)?;
             facts.add_payload(7, weights)?;
             facts.roots_and_selections = add(facts.roots_and_selections, selection)?;
             shape = facts.check(limits)?;
         }
-        meter
-            .control
+        control
             .poll()
             .map_err(DeformationAuthoringFailure::Control)?;
         Ok(Self {
@@ -297,32 +315,6 @@ impl Measurement {
             require_limit(limit, actual, maximum)?;
         }
         Ok(shape)
-    }
-}
-
-struct DescriptorMeter<'control, C> {
-    control: &'control mut C,
-    work: u64,
-}
-
-impl<C: CanonicalAuthoringControl> DescriptorMeter<'_, C> {
-    fn unit<T: Copy>(
-        &mut self,
-        action: impl Fn() -> Result<T, Semantic> + Copy,
-    ) -> Result<T, DeformationAuthoringFailure<C::Error>> {
-        let next = add(self.work, 1)?;
-        let result = self
-            .control
-            .run_copy_unit(action)
-            .map_err(DeformationAuthoringFailure::Control)?;
-        self.work = next;
-        let result = result?;
-        if next.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
-            self.control
-                .poll()
-                .map_err(DeformationAuthoringFailure::Control)?;
-        }
-        Ok(result)
     }
 }
 

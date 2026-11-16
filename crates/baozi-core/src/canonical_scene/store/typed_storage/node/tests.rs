@@ -678,7 +678,7 @@ fn compiler_control_failures_and_every_write_boundary_release_real_buffers() {
 }
 
 #[test]
-fn reversed_deep_and_wide_forests_have_linear_work_and_periodic_polling() {
+fn reversed_deep_and_wide_forests_have_linear_work() {
     for wide in [false, true] {
         let mut previous = 0;
         for count in [512_usize, 1024] {
@@ -704,7 +704,6 @@ fn reversed_deep_and_wide_forests_have_linear_work_and_periodic_polling() {
             .unwrap();
             assert_eq!(construction.canonical_order()[0], count - 1);
             assert_eq!(construction.canonical_index_by_local()[0], count as u32);
-            assert!(control.polls > 2);
             assert!(control.work <= 20 * count as u64);
             if previous != 0 {
                 assert!(control.work <= 2 * previous + 2);
@@ -715,7 +714,7 @@ fn reversed_deep_and_wide_forests_have_linear_work_and_periodic_polling() {
 }
 
 #[test]
-fn graph_scratch_limits_precede_growth_and_periodic_cancellation_releases_the_owner() {
+fn graph_scratch_limits_precede_growth() {
     let roots = [NodeLocalId::new(511)];
     let nodes: Vec<_> = (0..512)
         .map(|local| {
@@ -761,23 +760,7 @@ fn graph_scratch_limits_precede_growth_and_periodic_cancellation_releases_the_ow
         ))
     ));
     assert_eq!(denied.reserves, 0);
-    let mut control = Control {
-        stop_poll: Some(2),
-        ..Control::default()
-    };
-    let allocations = allocation_counter::measure(|| {
-        assert!(matches!(
-            compile(
-                Presence::Present(&roots),
-                &nodes,
-                SceneValidationLimits::default(),
-                &mut control
-            ),
-            Err(NodeAuthoringFailure::Control(Interrupted::Poll(2)))
-        ));
-    });
-    assert_eq!(control.work, crate::SCENE_VALIDATION_POLL_INTERVAL);
-    assert_eq!(control.live.get(), 0);
-    assert_eq!(allocations.count_current, 0);
-    assert_eq!(allocations.bytes_current, 0);
+    drop(construction);
+    assert_eq!(measured.live.get(), 0);
+    assert_eq!(measured.bytes.get(), 0);
 }

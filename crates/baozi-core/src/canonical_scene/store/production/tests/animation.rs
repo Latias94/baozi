@@ -215,7 +215,7 @@ fn inline_rates_and_optional_names_only_change_their_actual_bytes() {
 }
 
 #[test]
-fn descriptor_denial_and_cancellation_leave_no_live_allocation_or_reservation() {
+fn descriptor_denial_leaves_no_live_allocation_or_reservation() {
     let clips = [AnimationClipAuthoring::new(
         1,
         0.0,
@@ -223,32 +223,21 @@ fn descriptor_denial_and_cancellation_leave_no_live_allocation_or_reservation() 
         AuthoringRange::new(0, 0),
     ); 300];
     let input = AnimationAuthoringBatch::new(&clips, &[]);
-    for mut control in [
-        TestControl {
-            reject_work_after: Some(1),
-            ..TestControl::default()
-        },
-        TestControl {
-            cancel_on_poll: Some(2),
-            ..TestControl::default()
-        },
-    ] {
-        let allocations = allocation_counter::measure(|| {
-            assert!(matches!(
-                AnimationConstruction::measure(
-                    input,
-                    SceneValidationLimits::default(),
-                    &mut control
-                ),
-                Err(AnimationAuthoringFailure::Control(
-                    TestControlError::WorkRejected | TestControlError::Cancelled
-                ))
-            ));
-        });
-        assert!(control.work <= crate::SCENE_VALIDATION_POLL_INTERVAL);
-        assert_eq!(control.reserves, 0);
-        assert_eq!(control.live.get(), 0);
-        assert_eq!(allocations.count_current, 0);
-        assert_eq!(allocations.count_total, 0);
-    }
+    let mut control = TestControl {
+        reject_work_after: Some(1),
+        ..TestControl::default()
+    };
+    let allocations = allocation_counter::measure(|| {
+        assert!(matches!(
+            AnimationConstruction::measure(input, SceneValidationLimits::default(), &mut control),
+            Err(AnimationAuthoringFailure::Control(
+                TestControlError::WorkRejected
+            ))
+        ));
+    });
+    assert_eq!(control.work, 1);
+    assert_eq!(control.reserves, 0);
+    assert_eq!(control.live.get(), 0);
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.count_total, 0);
 }

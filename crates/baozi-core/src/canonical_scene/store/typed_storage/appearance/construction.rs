@@ -2,13 +2,13 @@
 
 use baozi_operation::StorePlanError;
 
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::input::ResourceSnapshotAuthoringTable;
 use crate::canonical_scene::store::production::input::appearance::{
     AppearanceAuthoringBatch, ImageAuthoring, ImagePayloadAuthoring,
 };
 use crate::canonical_scene::store::production::{CanonicalAuthoringControl, Presence};
 use crate::extension::ExtensionMediaType;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::AppearanceStoragePlan;
 use super::{
@@ -47,54 +47,62 @@ impl<'input> AppearanceConstruction<'input> {
         // Transform and strength occupy six inline numeric cells per binding.
         let mut semantic_cells = mul(rows[3], 6)?;
         let mut shape = check_shape(rows, payloads, semantic_cells, limits)?;
-        let mut meter = DescriptorMeter { control, work: 0 };
         for (image_index, &image) in input.images().iter().enumerate() {
-            let (image_bytes, text_bytes) = meter.unit(|| {
-                let (bytes, media) = resolve_image_payload(image_index, image, resource_snapshots)?;
-                Ok((
-                    length(bytes.len())?,
-                    match media {
-                        Presence::Absent => 0,
-                        Presence::Present(media) => length(media.as_str().len())?,
-                    },
-                ))
-            })?;
+            let (image_bytes, text_bytes) = control
+                .run_copy_unit(|| {
+                    let (bytes, media) =
+                        resolve_image_payload(image_index, image, resource_snapshots)?;
+                    Ok((
+                        length(bytes.len())?,
+                        match media {
+                            Presence::Absent => 0,
+                            Presence::Present(media) => length(media.as_str().len())?,
+                        },
+                    ))
+                })
+                .map_err(AppearanceAuthoringFailure::Control)?
+                .map_err(AppearanceAuthoringFailure::Semantic)?;
             payloads[0] = add(payloads[0], image_bytes)?;
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, add(image_bytes, text_bytes)?)?;
             shape = check_shape(rows, payloads, semantic_cells, limits)?;
         }
         for binding in input.bindings() {
-            let text_bytes = meter.unit(|| {
-                binding
-                    .semantics()
-                    .source_key()
-                    .map_or(Ok(0), |key| length(key.as_str().len()))
-            })?;
+            let text_bytes = control
+                .run_copy_unit(|| {
+                    binding
+                        .semantics()
+                        .source_key()
+                        .map_or(Ok(0), |key| length(key.as_str().len()))
+                })
+                .map_err(AppearanceAuthoringFailure::Control)?
+                .map_err(AppearanceAuthoringFailure::Semantic)?;
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, text_bytes)?;
             shape = check_shape(rows, payloads, semantic_cells, limits)?;
         }
         for material in input.materials() {
-            let (text_bytes, numeric_cells) = meter.unit(|| {
-                let semantics = material.semantics();
-                Ok((
-                    match material.name() {
-                        Presence::Absent => 0,
-                        Presence::Present(name) => length(name.len())?,
-                    },
-                    add(
-                        semantics.factors().semantic_cell_count(),
-                        u64::from(semantics.alpha_mode().mask_cutoff().is_some()),
-                    )?,
-                ))
-            })?;
+            let (text_bytes, numeric_cells) = control
+                .run_copy_unit(|| {
+                    let semantics = material.semantics();
+                    Ok((
+                        match material.name() {
+                            Presence::Absent => 0,
+                            Presence::Present(name) => length(name.len())?,
+                        },
+                        add(
+                            semantics.factors().semantic_cell_count(),
+                            u64::from(semantics.alpha_mode().mask_cutoff().is_some()),
+                        )?,
+                    ))
+                })
+                .map_err(AppearanceAuthoringFailure::Control)?
+                .map_err(AppearanceAuthoringFailure::Semantic)?;
             payloads[1] = add(payloads[1], text_bytes)?;
             semantic_cells = add(semantic_cells, add(text_bytes, numeric_cells)?)?;
             shape = check_shape(rows, payloads, semantic_cells, limits)?;
         }
-        meter
-            .control
+        control
             .poll()
             .map_err(AppearanceAuthoringFailure::Control)?;
         Ok(Self {
@@ -151,32 +159,6 @@ impl<'input> AppearanceConstruction<'input> {
             },
         )?;
         resolve_image_payload(image, authored, self.resource_snapshots)
-    }
-}
-
-struct DescriptorMeter<'control, C> {
-    control: &'control mut C,
-    work: u64,
-}
-
-impl<C: CanonicalAuthoringControl> DescriptorMeter<'_, C> {
-    fn unit<T: Copy>(
-        &mut self,
-        action: impl Fn() -> Result<T, AppearanceAuthoringSemanticError> + Copy,
-    ) -> Result<T, AppearanceAuthoringFailure<C::Error>> {
-        let next = add(self.work, 1)?;
-        let result = self
-            .control
-            .run_copy_unit(action)
-            .map_err(AppearanceAuthoringFailure::Control)?;
-        self.work = next;
-        let result = result.map_err(AppearanceAuthoringFailure::Semantic)?;
-        if next.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
-            self.control
-                .poll()
-                .map_err(AppearanceAuthoringFailure::Control)?;
-        }
-        Ok(result)
     }
 }
 

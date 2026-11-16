@@ -2,6 +2,7 @@
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationAuthoringFailure, AnimationAuthoringLimit,
     AnimationAuthoringSemanticError, AnimationChannelAuthoring, AnimationClipAuthoring,
@@ -16,7 +17,6 @@ use crate::canonical_scene::store::typed_storage::build::{
 use crate::canonical_scene::store::typed_storage::deformation::DeformationStorage;
 use crate::entity::{EntityNameError, MAX_ENTITY_NAME_BYTES};
 use crate::math::Quat;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::*;
 
@@ -73,7 +73,6 @@ impl<'input> AnimationConstruction<'input> {
             "animation channels",
         )?);
         check_limits(lengths, limits)?;
-        let mut measured = 0_u64;
         for clip in input.clips() {
             let name_bytes = control
                 .run_copy_unit(|| {
@@ -87,10 +86,6 @@ impl<'input> AnimationConstruction<'input> {
                 })
                 .map_err(AnimationAuthoringFailure::Control)??;
             lengths[NAMES] = checked_add(lengths[NAMES], name_bytes, "animation name bytes")?;
-            measured += 1;
-            if measured.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
-                control.poll().map_err(AnimationAuthoringFailure::Control)?;
-            }
         }
         for channel in input.channels() {
             let payloads = control
@@ -117,10 +112,6 @@ impl<'input> AnimationConstruction<'input> {
                 .map_err(AnimationAuthoringFailure::Control)??;
             for (output, count) in lengths[TIMES..NAMES].iter_mut().zip(payloads) {
                 *output = checked_add(*output, count, "animation scalar count")?;
-            }
-            measured += 1;
-            if measured.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
-                control.poll().map_err(AnimationAuthoringFailure::Control)?;
             }
         }
         let (canonical_bytes, semantic_cells) = check_limits(lengths, limits)?;

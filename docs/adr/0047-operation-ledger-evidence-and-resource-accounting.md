@@ -606,6 +606,16 @@ amounts, weighted control costs, semantic errors and action/poll ordering are un
 A narrowed invocation allowance also covers its subsequent real completion work and is never
 restored to a looser ceiling.
 
+Core authoring also uses that original operation's shared weighted cancellation cadence.
+Per-domain descriptor/node/shape counters and periodic polls are removed, along with the
+duplicate public `SCENE_VALIDATION_POLL_INTERVAL` constant; the policy remains in Operation's
+`MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS`. Actual action admission/completion, entry, scratch and
+successful-exit checkpoints remain. An observed runtime failure wins; otherwise a completed
+action's semantic rejection returns before a later poll. This deliberately replaces node/profile's
+former local-256 poll-before-semantic ordering. Final completion still observes requested
+cancellation, preserves original semantic detail and the existing first-trusted-cause rule, and
+withholds output. No post-error poll or second counter emulates the retired schedule.
+
 Selected's private `graph::construct_scene_edit` constructor owns the source-bound
 `GeometrySelectionPlan` writes and changed-domain staging. Attribute declarations carry their
 own optional direct source reference; surviving descriptors retain it and generated fields have

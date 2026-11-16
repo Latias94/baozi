@@ -173,4 +173,4 @@ pub use scene_space::{
 pub use space_conversion::{
     ConventionValue, NumericConversionError, SourceSpaceError, TargetSpace,
 };
-pub use validation_control::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
+pub use validation_control::SceneValidationLimits;

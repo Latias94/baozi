@@ -4,12 +4,12 @@ use std::mem::size_of;
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
     CanonicalAuthoringControl, ProfileAuthoringBatch, ResourceIdentityStability,
 };
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 use crate::provenance::SourceObjectLocator;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::{MetadataStoragePlan, ProfileStatePlan, SourceStoragePlan};
 use super::*;
@@ -34,65 +34,70 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         limits: SceneValidationLimits,
         control: &mut C,
     ) -> Result<Self, ProfileAuthoringFailure<C::Error>> {
-        let mut meter = DescriptorMeter { control, work: 0 };
-        meter
-            .control
-            .poll()
-            .map_err(ProfileAuthoringFailure::Control)?;
-        let mut rows = meter.unit(|| {
-            Ok([
-                domain(input.resources().len(), "observed resources")?,
-                domain(input.source_identities().len(), "source identities")?,
-                0,
-            ])
-        })?;
+        control.poll().map_err(ProfileAuthoringFailure::Control)?;
+        let mut rows = control
+            .run_copy_unit(|| {
+                Ok([
+                    domain(input.resources().len(), "observed resources")?,
+                    domain(input.source_identities().len(), "source identities")?,
+                    0,
+                ])
+            })
+            .map_err(ProfileAuthoringFailure::Control)?
+            .map_err(ProfileAuthoringFailure::Semantic)?;
         let origins = domain(input.source_origins().len(), "source origins")?;
         let mut cells = 0;
         for resource in input.resources() {
-            let (text, logical) = meter.unit(|| {
-                let identity = length(resource.identity().as_str().len())?;
-                match resource.stability() {
-                    ResourceIdentityStability::Stable { owner, schema, .. } => {
-                        let text = sum([
-                            identity,
-                            length(owner.as_str().len())?,
-                            length(schema.as_str().len())?,
-                        ])?;
-                        Ok((text, add(text, 4)?))
+            let (text, logical) = control
+                .run_copy_unit(|| {
+                    let identity = length(resource.identity().as_str().len())?;
+                    match resource.stability() {
+                        ResourceIdentityStability::Stable { owner, schema, .. } => {
+                            let text = sum([
+                                identity,
+                                length(owner.as_str().len())?,
+                                length(schema.as_str().len())?,
+                            ])?;
+                            Ok((text, add(text, 4)?))
+                        }
+                        ResourceIdentityStability::SessionOpaque(_) => {
+                            Ok((identity, add(identity, 2)?))
+                        }
                     }
-                    ResourceIdentityStability::SessionOpaque(_) => {
-                        Ok((identity, add(identity, 2)?))
-                    }
-                }
-            })?;
+                })
+                .map_err(ProfileAuthoringFailure::Control)?
+                .map_err(ProfileAuthoringFailure::Semantic)?;
             rows[2] = add(rows[2], text)?;
             cells = add(cells, logical)?;
         }
         for source in input.source_identities() {
-            let (text, logical) = meter.unit(|| {
-                let format = length(source.format().as_str().len())?;
-                let display = source
-                    .display_name()
-                    .map_or(Ok(0), |name| length(name.as_str().len()))?;
-                let (locator_text, locator_cells) = match source.locator() {
-                    SourceObjectLocator::Indexed { .. } => (0, 9),
-                    SourceObjectLocator::Structural(locator) => {
-                        let values = u64::from(locator.wide_value_count());
-                        (0, add(2, mul(values, 8)?)?)
-                    }
-                    SourceObjectLocator::Namespaced(locator) => {
-                        let text = add(
-                            length(locator.schema_id().name().as_str().len())?,
-                            length(locator.value().as_str().len())?,
-                        )?;
-                        (text, add(5, text)?)
-                    }
-                };
-                Ok((
-                    sum([format, display, locator_text])?,
-                    sum([format, display, locator_cells, 4])?,
-                ))
-            })?;
+            let (text, logical) = control
+                .run_copy_unit(|| {
+                    let format = length(source.format().as_str().len())?;
+                    let display = source
+                        .display_name()
+                        .map_or(Ok(0), |name| length(name.as_str().len()))?;
+                    let (locator_text, locator_cells) = match source.locator() {
+                        SourceObjectLocator::Indexed { .. } => (0, 9),
+                        SourceObjectLocator::Structural(locator) => {
+                            let values = u64::from(locator.wide_value_count());
+                            (0, add(2, mul(values, 8)?)?)
+                        }
+                        SourceObjectLocator::Namespaced(locator) => {
+                            let text = add(
+                                length(locator.schema_id().name().as_str().len())?,
+                                length(locator.value().as_str().len())?,
+                            )?;
+                            (text, add(5, text)?)
+                        }
+                    };
+                    Ok((
+                        sum([format, display, locator_text])?,
+                        sum([format, display, locator_cells, 4])?,
+                    ))
+                })
+                .map_err(ProfileAuthoringFailure::Control)?
+                .map_err(ProfileAuthoringFailure::Semantic)?;
             rows[2] = add(rows[2], text)?;
             cells = add(cells, logical)?;
         }
@@ -105,18 +110,21 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         let mut pools = [0; 7];
         let mut metadata_bytes = 0;
         for entry in input.metadata().entries() {
-            let (lanes, bytes) = meter.unit(|| {
-                let key = length(entry.key().as_str().len())?;
-                require_limit(
-                    ProfileAuthoringLimit::MetadataKeyBytes,
-                    key,
-                    length(limits.max_metadata_key_bytes())?,
-                )?;
-                let mut lanes = metadata_lanes(entry.value(), limits)?;
-                lanes[0] = add(lanes[0], key)?;
-                let bytes = lane_bytes(lanes)?;
-                Ok((lanes, bytes))
-            })?;
+            let (lanes, bytes) = control
+                .run_copy_unit(|| {
+                    let key = length(entry.key().as_str().len())?;
+                    require_limit(
+                        ProfileAuthoringLimit::MetadataKeyBytes,
+                        key,
+                        length(limits.max_metadata_key_bytes())?,
+                    )?;
+                    let mut lanes = metadata_lanes(entry.value(), limits)?;
+                    lanes[0] = add(lanes[0], key)?;
+                    let bytes = lane_bytes(lanes)?;
+                    Ok((lanes, bytes))
+                })
+                .map_err(ProfileAuthoringFailure::Control)?
+                .map_err(ProfileAuthoringFailure::Semantic)?;
             for (pool, count) in pools.iter_mut().zip(lanes) {
                 *pool = add(*pool, count)?;
             }
@@ -169,10 +177,7 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         ] {
             require_limit(limit, actual, maximum)?;
         }
-        meter
-            .control
-            .poll()
-            .map_err(ProfileAuthoringFailure::Control)?;
+        control.poll().map_err(ProfileAuthoringFailure::Control)?;
         Ok(Self {
             input,
             owners,
@@ -213,31 +218,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
     }
     pub(in crate::canonical_scene::store) const fn state_plan(&self) -> ProfileStatePlan {
         self.state
-    }
-}
-
-struct DescriptorMeter<'a, C> {
-    control: &'a mut C,
-    work: u64,
-}
-
-impl<C: CanonicalAuthoringControl> DescriptorMeter<'_, C> {
-    fn unit<T: Copy>(
-        &mut self,
-        action: impl Fn() -> Result<T, ProfileAuthoringSemanticError> + Copy,
-    ) -> Result<T, ProfileAuthoringFailure<C::Error>> {
-        let next = add(self.work, 1)?;
-        let result = self
-            .control
-            .run_copy_unit(action)
-            .map_err(ProfileAuthoringFailure::Control)?;
-        self.work = next;
-        if next.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {
-            self.control
-                .poll()
-                .map_err(ProfileAuthoringFailure::Control)?;
-        }
-        result.map_err(ProfileAuthoringFailure::Semantic)
     }
 }
 
