@@ -21,6 +21,16 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
 **Current source authority, 2026-11-16:** The
+[resource-owner qualification](../reviews/2026-11-16-primary-resource-qualification.md) covers
+runtime `c95d8e7d`, ordinary SHA-256 `5b9ebbfc…`, with two original 110-path rounds, five RSS
+cases and ten actual archives/441 exact Rust members. Every original oracle passes. Four
+identities exceed 3x in both rounds: OBJ1 Prepare file/memory, STL1 memory Import and STL1
+memory Pipeline. All five RSS ratios pass; GLB32 and STL1024 remain above 1.2x. Current
+runtime hashes, behavior checks and actual archive bytes are verified. The paired GLB32
+Extract regression remains documented and unattributed. U9 and the parent goal remain active
+and unachieved.
+
+**Previous bounded-text source authority, 2026-11-16:** The
 [bounded-text qualification](../reviews/2026-11-16-bounded-text-qualification.md) covers runtime
 `66e680f3`, ordinary SHA-256 `aaa88eff…`, with two complete 110-path rounds, five RSS cases and
 ten actual archives/441 exact Rust members. All original oracles pass. Timing still has three
@@ -40,8 +50,9 @@ skips, 29 docs, strict workspace checks and independent consumers pass. Two reve
 comparisons record one qualifying gain, OBJ16384 Import, and one qualifying regression, GLB32
 Extract (+1.2500/+1.0830 us). A valid native extraction pair has identical main instructions
 and zero code faults in both; ordinary regression remains unattributed and is retained explicitly
-with the ownership change. No speedup or principal latency repair is claimed. Full qualification
-above still belongs to `66e680f3` until refreshed for the new accepted source.
+with the ownership change. No speedup or principal latency repair is claimed. The subsequent
+current-source qualification at the top of this plan supersedes `66e680f3` as authority and
+retains all remaining failures.
 
 **Previous complete source authority, 2026-11-16:** The
 [renewed root-cause review](../reviews/2026-11-16-root-reassessment.md) qualifies runtime

@@ -125,4 +125,7 @@ source hashes, verification, build, four ordinary reports and native pair. An in
 inefficient XML projection was interrupted and recomputed from the untouched exports using
 one image index; no recorder was rerun and no sample replaced. The parent U1–U9 goal remains
 active. Full 110-path/RSS/archive authority still belongs to the preceding identified
-`66e680f3` source until final qualification is refreshed for a new accepted runtime.
+`66e680f3` source at implementation closure. The subsequent
+[current-source qualification](2026-11-16-primary-resource-qualification.md) completes those
+observations for committed runtime `c95d8e7d`, retaining all four repeated timing failures
+and the earlier paired extraction regression.
