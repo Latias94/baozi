@@ -36,6 +36,14 @@ pass. Neither the original timing goal nor the 1.2x aspiration is met;
 R10/U9 and the parent goal remain active. Attribute the remaining paths on
 this exact executable; historical native observations retain their own identities.
 
+The [current STL native follow-up](../reviews/2026-11-17-closed-writer-stl-attribution.md)
+now observes runtime `971c3f05` directly: 97,111 versus 85,477 instructions
+and 41 versus three main code-fault pages in one qualified original call
+per engine, with both original oracles and zero endpoint gaps. These are
+diagnostic counts, not ordinary latency savings or an isolated cost for
+the deleted protocol. Existing native scheduling findings remain tied to
+their older captures. The current ordinary timing failures stay open.
+
 **Closed-writer contract, 2026-11-17:** The
 [closed-writer change](../reviews/2026-11-17-closed-factory-writers.md) removes
 only the exact factory leaf's recovery state for a writer suppressing control
