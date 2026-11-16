@@ -46,6 +46,17 @@ are summed once per interval; inclusive subtrees overlap and are not added.
 VM fault addresses are distinct, each 16,384 bytes, and intersect the actual
 main-image `__TEXT,__text` section.
 
+The same existing traces also expose thread-state, cpu-state and context-switch
+tables. Export them without another recording and intersect them with each
+verified endpoint. Both current Baozi and Assimp run throughout on **CPU 9
+(P Core), Default priority 31**, with no context switch inside either endpoint.
+The two table views independently cover each complete interval. Different
+P/E-core placement or descheduling therefore does not explain these two native
+observations. This does not establish scheduling equivalence across the separate
+ordinary timing campaigns, and no affinity, priority or clock is changed.
+Machine-local `current-stl-scheduler-20261117-*` retains the actual schemas and
+qualified overlaps.
+
 ## What executes and faults
 
 | One original diagnostic Import | Current Baozi | Assimp | Retired shared candidate |
