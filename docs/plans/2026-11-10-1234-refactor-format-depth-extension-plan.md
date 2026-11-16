@@ -20,7 +20,21 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current inline factory consolidation, 2026-11-17:** The
+**Current closed-writer contract, 2026-11-17:** The
+[closed-writer change](../reviews/2026-11-17-closed-factory-writers.md) removes
+only the exact factory leaf's recovery state for a writer suppressing control
+errors or catching Core action panics. Actual closed Core writers propagate
+failures; supported extensions retain their real boundaries. Work/capacity
+admission, completed prefixes, first trusted causes, output-host latching,
+event state, root cleanup and failed-edit preservation remain. Workspace
+2,907/six skips, 29 docs, strict/consumer/fuzz/fmt checks pass. Two reversed
+original 32-memory comparisons pass all oracles with zero qualifying gains
+or regressions; GLB32 Extract's nominal 1.0620/1.3540-microsecond increases
+remain explicit. Keep this complete protocol deletion for its prespecified
+product simplification, without a speedup or equivalence claim. Current-source
+full-110/RSS/package qualification follows; R10/U9 and the parent goal remain active.
+
+**Preceding inline factory consolidation, 2026-11-17:** The
 [geometry](../reviews/2026-11-17-geometry-one-envelope.md) and
 [Appearance](../reviews/2026-11-17-appearance-one-envelope.md) changes combine
 actual inline fields under their existing pending root without a replacement
@@ -30,9 +44,9 @@ consumers and fuzz checks. Its two reversed 32-memory comparisons record one
 qualifying gain, OBJ16384 Import (2,360.6875/2,437.9380 to
 2,245.4375/2,282.7295 microseconds), and zero qualifying regressions; the
 removed wrapper's exclusive cost is not established. Small-model differences
-remain. Current-source full-110/RSS/package qualification follows resolution
-of one bounded internal closed-writer contract retirement, avoiding duplicate
-final campaigns. The preceding complete source authority is
+remain. Current-source full-110/RSS/package qualification covers these
+consolidations together with the closed-writer retirement above, avoiding
+duplicate final campaigns. The preceding complete source authority is
 [89ff7ea9](../reviews/2026-11-16-sparse-selected-qualification.md);
 these paired comparisons do not replace it. R10/U9 and the parent goal remain active.
 

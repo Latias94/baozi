@@ -9,19 +9,26 @@ use crate::concrete_store::output::{
 use crate::ledger::ObservedWork;
 use crate::retained::ExecutionOrdinaryStorage;
 
-fn reject_output_work<D: Clone>(
+fn record_output_failure<D>(
     failure: &Cell<Option<PreparationFailureCode>>,
-    sticky: &mut Option<StoreRuntimeError<D>>,
-    cause: StoreRuntimeError<D>,
-) -> StoreWorkError<D> {
+    cause: &StoreRuntimeError<D>,
+) {
     record(
         failure,
-        match &cause {
+        match cause {
             StoreRuntimeError::Control(cause) => PreparationFailureCode::from_control(cause),
             StoreRuntimeError::Ledger(_) => PreparationFailureCode::ledger(),
             _ => PreparationFailureCode::product_graph(0x544f_5554),
         },
     );
+}
+
+fn reject_output_work<D: Clone>(
+    failure: &Cell<Option<PreparationFailureCode>>,
+    sticky: &mut Option<StoreRuntimeError<D>>,
+    cause: StoreRuntimeError<D>,
+) -> StoreWorkError<D> {
+    record_output_failure(failure, &cause);
     StoreWorkError::from_runtime(sticky.get_or_insert(cause).clone())
 }
 
@@ -40,6 +47,9 @@ pub struct StoreOutputExecution<
 }
 
 /// Exact admitted work for one physical typed retained allocation.
+///
+/// Closed Core writers must propagate control errors and let action unwinds reach the output root.
+/// Continuing after suppressing a control error or catching an action unwind is unsupported.
 pub struct StoreOutputStorageBuildControl<
     'borrow,
     'op,
@@ -50,9 +60,7 @@ pub struct StoreOutputStorageBuildControl<
 > {
     row: Option<ObservedWork<'borrow>>,
     ordinary: &'borrow mut ExecutionOrdinaryStorage<'op, O, PP, U, D>,
-    sticky: &'borrow mut Option<StoreRuntimeError<D>>,
     strings_remaining: u64,
-    action_pending: bool,
 }
 
 impl<
@@ -63,7 +71,8 @@ impl<
 > StoreOutputStorageBuildControl<'_, '_, O, PP, U, D>
 {
     fn reject(&mut self, cause: StoreRuntimeError<D>) -> StoreWorkError<D> {
-        reject_output_work(self.ordinary.failure, self.sticky, cause)
+        record_output_failure(self.ordinary.failure, &cause);
+        StoreWorkError::from_runtime(cause)
     }
 
     pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<D>> {
@@ -86,12 +95,6 @@ impl<
         string_bytes: u16,
         action: impl FnOnce() -> R,
     ) -> Result<R, StoreWorkError<D>> {
-        if let Some(cause) = &self.sticky {
-            return Err(StoreWorkError::from_runtime(cause.clone()));
-        }
-        if self.action_pending {
-            return Err(self.reject(StoreRuntimeError::BuilderPanicked));
-        }
         if self.strings_remaining < u64::from(string_bytes)
             || self
                 .row
@@ -103,14 +106,11 @@ impl<
         if let Err(cause) = self.ordinary.before_action(max_cost) {
             return Err(self.reject(map_execution_error(cause)));
         }
-        // A builder may catch the action's unwind; it must not regain success eligibility.
-        self.action_pending = true;
         let value = action();
         self.row
             .as_mut()
             .expect("the factory owns its admitted row throughout the action")
             .complete_units(u64::from(amount));
-        self.action_pending = false;
         if let Err(cause) = self.ordinary.completed_action(max_cost) {
             return Err(self.reject(map_execution_error(cause)));
         }
@@ -377,16 +377,9 @@ impl<
         let mut control = StoreOutputStorageBuildControl {
             row,
             ordinary: &mut parts.ordinary,
-            sticky: &mut self.sticky,
             strings_remaining: semantic_bytes,
-            action_pending: false,
         };
         let result = build(prepared, &mut control);
-        if control.action_pending {
-            let cause = control.reject(StoreRuntimeError::BuilderPanicked);
-            drop(result);
-            return Err(StoreOutputStorageBuildError::Runtime(cause.into()));
-        }
         if result.is_ok()
             && (control.row.as_ref().is_some_and(|row| row.remaining() != 0)
                 || control.strings_remaining != 0)

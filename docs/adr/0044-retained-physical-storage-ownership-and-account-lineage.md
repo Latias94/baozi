@@ -83,8 +83,10 @@ An allocator result outside the original envelope rejects the complete root. Agg
 ceilings, simultaneous live/peak accounting and coexistence with scratch, IO and evidence remain.
 
 Fresh construction and Selected/Space edits use this same final-output builder. Its original
-preparation, semantic-byte charges, work forecasts, action prefixes, bounded control, sticky causes,
-caught-action-panic ineligibility and exact exhaustion remain. Shared header allocation stays fallible,
+preparation, semantic-byte charges, work forecasts, action prefixes, bounded control, output-host
+failure latch and exact exhaustion remain. Closed Core writers propagate control errors and let
+action unwinds reach the output-root catch. The leaf provides no recovery or detailed-error replay
+after a writer suppresses a control failure or catches an action unwind. Shared header allocation stays fallible,
 with its actual layout admitted. Physical allocation-count quotas remain removed; expected capacity,
 layout, allocation and invocation-limit failures retain their typed causes.
 

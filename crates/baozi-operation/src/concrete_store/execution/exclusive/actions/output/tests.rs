@@ -454,32 +454,6 @@ fn builder_returned_rejection_keeps_planned_attempts_and_only_the_returned_prefi
 }
 
 #[test]
-fn builder_caught_action_panic_cannot_resume_or_publish() {
-    for retry in [true, false] {
-        let mut retried = false;
-        let (result, counters) =
-            run_builder_case(u64::MAX, OperationControl::default(), |storage| {
-                storage
-                    .build_inline::<(), Infallible, 0>([], 2, 0, |control| {
-                        control.run_unit(|| ())?;
-                        let caught = catch_unwind(AssertUnwindSafe(|| {
-                            let _ = control.run_unit::<()>(|| panic!("caught builder action"));
-                        }));
-                        assert!(caught.is_err());
-                        if retry {
-                            let _ = control.run_unit(|| retried = true);
-                        }
-                        Ok(((), 0))
-                    })
-                    .map_err(StoreOutputStorageBuildError::into_runtime)
-            });
-        assert_eq!(result, Err(StoreRuntimeError::BuilderPanicked));
-        assert!(!retried);
-        assert_eq!(counters, (2, 1));
-    }
-}
-
-#[test]
 fn builder_preparation_failure_does_not_admit_the_build_envelope() {
     let mut built = false;
     let (_, counters) = run_builder_case(u64::MAX, OperationControl::default(), |storage| {
@@ -693,8 +667,6 @@ fn builder_cancellation_uses_the_invocations_shared_256_cost_credit() {
                             completed += 1;
                             token.cancel();
                         }) {
-                            let later = control.run_unit(|| completed += 1).unwrap_err();
-                            assert_eq!(cause, later);
                             assert_eq!(polls.load(Ordering::SeqCst), before + 1);
                             return Err(cause.into());
                         }
@@ -712,7 +684,7 @@ fn builder_cancellation_uses_the_invocations_shared_256_cost_credit() {
 }
 
 #[test]
-fn builder_panics_preserve_the_completed_prefix_and_drop_payload_before_refund() {
+fn builder_panics_and_cancellation_keep_prefix_and_drop_payload_before_refund() {
     struct PartialPayload<'a> {
         values: Vec<u8>,
         ledger: LedgerTestProbe<TestDimension>,
@@ -775,8 +747,9 @@ fn builder_panics_preserve_the_completed_prefix_and_drop_payload_before_refund()
                             if prior_cancellation {
                                 let cause = control.run_unit(|| completed += 1).unwrap_err();
                                 assert!(cause.control_cause().is_some());
-                                original_control = Some(StoreRuntimeError::from(cause));
-                                panic!("builder panic after its original control rejection");
+                                let cause = StoreRuntimeError::from(cause);
+                                original_control = Some(cause.clone());
+                                return Err(cause.into());
                             }
                             for _ in 0..2 {
                                 control.run_unit(|| {

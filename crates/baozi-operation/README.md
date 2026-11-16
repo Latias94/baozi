@@ -32,6 +32,9 @@ factory extends the pending root's original reservation before preparation or al
 replaces only its own envelope with its checked actual contribution. Nested child contributions
 remain in that same total. The original preparation, semantic-byte charges, work forecasts,
 completed prefixes, bounded control and exact exhaustion remain in force.
+Final-storage writers are closed Core code: they must propagate every control error and let
+action unwinds reach the existing output-root catch. Suppressing an error or catching an action
+unwind and continuing has no recovery or detailed-error replay guarantee.
 Domain values are ordinary inline data; `SharedOutputStorage<T>` uses a fallible ordinary `Arc<T>`
 allocation with its actual header layout admitted. Sharing an existing immutable allocation clones
 its ordinary Arc without a new capacity charge, numerical action or control service. Real factory

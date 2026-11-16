@@ -265,10 +265,13 @@ preserving the existing error order.
 
 After preparation, a retained-storage factory admits its exact work forecast and exclusively loans
 the actual consumed counter to its local build control. Each returned action transfers one remaining
-unit to consumed work. Error or unwind discards only the outstanding eligibility, preserving attempts
-and the completed prefix. Successful return requires no unfinished action and exact exhaustion of
-both work and semantic-string forecasts. A builder that catches an action panic remains ineligible
-for success. Returned capacities still reconcile against the original admitted byte envelope.
+unit to consumed work. Error or escaping unwind discards only the outstanding eligibility, preserving
+attempts and the completed prefix. Successful return requires exact exhaustion of both work and
+semantic-string forecasts. Closed Core writers propagate control failures and let action unwinds
+reach the existing output-root catch. The leaf has no pending-action marker or detailed-error replay
+contract for a writer that suppresses these failures. Immediate global failure recording and the
+output host's original error latch remain. Returned capacities still reconcile against the original
+admitted byte envelope.
 
 Asset snapshot byte admission grants reusable payload capacity within the operation. Legal short
 reads consume only observed bytes and carry unused admitted capacity into later reads without
@@ -327,7 +330,9 @@ before preparation or allocation. Success substitutes checked actual backing/hea
 that envelope, preserving nested child contributions to the same total. Real live/peak values and
 aggregate/dimension ceilings include overlap with independent scratch, IO and evidence. The original
 semantic-byte charges, source preparation, admitted work forecasts, action prefixes, bounded control,
-sticky causes, caught-action-panic ineligibility and exact exhaustion remain in the common factory body.
+output-host failure latch and exact exhaustion remain in the common factory body. Closed Core writers
+propagate errors and let action unwinds reach the existing root catch; leaf-level continuation after
+suppressing a control error or catching an action unwind has no recovery guarantee.
 
 Scene domain headers are ordinary inline values. Immutable fields use fallible
 `SharedOutputStorage<T>` backed by ordinary `Arc<T>` with its actual header layout admitted to the
@@ -724,13 +729,13 @@ Negative:
 | Metric | Target | Measurement |
 | --- | --- | --- |
 | Failed admission side effects | zero action calls and zero consumed units | exact-limit and one-short tests |
-| Panic prefix | consumed equals the exact normally returned prefix | caught-panic action tests |
+| Panic prefix | consumed equals the exact normally returned prefix | escaping-action panic and root cleanup tests |
 | Cancellation prefix | last completed chunk is retained and next action is not run | chunk-boundary cancellation tests |
 | Live release | private live and reservation state permits reuse only after actual owner destruction | allocation/drop-order tests |
 | Peak accuracy | peak equals the greatest simultaneously owned admitted capacity | staged allocation tests |
 | Semantic envelope | actual consumed work equals the sealed description on success | canonical construction/validation tests |
 | Region ownership | work/control cannot escape or cross threads; session-bound containers can leave a region | compile-fail and compile-pass capability tests |
-| Observed host completion | unmatched events, unexhausted forecasts and caught action panics cannot yield success | event, factory and finalization contract tests |
+| Observed host completion | unmatched events and unexhausted forecasts cannot yield success; closed writers propagate failures to the root | event, factory, root cleanup and finalization tests |
 | Container lifetime | same-session growth remains admitted; foreign-session growth has no allocation side effects; payload drops before reservation | metered-storage identity, growth, and drop tests |
 | Ownership/evidence separation | each candidate keeps one root attribution; ordinary completed fields and independent evidence keep their real lifetimes | root-cleanup, independent-lease and multi-generation tests |
 | Terminal availability | every finalizable operation returns original scalar observations; local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |

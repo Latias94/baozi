@@ -23,8 +23,10 @@ pub use concrete_store::{
 ///
 /// These cross-crate adapters retain Baozi's concrete storage fields. They are not an owning
 /// plugin API and provide no quarantine contract for arbitrary payload destructors or escaped
-/// unbound builder allocations. Closed builders keep partial ownership local. Real control,
-/// IO and evidence-producer extensions are disposed at their own explicit boundaries.
+/// unbound builder allocations. Closed Core writers keep partial ownership local, propagate
+/// every control error and let action unwinds reach the existing output-root catch. Continuing
+/// after suppressing a control error or catching an action unwind has no recovery guarantee.
+/// Real control, IO and evidence-producer extensions are disposed at their own explicit boundaries.
 #[doc(hidden)]
 pub mod __retained_store_integration {
     pub mod authority {
