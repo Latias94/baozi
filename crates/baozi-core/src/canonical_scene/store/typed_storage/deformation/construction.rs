@@ -9,7 +9,7 @@ use crate::canonical_scene::store::production::input::deformation::{
 };
 use crate::canonical_scene::store::production::{CanonicalAuthoringControl, Presence};
 use crate::canonical_scene::store::typed_storage::GeometryStorage;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
+use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::DeformationStorageShape;
 use super::{
@@ -313,7 +313,7 @@ impl<C: CanonicalAuthoringControl> DescriptorMeter<'_, C> {
         let next = add(self.work, 1)?;
         let result = self
             .control
-            .run_copy_unit(SceneValidationWork::Traversal, action)
+            .run_copy_unit(action)
             .map_err(DeformationAuthoringFailure::Control)?;
         self.work = next;
         let result = result?;

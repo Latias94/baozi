@@ -19,9 +19,7 @@ use crate::canonical_scene::store::typed_storage::spatial::{
 use crate::entity::{
     AuthoredTransform, CameraProjection, EntityNameError, LightDefinition, LightKind,
 };
-use crate::{
-    Color, LocalAxes, Mat4, Quat, SceneSpace, SceneValidationLimits, SceneValidationWork, Vec3,
-};
+use crate::{Color, LocalAxes, Mat4, Quat, SceneSpace, SceneValidationLimits, Vec3};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 enum Interrupted {
@@ -85,11 +83,7 @@ impl CanonicalAuthoringControl for Control {
         Ok(())
     }
 
-    fn run_unit<T>(
-        &mut self,
-        _: SceneValidationWork,
-        action: impl FnMut() -> T,
-    ) -> Result<T, Self::Error> {
+    fn run_unit<T>(&mut self, action: impl FnMut() -> T) -> Result<T, Self::Error> {
         self.run(action)
     }
 

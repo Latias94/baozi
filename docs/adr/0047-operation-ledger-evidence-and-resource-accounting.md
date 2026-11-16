@@ -600,6 +600,9 @@ separate domain work totals, predicted remainder subtraction, relation work pref
 post-checks. Real factory admission/exhaustion and physical shape plans remain; they do not create
 another Core ceiling. Work denial retains the original typed Ledger detail, without a synthetic
 semantic Work category or a second counter.
+The retired `SceneValidationWork` category and its authoring-control arguments had no production
+reader. That public vocabulary and the test-only last-category mirror are removed; actual work
+amounts, weighted control costs, semantic errors and action/poll ordering are unchanged.
 A narrowed invocation allowance also covers its subsequent real completion work and is never
 restored to a looser ceiling.
 

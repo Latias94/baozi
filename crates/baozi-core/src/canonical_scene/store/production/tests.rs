@@ -11,7 +11,7 @@ use crate::canonical_scene::store::typed_storage::validation::TypedStorageValida
 use crate::entity::{AuthoredTransform, AuthoredTransformKind};
 use crate::math::Mat4;
 use crate::provenance::{ResourceIdentity, SourceObjectKind, SourceObjectLocator};
-use crate::{FormatId, SceneValidationLimits, SceneValidationWork};
+use crate::{FormatId, SceneValidationLimits};
 
 use super::*;
 
@@ -126,7 +126,6 @@ struct TestControl {
     peak_bytes: Rc<Cell<u64>>,
     polls: u64,
     work: u64,
-    last_work: Option<SceneValidationWork>,
     reserves: u64,
     resizes: u64,
     cancel_on_poll: Option<u64>,
@@ -136,10 +135,6 @@ struct TestControl {
 impl TestControl {
     fn peak_bytes(&self) -> u64 {
         self.peak_bytes.get()
-    }
-
-    fn last_work(&self) -> Option<SceneValidationWork> {
-        self.last_work
     }
 
     fn update_peak_bytes(&self) {
@@ -204,14 +199,8 @@ impl CanonicalAuthoringControl for TestControl {
         }
     }
 
-    fn run_unit<R>(
-        &mut self,
-        work: SceneValidationWork,
-        action: impl FnMut() -> R,
-    ) -> Result<R, Self::Error> {
-        let result = self.run_action(action)?;
-        self.last_work = Some(work);
-        Ok(result)
+    fn run_unit<R>(&mut self, action: impl FnMut() -> R) -> Result<R, Self::Error> {
+        self.run_action(action)
     }
 
     fn reserve_scratch(&mut self, bytes: u64) -> Result<Self::Reservation, Self::Error> {
@@ -608,7 +597,6 @@ fn present_empty_is_valid_and_absent_is_not() {
         )),
         NodeAuthoringSemanticError::RootsAbsent
     ));
-    assert_eq!(control.last_work(), Some(SceneValidationWork::GraphNode));
 }
 
 #[test]

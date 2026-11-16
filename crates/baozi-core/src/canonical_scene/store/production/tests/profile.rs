@@ -14,7 +14,7 @@ use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 use crate::math::Vec3;
 use crate::namespaced::NamespacedName;
 use crate::provenance::{ContentDigest, ResourceIdentity, SourceObjectKind, SourceObjectLocator};
-use crate::{FormatId, SceneValidationLimits, SceneValidationWork};
+use crate::{FormatId, SceneValidationLimits};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("profile measurement interrupted")]
@@ -41,11 +41,7 @@ impl CanonicalAuthoringControl for MeasureControl {
         }
     }
 
-    fn run_unit<R>(
-        &mut self,
-        _: SceneValidationWork,
-        mut action: impl FnMut() -> R,
-    ) -> Result<R, Self::Error> {
+    fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Self::Error> {
         if self.deny_before == Some(self.completed) {
             return Err(Interrupted);
         }

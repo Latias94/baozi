@@ -11,7 +11,7 @@ use crate::entity::{
 };
 use crate::math::Color;
 use crate::scene_space::SceneSpace;
-use crate::{LocalAxes, SceneValidationLimits, SceneValidationWork};
+use crate::{LocalAxes, SceneValidationLimits};
 
 use super::{TestControl, compile, parent};
 
@@ -43,7 +43,7 @@ fn build_spatial(input: SpatialAuthoringBatch<'_>, control: &mut TestControl) ->
 
 fn initialize_placements(cameras: &mut [u32], lights: &mut [u32], control: &mut TestControl) {
     for count in cameras.iter_mut().chain(lights.iter_mut()) {
-        CanonicalAuthoringControl::run_unit(control, SceneValidationWork::Traversal, || *count = 0)
+        CanonicalAuthoringControl::run_unit(control, || *count = 0)
             .expect("placement initialization must use the original control");
     }
 }

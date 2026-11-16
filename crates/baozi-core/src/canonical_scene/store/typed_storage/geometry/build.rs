@@ -24,7 +24,7 @@ use crate::canonical_scene::store::production::input::geometry::{
 };
 use crate::entity::validate_entity_name_str;
 use crate::geometry::TopologyKind;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
+use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
@@ -161,7 +161,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     ) -> Result<Self, GeometryAuthoringFailure<C::Error>> {
         control.poll().map_err(GeometryAuthoringFailure::Control)?;
         let rows = control
-            .run_copy_unit(SceneValidationWork::Traversal, || {
+            .run_copy_unit(|| {
                 Ok::<_, GeometryAuthoringSemanticError>([
                     u64::from(collection_count(
                         input.logical_meshes().len(),
@@ -192,7 +192,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         let mut measured = 1_u64;
         for mesh in input.logical_meshes() {
             let bytes = control
-                .run_copy_unit(SceneValidationWork::Entity, || {
+                .run_copy_unit(|| {
                     usize_count(
                         match mesh.name() {
                             Presence::Absent => 0,
@@ -209,7 +209,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         let directory_name_bytes = lengths[NAMES];
         for primitive in input.primitives() {
             let (indices, boundaries, material, topology_present) = control
-                .run_copy_unit(SceneValidationWork::Entity, || {
+                .run_copy_unit(|| {
                     Ok::<_, GeometryAuthoringSemanticError>((
                         match primitive.indices() {
                             Presence::Absent => 0,
@@ -248,7 +248,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         let mut owner_has_names = false;
         for (index, attribute) in input.attributes().iter().enumerate() {
             let (shape, name_bytes, source_origin, primary) = control
-                .run_copy_unit(SceneValidationWork::Entity, || {
+                .run_copy_unit(|| {
                     Ok::<_, GeometryAuthoringSemanticError>((
                         attribute_shape(index, attribute.payload())?,
                         attribute_name_bytes(attribute)?,
@@ -262,7 +262,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     break;
                 };
                 let range = control
-                    .run_copy_unit(SceneValidationWork::Entity, || primitive.attributes())
+                    .run_copy_unit(|| primitive.attributes())
                     .map_err(GeometryAuthoringFailure::Control)?;
                 let start = u64::from(range.offset());
                 block_owner_range = Some((start, start + u64::from(range.count())));

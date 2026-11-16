@@ -13,7 +13,7 @@ use crate::canonical_scene::store::schema::{
     NODE_SCENE_MATRIX_SCALAR_COUNT, NODE_SCENE_TRS_SCALAR_COUNT,
 };
 use crate::entity::AuthoredTransformKind;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
+use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::NodeStorageShape;
 use super::{NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError};
@@ -194,14 +194,10 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
         self.poll_now()
     }
 
-    fn run_unit<R>(
-        &mut self,
-        kind: SceneValidationWork,
-        action: impl FnMut() -> R,
-    ) -> CompilationResult<R, C> {
+    fn run_unit<R>(&mut self, action: impl FnMut() -> R) -> CompilationResult<R, C> {
         let outcome = self
             .control
-            .run_unit(kind, action)
+            .run_unit(action)
             .map_err(NodeAuthoringFailure::Control)?;
         self.work_since_poll = self.work_since_poll.checked_add(1).ok_or(
             NodeAuthoringSemanticError::AccountingOverflow {
@@ -216,10 +212,9 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
 
     fn run_semantic_unit<R>(
         &mut self,
-        kind: SceneValidationWork,
         action: impl FnMut() -> Result<R, NodeAuthoringSemanticError>,
     ) -> CompilationResult<R, C> {
-        self.run_unit(kind, action)?
+        self.run_unit(action)?
             .map_err(NodeAuthoringFailure::Semantic)
     }
 
@@ -341,7 +336,7 @@ impl<'control, C: CanonicalAuthoringControl> CompilationContext<'control, C> {
                 dimension: "scratch fill length",
             })?;
         while values.len() < count {
-            self.run_unit(SceneValidationWork::Traversal, || values.push(value))?;
+            self.run_unit(|| values.push(value))?;
         }
         Ok(())
     }
@@ -375,7 +370,7 @@ fn compile<'input, C: CanonicalAuthoringControl>(
         limits.max_nodes(),
     )?;
     let maximum_depth = context.limits.max_depth();
-    let roots = context.run_semantic_unit(SceneValidationWork::GraphNode, || {
+    let roots = context.run_semantic_unit(|| {
         let roots = match input.roots() {
             Presence::Absent => return Err(NodeAuthoringSemanticError::RootsAbsent),
             Presence::Present(roots) => roots,
@@ -441,7 +436,7 @@ fn compile<'input, C: CanonicalAuthoringControl>(
 
     for (root_index, &root) in roots.iter().enumerate() {
         let maximum_depth = context.limits.max_depth();
-        context.run_semantic_unit(SceneValidationWork::GraphEdge, || {
+        context.run_semantic_unit(|| {
             let local = local_index(root)?;
             if local >= nodes.len() {
                 return Err(NodeAuthoringSemanticError::RootOutOfRange {
@@ -481,7 +476,7 @@ fn compile<'input, C: CanonicalAuthoringControl>(
     let mut node_name_byte_count = 0_u64;
     for (node_index, node) in nodes.iter().copied().enumerate() {
         let (has_parent_relation, name_byte_count, attachments) =
-            context.run_semantic_unit(SceneValidationWork::GraphNode, || {
+            context.run_semantic_unit(|| {
                 let declared_root = matches!(
                     storage.visit_state_by_local.get(node_index),
                     Some(VisitState::Depth(2))
@@ -534,7 +529,7 @@ fn compile<'input, C: CanonicalAuthoringControl>(
     }
 
     for start in 0..nodes.len() {
-        let already_resolved = context.run_unit(SceneValidationWork::Traversal, || {
+        let already_resolved = context.run_unit(|| {
             matches!(
                 storage.visit_state_by_local.get(start),
                 Some(VisitState::Depth(_))
@@ -547,7 +542,7 @@ fn compile<'input, C: CanonicalAuthoringControl>(
         storage.canonical_order.clear();
         let mut cursor = start;
         let mut resolved_depth = loop {
-            let step = context.run_semantic_unit(SceneValidationWork::Traversal, || {
+            let step = context.run_semantic_unit(|| {
                 let state = *storage.visit_state_by_local.get(cursor).ok_or(
                     NodeAuthoringSemanticError::AccountingOverflow {
                         dimension: "node traversal state",
@@ -578,7 +573,7 @@ fn compile<'input, C: CanonicalAuthoringControl>(
 
         while let Some(node) = storage.canonical_order.pop() {
             let maximum_depth = context.limits.max_depth();
-            resolved_depth = context.run_semantic_unit(SceneValidationWork::Traversal, || {
+            resolved_depth = context.run_semantic_unit(|| {
                 let next_depth = resolved_depth.checked_add(1).ok_or(
                     NodeAuthoringSemanticError::AccountingOverflow {
                         dimension: "node depth",
@@ -677,7 +672,7 @@ where
     )?;
 
     for node in nodes.iter().copied() {
-        context.run_semantic_unit(SceneValidationWork::Traversal, || {
+        context.run_semantic_unit(|| {
             let Presence::Present(parent) = node.parent() else {
                 return Ok(());
             };
@@ -698,7 +693,7 @@ where
 
     let mut next_child_slot = 0_u32;
     for range in &mut storage.child_ranges_by_local {
-        next_child_slot = context.run_semantic_unit(SceneValidationWork::Traversal, || {
+        next_child_slot = context.run_semantic_unit(|| {
             range.start = next_child_slot;
             next_child_slot.checked_add(range.count).ok_or(
                 NodeAuthoringSemanticError::AccountingOverflow {
@@ -722,7 +717,7 @@ where
     context.fill_scratch(&mut storage.ordered_children, non_root_count, usize::MAX)?;
 
     for (local, node) in nodes.iter().copied().enumerate() {
-        context.run_semantic_unit(SceneValidationWork::Traversal, || {
+        context.run_semantic_unit(|| {
             let Presence::Present(parent) = node.parent() else {
                 return Ok(());
             };
@@ -772,7 +767,7 @@ where
     }
 
     for (root_position, &root) in roots.iter().enumerate() {
-        context.run_semantic_unit(SceneValidationWork::Traversal, || {
+        context.run_semantic_unit(|| {
             let local = local_index(root)?;
             *storage.canonical_order.get_mut(root_position).ok_or(
                 NodeAuthoringSemanticError::AccountingOverflow {
@@ -795,34 +790,33 @@ where
     let mut read_cursor = 0_usize;
     let mut write_cursor = roots.len();
     while read_cursor < write_cursor {
-        let (child_range, end) =
-            context.run_semantic_unit(SceneValidationWork::Traversal, || {
-                let parent_local = *storage.canonical_order.get(read_cursor).ok_or(
-                    NodeAuthoringSemanticError::AccountingOverflow {
-                        dimension: "canonical breadth-first parent",
-                    },
-                )?;
-                let child_range = storage
-                    .child_ranges_by_local
-                    .get(parent_local)
-                    .copied()
-                    .ok_or(NodeAuthoringSemanticError::AccountingOverflow {
-                        dimension: "canonical breadth-first child range",
-                    })?;
-                let end = child_range.start.checked_add(child_range.count).ok_or(
-                    NodeAuthoringSemanticError::AccountingOverflow {
-                        dimension: "canonical breadth-first child range",
-                    },
-                )?;
-                read_cursor = read_cursor.checked_add(1).ok_or(
-                    NodeAuthoringSemanticError::AccountingOverflow {
-                        dimension: "canonical breadth-first traversal",
-                    },
-                )?;
-                Ok((child_range, end))
-            })?;
+        let (child_range, end) = context.run_semantic_unit(|| {
+            let parent_local = *storage.canonical_order.get(read_cursor).ok_or(
+                NodeAuthoringSemanticError::AccountingOverflow {
+                    dimension: "canonical breadth-first parent",
+                },
+            )?;
+            let child_range = storage
+                .child_ranges_by_local
+                .get(parent_local)
+                .copied()
+                .ok_or(NodeAuthoringSemanticError::AccountingOverflow {
+                    dimension: "canonical breadth-first child range",
+                })?;
+            let end = child_range.start.checked_add(child_range.count).ok_or(
+                NodeAuthoringSemanticError::AccountingOverflow {
+                    dimension: "canonical breadth-first child range",
+                },
+            )?;
+            read_cursor = read_cursor.checked_add(1).ok_or(
+                NodeAuthoringSemanticError::AccountingOverflow {
+                    dimension: "canonical breadth-first traversal",
+                },
+            )?;
+            Ok((child_range, end))
+        })?;
         for child_slot in child_range.start..end {
-            context.run_semantic_unit(SceneValidationWork::Traversal, || {
+            context.run_semantic_unit(|| {
                 let child_slot = usize::try_from(child_slot).map_err(|_| {
                     NodeAuthoringSemanticError::AccountingOverflow {
                         dimension: "canonical breadth-first child slot",

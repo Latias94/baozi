@@ -9,7 +9,7 @@ use crate::canonical_scene::store::production::{
 };
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 use crate::provenance::SourceObjectLocator;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
+use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::{MetadataStoragePlan, ProfileStatePlan, SourceStoragePlan};
 use super::*;
@@ -229,7 +229,7 @@ impl<C: CanonicalAuthoringControl> DescriptorMeter<'_, C> {
         let next = add(self.work, 1)?;
         let result = self
             .control
-            .run_copy_unit(SceneValidationWork::Traversal, action)
+            .run_copy_unit(action)
             .map_err(ProfileAuthoringFailure::Control)?;
         self.work = next;
         if next.is_multiple_of(SCENE_VALIDATION_POLL_INTERVAL) {

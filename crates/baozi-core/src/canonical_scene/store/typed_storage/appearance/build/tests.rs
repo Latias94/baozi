@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::SceneValidationLimits;
 use crate::appearance::{
     ClearcoatFactors, EmissionFactors, LegacyMaterialFactors, PbrMetallicRoughnessFactors,
     PbrSpecularGlossinessFactors, SheenFactors, TextureChannel, ThicknessFactors,
@@ -15,7 +16,6 @@ use crate::canonical_scene::store::production::{
 use crate::extension::ExtensionMediaType;
 use crate::image::{MipmapFilter, TexelFilter, TextureAddressMode};
 use crate::math::{Color, Vec2, Vec3};
-use crate::{SceneValidationLimits, SceneValidationWork};
 
 use super::*;
 
@@ -29,11 +29,7 @@ impl CanonicalAuthoringControl for AuthoringControl {
         Ok(())
     }
 
-    fn run_unit<R>(
-        &mut self,
-        _work: SceneValidationWork,
-        mut action: impl FnMut() -> R,
-    ) -> Result<R, Self::Error> {
+    fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Self::Error> {
         Ok(action())
     }
 

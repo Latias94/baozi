@@ -16,7 +16,7 @@ use crate::canonical_scene::store::typed_storage::build::{
 use crate::canonical_scene::store::typed_storage::deformation::DeformationStorage;
 use crate::entity::{EntityNameError, MAX_ENTITY_NAME_BYTES};
 use crate::math::Quat;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
+use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::*;
 
@@ -76,7 +76,7 @@ impl<'input> AnimationConstruction<'input> {
         let mut measured = 0_u64;
         for clip in input.clips() {
             let name_bytes = control
-                .run_copy_unit(SceneValidationWork::Entity, || {
+                .run_copy_unit(|| {
                     usize_count(
                         match clip.name() {
                             Presence::Absent => 0,
@@ -94,7 +94,7 @@ impl<'input> AnimationConstruction<'input> {
         }
         for channel in input.channels() {
             let payloads = control
-                .run_copy_unit(SceneValidationWork::Entity, || {
+                .run_copy_unit(|| {
                     Ok::<_, AnimationAuthoringSemanticError>([
                         usize_count(channel.times().len(), "animation key times")?,
                         usize_count(channel.values().len(), "animation value scalars")?,

@@ -86,3 +86,8 @@ Scene10, fuzz16/bins and fmt/diff pass. All937 source inputs and606 ordinary bui
 frozen. The unchanged reversed32-path source comparison passes every oracle and establishes zero
 repeated gains or regressions. Keep the ownership reduction without a latency-repair claim.
 The bounded unit is complete; no new full110/RSS/archive observation or parent completion follows.
+
+The [unused-category follow-up](../reviews/2026-11-16-core-work-categories.md) removes the
+ignored public `SceneValidationWork` vocabulary and its private forwarding arguments. Core722
+tests, workspace checking, strict Core Clippy and fmt pass. Action/poll ordering and actual work
+remain unchanged; this follow-up has no measured latency claim.

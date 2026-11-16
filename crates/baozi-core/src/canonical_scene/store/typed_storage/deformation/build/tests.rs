@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::SceneValidationLimits;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::production::{
     AuthoringRange, CanonicalAuthoringControl, DeformationAuthoringBatch,
@@ -17,7 +18,6 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_output, fixture_operation,
 };
 use crate::deform::{SkinMatrixCorrection, SkinMatrixSpace};
-use crate::{SceneValidationLimits, SceneValidationWork};
 
 use super::super::error::{DeformationAuthoringFailure, DeformationStorageBuildError};
 use super::*;
@@ -35,11 +35,7 @@ impl CanonicalAuthoringControl for AuthoringControl {
         Ok(())
     }
 
-    fn run_unit<R>(
-        &mut self,
-        _work: SceneValidationWork,
-        mut action: impl FnMut() -> R,
-    ) -> Result<R, Self::Error> {
+    fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Self::Error> {
         let result = action();
         self.completed += 1;
         Ok(result)

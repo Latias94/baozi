@@ -14,7 +14,7 @@ use crate::canonical_scene::store::production::{
     CanonicalAuthoringControl, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
     SpatialAuthoringBatch,
 };
-use crate::{Mat4, SceneSpace, SceneValidationLimits, SceneValidationWork};
+use crate::{Mat4, SceneSpace, SceneValidationLimits};
 
 #[derive(Default)]
 struct Control {
@@ -503,11 +503,7 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
             Ok(())
         }
 
-        fn run_unit<T>(
-            &mut self,
-            _: SceneValidationWork,
-            mut action: impl FnMut() -> T,
-        ) -> Result<T, Self::Error> {
+        fn run_unit<T>(&mut self, mut action: impl FnMut() -> T) -> Result<T, Self::Error> {
             Ok(action())
         }
 

@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use baozi_operation::__retained_store_integration::authority::StoreOutputStorageBuildError;
 use baozi_operation::{CounterClass, LedgerCause, StoreRuntimeError};
 
+use crate::SceneValidationLimits;
 use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
 use crate::canonical_scene::store::production::CanonicalAuthoringControl;
 use crate::canonical_scene::store::production::input::geometry::{
@@ -22,7 +23,6 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 };
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, StoredAttributePayload};
 use crate::geometry::TopologyKind;
-use crate::{SceneValidationLimits, SceneValidationWork};
 
 mod precision;
 mod tangent;
@@ -52,11 +52,7 @@ impl CanonicalAuthoringControl for MeasureControl {
         }
     }
 
-    fn run_unit<R>(
-        &mut self,
-        _: SceneValidationWork,
-        mut action: impl FnMut() -> R,
-    ) -> Result<R, Self::Error> {
+    fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Self::Error> {
         if self.deny_before == Some(self.completed) {
             return Err(MeasureInterrupted);
         }

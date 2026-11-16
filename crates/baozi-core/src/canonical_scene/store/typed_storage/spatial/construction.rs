@@ -5,7 +5,7 @@ use baozi_operation::StorePlanError;
 use crate::canonical_scene::store::production::CanonicalAuthoringControl;
 use crate::canonical_scene::store::production::input::spatial::SpatialAuthoringBatch;
 use crate::entity::{CameraProjection, LightKindCategory};
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
+use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::SpatialStorageShape;
 use super::{SpatialAuthoringFailure, SpatialAuthoringLimit, SpatialAuthoringSemanticError};
@@ -55,7 +55,7 @@ impl<'input> SpatialConstruction<'input> {
         let mut work = 0_u64;
         for camera in input.cameras() {
             let cells = control
-                .run_copy_unit(SceneValidationWork::Traversal, || {
+                .run_copy_unit(|| {
                     let optional = match *camera {
                         CameraProjection::Perspective(projection) => {
                             u64::from(projection.aspect_ratio().is_some())
@@ -79,7 +79,7 @@ impl<'input> SpatialConstruction<'input> {
         }
         for light in input.lights() {
             let cells = control
-                .run_copy_unit(SceneValidationWork::Traversal, || {
+                .run_copy_unit(|| {
                     let kind = light.kind();
                     let optional = match kind.category() {
                         LightKindCategory::Directional => 0,

@@ -3,24 +3,6 @@
 /// searches a nonempty chunk of at most 32 values.
 pub const SCENE_VALIDATION_POLL_INTERVAL: u64 = 256;
 
-/// A stable category of work charged while validating canonical authoring input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SceneValidationWork {
-    GraphNode,
-    GraphEdge,
-    Entity,
-    Reference,
-    /// One payload action. Geometry source checks may search up to 32 scalars or indices;
-    /// each value still contributes one control-cost credit and retains its original coordinate.
-    PayloadCell,
-    /// One fixed-step checked update of an already derived logical payload cardinality.
-    /// Positive cardinalities use one action, without reading the payload or visiting each cell.
-    PayloadCardinality,
-    MetadataEntry,
-    MetadataByte,
-    Traversal,
-}
-
 /// Immutable limits applied by canonical authoring and central validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SceneValidationLimits {

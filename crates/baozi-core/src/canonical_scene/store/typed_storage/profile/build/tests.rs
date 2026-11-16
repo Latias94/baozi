@@ -2,13 +2,13 @@ use std::convert::Infallible;
 
 use super::super::owner::{ProfileOwnerCounts, ProfileOwnerLayout};
 use super::*;
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
     CanonicalAuthoringControl, MetadataAuthoringBatch, MetadataAuthoringEntry,
     ProfileAuthoringBatch, ProfileOwner,
 };
 use crate::extension::{ExtensionArrayRef, ExtensionValueRef};
 use crate::namespaced::NamespacedName;
-use crate::{SceneValidationLimits, SceneValidationWork};
 
 #[derive(Default)]
 struct Measure;
@@ -20,11 +20,7 @@ impl CanonicalAuthoringControl for Measure {
     fn poll(&mut self) -> Result<(), Infallible> {
         Ok(())
     }
-    fn run_unit<R>(
-        &mut self,
-        _: SceneValidationWork,
-        mut action: impl FnMut() -> R,
-    ) -> Result<R, Infallible> {
+    fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Infallible> {
         Ok(action())
     }
     fn reserve_scratch(&mut self, _: u64) -> Result<(), Infallible> {

@@ -8,7 +8,7 @@ use crate::canonical_scene::store::production::input::appearance::{
 };
 use crate::canonical_scene::store::production::{CanonicalAuthoringControl, Presence};
 use crate::extension::ExtensionMediaType;
-use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits, SceneValidationWork};
+use crate::{SCENE_VALIDATION_POLL_INTERVAL, SceneValidationLimits};
 
 use super::build::AppearanceStoragePlan;
 use super::{
@@ -167,7 +167,7 @@ impl<C: CanonicalAuthoringControl> DescriptorMeter<'_, C> {
         let next = add(self.work, 1)?;
         let result = self
             .control
-            .run_copy_unit(SceneValidationWork::Traversal, action)
+            .run_copy_unit(action)
             .map_err(AppearanceAuthoringFailure::Control)?;
         self.work = next;
         let result = result.map_err(AppearanceAuthoringFailure::Semantic)?;

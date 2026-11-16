@@ -11,8 +11,6 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
-use crate::SceneValidationWork;
-
 /// Core-owned control surface for one canonical authoring preflight.
 ///
 /// Each work unit wraps the semantic action it accounts for. The scoped implementation
@@ -25,18 +23,10 @@ pub(in crate::canonical_scene::store) trait CanonicalAuthoringControl {
 
     fn poll(&mut self) -> Result<(), Self::Error>;
 
-    fn run_unit<R>(
-        &mut self,
-        work: SceneValidationWork,
-        action: impl FnMut() -> R,
-    ) -> Result<R, Self::Error>;
+    fn run_unit<R>(&mut self, action: impl FnMut() -> R) -> Result<R, Self::Error>;
 
-    fn run_copy_unit<R: Copy>(
-        &mut self,
-        work: SceneValidationWork,
-        action: impl Fn() -> R + Copy,
-    ) -> Result<R, Self::Error> {
-        self.run_unit(work, action)
+    fn run_copy_unit<R: Copy>(&mut self, action: impl Fn() -> R + Copy) -> Result<R, Self::Error> {
+        self.run_unit(action)
     }
 
     fn reserve_scratch(&mut self, bytes: u64) -> Result<Self::Reservation, Self::Error>;
@@ -94,21 +84,13 @@ where
         self.execution.checkpoint().map_err(StoreRuntimeError::from)
     }
 
-    fn run_unit<R>(
-        &mut self,
-        _work: SceneValidationWork,
-        action: impl FnMut() -> R,
-    ) -> Result<R, Self::Error> {
+    fn run_unit<R>(&mut self, action: impl FnMut() -> R) -> Result<R, Self::Error> {
         self.execution
             .run_unit(action)
             .map_err(StoreRuntimeError::from)
     }
 
-    fn run_copy_unit<R: Copy>(
-        &mut self,
-        _work: SceneValidationWork,
-        action: impl Fn() -> R + Copy,
-    ) -> Result<R, Self::Error> {
+    fn run_copy_unit<R: Copy>(&mut self, action: impl Fn() -> R + Copy) -> Result<R, Self::Error> {
         self.execution
             .run_copy(1, action)
             .map_err(StoreRuntimeError::from)

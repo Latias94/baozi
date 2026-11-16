@@ -45,7 +45,7 @@ use crate::entity::{
 use crate::image::SamplerState;
 use crate::math::{Color, Mat4};
 use crate::scene_space::SceneSpace;
-use crate::{LocalAxes, SceneValidationLimits, SceneValidationWork};
+use crate::{LocalAxes, SceneValidationLimits};
 
 use super::{TestControl, compile, parent, profile_fixture, trs};
 
@@ -75,11 +75,7 @@ impl CanonicalAuthoringControl for RelationControl {
         Ok(())
     }
 
-    fn run_unit<R>(
-        &mut self,
-        _work: SceneValidationWork,
-        mut action: impl FnMut() -> R,
-    ) -> Result<R, Self::Error> {
+    fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Self::Error> {
         Ok(action())
     }
 

@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationChannelAuthoring, AnimationClipAuthoring, AuthoringRange,
     CanonicalAuthoringControl, DeformationAuthoringBatch, GeometryAuthoringBatch,
@@ -17,7 +18,6 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
 };
 use crate::canonical_scene::store::typed_storage::node::construction::NodeConstruction;
 use crate::entity::AuthoredTransform;
-use crate::{SceneValidationLimits, SceneValidationWork};
 
 use super::*;
 
@@ -31,11 +31,7 @@ impl CanonicalAuthoringControl for AuthoringControl {
         Ok(())
     }
 
-    fn run_unit<R>(
-        &mut self,
-        _work: SceneValidationWork,
-        mut action: impl FnMut() -> R,
-    ) -> Result<R, Self::Error> {
+    fn run_unit<R>(&mut self, mut action: impl FnMut() -> R) -> Result<R, Self::Error> {
         Ok(action())
     }
 

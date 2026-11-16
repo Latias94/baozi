@@ -2,6 +2,7 @@ use super::build::{SpatialStorageBuildError, SpatialStorageShape};
 use super::construction::SpatialConstruction;
 use super::*;
 use crate::LocalAxes;
+use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::CanonicalAuthoringControl;
 use crate::canonical_scene::store::production::input::spatial::SpatialAuthoringBatch;
 use crate::canonical_scene::store::typed_storage::build::{
@@ -10,7 +11,6 @@ use crate::canonical_scene::store::typed_storage::build::{
 use crate::entity::{CameraProjection, LightDefinition, LightEmission, LightKind};
 use crate::math::Color;
 use crate::scene_space::{Axis, SceneSpace, SceneSpaceValidationError};
-use crate::{SceneValidationLimits, SceneValidationWork};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("interrupted at {0}")]
@@ -47,11 +47,7 @@ impl CanonicalAuthoringControl for Control {
         Ok(())
     }
 
-    fn run_unit<T>(
-        &mut self,
-        _: SceneValidationWork,
-        action: impl FnMut() -> T,
-    ) -> Result<T, Self::Error> {
+    fn run_unit<T>(&mut self, action: impl FnMut() -> T) -> Result<T, Self::Error> {
         self.run(action)
     }
 
