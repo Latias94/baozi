@@ -20,7 +20,22 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Subsequent initialized-byte policy retirement, 2026-11-17:** The
+**Latest complete source authority — initialized-byte policy retirement, 2026-11-17:**
+Runtime `dbf8a27f`, ordinary `f93af958`, owns the
+[current full qualification](../reviews/2026-11-17-layout-byte-quota-qualification.md).
+All original oracles pass in two 110-path rounds. Four paths per round exceed
+3x, with the same three repeating: OBJ1 Prepare file/memory and STL1 memory
+Import. Extra short Extract failures remain in the export. Above 1.2x there
+are 42/42 paths, 40 repeating. Five same-method RSS ratios range 0.583–1.618;
+GLB32 and STL1024 remain above 1.2x. Ten actual archives match 443 Rust members,
+twelve feature consumers execute, independent format eight and direct glTF
+eight/one skip pass. All 1,067 distinct ordinary/qualification inputs match
+committed Git bytes. Workspace2,904/six skips, 29 docs and strict/consumer/
+fuzz/fmt checks pass. No original timing-target completion is claimed; R10/U9
+and the parent goal remain active. Previous native observations below retain
+their `971c3f05` identity, rather than being relabelled as this source.
+
+**Initialized-byte policy retirement, 2026-11-17:** The
 [complete seven-domain cut](../reviews/2026-11-17-retire-layout-byte-quota.md)
 removes the additional private-ABI initialized-byte quota, its formulas and
 errors, and Geometry's byte-only owner traversal. Actual physical output/live
@@ -31,9 +46,9 @@ tests/six skips, 29 docs, strict/consumer/fuzz/fmt checks pass. Exact rebuilt
 32-memory comparisons with zero qualifying gains or regressions. Keep the
 complete policy deletion for its declared product simplification, without a
 speedup or main-cause claim. The independent empty-domain read finds no new
-dynamic owner to remove. Full current-source qualification follows; the
-following complete authority remains attached to its actual historical
-runtime. R10/U9 and the original goal remain active.
+dynamic owner to remove. The full qualification above now covers the changed
+source; the following historical authority keeps its actual runtime identity.
+R10/U9 and the original goal remain active.
 
 **Subsequent profile count cleanup, 2026-11-17:** The
 [count cleanup](../reviews/2026-11-17-profile-owner-counts.md) deletes the
@@ -45,7 +60,7 @@ performance gain or new complete-source qualification is claimed; the
 following authority retains its actual runtime identity. The original goal
 remains active.
 
-**Latest complete source authority — inline factories and closed writers, 2026-11-17:**
+**Preceding complete source authority — inline factories and closed writers, 2026-11-17:**
 Runtime `971c3f05`, normal `5221bb03`, owns the
 [current complete qualification](../reviews/2026-11-17-inline-factory-qualification.md).
 All original oracles pass in two 110-path rounds. Above 3x there are 3/4 paths;

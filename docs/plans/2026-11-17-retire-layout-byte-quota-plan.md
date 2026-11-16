@@ -113,5 +113,9 @@ Rebuilt exact `20305d6c` and the candidate pass both reversed original
 the complete policy retirement for the declared product reason; it does not
 resolve the main latency difference. The candidate is ordinary SHA-256
 `f93af958a7a31b34531eda1aa2426c1ee01db1db4d0c5a041975e98a62bd2fb6`.
-Full current-source 110-path, RSS and actual package qualification follow this
-implementation checkpoint; the parent goal remains active.
+The [current full qualification](../reviews/2026-11-17-layout-byte-quota-qualification.md)
+now passes all original model/precision oracles in two complete 110-path rounds,
+the five same-method RSS cases and actual package/consumer execution. Ten
+archives match all 443 Rust members; twelve feature configurations execute.
+Timing remains above 3x in four paths per round, with the same three repeating;
+42 paths per round exceed 1.2x. The parent goal remains active.
