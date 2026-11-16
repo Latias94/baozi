@@ -1720,3 +1720,17 @@ The [complete geometry-input experiment](../reviews/2026-11-17-geometry-compilat
 ## 2026-11-17 current STL native attribution
 
 The [current-source native attribution](../reviews/2026-11-17-current-stl-instruction-attribution.md) qualifies original STL1 memory Import with normal defa/89ff7ea9 and pinned Assimp: 99,212/85,204 instructions, 42/3 distinct main-code fault pages and zero endpoint gaps. The retired static-owner candidate records 100,395 instructions/46 pages despite smaller total text. These are diagnostic observations, not ordinary latency or removable-cost values. Current production and complete110/RSS/archive authority are unchanged. The bounded exclusive execution-state review is complete with zero whole-protocol removals: unclassified semantic errors, caught action unwind, pending work and supplemental final control remain distinct facts. Local repeated guard reads do not justify another principal-performance rewrite. No new implementation is selected from total text size; U9 remains active.
+
+## 2026-11-17 one pending geometry envelope
+
+The [geometry envelope cleanup](../reviews/2026-11-17-geometry-one-envelope.md)
+removes the obsolete nested zero-work directory/vector factory, two Option
+outputs and BuiltGeometry under the existing pending root. Actual shared child
+fields and all semantic/source work remain. Workspace 2,904/six skips, strict
+checks, 29 docs, Assets 145/one skip and Scene ten pass; the reviewed final
+rustfmt-only change passes formatting checks. Two reversed original32-memory
+comparisons have zero qualifying gains/regressions; no principal latency claim
+or current-source complete110/RSS/archive substitution follows. The independently
+rebuilt formatted baseline is 93c90330. Appearance has a separate complete
+coalescing candidate; Profile's ordinary state traversal remains a real boundary.
+U9 and the original timing requirement stay active.

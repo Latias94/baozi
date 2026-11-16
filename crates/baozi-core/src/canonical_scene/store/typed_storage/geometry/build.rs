@@ -41,7 +41,7 @@ use super::super::{
 use super::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
-use super::{BuiltPrimitiveRows, PrimitiveTable, PrimitiveTableBuilder, PrimitiveTableStats};
+use super::{PrimitiveTable, PrimitiveTableBuilder, PrimitiveTableStats};
 
 const MESHES: usize = 0;
 const PRIMITIVES: usize = 1;
@@ -110,11 +110,6 @@ pub(in crate::canonical_scene::store) enum GeometryConstructionRejection<E> {
 }
 
 type GeometryConstructionResult<T, C, E> = Result<T, GeometryConstructionError<C, E>>;
-
-struct BuiltGeometry {
-    directory: (GeometryDirectory, u64),
-    primitives: BuiltPrimitiveRows,
-}
 
 #[derive(Clone, Copy, Default)]
 struct AttributeOwnerCounts {
@@ -354,56 +349,32 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     {
         let plans = self.capacities().map_err(StoreRuntimeError::Plan)?;
         let name_bytes = self.name_bytes() as u64;
-        let mut primitives = None;
-        let directory = storage.build_inline_prepared(
-            [plans[MESHES], plans[INSTANCES], plans[NAMES]],
+        storage.build_inline_prepared(
+            [
+                plans[MESHES],
+                plans[PRIMITIVES],
+                plans[INSTANCES],
+                plans[NAMES],
+            ],
             0,
             0,
             |storage| {
                 storage.execution().charge_semantic_bytes(name_bytes)?;
-                let mut built_directory = None;
-                let mut stats = PrimitiveTableStats::default();
-                let result = storage.build_inline_prepared(
-                    [plans[PRIMITIVES]],
-                    0,
-                    0,
-                    |storage| match self.build(plans, authored_node_count, storage) {
-                        Ok(built) => Ok(Ok(built)),
-                        Err(GeometryConstructionError::Write(
-                            GeometryStorageBuildError::Storage(cause),
-                        )) => Err(map_build(cause)),
-                        Err(GeometryConstructionError::Write(
-                            GeometryStorageBuildError::Semantic(cause),
-                        )) => Ok(Err(GeometryConstructionRejection::Semantic(cause))),
-                        Err(GeometryConstructionError::Source(cause)) => {
-                            Ok(Err(GeometryConstructionRejection::Source(cause)))
-                        }
-                    },
-                    |prepared, _| {
-                        let built = prepared.map_err(StoreOutputStorageBuildError::Rejected)?;
-                        built_directory = Some(built.directory);
-                        let (rows, actual_stats, bytes) = built.primitives;
-                        stats = actual_stats;
-                        Ok((rows, bytes))
-                    },
-                );
-                match result {
-                    Ok(retained) => {
-                        primitives = Some(PrimitiveTable::new(retained, stats));
-                        Ok(Ok(built_directory.ok_or(
-                            StoreRuntimeError::ConstructionInvariantUnverified,
-                        )?))
+                match self.build(plans, authored_node_count, storage) {
+                    Ok(built) => Ok(Ok(built)),
+                    Err(GeometryConstructionError::Write(GeometryStorageBuildError::Storage(
+                        cause,
+                    ))) => Err(map_build(cause)),
+                    Err(GeometryConstructionError::Write(GeometryStorageBuildError::Semantic(
+                        cause,
+                    ))) => Ok(Err(GeometryConstructionRejection::Semantic(cause))),
+                    Err(GeometryConstructionError::Source(cause)) => {
+                        Ok(Err(GeometryConstructionRejection::Source(cause)))
                     }
-                    Err(StoreOutputStorageBuildError::Runtime(cause)) => Err(cause),
-                    Err(StoreOutputStorageBuildError::Rejected(cause)) => Ok(Err(cause)),
                 }
             },
             |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
-        )?;
-        Ok(GeometryStorage {
-            directory,
-            primitives: primitives.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
-        })
+        )
     }
 
     /// The directory envelope excludes child fields admitted by the same pending output builder.
@@ -412,7 +383,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         plans: [CapacityPlan; 5],
         authored_node_count: usize,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    ) -> GeometryConstructionResult<BuiltGeometry, StoreRuntimeError<D>, E>
+    ) -> GeometryConstructionResult<(GeometryStorage, u64), StoreRuntimeError<D>, E>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -648,10 +619,17 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             finish(&directory.mesh_instances, plans[INSTANCES])?,
             finish(&directory.names, plans[NAMES])?,
         ])?;
-        Ok(BuiltGeometry {
-            directory: (directory, directory_bytes),
-            primitives: primitives.finish(plans[PRIMITIVES])?,
-        })
+        let (rows, stats, primitive_bytes) = primitives.finish(plans[PRIMITIVES])?;
+        let bytes = directory_bytes
+            .checked_add(primitive_bytes)
+            .ok_or(TypedStorageBuildError::Invariant)?;
+        Ok((
+            GeometryStorage {
+                directory,
+                primitives: PrimitiveTable::new(rows, stats),
+            },
+            bytes,
+        ))
     }
 
     fn build_primitive<O, PP, U, D>(
