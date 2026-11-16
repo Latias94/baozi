@@ -1,7 +1,7 @@
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputExecution, StoreOutputStorageBuildError,
+    StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
@@ -13,7 +13,7 @@ use crate::canonical_scene::store::typed_storage::SceneTableChanges;
 
 /// Closes the destination owned by the actual source-bound edit program.
 pub(super) fn construct_scene_edit<O, PP, U, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     pending: &BoundPendingNodeSceneEdit<'_>,
 ) -> Result<SceneTableChanges, SceneEditRejection<D>>
 where
@@ -22,18 +22,18 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let changes = stage_changes(execution, pending)?;
+    let changes = stage_changes(storage, pending)?;
     if let NodeSceneEditProgram::SelectedGeometry(_) = &pending.program {
         let state = changes
             .profile_state
             .as_ref()
-            .map_or(pending.input.tables.profile.state.as_ref(), AsRef::as_ref);
+            .unwrap_or(&pending.input.tables.profile.state);
         let valid = pending
             .profile
             .validate_selected_relations(
                 state,
-                pending.input.tables.profile.sources.as_ref().sources.len(),
-                execution,
+                pending.input.tables.profile.sources.sources.len(),
+                storage.execution(),
             )
             .map_err(StoreRuntimeError::from)?
             .map_err(|_| SceneEditRejection::construction_invariant())?;
@@ -45,7 +45,7 @@ where
 }
 
 fn stage_changes<O, PP, U, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     pending: &BoundPendingNodeSceneEdit<'_>,
 ) -> Result<SceneTableChanges, StoreRuntimeError<D>>
 where
@@ -56,13 +56,13 @@ where
 {
     let mut changes = SceneTableChanges::default();
     let geometry = match &pending.program {
-        NodeSceneEditProgram::SelectedGeometry(plan) => plan.retain(execution)?,
+        NodeSceneEditProgram::SelectedGeometry(plan) => plan.retain(storage)?,
         NodeSceneEditProgram::ConvertSpace(plan) => {
             let nodes = plan.nodes();
             if nodes.changes_storage() {
                 changes.nodes = Some(
-                    execution
-                        .try_retain_inline_storage(
+                    storage
+                        .build_inline(
                             nodes.capacities(),
                             nodes.work(),
                             nodes.name_bytes() as u64,
@@ -71,12 +71,12 @@ where
                         .map_err(StoreOutputStorageBuildError::into_runtime)?,
                 );
             }
-            plan.geometry().retain(execution)?
+            plan.geometry().retain(storage)?
         }
     };
     changes.geometry = geometry;
     if let NodeSceneEditProgram::ConvertSpace(plan) = &pending.program {
-        let space = &pending.input.tables.spatial.as_ref().space;
+        let space = &pending.input.tables.spatial.space;
         let target = plan.conversion().target();
         if space.handedness != target.handedness()
             || space.up_axis != target.up_axis()
@@ -87,8 +87,8 @@ where
         {
             let spatial = plan.spatial();
             changes.spatial = Some(
-                execution
-                    .try_retain_inline_storage(spatial.capacities(), spatial.work(), 0, |control| {
+                storage
+                    .build_inline(spatial.capacities(), spatial.work(), 0, |control| {
                         spatial.materialize(control).map_err(map_storage_build)
                     })
                     .map_err(StoreOutputStorageBuildError::into_runtime)?,
@@ -100,8 +100,8 @@ where
     {
         let appearance = plan.appearance();
         changes.appearance_rows = Some(
-            execution
-                .try_retain_inline_storage(
+            storage
+                .build_inline(
                     appearance.capacities().map_err(StoreRuntimeError::Plan)?,
                     appearance.work(),
                     appearance.name_bytes() as u64,
@@ -115,8 +115,8 @@ where
     {
         let deformation = plan.deformation();
         changes.deformation = Some(
-            execution
-                .try_retain_inline_storage(
+            storage
+                .build_inline(
                     deformation.capacities().map_err(StoreRuntimeError::Plan)?,
                     deformation.work(),
                     deformation.name_bytes() as u64,
@@ -130,8 +130,8 @@ where
     {
         let animation = plan.animation();
         changes.animation = Some(
-            execution
-                .try_retain_inline_storage(
+            storage
+                .build_inline(
                     animation.capacities().map_err(StoreRuntimeError::Plan)?,
                     animation.work(),
                     animation.name_bytes() as u64,
@@ -140,7 +140,7 @@ where
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
     }
-    let profile = retain_edited_profile(execution, pending.input, pending.profile)?;
+    let profile = retain_edited_profile(storage, pending.input, pending.profile)?;
     changes.profile_state = profile.state;
     changes.profile_metadata = profile.metadata;
     Ok(changes)

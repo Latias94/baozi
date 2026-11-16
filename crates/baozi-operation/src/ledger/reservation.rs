@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, Weak};
 
 mod storage_owner;
 pub(crate) use storage_owner::RetainedStorageAttribution;
-pub use storage_owner::RetainedStorageAttributionError;
 
 /// A linear byte reservation on the original numeric owner.
 #[must_use = "dropping a reservation releases its live byte capacity"]
@@ -109,33 +108,33 @@ fn release_storage_positioned_locked<D>(
     release_positioned_locked(state, dimension_position, bytes);
 }
 
-fn retain_storage_positioned_locked<D>(
+fn retain_storage_positioned_locked<D: Copy>(
     state: &mut LedgerState<D>,
     dimension_position: usize,
     bytes: u64,
     active: bool,
-) -> Result<(), RetainedStorageAttributionError> {
+) -> Result<(), LedgerCause<D>> {
     if !active
         || !matches!(
             state.publication,
             super::PublicationState::Open | super::PublicationState::Closing
         )
     {
-        return Err(RetainedStorageAttributionError::OwnerMismatch);
+        return Err(LedgerCause::OwnerMismatch);
     }
     let retained_bytes = state
         .retained_output_bytes
         .checked_add(bytes)
-        .ok_or(RetainedStorageAttributionError::Overflow)?;
+        .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
     let count = state
         .retained_output_reservations
         .checked_add(1)
-        .ok_or(RetainedStorageAttributionError::Overflow)?;
+        .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
     let dimension_bytes = state.dimensions[dimension_position]
         .state
         .retained_output_bytes
         .checked_add(bytes)
-        .ok_or(RetainedStorageAttributionError::Overflow)?;
+        .ok_or(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })?;
     state.retained_output_bytes = retained_bytes;
     state.retained_output_reservations = count;
     state.dimensions[dimension_position]
@@ -175,8 +174,7 @@ where
     D: Copy,
 {
     /// Returns the live bytes owned by this token.
-    #[cfg(test)]
-    pub const fn bytes(&self) -> u64 {
+    pub(crate) const fn bytes(&self) -> u64 {
         self.core.bytes
     }
 
@@ -206,13 +204,7 @@ where
             self.core.dimension_position,
             self.core.bytes,
             self.core.active,
-        )
-        .map_err(|cause| match cause {
-            RetainedStorageAttributionError::OwnerMismatch => LedgerCause::OwnerMismatch,
-            RetainedStorageAttributionError::Overflow => {
-                LedgerCause::LiveReservationsRemain { bytes: u64::MAX }
-            }
-        })?;
+        )?;
         self.core.retained_output = true;
         self.core.retained_output_owner = Some(Arc::downgrade(owner));
         drop(state);

@@ -1,39 +1,8 @@
-use super::{
-    LedgerState, OperationOwner, ReservationCore, release_storage_positioned_locked,
-    retain_storage_positioned_locked,
-};
+use super::{LedgerState, OperationOwner, ReservationCore, release_storage_positioned_locked};
 use crate::ledger::storage::lock_storage;
-use std::fmt;
 use std::sync::{Arc, Mutex, Weak};
 
-/// A label-independent failure while classifying an allocation-bound output owner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RetainedStorageAttributionError {
-    /// The reservation is inactive or its original ledger cannot accept output attribution.
-    OwnerMismatch,
-    /// Retained byte or reservation counts cannot represent the classification.
-    Overflow,
-}
-
-impl fmt::Display for RetainedStorageAttributionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::OwnerMismatch => "retained storage attribution owner mismatch",
-            Self::Overflow => "retained storage attribution overflow",
-        })
-    }
-}
-
-impl std::error::Error for RetainedStorageAttributionError {}
-
 trait StorageAttributionOwner: Send + Sync + std::panic::RefUnwindSafe {
-    fn retain_for_output(
-        &self,
-        dimension_position: usize,
-        bytes: u64,
-        active: bool,
-    ) -> Result<(), RetainedStorageAttributionError>;
-
     fn release(&self, dimension_position: usize, bytes: u64, retained_output: bool);
 }
 
@@ -41,15 +10,6 @@ impl<D> StorageAttributionOwner for Mutex<Option<LedgerState<D>>>
 where
     D: Copy + Send + Sync + 'static,
 {
-    fn retain_for_output(
-        &self,
-        dimension_position: usize,
-        bytes: u64,
-        active: bool,
-    ) -> Result<(), RetainedStorageAttributionError> {
-        retain_storage_positioned_locked(&mut lock_storage(self), dimension_position, bytes, active)
-    }
-
     fn release(&self, dimension_position: usize, bytes: u64, retained_output: bool) {
         release_storage_positioned_locked(
             &mut lock_storage(self),
@@ -94,21 +54,6 @@ impl RetainedStorageAttribution {
         };
         core.active = false;
         attribution
-    }
-
-    pub(crate) fn retain_for_output(&mut self) -> Result<(), RetainedStorageAttributionError> {
-        if self.retained_output {
-            return Ok(());
-        }
-        let owner = self
-            .owner
-            .as_ref()
-            .ok_or(RetainedStorageAttributionError::OwnerMismatch)?;
-        owner.retain_for_output(self.dimension_position, self.bytes, self.active)?;
-        self.retained_output = true;
-        self.retained_output_owner = Some(Arc::downgrade(owner));
-        drop(self.owner.take());
-        Ok(())
     }
 }
 
@@ -170,7 +115,7 @@ mod tests {
             if classify_before_transfer {
                 reservation.retain_for_output().unwrap();
             }
-            let mut attribution = reservation.take_storage_owner();
+            let attribution = reservation.take_storage_owner();
             assert!(reservation.core.owner.is_none());
             assert!(reservation.core.retained_output_owner.is_none());
             assert!(!reservation.core.active);
@@ -189,10 +134,11 @@ mod tests {
                 original.strong_count(),
                 if classify_before_transfer { 2 } else { 3 }
             );
-            attribution.retain_for_output().unwrap();
-            attribution.retain_for_output().unwrap();
-            assert!(attribution.owner.is_none());
-            assert_eq!(original.strong_count(), 2);
+            assert_eq!(attribution.owner.is_none(), classify_before_transfer);
+            assert_eq!(
+                original.strong_count(),
+                if classify_before_transfer { 2 } else { 3 }
+            );
             drop(reservation);
             assert_eq!(ledger.state.read().current_live_bytes, bytes);
             assert_eq!(ledger.state.read().active_reservations, 2);
@@ -215,14 +161,10 @@ mod tests {
         let mut ledger = ledger();
         let mut typed = ledger.reserve(1, 1).unwrap();
         let mut reservation = ledger.reserve(1, 1).unwrap();
-        let mut attribution = reservation.take_storage_owner();
+        let attribution = reservation.take_storage_owner();
         let owner = ledger.state.shared().unwrap();
         lock_storage(owner).publication = PublicationState::Published;
         assert_eq!(typed.retain_for_output(), Err(LedgerCause::OwnerMismatch));
-        assert_eq!(
-            attribution.retain_for_output(),
-            Err(RetainedStorageAttributionError::OwnerMismatch)
-        );
         {
             let mut state = lock_storage(owner);
             state.publication = PublicationState::Open;
@@ -231,10 +173,6 @@ mod tests {
         assert_eq!(
             typed.retain_for_output(),
             Err(LedgerCause::LiveReservationsRemain { bytes: u64::MAX })
-        );
-        assert_eq!(
-            attribution.retain_for_output(),
-            Err(RetainedStorageAttributionError::Overflow)
         );
         {
             let mut state = lock_storage(owner);

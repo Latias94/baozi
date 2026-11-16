@@ -163,7 +163,6 @@ fn assert_appearance_relations(
     assert!(
         appearance
             .rows
-            .as_ref()
             .validate_relations(&mut relations)
             .unwrap()
             .unwrap()
@@ -185,39 +184,29 @@ fn changed_lengths_replace_rows_and_preserve_exact_payload_backing_and_relations
     assert_eq!(space.appearance().name_bytes(), 0);
     assert_eq!(space.appearance().work(), 9);
     let plan = space_profile_facts(input.as_node_scene(), double_lengths());
-    let rows = scene_tables(&input)
-        .appearance
-        .rows
-        .as_ref()
-        .materials
-        .as_ptr();
+    let rows = scene_tables(&input).appearance.rows.materials.as_ptr();
     let payload = scene_tables(&input)
         .appearance
         .payloads
-        .as_ref()
         .image_bytes
         .as_ptr();
     let report = publish_space_edit(&mut input, double_lengths().target(), None);
     let appearance = &scene_tables(&input).appearance;
-    assert_ne!(appearance.rows.as_ref().materials.as_ptr(), rows);
-    assert_eq!(appearance.payloads.as_ref().image_bytes.as_ptr(), payload);
+    assert_ne!(appearance.rows.materials.as_ptr(), rows);
+    assert_eq!(appearance.payloads.image_bytes.as_ptr(), payload);
     assert_eq!(
-        appearance.rows.as_ref().materials[0]
+        appearance.rows.materials[0]
             .factors
             .thickness()
             .unwrap()
             .thickness(),
         8.0
     );
-    assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -4.0);
+    assert_eq!(appearance.rows.bindings[0].strength.get(), -4.0);
     assert_appearance_relations(appearance);
     assert_valid_profile(scene_tables(&input), plan);
     assert_eq!(
-        scene_tables(&input)
-            .appearance
-            .payloads
-            .as_ref()
-            .image_bytes,
+        scene_tables(&input).appearance.payloads.image_bytes,
         [0xde, 0xad, 0xbe, 0xef]
     );
     drop(input);
@@ -238,43 +227,34 @@ fn unchanged_lengths_preserve_rows_and_payload_backing_with_exact_signed_zero() 
     assert!(!space.appearance().changes_storage());
     let before = &scene_tables(&input).appearance;
     assert_ne!(
-        before.payloads.as_ref().image_bytes.as_ptr(),
+        before.payloads.image_bytes.as_ptr(),
         sibling
             .scene
             .tables
             .appearance
             .payloads
-            .as_ref()
             .image_bytes
             .as_ptr()
     );
     assert_eq!(
-        before.payloads.as_ref().image_bytes,
-        sibling
-            .scene
-            .tables
-            .appearance
-            .payloads
-            .as_ref()
-            .image_bytes
+        before.payloads.image_bytes,
+        sibling.scene.tables.appearance.payloads.image_bytes
     );
-    let rows = before.rows.as_ref().materials.as_ptr();
-    let payload = before.payloads.as_ref().image_bytes.as_ptr();
+    let rows = before.rows.materials.as_ptr();
+    let payload = before.payloads.image_bytes.as_ptr();
     let strengths: Vec<_> = before
         .rows
-        .as_ref()
         .bindings
         .iter()
         .map(|binding| binding.strength.get().to_bits())
         .collect();
     publish_space_edit(&mut input, double_lengths().target(), None);
     let appearance = &scene_tables(&input).appearance;
-    assert_eq!(appearance.rows.as_ref().materials.as_ptr(), rows);
-    assert_eq!(appearance.payloads.as_ref().image_bytes.as_ptr(), payload);
+    assert_eq!(appearance.rows.materials.as_ptr(), rows);
+    assert_eq!(appearance.payloads.image_bytes.as_ptr(), payload);
     assert_eq!(
         appearance
             .rows
-            .as_ref()
             .bindings
             .iter()
             .map(|binding| binding.strength.get().to_bits())
@@ -284,11 +264,7 @@ fn unchanged_lengths_preserve_rows_and_payload_backing_with_exact_signed_zero() 
     assert_appearance_relations(appearance);
     drop(sibling);
     assert_eq!(
-        scene_tables(&input)
-            .appearance
-            .payloads
-            .as_ref()
-            .image_bytes,
+        scene_tables(&input).appearance.payloads.image_bytes,
         [0xde, 0xad, 0xbe, 0xef]
     );
 }
@@ -305,16 +281,10 @@ fn selected_edit_preserves_actual_appearance_owners_and_their_relations() {
         .next()
         .unwrap()
         .id();
-    let rows = scene_tables(&input)
-        .appearance
-        .rows
-        .as_ref()
-        .materials
-        .as_ptr();
+    let rows = scene_tables(&input).appearance.rows.materials.as_ptr();
     let payload = scene_tables(&input)
         .appearance
         .payloads
-        .as_ref()
         .image_bytes
         .as_ptr();
     let normals = [[0.0, 0.0, 1.0]; 3];
@@ -323,17 +293,14 @@ fn selected_edit_preserves_actual_appearance_owners_and_their_relations() {
     replacement.normal_domain = crate::attribute::AttributeDomain::Vertex;
     let report = publish_selected_edit(&mut input, &[replacement]);
     let appearance = &scene_tables(&input).appearance;
-    assert_eq!(appearance.rows.as_ref().materials.as_ptr(), rows);
-    assert_eq!(appearance.payloads.as_ref().image_bytes.as_ptr(), payload);
-    assert_eq!(
-        appearance.payloads.as_ref().image_bytes,
-        [0xde, 0xad, 0xbe, 0xef]
-    );
-    assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -2.0);
+    assert_eq!(appearance.rows.materials.as_ptr(), rows);
+    assert_eq!(appearance.payloads.image_bytes.as_ptr(), payload);
+    assert_eq!(appearance.payloads.image_bytes, [0xde, 0xad, 0xbe, 0xef]);
+    assert_eq!(appearance.rows.bindings[0].strength.get(), -2.0);
     assert_appearance_relations(appearance);
     drop(report);
     assert_eq!(
-        scene_tables(&input).appearance.rows.as_ref().bindings[0]
+        scene_tables(&input).appearance.rows.bindings[0]
             .strength
             .get(),
         -2.0
@@ -361,17 +328,11 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
         let source = source_appearance(true);
         let mut input = ValidatedScene::from_node_scene(source.scene);
         let generation = input.generation();
-        let source_space = scene_tables(&input).spatial.as_ref().space.clone();
-        let rows = scene_tables(&input)
-            .appearance
-            .rows
-            .as_ref()
-            .materials
-            .as_ptr();
+        let source_space = scene_tables(&input).spatial.space.clone();
+        let rows = scene_tables(&input).appearance.rows.materials.as_ptr();
         let payload = scene_tables(&input)
             .appearance
             .payloads
-            .as_ref()
             .image_bytes
             .as_ptr();
         let polls = Arc::new(AtomicUsize::new(0));
@@ -387,24 +348,21 @@ fn interrupted_appearance_retention_releases_new_rows_and_preserves_both_source_
             || armed.store(true, Ordering::Relaxed),
         );
         let appearance = &scene_tables(&input).appearance;
-        assert_eq!(appearance.payloads.as_ref().image_bytes.as_ptr(), payload);
-        assert_eq!(
-            appearance.payloads.as_ref().image_bytes,
-            [0xde, 0xad, 0xbe, 0xef]
-        );
+        assert_eq!(appearance.payloads.image_bytes.as_ptr(), payload);
+        assert_eq!(appearance.payloads.image_bytes, [0xde, 0xad, 0xbe, 0xef]);
         if at == usize::MAX {
             assert!(result.completed.evidence.is_some());
-            assert_ne!(appearance.rows.as_ref().materials.as_ptr(), rows);
+            assert_ne!(appearance.rows.materials.as_ptr(), rows);
             assert_ne!(input.generation(), generation);
-            assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -4.0);
+            assert_eq!(appearance.rows.bindings[0].strength.get(), -4.0);
         } else {
             assert_cancelled_edit(&result);
             assert_eq!(input.generation(), generation);
-            assert_eq!(scene_tables(&input).spatial.as_ref().space, source_space);
-            assert_eq!(appearance.rows.as_ref().materials.as_ptr(), rows);
-            assert_eq!(appearance.rows.as_ref().bindings[0].strength.get(), -2.0);
+            assert_eq!(scene_tables(&input).spatial.space, source_space);
+            assert_eq!(appearance.rows.materials.as_ptr(), rows);
+            assert_eq!(appearance.rows.bindings[0].strength.get(), -2.0);
             assert_eq!(
-                appearance.rows.as_ref().materials[0]
+                appearance.rows.materials[0]
                     .factors
                     .thickness()
                     .unwrap()

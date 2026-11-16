@@ -1,12 +1,9 @@
 //! Allocation-bound storage and one consuming invocation for immutable Scene data.
 
-mod allocation;
 mod evidence;
-mod final_owner;
 pub(crate) mod operation;
+mod storage;
 
-pub(crate) use allocation::RetainedAllocationError;
-pub use allocation::{RetainedStorage, SharedRetainedStorage};
 pub(crate) use evidence::{PreparationFailureClass, PreparationFailureCode};
 pub(crate) use operation::{
     ExclusiveOperationParts, ExecutionError, ExecutionOrdinaryStorage, InvocationLifecycle,
@@ -14,6 +11,7 @@ pub(crate) use operation::{
     check_failure_storage_state, check_service_state, poll_execution,
     record_terminal_cause_with_precedence,
 };
+pub use storage::RetainedStorage;
 
 #[cfg(test)]
 thread_local! {
@@ -33,7 +31,7 @@ fn fail_final_owner_allocation_after(skipped_allocations: usize) {
 }
 
 #[cfg(test)]
-fn take_injected_final_owner_allocation_failure() -> bool {
+pub(crate) fn take_injected_final_owner_allocation_failure() -> bool {
     FAIL_FINAL_OWNER_ALLOCATION_AFTER.with(|remaining| match remaining.get() {
         None => false,
         Some(0) => {

@@ -26,7 +26,6 @@ use work::{WorkDimensionState, WorkEntry, WorkMode, WorkPolicy, WorkState};
 pub(crate) use reservation::LiveReservation;
 use reservation::ReservationCore;
 pub(crate) use reservation::RetainedStorageAttribution;
-pub use reservation::RetainedStorageAttributionError;
 
 pub use usage::StoreResourceUsage;
 

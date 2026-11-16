@@ -21,52 +21,27 @@ use super::{checked_index, expect_validated};
 impl ValidatedScene {
     /// Returns the number of retained materials in constant time.
     pub fn material_count(&self) -> usize {
-        self.as_node_scene()
-            .read_appearance()
-            .rows
-            .as_ref()
-            .materials
-            .len()
+        self.as_node_scene().read_appearance().rows.materials.len()
     }
 
     /// Returns the number of retained material-owned texture bindings in constant time.
     pub fn material_binding_count(&self) -> usize {
-        self.as_node_scene()
-            .read_appearance()
-            .rows
-            .as_ref()
-            .bindings
-            .len()
+        self.as_node_scene().read_appearance().rows.bindings.len()
     }
 
     /// Returns the number of retained encoded images in constant time.
     pub fn image_count(&self) -> usize {
-        self.as_node_scene()
-            .read_appearance()
-            .rows
-            .as_ref()
-            .images
-            .len()
+        self.as_node_scene().read_appearance().rows.images.len()
     }
 
     /// Returns the number of retained samplers in constant time.
     pub fn sampler_count(&self) -> usize {
-        self.as_node_scene()
-            .read_appearance()
-            .rows
-            .as_ref()
-            .samplers
-            .len()
+        self.as_node_scene().read_appearance().rows.samplers.len()
     }
 
     /// Returns the number of retained textures in constant time.
     pub fn texture_count(&self) -> usize {
-        self.as_node_scene()
-            .read_appearance()
-            .rows
-            .as_ref()
-            .textures
-            .len()
+        self.as_node_scene().read_appearance().rows.textures.len()
     }
 
     /// Iterates materials independently of every other Scene read.
@@ -469,7 +444,7 @@ impl fmt::Debug for TextureRef<'_> {
 fn tables(scene: &ValidatedScene) -> NodeSceneAppearanceTables<'_> {
     let owner = scene.as_node_scene();
     NodeSceneAppearanceTables::new(
-        owner.read_appearance().rows.as_ref(),
-        owner.read_appearance().payloads.as_ref(),
+        &owner.read_appearance().rows,
+        &owner.read_appearance().payloads,
     )
 }

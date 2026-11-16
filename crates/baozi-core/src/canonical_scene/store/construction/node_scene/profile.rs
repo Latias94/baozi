@@ -1,4 +1,4 @@
-//! Retain real source payloads and sparse descriptors through the owning operation.
+//! Build source payloads and sparse descriptors inside the pending output.
 
 use std::fmt::Debug;
 
@@ -8,7 +8,7 @@ use crate::canonical_scene::store::typed_storage::profile::{
     ProfileAuthoringFailure, ProfileAuthoringSemanticError, ProfileStorage,
 };
 use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputExecution, StoreOutputStorageBuildError,
+    StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
@@ -16,7 +16,7 @@ use super::geometry::map_build;
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 
 pub(in crate::canonical_scene::store) fn retain_profile<O, PP, U, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     construction: ProfileConstruction<'_, '_>,
 ) -> Result<ProfileStorage, SceneConstructionRejection<D>>
 where
@@ -29,8 +29,8 @@ where
     let metadata_plan = construction.metadata_plan();
     let state_plan = construction.state_plan();
     let plan_error = StoreRuntimeError::<D>::Plan;
-    let sources = execution
-        .try_retain_inline_storage(
+    let sources = storage
+        .build_inline(
             source_plan.capacities(),
             source_plan.work().map_err(plan_error)?,
             source_plan.text_bytes() as u64,
@@ -41,8 +41,8 @@ where
             },
         )
         .map_err(map_rejection)?;
-    let metadata = execution
-        .try_retain_inline_storage(
+    let metadata = storage
+        .build_inline(
             metadata_plan.capacities(),
             metadata_plan.work().map_err(plan_error)?,
             metadata_plan.text_bytes() as u64,
@@ -53,12 +53,12 @@ where
             },
         )
         .map_err(map_rejection)?;
-    let state = execution
-        .try_retain_inline_storage_prepared(
+    let state = storage
+        .build_inline_prepared(
             state_plan.capacities(),
             0,
             0,
-            |execution| Ok(state_plan.build_fresh(&construction, metadata.as_ref(), execution)),
+            |storage| Ok(state_plan.build_fresh(&construction, &metadata, storage.execution())),
             |prepared, _control| prepared.map_err(map_profile_build),
         )
         .map_err(map_rejection)?;

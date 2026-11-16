@@ -1,20 +1,20 @@
 use std::ops::Index;
 use std::slice;
 
-use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage;
+use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
 
 use super::super::StoredAttribute;
 
-/// Descriptors and their block-local immutable text have independent retained backing.
+/// Descriptors own their backing; block-local immutable text can be shared independently.
 pub(in crate::canonical_scene::store) struct StoredAttributeBlock {
     attributes: Vec<StoredAttribute>,
-    names: Option<SharedRetainedStorage<Vec<u8>>>,
+    names: Option<SharedOutputStorage<Vec<u8>>>,
 }
 
 impl StoredAttributeBlock {
     pub(in crate::canonical_scene::store) fn new(
         attributes: Vec<StoredAttribute>,
-        names: Option<SharedRetainedStorage<Vec<u8>>>,
+        names: Option<SharedOutputStorage<Vec<u8>>>,
     ) -> Self {
         Self { attributes, names }
     }
@@ -31,7 +31,7 @@ impl StoredAttributeBlock {
 
     pub(in crate::canonical_scene::store) fn names_owner(
         &self,
-    ) -> Option<&SharedRetainedStorage<Vec<u8>>> {
+    ) -> Option<&SharedOutputStorage<Vec<u8>>> {
         self.names.as_ref()
     }
 }

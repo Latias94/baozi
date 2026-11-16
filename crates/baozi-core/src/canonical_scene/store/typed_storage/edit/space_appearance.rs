@@ -3,8 +3,8 @@
 //! Only material thickness and displacement binding strength are lengths. A positive
 //! unit ratio scales both, independently of handedness; all other fields retain their exact bits.
 //! Preflight checks every binding and material. Materialization charges one action per row in
-//! the five tables, without walking image bytes or text. The enclosing retained
-//! lane admits the row owner and its five capacities; payload ownership remains shared unchanged.
+//! the five tables, without walking image bytes or text. The pending output builder
+//! admits the five row capacities; immutable payloads remain in the source Scene.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
@@ -56,11 +56,10 @@ impl<'a> AppearanceSpacePlan<'a> {
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, AppearanceSpacePlanError<C::Error>> {
-        let shape =
-            AppearanceStoragePlan::for_storage(source.rows.as_ref(), source.payloads.as_ref())
-                .map_err(AppearanceSpacePlanError::Plan)?;
+        let shape = AppearanceStoragePlan::for_storage(&source.rows, &source.payloads)
+            .map_err(AppearanceSpacePlanError::Plan)?;
         let work = shape.rows_work().map_err(AppearanceSpacePlanError::Plan)?;
-        let changes_storage = preflight_rows(source.rows.as_ref(), conversion, control)?;
+        let changes_storage = preflight_rows(&source.rows, conversion, control)?;
         Ok(Self {
             source,
             conversion,
@@ -88,8 +87,8 @@ impl<'a> AppearanceSpacePlan<'a> {
         0
     }
 
-    /// Local buffers drop on failure or unwind before returning to the enclosing retained lane.
-    /// The result contains rows only; the source's immutable payload owner must be shared.
+    /// Local buffers drop on failure or unwind before the pending output reservation is released.
+    /// The result contains rows only; the source's immutable payloads stay in the Scene.
     pub(in crate::canonical_scene::store) fn materialize<C: TypedStorageBuildControl>(
         self,
         control: &mut C,
@@ -97,12 +96,7 @@ impl<'a> AppearanceSpacePlan<'a> {
         let capacities = self
             .capacities()
             .map_err(|_| TypedStorageBuildError::Invariant)?;
-        materialize_rows(
-            self.source.rows.as_ref(),
-            self.conversion,
-            capacities,
-            control,
-        )
+        materialize_rows(&self.source.rows, self.conversion, capacities, control)
     }
 }
 

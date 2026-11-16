@@ -95,13 +95,13 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            construction.retain(execution, &[])
+            execution.with_output_storage(|storage| construction.retain(storage, &[]))
         });
         if source_index == 0 {
             let geometry = result.unwrap();
             assert_eq!(reads.get(), 1);
             assert_eq!(
-                geometry.primitives()[0].attributes()[0]
+                geometry.as_ref().primitives()[0].attributes()[0]
                     .source_origin
                     .unwrap()
                     .get(),
@@ -171,7 +171,8 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            let geometry = construction.retain(execution, &[])?;
+            let geometry =
+                execution.with_output_storage(|storage| construction.retain(storage, &[]))?;
             Ok::<_, StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, _>>(
                 geometry,
             )
@@ -592,7 +593,7 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
                     &mut ScopedAuthoringControl::new(execution),
                 )
                 .unwrap();
-                construction.retain(execution, &[])
+                execution.with_output_storage(|storage| construction.retain(storage, &[]))
             })
             .unwrap();
         let geometry = finish_output(operation, geometry);
@@ -662,7 +663,7 @@ fn primitive_order_rejection_releases_the_root_and_previous_primitive_fields() {
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            construction.retain(execution, &[])
+            execution.with_output_storage(|storage| construction.retain(storage, &[]))
         });
         if indices[2] == 3 {
             assert!(matches!(
@@ -716,7 +717,9 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
 
     let result = operation.with_output_execution(|execution| {
         execution.tighten_remaining_work(shape.payload_work - 1)?;
-        retain_payload(payload, 0, shape, execution).map_err(map_geometry_build)
+        execution.with_output_storage(|storage| {
+            retain_payload(payload, 0, shape, storage).map_err(map_geometry_build)
+        })
     });
     assert!(matches!(
         result,

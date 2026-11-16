@@ -1,9 +1,9 @@
-//! Retains both actual appearance owners from one source-bound construction.
+//! Builds both appearance fields inside one source-bound pending output.
 
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputExecution, StoreOutputStorageBuildError,
+    StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
@@ -17,7 +17,7 @@ use super::geometry::map_build;
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 
 pub(in crate::canonical_scene::store) fn retain_appearance<O, PP, U, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     construction: AppearanceConstruction<'_>,
 ) -> Result<AppearanceStorage, SceneConstructionRejection<D>>
 where
@@ -28,8 +28,8 @@ where
 {
     let shape = construction.storage_plan();
     let plan_error = StoreRuntimeError::<D>::Plan;
-    let rows = execution
-        .try_retain_inline_storage(
+    let rows = storage
+        .build_inline(
             shape.rows_capacities().map_err(plan_error)?,
             shape.rows_work().map_err(plan_error)?,
             0,
@@ -40,11 +40,11 @@ where
             },
         )
         .map_err(map_rejection)?;
-    // Rows remain local until payload retention succeeds. Any payload rejection
+    // Rows remain local until payload construction succeeds. Any payload rejection
     // or unwind drops completed rows as well as the payload factory's local buffers.
     // Neither local writer issues complete-table or DraftBuilt evidence.
-    let payloads = execution
-        .try_retain_inline_storage(
+    let payloads = storage
+        .build_inline(
             shape.payload_capacities().map_err(plan_error)?,
             shape.payload_work().map_err(plan_error)?,
             u64::try_from(shape.name_bytes())

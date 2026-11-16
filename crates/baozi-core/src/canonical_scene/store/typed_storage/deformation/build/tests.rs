@@ -123,7 +123,9 @@ fn retain_geometry(
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            construction.retain(execution, canonical_index_by_local)
+            execution.with_output_storage(|storage| {
+                construction.retain(storage, canonical_index_by_local)
+            })
         })
         .unwrap();
     finish_output(operation, geometry)

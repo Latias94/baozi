@@ -3,7 +3,6 @@ use crate::concrete_store::tests::{
     TestDimension, TestOperation, TestOwner, TestProgress, TestUnit, direct_limits,
     direct_operation, execution_policy, test_final_progress, test_keys,
 };
-use crate::retained::SharedRetainedStorage;
 use crate::{CancellationToken, CapacityPlan};
 use std::sync::{
     Arc,
@@ -31,22 +30,24 @@ impl Drop for Payload {
 fn build(
     execution: &mut StoreOutputExecution<'_, TestOwner, TestProgress, TestUnit, TestDimension>,
     drops: &Arc<AtomicUsize>,
-) -> Result<SharedRetainedStorage<Payload>, StoreRuntimeError<TestDimension>> {
+) -> Result<StoreBuiltOutput<SharedOutputStorage<Payload>>, StoreRuntimeError<TestDimension>> {
     let capacity = CapacityPlan::for_type::<u32>(0, 0, 3).unwrap();
     execution
-        .try_retain_storage([capacity], 3, 0, |control| {
-            let mut values = Vec::with_capacity(capacity.envelope_capacity());
-            for value in [11, 17, 23] {
-                control.run_unit(|| values.push(value))?;
-            }
-            let bytes = capacity.finish(0, values.capacity()).unwrap();
-            Ok((
-                Payload {
-                    values,
-                    drops: Arc::clone(drops),
-                },
-                bytes,
-            ))
+        .with_output_storage(|storage| {
+            storage.build_shared([capacity], 3, 0, |control| {
+                let mut values = Vec::with_capacity(capacity.envelope_capacity());
+                for value in [11, 17, 23] {
+                    control.run_unit(|| values.push(value))?;
+                }
+                let bytes = capacity.finish(0, values.capacity()).unwrap();
+                Ok((
+                    Payload {
+                        values,
+                        drops: Arc::clone(drops),
+                    },
+                    bytes,
+                ))
+            })
         })
         .map_err(StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime)
 }
@@ -70,6 +71,7 @@ fn direct_typed_success_retains_the_real_payload_and_completed_work() {
     let work = finished.resources;
     assert_eq!((work.attempted_work(), work.consumed_work()), (3, 3));
     let (storage, generation) = finished.output.unwrap();
+    let storage = storage.into_inner();
     assert_eq!(generation, 7);
     assert_eq!(storage.as_ref().values, [11, 17, 23]);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -275,6 +277,7 @@ fn generation_panic_unwinds_the_candidate_and_keeps_its_shared_source_usable() {
         })
         .unwrap();
     let (storage, _) = source.output.unwrap();
+    let storage = storage.into_inner();
     let (mut target, _) = direct_operation(OperationControl::default(), 32);
     let (candidate, origin) = target
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
@@ -302,11 +305,12 @@ fn generation_panic_unwinds_the_candidate_and_keeps_its_shared_source_usable() {
     let before_share = sibling.dimension(keys.retained_dimension);
     let (shared, origin) = sibling
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            Ok((execution.try_share_storage(&storage)?, execution.origin()))
+            let shared = execution.with_output_storage(|output| output.share_storage(&storage))?;
+            Ok((shared, execution.origin()))
         })
         .unwrap();
     assert_eq!(sibling.dimension(keys.retained_dimension), before_share);
-    assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
+    assert!(std::ptr::eq(storage.as_ref(), shared.as_ref().as_ref()));
     let finished = sibling
         .finish_output(Some((origin, shared)), None, test_final_progress(), || {
             Ok(8)
@@ -342,11 +346,18 @@ fn foreign_candidate_is_rejected_between_invocations_with_identical_labels() {
         })
         .unwrap();
     let (storage, _) = source.output.unwrap();
-    let (target, _) = direct_operation(OperationControl::default(), 32);
+    let storage = storage.into_inner();
+    let (mut target, _) = direct_operation(OperationControl::default(), 32);
+    let candidate = target
+        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            execution.with_output_storage(|output| output.share_storage(&storage))
+        })
+        .unwrap();
+    drop(storage);
     let generations = AtomicUsize::new(0);
     let finished = target
         .finish_output(
-            Some((foreign_origin, storage)),
+            Some((foreign_origin, candidate)),
             None,
             test_final_progress(),
             || {
@@ -391,13 +402,16 @@ fn shared_typed_owner_keeps_the_payload_until_the_last_actual_owner_drops() {
             })
             .unwrap();
         let (storage, _) = source.output.unwrap();
+        let storage = storage.into_inner();
         let (mut target, _) = direct_operation(OperationControl::default(), 32);
         let (shared, origin) = target
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-                Ok((execution.try_share_storage(&storage)?, execution.origin()))
+                let shared =
+                    execution.with_output_storage(|output| output.share_storage(&storage))?;
+                Ok((shared, execution.origin()))
             })
             .unwrap();
-        assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
+        assert!(std::ptr::eq(storage.as_ref(), shared.as_ref().as_ref()));
         let finished = target
             .finish_output(Some((origin, shared)), None, test_final_progress(), || {
                 Ok(8)
@@ -405,6 +419,7 @@ fn shared_typed_owner_keeps_the_payload_until_the_last_actual_owner_drops() {
             .unwrap();
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
         let (shared, generation) = finished.output.unwrap();
+        let shared = shared.into_inner();
         assert_eq!(generation, 8);
         assert_eq!(shared.as_ref().values, [11, 17, 23]);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -497,8 +512,7 @@ fn validation_start_progress_preserves_observer_cancellation_without_charging_wo
 #[test]
 fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
     let (mut operation, keys) = direct_operation(OperationControl::default(), 32);
-    let header = SharedRetainedStorage::<Vec<u8>>::header_bytes().unwrap();
-    let limit = 2 * header + 4;
+    let limit = 4;
     operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|context| {
             context.tighten_dimension_policy(
@@ -507,39 +521,38 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
             )
         })
         .unwrap();
-    let first = operation
+    let (root, origin) = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
-            execution
-                .try_retain_storage([capacity], 3, 0, |control| {
-                    let mut values = Vec::with_capacity(capacity.desired_capacity());
-                    for value in [1, 2, 3] {
-                        control.run_unit(|| values.push(value))?;
-                    }
-                    assert!(values.capacity() < capacity.envelope_capacity());
-                    let bytes = capacity.finish(0, values.capacity()).unwrap();
-                    Ok((values, bytes))
-                })
-                .map_err(StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime)
-        })
-        .unwrap();
-    assert_eq!(
-        operation
-            .dimension(keys.retained_dimension)
-            .unwrap()
-            .current_live_bytes(),
-        header + 3
-    );
-    let second = operation
-        .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            let capacity = CapacityPlan::for_type::<u8>(0, 0, 1).unwrap();
-            execution
-                .try_retain_storage([capacity], 1, 0, |control| {
-                    let values = control.run_unit(|| vec![9_u8])?;
-                    let bytes = capacity.finish(0, values.capacity()).unwrap();
-                    Ok((values, bytes))
-                })
-                .map_err(StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime)
+            let root = execution.with_output_storage::<_, StoreRuntimeError<TestDimension>>(
+                |storage| {
+                    let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
+                    let first = storage
+                        .build_inline([capacity], 3, 0, |control| {
+                            let mut values = Vec::<u8>::with_capacity(capacity.desired_capacity());
+                            for value in [1, 2, 3] {
+                                control.run_unit(|| values.push(value))?;
+                            }
+                            assert!(values.capacity() < capacity.envelope_capacity());
+                            let bytes = capacity.finish(0, values.capacity()).unwrap();
+                            Ok((values, bytes))
+                        })
+                        .map_err(
+                            StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime,
+                        )?;
+                    let capacity = CapacityPlan::for_type::<u8>(0, 0, 1).unwrap();
+                    let second = storage
+                        .build_inline([capacity], 1, 0, |control| {
+                            let values = control.run_unit(|| vec![9_u8])?;
+                            let bytes = capacity.finish(0, values.capacity()).unwrap();
+                            Ok((values, bytes))
+                        })
+                        .map_err(
+                            StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime,
+                        )?;
+                    Ok((first, second))
+                },
+            )?;
+            Ok((root, execution.origin()))
         })
         .unwrap();
     assert_eq!(
@@ -556,21 +569,25 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
             .peak_live_bytes(),
         limit
     );
-    assert_eq!(first.as_ref(), &[1, 2, 3]);
-    assert_eq!(second.as_ref(), &[9]);
-    drop((first, second));
-    assert_eq!(
-        operation
-            .dimension(keys.retained_dimension)
-            .unwrap()
-            .current_live_bytes(),
-        0
-    );
+    assert_eq!(root.as_ref().0, [1, 2, 3]);
+    assert_eq!(root.as_ref().1, [9]);
     let finished = operation
-        .finish_without_output(None, test_final_progress())
+        .finish_output(Some((origin, root)), None, test_final_progress(), || Ok(7))
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(finished.resources.peak_live_bytes(), limit);
+    assert_eq!(
+        (
+            finished.resources.attempted_work(),
+            finished.resources.consumed_work()
+        ),
+        (4, 4)
+    );
+    let (root, generation) = finished.output.unwrap();
+    assert_eq!(generation, 7);
+    let (first, second) = root.into_inner();
+    assert_eq!(first, [1, 2, 3]);
+    assert_eq!(second, [9]);
 }
 
 #[test]
@@ -585,20 +602,22 @@ fn invalid_actual_backing_bytes_release_the_original_payload_and_admission() {
         let rejected =
             operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 execution
-                    .try_retain_storage(
-                        [CapacityPlan::for_type::<u8>(0, 0, 1).unwrap()],
-                        0,
-                        0,
-                        |_| {
-                            Ok((
-                                Payload {
-                                    values: Vec::new(),
-                                    drops: Arc::clone(&drops),
-                                },
-                                bytes,
-                            ))
-                        },
-                    )
+                    .with_output_storage(|storage| {
+                        storage.build_shared(
+                            [CapacityPlan::for_type::<u8>(0, 0, 1).unwrap()],
+                            0,
+                            0,
+                            |_| {
+                                Ok((
+                                    Payload {
+                                        values: Vec::new(),
+                                        drops: Arc::clone(&drops),
+                                    },
+                                    bytes,
+                                ))
+                            },
+                        )
+                    })
                     .map_err(
                         StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime,
                     )
@@ -628,25 +647,29 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
         policy.semantic_bytes_dimension = configured.then_some(keys.work_dimension);
         let mut operation =
             TestOperation::try_new(OperationControl::default(), direct_limits(32), policy).unwrap();
-        let storage = operation
+        let (storage, origin) = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
-                execution
-                    .try_retain_storage([capacity], 4, 4, |control| {
-                        let mut name = Vec::with_capacity(capacity.envelope_capacity());
-                        control.run_string_units(4, || name.extend_from_slice(b"name"))?;
-                        let bytes = capacity.finish(0, name.capacity()).unwrap();
-                        Ok((name, bytes))
+                let storage = execution
+                    .with_output_storage(|storage| {
+                        storage.build_inline([capacity], 4, 4, |control| {
+                            let mut name = Vec::with_capacity(capacity.envelope_capacity());
+                            control.run_string_units(4, || name.extend_from_slice(b"name"))?;
+                            let bytes = capacity.finish(0, name.capacity()).unwrap();
+                            Ok((name, bytes))
+                        })
                     })
                     .map_err(
                         StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime,
-                    )
+                    )?;
+                Ok((storage, execution.origin()))
             })
             .unwrap();
         assert_eq!(storage.as_ref(), b"name");
-        drop(storage);
         let finished = operation
-            .finish_without_output(None, test_final_progress())
+            .finish_output(Some((origin, storage)), None, test_final_progress(), || {
+                Ok(7)
+            })
             .unwrap();
         let work = finished.resources;
         let expected = if configured { 8 } else { 4 };
@@ -655,6 +678,8 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
             (expected, expected)
         );
         assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+        let (storage, _) = finished.output.unwrap();
+        assert_eq!(storage.into_inner().as_slice(), b"name");
     }
 }
 
@@ -671,21 +696,23 @@ fn retained_names_budget_rejects_before_storage_admission_and_prepare() {
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
             execution
-                .try_retain_storage_prepared(
-                    [capacity],
-                    4,
-                    4,
-                    |_| {
-                        prepared = true;
-                        Ok(())
-                    },
-                    |(), control| {
-                        let mut name = Vec::with_capacity(capacity.envelope_capacity());
-                        control.run_string_units(4, || name.extend_from_slice(b"name"))?;
-                        let bytes = capacity.finish(0, name.capacity()).unwrap();
-                        Ok((name, bytes))
-                    },
-                )
+                .with_output_storage(|storage| {
+                    storage.build_inline_prepared(
+                        [capacity],
+                        4,
+                        4,
+                        |_| {
+                            prepared = true;
+                            Ok(())
+                        },
+                        |(), control| {
+                            let mut name = Vec::with_capacity(capacity.envelope_capacity());
+                            control.run_string_units(4, || name.extend_from_slice(b"name"))?;
+                            let bytes = capacity.finish(0, name.capacity()).unwrap();
+                            Ok((name, bytes))
+                        },
+                    )
+                })
                 .map_err(StoreOutputStorageBuildError::<Infallible, TestDimension>::into_runtime)
         });
     assert!(

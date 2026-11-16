@@ -7,11 +7,11 @@ use super::super::super::tests::{
 };
 use super::*;
 use crate::ValidatedScene;
-use crate::canonical_scene::store::construction::{TestDimension, final_progress};
+use crate::canonical_scene::store::construction::final_progress;
 use crate::canonical_scene::store::typed_storage::StoredAttributePayload;
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::{Axis, FrontFaceWinding, Handedness};
-use baozi_operation::{OperationControl, StoreRuntimeError};
+use baozi_operation::OperationControl;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::AtomicU64;
 
@@ -38,11 +38,11 @@ struct ProfileFacts {
 fn profile_facts(scene: &ValidatedScene) -> ProfileFacts {
     let profile = &scene.as_node_scene().tables.profile;
     ProfileFacts {
-        sources: profile.sources.as_ref().sources.len(),
-        origins: profile.state.as_ref().source_origins.len(),
-        metadata: profile.state.as_ref().metadata_entries.len(),
-        source_rows: profile.sources.as_ref().sources.as_ptr() as usize,
-        metadata_bytes: profile.metadata.as_ref().bytes.as_ptr() as usize,
+        sources: profile.sources.sources.len(),
+        origins: profile.state.source_origins.len(),
+        metadata: profile.state.metadata_entries.len(),
+        source_rows: profile.sources.sources.as_ptr() as usize,
+        metadata_bytes: profile.metadata.bytes.as_ptr() as usize,
     }
 }
 
@@ -95,7 +95,7 @@ fn spatial_evidence_and_resource_facts_survive_scene_release() {
         scene.as_node_scene().read_nodes().nodes.as_ptr(),
         node_backing
     );
-    let spatial = scene.as_node_scene().tables.spatial.as_ref();
+    let spatial = &scene.as_node_scene().tables.spatial;
     assert_eq!(spatial.cameras.len(), 1);
     assert_eq!(spatial.lights.len(), 1);
     assert_eq!(spatial.lights[0].kind().range(), Some(50.0));
@@ -123,20 +123,11 @@ fn actual_numeric_and_topology_aliases_outlive_the_edited_scene_and_reports() {
         .next()
         .unwrap()
         .id();
-    let (mut operation, _, _) =
-        direct_scene_edit_operation(&mut scene, OperationControl::default());
+    let (operation, _, _) = direct_scene_edit_operation(&mut scene, OperationControl::default());
     let input = &*operation.input;
-    let (positions, topology) = operation
-        .operation
-        .with_output_execution(|execution| {
-            let geometry = input.as_node_scene().read_geometry();
-            Ok::<_, StoreRuntimeError<TestDimension>>((
-                execution.try_share_storage(&geometry.primitives()[0].attributes()[0].payload)?,
-                execution
-                    .try_share_storage(geometry.primitives()[0].topology_payload().unwrap())?,
-            ))
-        })
-        .unwrap();
+    let geometry = input.as_node_scene().read_geometry();
+    let positions = geometry.primitives()[0].attributes()[0].payload.share();
+    let topology = geometry.primitives()[0].topology_payload().unwrap().share();
     drop(
         operation
             .finish_without_output(None, final_progress())
@@ -191,7 +182,7 @@ fn host_unwind_after_completion_keeps_the_committed_scene_readable() {
     drop(panic);
     assert_ne!(scene.generation(), generation);
     assert_eq!(
-        scene.as_node_scene().tables.spatial.as_ref().space,
+        scene.as_node_scene().tables.spatial.space,
         crate::SceneSpace::STANDARD_TARGET
     );
     assert_eq!(scene.as_node_scene().read_nodes().nodes.len(), 2);

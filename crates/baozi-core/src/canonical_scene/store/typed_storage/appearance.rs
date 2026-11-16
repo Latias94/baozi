@@ -1,9 +1,7 @@
-//! Appearance rows and immutable byte/text payloads with independent retained ownership.
+//! Appearance rows and immutable byte/text payloads stored inline in the Scene.
 //!
 //! Indices are generation-independent logical rows, never record-store references.
 //! Shared public behavior values are stored directly after their domain shrink.
-
-use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 
 use crate::appearance::{
     AlphaMode, ColorInterpretation, MaterialFactors, MaterialSemantics, ShadingModel,
@@ -117,8 +115,8 @@ impl StoredMaterial {
 /// explicitly authored empty name; media types and source keys retain their own
 /// public construction constraints. Inline factors/behavior values are counted once.
 pub(in crate::canonical_scene::store) struct AppearanceStorage {
-    pub(in crate::canonical_scene::store) rows: RetainedStorage<AppearanceRows>,
-    pub(in crate::canonical_scene::store) payloads: RetainedStorage<AppearancePayloads>,
+    pub(in crate::canonical_scene::store) rows: AppearanceRows,
+    pub(in crate::canonical_scene::store) payloads: AppearancePayloads,
 }
 
 pub(in crate::canonical_scene::store) struct AppearanceRows {

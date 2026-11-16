@@ -1,9 +1,9 @@
-//! Retains one actual deformation owner from the consumed source-bound construction.
+//! Builds deformation inside the consumed source-bound pending output.
 
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
+    StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
@@ -17,17 +17,17 @@ use super::geometry::map_build;
 use super::{NodeSceneConstructionRejection, SceneConstructionRejection};
 
 pub(in crate::canonical_scene::store) fn retain_deformation<O, PP, U, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     construction: DeformationConstruction<'_, '_>,
-) -> Result<RetainedStorage<DeformationStorage>, SceneConstructionRejection<D>>
+) -> Result<DeformationStorage, SceneConstructionRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    execution
-        .try_retain_inline_storage(
+    storage
+        .build_inline(
             construction.capacities().map_err(StoreRuntimeError::Plan)?,
             construction.work().map_err(StoreRuntimeError::Plan)?,
             construction.name_bytes() as u64,

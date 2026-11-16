@@ -185,7 +185,6 @@ fn metadata_bytes(scene: &ValidatedScene) -> &[u8] {
         .tables
         .profile
         .metadata
-        .as_ref()
         .bytes
         .as_slice()
 }
@@ -737,7 +736,6 @@ fn shared_encoded_image_payload_space_edit_scale() {
             .as_node_scene()
             .read_appearance()
             .rows
-            .as_ref()
             .images
             .as_ptr();
         let (edited, allocations) = measured_edit(&mut source);
@@ -773,7 +771,6 @@ fn shared_encoded_image_payload_space_edit_scale() {
                 .as_node_scene()
                 .read_appearance()
                 .rows
-                .as_ref()
                 .images
                 .as_ptr(),
             image_rows
@@ -923,7 +920,6 @@ fn influence_and_metadata_validation_scale() {
                 .tables
                 .profile
                 .sources
-                .as_ref()
                 .sources
                 .as_ptr();
             let row_backing = |scene: &ValidatedScene| {
@@ -976,7 +972,6 @@ fn influence_and_metadata_validation_scale() {
                     .tables
                     .profile
                     .sources
-                    .as_ref()
                     .sources
                     .as_ptr(),
                 sources_backing

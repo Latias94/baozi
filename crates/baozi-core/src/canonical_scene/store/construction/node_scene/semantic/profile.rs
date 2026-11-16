@@ -28,9 +28,9 @@ impl<'scene> NodeSceneProfileTables<'scene> {
     ) -> NodeSceneSemanticResult<Self> {
         Ok(Self {
             geometry,
-            sources: profile.sources.as_ref(),
-            state: profile.state.as_ref(),
-            metadata: profile.metadata.as_ref(),
+            sources: &profile.sources,
+            state: &profile.state,
+            metadata: &profile.metadata,
         })
     }
 

@@ -8,7 +8,7 @@
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, StoreOutputOrigin,
+    DirectStoreOperation, StoreBuiltOutput, StoreOutputOrigin,
 };
 use baozi_operation::{
     ControlCause, FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, StoreCompletionError,
@@ -18,7 +18,7 @@ use baozi_operation::{
 use crate::canonical_scene::store::api::scene::ValidatedScene;
 use crate::identity::{ReservedSceneGeneration, SceneGenerationError, SceneGenerationId};
 
-use super::NodeSceneCandidate;
+use super::SceneBuiltTables;
 
 use super::super::GENERATION_EXHAUSTED_CODE;
 
@@ -26,7 +26,7 @@ use super::super::GENERATION_EXHAUSTED_CODE;
 /// This value has no public constructor, proof replacement, or independent table extraction.
 #[must_use = "the validated candidate must be accepted by its import session or dropped"]
 pub struct SceneCandidate {
-    pub(in crate::canonical_scene::store) candidate: NodeSceneCandidate,
+    pub(in crate::canonical_scene::store) candidate: StoreBuiltOutput<SceneBuiltTables>,
     pub(in crate::canonical_scene::store) origin: StoreOutputOrigin,
 }
 
@@ -64,7 +64,7 @@ impl SceneCandidate {
                 reserve().map_err(|_| GENERATION_EXHAUSTED_CODE)
             })?;
         let scene = finished.output.map(|(candidate, generation)| {
-            ValidatedScene::from_node_scene(candidate.into_scene(generation.into_id()))
+            ValidatedScene::from_node_scene(candidate.into_inner().into_scene(generation.into_id()))
         });
         Ok(SceneDirectCompletion {
             scene,

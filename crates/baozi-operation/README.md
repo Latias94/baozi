@@ -27,28 +27,40 @@ and forecast. No observed-work state escapes those hosts. `work_counters(positio
 `LedgerIdentity`; equal dimension labels or source generations cannot authorize a foreign invocation.
 
 Actual work/count admissions and bounded control govern loops. `CapacityPlan` envelopes admit
-actual headers and backing before allocation and qualify returned capacities. Reservations take
-bytes; binding a valid inline payload is infallible, while shared header allocation remains
-fallible. Sharing checkpoints and clones the real immutable allocation, with no numerical clone
-plan or post-clone completion transaction.
+actual headers and backing before allocation and qualify returned capacities. Each final-output
+factory extends the pending root's original reservation before preparation or allocation, then
+replaces only its own envelope with its checked actual contribution. Nested child contributions
+remain in that same total. The original preparation, semantic-byte charges, work forecasts,
+completed prefixes, bounded control and exact exhaustion remain in force.
+Domain values are ordinary inline data; `SharedOutputStorage<T>` uses a fallible ordinary `Arc<T>`
+allocation with its actual header layout admitted. Sharing checkpoints and clones that allocation
+without a new capacity charge or numerical clone protocol.
 Zero-byte growable scratch reservations retain their original identity and must end before completion.
 
-Retained integration supports concrete Baozi storage fields. One attribution follows each shared
-allocation through its last actual alias. Dropping an earlier handle refunds no active invocation
-bytes. Final shared release frees the header, destroys payload/backing, then releases attribution;
-inline owners destroy payload first. Arbitrary owning plugin payloads have
-no destructor quarantine contract. Control, reader and evidence-producer extensions keep their own
-disposal boundaries. Closed builders keep partial storage local through cleanup and unused-admission
-rollback. Arbitrary escaped builder allocations have no containment contract.
+`StoreOutputExecution::with_output_storage` builds one contained output on the existing executor.
+Its `StoreBuiltOutput<T>` keeps one incremental storage owner per candidate through parser return,
+relations, evidence creation and final control. A field failure aborts the whole root; all partial
+values and captured output storage die before its reservation is refunded. Fresh Validate and
+central relations stay outside this storage callback's catch, preserving their existing panic
+and `DraftBuilt` boundary. Public IO/dependency/evidence owners and node/relation scratch retain
+their independent reservations. Control, reader and evidence-producer extensions keep their own
+disposal boundaries; arbitrary escaped builder allocations have no containment contract.
 
-Retained-output classification replaces the strong ledger edge with a `Weak` edge without refunding
-active live bytes. Completion checks work-row shape and physical storage residue, then destroys
-the original ledger before exposing returned owners. Published Scenes and reports retain no strong
-ledger or control edge; later drops free storage without revising completed evidence.
+Independent leases still use actual reservations and infallible `reservation.bind_storage` to form
+`RetainedStorage<T>`. Ordinary Rust field destruction drops its value before its attribution.
+Retained-output classification happens on the raw reservation before handoff; erased attribution
+is release-only. Classification replaces the strong ledger edge with a `Weak` edge without
+refunding active live bytes. Completion checks work-row shape and physical storage residue, retires
+attribution and destroys the original ledger. Only then does the owning host unwrap the root value.
+Published fields release at their last physical owner, independently of completed evidence.
 
-Persistent accounts, factories, plan-family slot caps, physical byte/allocation quotas, leases and
-publication-lineage IDs are removed. Each import or edit keeps its actual invocation work, live-byte
-and private evidence-storage limits. Completed results may together exceed any one invocation's
+The old per-field `try_retain_storage*`, `try_retain_inline_storage*`, `try_share_storage` and
+`SharedRetainedStorage<T>` protocol are removed, including final-owner extraction and late
+classification. The incremental root builder is the sole final-output factory backend.
+
+Persistent accounts, factories, plan-family slot caps, physical byte/allocation quotas,
+account leases and publication-lineage IDs are removed. Each import or edit keeps its actual
+invocation work, live-byte and private evidence-storage limits. Completed results may together exceed any one invocation's
 budget: Baozi no longer governs aggregate retained memory across operations. No dummy account,
 optional fast mode, replacement proof token or registry supplies that policy. Expected capacity,
 allocation and ledger failures remain typed; `StoreCompletionError<D>` retains the original typed

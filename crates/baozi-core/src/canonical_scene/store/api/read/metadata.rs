@@ -172,7 +172,6 @@ impl<'s> SourceIdentityRef<'s> {
             .as_node_scene()
             .read_profile()
             .state
-            .as_ref()
             .metadata_entries;
         let owner = CanonicalMetadataOwner::SourceObject(self.source.index() as u32);
         let start = entries.partition_point(|entry| entry.owner < owner);
@@ -267,7 +266,6 @@ impl<'s> MetadataEntryRef<'s> {
             .as_node_scene()
             .read_profile()
             .state
-            .as_ref()
             .metadata_entries[self.row]
             .owner
         {
@@ -281,16 +279,16 @@ impl<'s> MetadataEntryRef<'s> {
     }
     pub fn key(self) -> &'s str {
         let profile = self.scene.as_node_scene().read_profile();
-        profile.state.as_ref().metadata_entries[self.row]
+        profile.state.metadata_entries[self.row]
             .key
-            .get_str(&profile.metadata.as_ref().text)
+            .get_str(&profile.metadata.text)
             .expect("validated metadata key range")
     }
     pub fn value(self) -> MetadataValueRef<'s> {
         let profile = self.scene.as_node_scene().read_profile();
         read_value(
-            profile.metadata.as_ref(),
-            profile.state.as_ref().metadata_entries[self.row].value,
+            &profile.metadata,
+            profile.state.metadata_entries[self.row].value,
         )
     }
 }
@@ -348,7 +346,6 @@ impl ValidatedScene {
         self.as_node_scene()
             .read_profile()
             .state
-            .as_ref()
             .metadata_entries
             .len()
     }
@@ -367,12 +364,7 @@ impl ValidatedScene {
     }
 
     pub fn source_identity_count(&self) -> usize {
-        self.as_node_scene()
-            .read_profile()
-            .sources
-            .as_ref()
-            .sources
-            .len()
+        self.as_node_scene().read_profile().sources.sources.len()
     }
 
     pub fn source_identities(
@@ -382,12 +374,7 @@ impl ValidatedScene {
     }
 
     pub fn profile_resource_count(&self) -> usize {
-        self.as_node_scene()
-            .read_profile()
-            .sources
-            .as_ref()
-            .resources
-            .len()
+        self.as_node_scene().read_profile().sources.resources.len()
     }
 
     pub fn profile_resources(

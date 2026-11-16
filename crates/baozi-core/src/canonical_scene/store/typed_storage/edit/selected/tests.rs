@@ -139,7 +139,7 @@ fn retain(plan: GeometrySelectionPlan<'_>) -> (GeometryChanges, u64) {
         .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
             assert_eq!(before, 0, "invocation startup must not charge work");
-            let output = plan.retain(execution)?;
+            let output = execution.with_output_storage(|storage| plan.retain(storage))?;
             Ok::<_, StoreRuntimeError<fixtures::Dimension>>((
                 output,
                 execution.consumed_work()? - before,
@@ -711,7 +711,9 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
             assert!(matches!(output, Err(TypedStorageBuildError::Invariant)));
         } else {
             let mut operation = fixtures::fixture_operation();
-            let output = operation.with_output_execution(|execution| plan.retain(execution));
+            let output = operation.with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            });
             let output = fixtures::finish_geometry_edit(operation, source.data, output.unwrap());
             assert_eq!(
                 output.primitives()[0].indices(),
@@ -809,7 +811,9 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
         let mut operation = fixtures::fixture_operation_with_control(control);
         seen.store(0, Ordering::SeqCst);
         stop.store(stop_at.unwrap_or(u64::MAX), Ordering::SeqCst);
-        let result = operation.with_output_execution(|execution| plan.retain(execution));
+        let result = operation.with_output_execution(|execution| {
+            execution.with_output_storage(|storage| plan.retain(storage))
+        });
         if stop_at.is_some() {
             assert!(matches!(
                 &result,
@@ -884,7 +888,9 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
             .unwrap();
 
             let mut operation = fixtures::fixture_operation();
-            let result = operation.with_output_execution(|execution| plan.retain(execution));
+            let result = operation.with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            });
             if invalid.is_some() {
                 assert!(matches!(
                     result,
@@ -892,7 +898,7 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                 ));
             } else {
                 let changes = result.unwrap();
-                let GeometryChanges::Single { primitive, .. } = &changes else {
+                let GeometryChanges::Single { primitive, .. } = changes.as_ref() else {
                     panic!("one changed row retains one actual primitive")
                 };
                 assert_eq!(

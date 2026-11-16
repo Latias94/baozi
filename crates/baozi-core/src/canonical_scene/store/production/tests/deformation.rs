@@ -145,7 +145,9 @@ fn geometry(input: GeometryAuthoringBatch<'_>) -> GeometryStorage {
     .unwrap();
     let mut operation = fixture_operation();
     let storage = operation
-        .with_output_execution(|execution| construction.retain(execution, &[1]))
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| construction.retain(storage, &[1]))
+        })
         .unwrap();
     finish_output(operation, storage)
 }
@@ -1203,15 +1205,16 @@ fn actual_retained_deformation_outlives_source_and_releases_its_complete_backing
                 &mut TestControl::default(),
             )
             .unwrap();
-            operation
-                .with_output_execution(|execution| retain_deformation(execution, construction))?
+            operation.with_output_execution(|execution| {
+                execution.with_output_storage(|storage| retain_deformation(storage, construction))
+            })?
         };
         assert_eq!(retained.as_ref().skins.len(), 1);
         assert_eq!(retained.as_ref().names, "骨架".as_bytes());
         assert_eq!(retained.as_ref().joints, [StoredNodeIndex(1)]);
         assert_eq!(retained.as_ref().inverse_bind_matrices, [Mat4::IDENTITY]);
 
-        // Four backing buffers and the actual shared owner header remain live together.
+        // Four backing buffers stay charged to the complete pending output until it drops.
 
         drop(retained);
 
@@ -1247,8 +1250,9 @@ fn rejected_actual_skin_write_releases_the_real_retained_reservation_and_buffers
             &mut TestControl::default(),
         )
         .unwrap();
-        let result = operation
-            .with_output_execution(|execution| retain_deformation(execution, construction));
+        let result = operation.with_output_execution(|execution| {
+            execution.with_output_storage(|storage| retain_deformation(storage, construction))
+        });
         let rejection = result.err().expect("the actual matrix write rejects NaN");
         assert!(matches!(
             rejection.scene_validation_error(),

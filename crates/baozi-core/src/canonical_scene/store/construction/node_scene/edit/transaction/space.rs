@@ -45,7 +45,7 @@ pub(super) fn resolve_scene_space_conversion(
     target: TargetSpace,
     source_assumptions: Option<TargetSpace>,
 ) -> Result<ResolvedSceneSpaceConversion<'_>, SourceSpaceError> {
-    let source = &input.as_node_scene().tables.spatial.as_ref().space;
+    let source = &input.as_node_scene().tables.spatial.space;
     Ok(ResolvedSceneSpaceConversion {
         input,
         conversion: SpaceConversion::try_new(source, target, source_assumptions)?,

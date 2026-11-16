@@ -147,8 +147,8 @@ impl<'scene> NodeSceneSemanticView<'scene> {
         let nodes = scene.read_nodes();
         let spatial = spatial::NodeSceneSpatialTables::new(scene.read_spatial());
         let appearance = appearance::NodeSceneAppearanceTables::new(
-            scene.read_appearance().rows.as_ref(),
-            scene.read_appearance().payloads.as_ref(),
+            &scene.read_appearance().rows,
+            &scene.read_appearance().payloads,
         );
         let geometry = geometry::NodeSceneGeometryTables::new(scene.read_geometry());
         let deformation = deformation::NodeSceneDeformationTables::new(

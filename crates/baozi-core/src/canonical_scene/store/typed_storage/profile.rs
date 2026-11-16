@@ -3,7 +3,6 @@
 use super::{TableRange, TextRange};
 use crate::canonical_scene::store::production::SessionOpaqueReason;
 use crate::provenance::{ContentDigest, SourceObjectKind, StructuralSourceObjectLocator};
-use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 use std::num::NonZeroU32;
 
 pub(in crate::canonical_scene::store) mod build;
@@ -21,16 +20,16 @@ pub(in crate::canonical_scene::store) use owner::{
 };
 
 pub(in crate::canonical_scene::store) struct ProfileStorage {
-    pub(in crate::canonical_scene::store) sources: RetainedStorage<SourcePayloads>,
-    pub(in crate::canonical_scene::store) state: RetainedStorage<ProfileState>,
-    pub(in crate::canonical_scene::store) metadata: RetainedStorage<MetadataPayloads>,
+    pub(in crate::canonical_scene::store) sources: SourcePayloads,
+    pub(in crate::canonical_scene::store) state: ProfileState,
+    pub(in crate::canonical_scene::store) metadata: MetadataPayloads,
 }
 
 /// Source facts remain in the Scene while edits stage only changed current descriptors/pools.
 #[derive(Default)]
 pub(in crate::canonical_scene::store) struct ProfileChanges {
-    pub(in crate::canonical_scene::store) state: Option<RetainedStorage<ProfileState>>,
-    pub(in crate::canonical_scene::store) metadata: Option<RetainedStorage<MetadataPayloads>>,
+    pub(in crate::canonical_scene::store) state: Option<ProfileState>,
+    pub(in crate::canonical_scene::store) metadata: Option<MetadataPayloads>,
 }
 
 pub(in crate::canonical_scene::store) struct SourcePayloads {

@@ -85,7 +85,9 @@ fn build_geometry(input: GeometryAuthoringBatch<'_>, map: &[u32]) -> GeometrySto
     let construction = measure(input);
     let mut operation = fixture_operation();
     let storage = operation
-        .with_output_execution(|execution| construction.retain(execution, map))
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| construction.retain(storage, map))
+        })
         .unwrap();
     finish_output(operation, storage)
 }
@@ -105,7 +107,9 @@ fn reject_geometry(
     };
     let map: Vec<_> = (1..=authored_node_count as u32).collect();
     let mut operation = fixture_operation();
-    match operation.with_output_execution(|execution| construction.retain(execution, &map)) {
+    match operation.with_output_execution(|execution| {
+        execution.with_output_storage(|storage| construction.retain(storage, &map))
+    }) {
         Err(StoreOutputStorageBuildError::Rejected(GeometryConstructionRejection::Semantic(
             error,
         ))) => error,
@@ -134,7 +138,7 @@ fn expected_geometry_bytes(
     use crate::canonical_scene::store::typed_storage::{
         GeometryDirectory, StoredAttribute, StoredLogicalMesh, StoredMeshInstance, StoredPrimitive,
     };
-    use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage;
+    use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
     let field_headers = rows[2] * std::mem::size_of::<StoredAttributePayload>();
     let primitive_headers = rows[1] * std::mem::size_of::<StoredPrimitive>();
     let topology_headers = topology_owners * std::mem::size_of::<StoredTopologyPayload>();
@@ -142,7 +146,7 @@ fn expected_geometry_bytes(
         .into_iter()
         .zip([
             std::mem::size_of::<StoredLogicalMesh>(),
-            std::mem::size_of::<SharedRetainedStorage<StoredPrimitive>>(),
+            std::mem::size_of::<SharedOutputStorage<StoredPrimitive>>(),
             std::mem::size_of::<StoredAttribute>(),
             std::mem::size_of::<StoredMeshInstance>(),
         ])
@@ -154,7 +158,7 @@ fn expected_geometry_bytes(
         .map(|(count, width)| count * width)
         .sum::<usize>();
     (std::mem::size_of::<GeometryDirectory>()
-        + std::mem::size_of::<Vec<SharedRetainedStorage<StoredPrimitive>>>()
+        + std::mem::size_of::<Vec<SharedOutputStorage<StoredPrimitive>>>()
         + 9 * std::mem::size_of::<usize>()
         + primitive_headers
         + field_headers
@@ -567,18 +571,20 @@ fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
     let allocations = allocation_counter::measure(|| {
         storage = Some(
             operation
-                .with_output_execution(|execution| construction.retain(execution, &[]))
+                .with_output_execution(|execution| {
+                    execution.with_output_storage(|storage| construction.retain(storage, &[]))
+                })
                 .unwrap(),
         );
     });
     let storage = storage.unwrap();
-    assert!(storage.logical_meshes().is_empty());
-    assert!(storage.primitives().is_empty());
-    assert!(storage.primitives().topologies().is_empty());
-    assert!(!storage.primitives().topologies().has_surfaces());
-    assert_eq!(storage.attribute_count(), 0);
-    assert!(storage.mesh_instances().is_empty());
-    assert!(storage.names().is_empty());
+    assert!(storage.as_ref().logical_meshes().is_empty());
+    assert!(storage.as_ref().primitives().is_empty());
+    assert!(storage.as_ref().primitives().topologies().is_empty());
+    assert!(!storage.as_ref().primitives().topologies().has_surfaces());
+    assert_eq!(storage.as_ref().attribute_count(), 0);
+    assert!(storage.as_ref().mesh_instances().is_empty());
+    assert!(storage.as_ref().names().is_empty());
 
     assert_eq!(allocations.count_total, 0);
     let storage = finish_output(operation, storage);
@@ -619,7 +625,9 @@ fn measure_counts_only_descriptor_lengths_and_write_checks_original_float_values
     assert_eq!(measured.completed, 5);
     let mut operation = fixture_operation();
     assert!(matches!(
-        operation.with_output_execution(|execution| construction.retain(execution, &[])),
+        operation
+            .with_output_execution(|execution| execution
+                .with_output_storage(|storage| construction.retain(storage, &[]))),
         Err(StoreOutputStorageBuildError::Rejected(
             GeometryConstructionRejection::Semantic(
                 GeometryAuthoringSemanticError::NonFiniteAttributeValue {
@@ -858,14 +866,15 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
     let (storage, completed) = operation
         .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
-            let storage = construction.retain(execution, &[])?;
+            let storage =
+                execution.with_output_storage(|storage| construction.retain(storage, &[]))?;
             Ok::<
                 _,
                 StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, Dimension>,
             >((storage, execution.consumed_work()? - before))
         })
         .unwrap();
-    let StoredAttributePayload::DenseF32(values) = storage.primitives()[0]
+    let StoredAttributePayload::DenseF32(values) = storage.as_ref().primitives()[0]
         .attributes()
         .get(0)
         .unwrap()
@@ -875,8 +884,11 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
         panic!("present empty projected field")
     };
     assert!(values.is_empty());
-    assert_eq!(storage.primitives()[0].attributes()[0].element_count, 0);
-    assert_eq!(storage.primitives()[0].corner_count, 0);
+    assert_eq!(
+        storage.as_ref().primitives()[0].attributes()[0].element_count,
+        0
+    );
+    assert_eq!(storage.as_ref().primitives()[0].corner_count, 0);
     assert!(completed >= source.len().div_ceil(32) as u64);
     let storage = finish_output(operation, storage);
     drop(storage);
@@ -930,7 +942,9 @@ fn capacity_limits_cover_names_and_complete_projection() {
     let construction = GeometryConstruction::measure(input, limits, &mut measured).unwrap();
     let mut operation = fixture_operation();
     let storage = operation
-        .with_output_execution(|execution| construction.retain(execution, &[]))
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| construction.retain(storage, &[]))
+        })
         .unwrap();
     let storage = finish_output(operation, storage);
     drop(storage);
@@ -1070,7 +1084,8 @@ fn source_owner_mapping_keeps_original_producer_ids_and_defers_destination_relat
     assert_eq!(storage.mesh_instances()[0].logical_mesh.0, 99);
     let mut operation = fixture_operation();
     assert!(matches!(
-        operation.with_output_execution(|execution| measure(input).retain(execution, &[1])),
+        operation.with_output_execution(|execution| execution
+            .with_output_storage(|storage| measure(input).retain(storage, &[1]))),
         Err(StoreOutputStorageBuildError::Rejected(
             GeometryConstructionRejection::Semantic(
                 GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
@@ -1357,7 +1372,8 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
     let (storage, written) = operation
         .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
-            let storage = construction.retain(execution, &[])?;
+            let storage =
+                execution.with_output_storage(|storage| construction.retain(storage, &[]))?;
             Ok::<
                 _,
                 StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, Dimension>,
@@ -1385,7 +1401,8 @@ fn build_and_measure_denial_preserve_original_runtime_causes_and_release_storage
         let rejected = operation.with_output_execution(|execution| {
             initial_work = execution.consumed_work()?;
             execution.tighten_remaining_work(denied)?;
-            let result = measure(input).retain(execution, &[]);
+            let result =
+                execution.with_output_storage(|storage| measure(input).retain(storage, &[]));
             completed = execution.consumed_work()? - initial_work;
             result
         });

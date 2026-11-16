@@ -5,8 +5,9 @@ mod exclusive;
 use crate::retained::{ExecutionError, ExecutionOrdinaryStorage};
 pub(super) use exclusive::execute_store_output_parts;
 pub use exclusive::{
-    StoreActionExecution, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
-    StoreInvocation, StoreInvocationServices, StoreOutputExecution, StoreOutputStorageBuildControl,
+    SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreExtensionResult,
+    StoreFailureStorage, StoreImporterBoundary, StoreInvocation, StoreInvocationServices,
+    StoreOutputExecution, StoreOutputStorage, StoreOutputStorageBuildControl,
 };
 
 /// Ordinary storage and real poll authority, borrowing no numeric work or progress state.

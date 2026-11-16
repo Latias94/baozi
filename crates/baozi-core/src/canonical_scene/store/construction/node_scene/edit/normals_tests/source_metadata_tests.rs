@@ -131,14 +131,14 @@ fn source_scene(polygon: bool) -> NodeSceneSuccessParts {
 
 fn assert_source_payload(scene_tables: &SceneTables, expected_entries: usize) {
     let profile = &scene_tables.profile;
-    let entries = &profile.state.as_ref().metadata_entries;
+    let entries = &profile.state.metadata_entries;
     assert_eq!(entries.len(), expected_entries);
     let entry = entries
         .iter()
         .find(|entry| entry.owner == CanonicalMetadataOwner::SourceObject(2))
         .unwrap();
     assert_eq!(
-        entry.key.get_str(&profile.metadata.as_ref().text),
+        entry.key.get_str(&profile.metadata.text),
         Some("test:extras")
     );
     let StoredMetadataValue::Bytes {
@@ -149,10 +149,10 @@ fn assert_source_payload(scene_tables: &SceneTables, expected_entries: usize) {
         panic!()
     };
     assert_eq!(
-        media_type.get_str(&profile.metadata.as_ref().text),
+        media_type.get_str(&profile.metadata.text),
         Some("application/json")
     );
-    assert_eq!(payload.get(&profile.metadata.as_ref().bytes), Some(JSON));
+    assert_eq!(payload.get(&profile.metadata.bytes), Some(JSON));
     let tables = NodeSceneProfileTables::try_new(profile, &scene_tables.geometry).unwrap();
     assert_eq!(tables.source_at(2).unwrap().index(), 2);
     assert_eq!(
@@ -201,12 +201,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
     let edits = [replacement];
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
-    let sources_before = scene_tables(&input)
-        .profile
-        .sources
-        .as_ref()
-        .sources
-        .as_ptr();
+    let sources_before = scene_tables(&input).profile.sources.sources.as_ptr();
     let output = publish_selected_edit(&mut input, &edits);
     let output_geometry = &scene_tables(&input).geometry;
     assert!(output_geometry.names().is_empty());
@@ -222,12 +217,7 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
     assert_valid_profile(scene_tables(&input), plan);
     assert_source_payload(scene_tables(&input), 1);
     assert_eq!(
-        scene_tables(&input)
-            .profile
-            .sources
-            .as_ref()
-            .sources
-            .as_ptr(),
+        scene_tables(&input).profile.sources.sources.as_ptr(),
         sources_before
     );
     let edited = &input;
@@ -244,20 +234,11 @@ fn normal_deletion_keeps_same_index_source_metadata_and_exact_json() {
             .index(),
         2
     );
-    assert_eq!(
-        scene_tables(&input)
-            .profile
-            .state
-            .as_ref()
-            .source_origins
-            .len(),
-        1
-    );
+    assert_eq!(scene_tables(&input).profile.state.source_origins.len(), 1);
     assert!(
         !scene_tables(&input)
             .profile
             .state
-            .as_ref()
             .metadata_entries
             .iter()
             .any(|entry| entry.owner
@@ -293,12 +274,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
     let edits = [replacement];
     let mut mappings = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
-    let entries_before = scene_tables(&input)
-        .profile
-        .state
-        .as_ref()
-        .metadata_entries
-        .as_ptr();
+    let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
     let output = publish_selected_edit(&mut input, &edits);
     assert_eq!(
@@ -311,12 +287,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
         metadata_before
     );
     assert_eq!(
-        scene_tables(&input)
-            .profile
-            .state
-            .as_ref()
-            .metadata_entries
-            .as_ptr(),
+        scene_tables(&input).profile.state.metadata_entries.as_ptr(),
         entries_before
     );
     assert_source_payload(scene_tables(&input), 2);
@@ -329,15 +300,7 @@ fn triangulation_shares_source_json_and_preserves_direct_declarations() {
             .index(),
         2
     );
-    assert_eq!(
-        scene_tables(&input)
-            .profile
-            .state
-            .as_ref()
-            .source_origins
-            .len(),
-        1
-    );
+    assert_eq!(scene_tables(&input).profile.state.source_origins.len(), 1);
     let tangent = primitive
         .attribute(
             crate::AttributeSemanticRef::Tangent,
@@ -369,12 +332,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
     .unwrap();
     let conversion = SpaceConversion::try_new(&SceneSpace::STANDARD_TARGET, target, None).unwrap();
     let plan = space_profile_facts(input.as_node_scene(), conversion);
-    let entries_before = scene_tables(&input)
-        .profile
-        .state
-        .as_ref()
-        .metadata_entries
-        .as_ptr();
+    let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
     publish_space_edit(&mut input, target, None);
     assert_valid_profile(scene_tables(&input), plan);
@@ -383,12 +341,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
         metadata_before
     );
     assert_eq!(
-        scene_tables(&input)
-            .profile
-            .state
-            .as_ref()
-            .metadata_entries
-            .as_ptr(),
+        scene_tables(&input).profile.state.metadata_entries.as_ptr(),
         entries_before
     );
     assert_source_payload(scene_tables(&input), 2);
@@ -401,15 +354,7 @@ fn space_conversion_shares_exact_source_json_and_keeps_source_rows_independent_o
             .index(),
         2
     );
-    assert_eq!(
-        scene_tables(&input)
-            .profile
-            .state
-            .as_ref()
-            .source_origins
-            .len(),
-        1
-    );
+    assert_eq!(scene_tables(&input).profile.state.source_origins.len(), 1);
     let tangent = primitive
         .attribute(
             crate::AttributeSemanticRef::Tangent,

@@ -101,10 +101,15 @@ sequenceDiagram
 - camera and light data
 - metadata
 
-`ValidatedScene` is not `Clone`. Its eleven domain headers are uniquely owned inline
-`RetainedStorage<T>` values. Attribute and topology payloads retain immutable
-`SharedRetainedStorage<T>` ownership where source and prepared descriptors need the same backing.
-Sharing those payloads does not require a shared domain header or a second Scene root.
+`ValidatedScene` is not `Clone`. Its domain headers are ordinary inline values owning their Vec
+backing. Attribute, topology, name and primitive fields use fallible immutable
+`SharedOutputStorage<T>` where source and prepared descriptors need the same backing.
+Each pending Scene or edit candidate keeps one incrementally admitted output reservation through
+construction, validation and original consuming completion. Published fields have no per-field
+ledger attribution. Sharing their physical backing requires neither a shared domain header nor a
+second Scene root. Independent IO, evidence and scratch leases keep their actual reservation-bound
+lifetimes; [ADR 0044](0044-retained-physical-storage-ownership-and-account-lineage.md) defines the
+admission and cleanup boundary.
 
 ### Mesh Buffers
 

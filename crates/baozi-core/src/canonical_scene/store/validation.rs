@@ -46,7 +46,6 @@ where
 {
     let deformation = tables
         .deformation
-        .as_ref()
         .relation_requirements(execution)
         .map_err(|cause| SceneRelationFailure::Runtime(cause.into()))?
         .map_err(SceneRelationFailure::Deformation)?;
@@ -82,8 +81,8 @@ where
     }
     relation!(
         validate_placement_relations(
-            tables.nodes.as_ref(),
-            tables.spatial.as_ref(),
+            &tables.nodes,
+            &tables.spatial,
             scratch.camera_placements,
             scratch.light_placements,
             execution
@@ -91,36 +90,30 @@ where
         Spatial
     );
     relation!(
-        tables
-            .appearance
-            .rows
-            .as_ref()
-            .validate_relations(execution),
+        tables.appearance.rows.validate_relations(execution),
         Appearance
     );
     relation!(
-        tables.geometry.validate_relations(
-            execution,
-            tables.nodes.as_ref(),
-            tables.appearance.rows.as_ref()
-        ),
+        tables
+            .geometry
+            .validate_relations(execution, &tables.nodes, &tables.appearance.rows),
         Geometry
     );
     relation!(
-        tables.deformation.as_ref().validate_relations(
+        tables.deformation.validate_relations(
             execution,
-            tables.nodes.as_ref(),
+            &tables.nodes,
             &tables.geometry,
             &mut scratch.deformation
         ),
         Deformation
     );
     relation!(
-        tables.animation.as_ref().validate_relations(
+        tables.animation.validate_relations(
             execution,
-            tables.nodes.as_ref(),
+            &tables.nodes,
             &tables.geometry,
-            tables.deformation.as_ref(),
+            &tables.deformation,
             &mut scratch.animation
         ),
         Animation

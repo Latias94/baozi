@@ -39,12 +39,20 @@ owning primitive and local field in one Scene generation; generated-field report
 same handles accepted by `ValidatedScene::attribute`.
 
 Scene construction and edits admit actual storage capacity against one invocation's budget.
+Domain values are ordinary inline data; immutable shared fields use fallible
+`SharedOutputStorage<T>` backed by `Arc<T>`. Each candidate keeps one incremental
+`StoreBuiltOutput<T>` storage owner through construction, relations, parser acceptance or edit
+evidence creation, and final control. Only consuming completion of the original operation unwraps
+that value. Rejection or unwind destroys its new fields before releasing the root reservation.
+IO, evidence, node compilation and relation scratch retain their separate reservation lifetimes.
+
 A completed Scene or report carries no persistent quota account or strong invocation ledger.
 Several retained results can collectively exceed any one invocation's storage limit.
 The internal `SceneEditTransaction` owns the exact source borrow and original operation from
 startup through consuming completion; changed output receives a new generation, while
 unchanged and failed edits preserve the caller's source. Shared immutable fields keep their
-actual storage alive independently of the source Scene or its report.
+actual storage alive independently of the source Scene or its report. Sharing existing source
+backing adds no new capacity charge; after completion, its last physical owner determines release.
 
 This is the canonical-model layer. Applications normally use its types through
 the [baozi facade](https://github.com/Latias94/baozi/blob/main/crates/baozi/README.md). Scene construction, validation proofs, and

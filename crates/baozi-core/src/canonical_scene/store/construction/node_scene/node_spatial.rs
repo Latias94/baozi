@@ -1,9 +1,9 @@
-//! Retained admission for the actual spatial owner followed by its node placements.
+//! Pending output admission for spatial data followed by its node placements.
 
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
+    StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
@@ -29,12 +29,9 @@ pub(in crate::canonical_scene::store) enum NodeSpatialSemanticError {
 }
 
 pub(in crate::canonical_scene::store) fn retain_spatial<O, PP, U, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     construction: SpatialConstruction<'_>,
-) -> Result<
-    RetainedStorage<SpatialStorage>,
-    StoreOutputStorageBuildError<SpatialAuthoringSemanticError, D>,
->
+) -> Result<SpatialStorage, StoreOutputStorageBuildError<SpatialAuthoringSemanticError, D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -42,7 +39,7 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_shape();
-    execution.try_retain_inline_storage(
+    storage.build_inline(
         shape.capacities(),
         shape.work().map_err(StoreRuntimeError::Plan)?,
         0,
@@ -60,10 +57,10 @@ where
 }
 
 pub(in crate::canonical_scene::store) fn retain_nodes<O, PP, U, R, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     construction: &NodeConstruction<'_, R>,
     spatial: &SpatialStorage,
-) -> Result<RetainedStorage<NodeStorage>, StoreOutputStorageBuildError<NodeSpatialSemanticError, D>>
+) -> Result<NodeStorage, StoreOutputStorageBuildError<NodeSpatialSemanticError, D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -71,7 +68,7 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_shape();
-    execution.try_retain_inline_storage(
+    storage.build_inline(
         shape.capacities(),
         shape.work().map_err(StoreRuntimeError::Plan)?,
         u64::try_from(shape.name_bytes()).map_err(|_| StoreRuntimeError::AccountingOverflow)?,

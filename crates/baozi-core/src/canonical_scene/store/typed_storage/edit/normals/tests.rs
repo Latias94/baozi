@@ -411,7 +411,9 @@ fn removing_tangents_compacts_primary_text_and_shares_secondary_name_ranges() {
     assert_eq!(plan.mapping(0).primary_name_bytes, 0);
     let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution(|execution| plan.retain(execution))
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| plan.retain(storage))
+        })
         .unwrap();
     let output_fields: Vec<_> = (0..source.primitives()[1].attributes().len() as u32)
         .map(|local| plan.output_attribute(1, local))
@@ -591,7 +593,9 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     assert_eq!(plan.mapping(0).primary_name_bytes, 0);
     let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution(|execution| plan.retain(execution))
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| plan.retain(storage))
+        })
         .unwrap();
     let source_facts = geometry_facts(&source);
     let output = finish_geometry_edit(operation, source.data, output);
@@ -719,7 +723,9 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             }
             let mut operation = fixture_operation();
             let output = operation
-                .with_output_execution(|execution| plan.retain(execution))
+                .with_output_execution(|execution| {
+                    execution.with_output_storage(|storage| plan.retain(storage))
+                })
                 .unwrap();
             let output_attribute_count =
                 source.attribute_count() + usize::from(!normal) - usize::from(tangent);
@@ -1035,7 +1041,9 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
         let normal_row = plan.mapping(0).output_normal.unwrap() as usize;
         let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution(|execution| plan.retain(execution))
+            .with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            })
             .unwrap();
         let source_facts = geometry_facts(&source);
         let output = finish_geometry_edit(operation, source.data, output);
@@ -1110,7 +1118,9 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         .unwrap();
         let mut operation = fixture_operation();
         assert!(matches!(
-            operation.with_output_execution(|execution| plan.retain(execution)),
+            operation.with_output_execution(
+                |execution| execution.with_output_storage(|storage| plan.retain(storage))
+            ),
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         let Payload::SparseF32 {
@@ -1151,7 +1161,9 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         .unwrap();
         let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution(|execution| plan.retain(execution))
+            .with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            })
             .unwrap();
         let _output = finish_geometry_edit(operation, source.data, output);
     }
@@ -1209,7 +1221,9 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
         );
         let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution(|execution| plan.retain(execution))
+            .with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            })
             .unwrap();
         let source_facts = geometry_facts(&source);
         let output = finish_geometry_edit(operation, source.data, output);
@@ -1284,7 +1298,9 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     assert_eq!(plan.output_attribute(1, 0), Some(0));
     let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution(|execution| plan.retain(execution))
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| plan.retain(storage))
+        })
         .unwrap();
     let source_facts = geometry_facts(&source);
     let output = finish_geometry_edit(operation, source.data, output);
@@ -1403,7 +1419,9 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
         .unwrap();
         let mut operation = fixture_operation();
         assert!(matches!(
-            operation.with_output_execution(|execution| plan.retain(execution)),
+            operation.with_output_execution(
+                |execution| execution.with_output_storage(|storage| plan.retain(storage))
+            ),
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         assert_eq!(source.primitives()[1].corner_count, 6);
@@ -1427,7 +1445,9 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
     .unwrap();
     let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution(|execution| plan.retain(execution))
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| plan.retain(storage))
+        })
         .unwrap();
     let _output = finish_geometry_edit(operation, source.data, output);
 }

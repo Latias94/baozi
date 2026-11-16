@@ -25,14 +25,14 @@ pub(in crate::canonical_scene::store) fn relation_scratch_capacities(
     deformation: DeformationRelationRequirements,
 ) -> Result<[CapacityPlan; 5], StorePlanError> {
     let animation = AnimationValidationScratchRequirements::try_new(
-        tables.animation.as_ref().channels.len(),
-        tables.nodes.as_ref().nodes.len(),
+        tables.animation.channels.len(),
+        tables.nodes.nodes.len(),
         tables.geometry.mesh_instances().len(),
     )
     .ok_or(StorePlanError::SizeOverflow)?;
     Ok([
-        capacity::<u32>(tables.spatial.as_ref().cameras.len())?,
-        capacity::<u32>(tables.spatial.as_ref().lights.len())?,
+        capacity::<u32>(tables.spatial.cameras.len())?,
+        capacity::<u32>(tables.spatial.lights.len())?,
         capacity::<Option<PaletteJointLocation>>(deformation.palette_maxima)?,
         capacity::<u64>(deformation.uniqueness_marks)?,
         capacity::<u32>(animation.target_marks)?,

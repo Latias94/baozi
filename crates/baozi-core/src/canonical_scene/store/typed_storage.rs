@@ -7,9 +7,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::ops::Range;
 
-use baozi_operation::__retained_store_integration::authority::{
-    RetainedStorage, SharedRetainedStorage,
-};
+use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
 
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::entity::AuthoredTransform;
@@ -32,11 +30,11 @@ pub(super) mod validation;
 
 /// The same actual table owners move from checked construction into the Scene root.
 pub(super) struct SceneTables {
-    pub(super) nodes: RetainedStorage<NodeStorage>,
-    pub(super) spatial: RetainedStorage<spatial::SpatialStorage>,
+    pub(super) nodes: NodeStorage,
+    pub(super) spatial: spatial::SpatialStorage,
     pub(super) geometry: GeometryStorage,
-    pub(super) deformation: RetainedStorage<deformation::DeformationStorage>,
-    pub(super) animation: RetainedStorage<animation::AnimationStorage>,
+    pub(super) deformation: deformation::DeformationStorage,
+    pub(super) animation: animation::AnimationStorage,
     pub(super) appearance: appearance::AppearanceStorage,
     pub(super) profile: profile::ProfileStorage,
 }
@@ -44,19 +42,14 @@ pub(super) struct SceneTables {
 /// A fixed set of replacement owners, or the retired owners returned by commit.
 #[derive(Default)]
 pub(in crate::canonical_scene::store) struct SceneTableChanges {
-    pub(in crate::canonical_scene::store) nodes: Option<RetainedStorage<NodeStorage>>,
-    pub(in crate::canonical_scene::store) spatial: Option<RetainedStorage<spatial::SpatialStorage>>,
-    pub(in crate::canonical_scene::store) deformation:
-        Option<RetainedStorage<deformation::DeformationStorage>>,
-    pub(in crate::canonical_scene::store) animation:
-        Option<RetainedStorage<animation::AnimationStorage>>,
+    pub(in crate::canonical_scene::store) nodes: Option<NodeStorage>,
+    pub(in crate::canonical_scene::store) spatial: Option<spatial::SpatialStorage>,
+    pub(in crate::canonical_scene::store) deformation: Option<deformation::DeformationStorage>,
+    pub(in crate::canonical_scene::store) animation: Option<animation::AnimationStorage>,
     pub(in crate::canonical_scene::store) geometry: GeometryChanges,
-    pub(in crate::canonical_scene::store) appearance_rows:
-        Option<RetainedStorage<appearance::AppearanceRows>>,
-    pub(in crate::canonical_scene::store) profile_state:
-        Option<RetainedStorage<profile::ProfileState>>,
-    pub(in crate::canonical_scene::store) profile_metadata:
-        Option<RetainedStorage<profile::MetadataPayloads>>,
+    pub(in crate::canonical_scene::store) appearance_rows: Option<appearance::AppearanceRows>,
+    pub(in crate::canonical_scene::store) profile_state: Option<profile::ProfileState>,
+    pub(in crate::canonical_scene::store) profile_metadata: Option<profile::MetadataPayloads>,
 }
 
 impl SceneTableChanges {
@@ -96,7 +89,7 @@ pub(in crate::canonical_scene::store) enum GeometryChanges {
     Unchanged,
     Single {
         row: usize,
-        primitive: SharedRetainedStorage<StoredPrimitive>,
+        primitive: SharedOutputStorage<StoredPrimitive>,
         stats: geometry::PrimitiveTableStats,
     },
     Bulk(geometry::PrimitiveTable),
@@ -294,7 +287,7 @@ impl StoredAttributeSemantic {
 }
 
 /// A complete field owns its original-precision values and sparse presence together.
-/// Its immutable retained owner is independent of the current geometry directory.
+/// Its immutable shared owner is independent of the current geometry directory.
 #[derive(Debug)]
 pub(super) enum StoredAttributePayload {
     DenseF32(finite::FiniteScalarPool<f32>),
@@ -368,7 +361,7 @@ pub(super) struct StoredAttribute {
     pub(super) domain: AttributeDomain,
     pub(super) lanes: u8,
     pub(super) element_count: u32,
-    pub(super) payload: SharedRetainedStorage<StoredAttributePayload>,
+    pub(super) payload: SharedOutputStorage<StoredAttributePayload>,
 }
 
 impl std::fmt::Debug for StoredAttribute {
@@ -411,7 +404,7 @@ pub(super) struct StoredMeshInstance {
 /// Compact current geometry rows retain each field and topology payload directly.
 /// No current row retains an ancestor geometry directory or another field's numeric allocation.
 pub(super) struct GeometryStorage {
-    pub(super) directory: RetainedStorage<GeometryDirectory>,
+    pub(super) directory: GeometryDirectory,
     pub(super) primitives: geometry::PrimitiveTable,
 }
 
@@ -423,7 +416,7 @@ pub(super) struct GeometryDirectory {
 
 impl GeometryStorage {
     pub(super) fn logical_meshes(&self) -> &[StoredLogicalMesh] {
-        &self.directory.as_ref().logical_meshes
+        &self.directory.logical_meshes
     }
 
     pub(super) fn primitives(&self) -> &geometry::PrimitiveTable {
@@ -439,10 +432,10 @@ impl GeometryStorage {
     }
 
     pub(super) fn mesh_instances(&self) -> &[StoredMeshInstance] {
-        &self.directory.as_ref().mesh_instances
+        &self.directory.mesh_instances
     }
 
     pub(super) fn names(&self) -> &[u8] {
-        &self.directory.as_ref().names
+        &self.directory.names
     }
 }

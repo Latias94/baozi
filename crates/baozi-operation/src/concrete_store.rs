@@ -18,13 +18,13 @@ mod validation;
 
 pub use direct::{DirectStoreFinished, DirectStoreOperation};
 pub use execution::{
-    StoreActionExecution, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
-    StoreInvocation, StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
-    StoreOutputExecution, StoreOutputStorageBuildControl,
+    SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreExtensionResult,
+    StoreFailureStorage, StoreImporterBoundary, StoreInvocation, StoreInvocationError,
+    StoreInvocationServices, StoreOrdinaryStorage, StoreOutputExecution, StoreOutputStorage,
+    StoreOutputStorageBuildControl,
 };
 pub use output::{StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError};
 pub use terminal::{StorePreparationFailure, StorePreparationFailureClass, StoreTerminalCause};
-use validation::map_allocation_error;
 pub use validation::{StoreRuntimeError, StoreWorkError};
 
 /// A concrete store plan is invalid before accounting or allocator entry.
@@ -107,13 +107,6 @@ impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {
             raw,
             capacity_ceiling: Some(bytes),
         }
-    }
-
-    /// Classifies the original reservation without detaching its live storage lifetime.
-    pub fn prepare_retained_output(&mut self) -> Result<(), StoreRuntimeError<D>> {
-        self.raw
-            .retain_for_output()
-            .map_err(StoreRuntimeError::Ledger)
     }
 
     /// Destroys actual host-owned backing before releasing its original reservation.

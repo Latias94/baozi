@@ -1605,3 +1605,20 @@ The baseline uses platform zlib and a temporary comparator adaptation on macOS, 
 - `tools/consumers/assets/src/buffers.rs`, `tests/indexing.rs`, `tests/deformation_seams.rs`: source identity, exact tuple bits and owned extraction behavior.
 - [Assimp 6.0.6 release](https://github.com/assimp/assimp/releases/tag/v6.0.6) and local `repo-ref/assimp` at the recorded pin: current reference and stage/format implementations.
 - [Khronos glTF mesh specification](https://github.com/KhronosGroup/glTF/blob/main/specification/2.0/Specification.adoc#meshes): core application attributes and indexed semantic rules. The exact raw specification read for this plan is retained machine-locally with SHA-256 `43c441329389b0275f5f92b83eabab4c6896e45b98e2b3b6228c6e8b09b25fcc` under the baseline run root; the documented admitted profile governs this work.
+
+
+**2026-11-16 pending-output storage checkpoint.** The
+[complete ownership cut](2026-11-16-pending-core-output-storage-plan.md) replaces private
+per-field attribution with one incrementally admitted reservation per actual fresh Scene/edit
+candidate and ordinary physical fields. It deletes the retired factories, final-owner protocol,
+4 KiB extraction rule and late classification without a compatibility path. Independent
+IO/evidence/scratch leases, original work/control/first cause, Validate/DraftBuilt and failed-edit
+source preservation remain. Workspace 2,887/six skips, 29 docs, strict checks and independent
+consumers pass. The [source-paired evidence](../reviews/2026-11-16-pending-core-output-storage.md)
+finds zero qualifying gains/regressions across two original 32-memory-path comparisons, while
+explicitly retaining six repeated no-change Prepare increases of 0.584–1.083 us beyond both IQRs.
+Single current STL Import traces show 107,354→102,805 instructions against Assimp 85,328, but
+43 current code-page hits versus Assimp three. No principal latency repair is claimed. Two
+bounded product audits establish concrete format/extension/failure test mappings and lead to
+three maintained-document corrections; they do not replace execution/package qualification.
+Current-source full 110/RSS/archive acceptance and U9 remain open.

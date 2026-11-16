@@ -1,9 +1,8 @@
 use baozi_core::__scene_integration::integration::{
-    SceneCandidate, SceneCommonFunctions, SceneCommonInput, SceneConstruction,
-    SceneConstructionRejection, SceneGeometryOutput, SceneHead, SceneTailRejection,
-    finish_scene_tail,
+    SceneBuiltTables, SceneCandidate, SceneCommonFunctions, SceneCommonInput, SceneConstruction,
+    SceneConstructionRejection, SceneGeometryOutput, SceneHead, finish_scene_tail,
 };
-use baozi_operation::__retained_store_integration::authority::StoreOutputExecution;
+use baozi_operation::__retained_store_integration::authority::StoreOutputStorage;
 use baozi_operation::{ControlCause, FinalProgress, StoreCompletionError};
 
 use crate::ledger::{
@@ -24,7 +23,8 @@ pub(super) const IMPORT_SCENE_NOT_SUBMITTED_CODE: u32 = 0x494d_0002;
 const IMPORT_SCENE_DUPLICATE_CODE: u32 = 0x494d_0003;
 const IMPORT_SCENE_PARSER_REJECTED_CODE: u32 = 0x494d_0004;
 
-type ImportSceneExecution<'op> = StoreOutputExecution<
+type ImportSceneStorage<'borrow, 'op> = StoreOutputStorage<
+    'borrow,
     'op,
     ImportOperationOwner,
     ImportProgressPhase,
@@ -40,7 +40,7 @@ const IMPORT_SCENE_COMMON: SceneCommonFunctions<
 > = SceneCommonFunctions::new(build_scene_head, finish_import_scene_tail);
 
 fn build_scene_head<'input>(
-    execution: &mut ImportSceneExecution<'_>,
+    execution: &mut ImportSceneStorage<'_, '_>,
     input: SceneCommonInput<'input>,
     limits: baozi_core::SceneValidationLimits,
 ) -> Result<
@@ -51,13 +51,11 @@ fn build_scene_head<'input>(
 }
 
 fn finish_import_scene_tail(
-    execution: &mut ImportSceneExecution<'_>,
+    execution: &mut ImportSceneStorage<'_, '_>,
     head: SceneHead<'_, ImportOperationOwner, ImportDimension>,
     geometry: SceneGeometryOutput,
-    phase: ImportProgressPhase,
-    unit: ImportProgressUnit,
-) -> Result<SceneCandidate, SceneTailRejection<ImportDimension>> {
-    finish_scene_tail(execution, head, geometry, phase, unit)
+) -> Result<SceneBuiltTables, SceneConstructionRejection<ImportDimension>> {
+    finish_scene_tail(execution, head, geometry)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

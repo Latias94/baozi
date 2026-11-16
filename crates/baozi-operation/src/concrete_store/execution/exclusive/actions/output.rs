@@ -6,10 +6,8 @@ use crate::concrete_store::StoreWorkError;
 use crate::concrete_store::output::{
     StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError,
 };
-use crate::ledger::{ObservedWork, RetainedStorageAttribution};
-use crate::retained::{
-    ExecutionOrdinaryStorage, RetainedAllocationError, RetainedStorage, SharedRetainedStorage,
-};
+use crate::ledger::ObservedWork;
+use crate::retained::ExecutionOrdinaryStorage;
 
 fn reject_output_work<D: Clone>(
     failure: &Cell<Option<PreparationFailureCode>>,
@@ -332,279 +330,79 @@ impl<
         self.preserve(result)
     }
 
-    pub fn try_share_storage<T: Send + Sync + 'static>(
+    /// Executes the original forecast, action and string protocol for either storage owner.
+    /// The owning host supplies unwind containment and physical cleanup.
+    fn build_admitted_storage<Prepared, T, R: Copy>(
         &mut self,
-        source: &SharedRetainedStorage<T>,
-    ) -> Result<SharedRetainedStorage<T>, StoreRuntimeError<D>> {
-        self.checkpoint().map_err(StoreRuntimeError::from)?;
-        Ok(source.share())
-    }
-
-    /// Binds actual storage and the backing totals qualified by the builder's capacity checks.
-    pub fn try_retain_storage<T, R: Copy, const N: usize>(
-        &mut self,
-        capacities: [CapacityPlan; N],
         work: u64,
         semantic_bytes: u64,
-        build: impl FnOnce(
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
-    where
-        T: Send + Sync + 'static,
-    {
-        self.try_retain_storage_prepared(
-            capacities,
-            work,
-            semantic_bytes,
-            |_| Ok(()),
-            |(), control| build(control),
-        )
-    }
-
-    /// Binds inline storage and its actual backing without allocating a shared owner header.
-    pub fn try_retain_inline_storage<T, R: Copy, const N: usize>(
-        &mut self,
-        capacities: [CapacityPlan; N],
-        work: u64,
-        semantic_bytes: u64,
-        build: impl FnOnce(
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<RetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
-    where
-        T: Send + Sync + 'static,
-    {
-        self.try_retain_inline_storage_prepared(
-            capacities,
-            work,
-            semantic_bytes,
-            |_| Ok(()),
-            |(), control| build(control),
-        )
-    }
-
-    /// After preparation, admits the planned factory envelope upfront, consumes only returned
-    /// actions, and releases unused pending work on exit.
-    /// Actual backing totals are reconciled before binding the shared owner header.
-    /// The returned payload is concrete host-owned storage, with ordinary Rust destruction.
-    /// Arbitrary owning plugin payloads have no retained destructor quarantine contract.
-    pub fn try_retain_storage_prepared<Prepared, T, R: Copy, const N: usize>(
-        &mut self,
-        capacities: [CapacityPlan; N],
-        work: u64,
-        semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
+        prepared: Prepared,
         build: impl FnOnce(
             Prepared,
             &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<SharedRetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
-    where
-        T: Send + Sync + 'static,
-    {
-        let (value, attribution) = self.try_retain_storage_common(
-            capacities,
-            work,
-            semantic_bytes,
-            SharedRetainedStorage::<T>::header_bytes(),
-            prepare,
-            build,
-        )?;
-        SharedRetainedStorage::try_new(
-            value,
-            attribution.expect("shared storage owns an admitted allocation header"),
-        )
-        .map_err(|cause| map_allocation_error(&cause).into())
-    }
-
-    /// Uses the same admitted preparation and build protocol with an inline owner.
-    /// The containing allocation covers the inline header; only actual backing is charged here.
-    pub fn try_retain_inline_storage_prepared<Prepared, T, R: Copy, const N: usize>(
-        &mut self,
-        capacities: [CapacityPlan; N],
-        work: u64,
-        semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
-        build: impl FnOnce(
-            Prepared,
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<RetainedStorage<T>, StoreOutputStorageBuildError<R, D>>
-    where
-        T: Send + Sync + 'static,
-    {
-        let (value, attribution) = self.try_retain_storage_common(
-            capacities,
-            work,
-            semantic_bytes,
-            Ok(0),
-            prepare,
-            build,
-        )?;
-        Ok(RetainedStorage::new(value, attribution))
-    }
-
-    fn try_retain_storage_common<Prepared, T, R: Copy, const N: usize>(
-        &mut self,
-        capacities: [CapacityPlan; N],
-        work: u64,
-        semantic_bytes: u64,
-        header_bytes: Result<u64, RetainedAllocationError>,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
-        build: impl FnOnce(
-            Prepared,
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<(T, Option<RetainedStorageAttribution>), StoreOutputStorageBuildError<R, D>> {
-        self.checkpoint().map_err(StoreRuntimeError::from)?;
-        if semantic_bytes > work {
-            return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
+    ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>> {
+        if let Some(cause) = &self.sticky {
+            return Err(StoreOutputStorageBuildError::Runtime(cause.clone()));
         }
-        // Preserve checkpoint and work-invariant precedence over a shared-header layout error.
-        let header_bytes = header_bytes.map_err(|cause| map_allocation_error(&cause))?;
-        let mut bytes = header_bytes;
-        for capacity in capacities {
-            if capacity.original_len() != 0 || capacity.original_capacity() != 0 {
-                return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
-            }
-            let allocation = capacity
-                .envelope_delta_bytes()
-                .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-            bytes = bytes
-                .checked_add(allocation)
-                .ok_or(StoreRuntimeError::AccountingOverflow)?;
+        if self.actions.action_pending.is_some() {
+            return Err(StoreRuntimeError::ObservedWorkOutstanding.into());
         }
-        self.charge_semantic_bytes(semantic_bytes)?;
-        let mut reservation = if bytes == 0 {
+        let running = self
+            .actions
+            .context
+            .parts
+            .ordinary
+            .running()
+            .map_err(map_execution_error);
+        self.preserve(running)?;
+        let parts = &mut self.actions.context.parts;
+        let row = if work == 0 {
             None
         } else {
             Some(
-                self.actions
-                    .context
-                    .reserve_backing(self.policy.retained_dimension, bytes)?,
+                parts
+                    .work
+                    .work
+                    .admit_observed(self.actions.work_position, work)
+                    .map_err(|cause| {
+                        reject_output_work(
+                            parts.ordinary.failure,
+                            &mut self.sticky,
+                            StoreRuntimeError::Ledger(cause),
+                        )
+                    })?,
             )
         };
-        let built = catch_unwind(AssertUnwindSafe(|| {
-            let prepared = prepare(self)?;
-            if let Some(cause) = &self.sticky {
-                return Err(StoreOutputStorageBuildError::Runtime(cause.clone()));
-            }
-            if self.actions.action_pending.is_some() {
-                return Err(StoreRuntimeError::ObservedWorkOutstanding.into());
-            }
-            let running = self
-                .actions
-                .context
-                .parts
-                .ordinary
-                .running()
-                .map_err(map_execution_error);
-            self.preserve(running)?;
-            let parts = &mut self.actions.context.parts;
-            let row = if work == 0 {
-                None
-            } else {
-                Some(
-                    parts
-                        .work
-                        .work
-                        .admit_observed(self.actions.work_position, work)
-                        .map_err(|cause| {
-                            reject_output_work(
-                                parts.ordinary.failure,
-                                &mut self.sticky,
-                                StoreRuntimeError::Ledger(cause),
-                            )
-                        })?,
-                )
-            };
-            let mut control = StoreOutputStorageBuildControl {
-                row,
-                ordinary: &mut parts.ordinary,
-                sticky: &mut self.sticky,
-                strings_remaining: semantic_bytes,
-                action_pending: false,
-            };
-            let result = build(prepared, &mut control);
-            if control.action_pending {
-                let cause = control.reject(StoreRuntimeError::BuilderPanicked);
-                drop(result);
-                return Err(StoreOutputStorageBuildError::Runtime(cause.into()));
-            }
-            if result.is_ok()
-                && (control.row.as_ref().is_some_and(|row| row.remaining() != 0)
-                    || control.strings_remaining != 0)
-            {
-                let cause = control.reject(StoreRuntimeError::ObservedWorkIncomplete);
-                if let Ok(value) = result {
-                    drop(value);
-                }
-                return Err(StoreOutputStorageBuildError::Runtime(cause.into()));
-            }
-            result
-        }));
-        if let Ok(Err(StoreOutputStorageBuildError::Runtime(cause))) = &built {
-            let _ = self.reject(cause.clone());
-        }
-        if built.is_err() {
-            let _ = self.reject(StoreRuntimeError::BuilderPanicked);
-        }
-        let (value, backing_bytes) = match built {
-            Ok(Ok(value)) => value,
-            Ok(Err(cause)) => {
-                drop(reservation);
-                return Err(self
-                    .sticky
-                    .clone()
-                    .map_or(cause, StoreOutputStorageBuildError::Runtime));
-            }
-            Err(payload) => {
-                let cause = self.reject(StoreRuntimeError::BuilderPanicked);
-                // The closed builder's partial values were destroyed while unwinding the body.
-                drop(reservation);
-                crate::control::discard_untrusted_panic_payload(payload);
-                return Err(StoreRuntimeError::from(cause).into());
-            }
+        let mut control = StoreOutputStorageBuildControl {
+            row,
+            ordinary: &mut parts.ordinary,
+            sticky: &mut self.sticky,
+            strings_remaining: semantic_bytes,
+            action_pending: false,
         };
-        if let Some(cause) = self.sticky.clone() {
-            drop(value);
-            drop(reservation);
-            return Err(cause.into());
+        let result = build(prepared, &mut control);
+        if control.action_pending {
+            let cause = control.reject(StoreRuntimeError::BuilderPanicked);
+            drop(result);
+            return Err(StoreOutputStorageBuildError::Runtime(cause.into()));
         }
-        let actual = (|| {
-            let actual_bytes = header_bytes
-                .checked_add(backing_bytes)
-                .ok_or(StoreRuntimeError::AccountingOverflow)?;
-            if actual_bytes > bytes {
-                return Err(StoreRuntimeError::ConstructionInvariantUnverified);
-            }
-            if let Some(reservation) = reservation.as_mut() {
-                self.actions.resize(reservation, actual_bytes)?;
-            }
-            Ok(actual_bytes)
-        })();
-        let actual = match actual {
-            Ok(actual) => actual,
-            Err(cause) => {
-                let cause = self.reject(cause);
+        if result.is_ok()
+            && (control.row.as_ref().is_some_and(|row| row.remaining() != 0)
+                || control.strings_remaining != 0)
+        {
+            let cause = control.reject(StoreRuntimeError::ObservedWorkIncomplete);
+            if let Ok(value) = result {
                 drop(value);
-                drop(reservation);
-                return Err(StoreRuntimeError::from(cause).into());
             }
-        };
-        if actual == 0 {
-            drop(reservation);
-            return Ok((value, None));
+            return Err(StoreOutputStorageBuildError::Runtime(cause.into()));
         }
-        let mut reservation = reservation.expect("positive backing has prior admission");
-        if let Err(cause) = reservation.raw.retain_for_output() {
-            reservation.release_storage(value);
-            return Err(StoreRuntimeError::Ledger(cause).into());
-        }
-        Ok((value, Some(reservation.raw.take_storage_owner())))
+        result
     }
 }
+
+mod final_storage;
+pub use final_storage::{SharedOutputStorage, StoreBuiltOutput, StoreOutputStorage};
 
 #[cfg(test)]
 mod tests;

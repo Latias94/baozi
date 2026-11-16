@@ -5,7 +5,7 @@ use std::fmt::Debug;
 use std::num::NonZeroU32;
 
 use baozi_operation::__retained_store_integration::authority::{
-    SharedRetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
+    SharedOutputStorage, StoreOutputExecution, StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
@@ -343,7 +343,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
 
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
-        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+        storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
         canonical_index_by_local: &[u32],
     ) -> Result<GeometryStorage, StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>>
     where
@@ -355,19 +355,19 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         let plans = self.capacities().map_err(StoreRuntimeError::Plan)?;
         let name_bytes = self.name_bytes() as u64;
         let mut primitives = None;
-        let directory = execution.try_retain_inline_storage_prepared(
+        let directory = storage.build_inline_prepared(
             [plans[MESHES], plans[INSTANCES], plans[NAMES]],
             0,
             0,
-            |execution| {
-                execution.charge_semantic_bytes(name_bytes)?;
+            |storage| {
+                storage.execution().charge_semantic_bytes(name_bytes)?;
                 let mut built_directory = None;
                 let mut stats = PrimitiveTableStats::default();
-                let result = execution.try_retain_inline_storage_prepared(
+                let result = storage.build_inline_prepared(
                     [plans[PRIMITIVES]],
                     0,
                     0,
-                    |execution| match self.build(plans, canonical_index_by_local, execution) {
+                    |storage| match self.build(plans, canonical_index_by_local, storage) {
                         Ok(built) => Ok(Ok(built)),
                         Err(GeometryConstructionError::Write(
                             GeometryStorageBuildError::Storage(cause),
@@ -406,12 +406,12 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         })
     }
 
-    /// The prepared root reserves only its directory; each complete payload uses the same execution.
+    /// The directory envelope excludes child fields admitted by the same pending output builder.
     fn build<O, PP, U, D>(
         self,
         plans: [CapacityPlan; 5],
         canonical_index_by_local: &[u32],
-        mut control: &mut StoreOutputExecution<'_, O, PP, U, D>,
+        storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> GeometryConstructionResult<BuiltGeometry, StoreRuntimeError<D>, E>
     where
         O: OperationOwner,
@@ -429,7 +429,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
 
         for (primitive_index, primitive) in self.input.primitives().iter().copied().enumerate() {
             let (range, shape) =
-                control
+                storage
+                    .execution()
                     .run_unit(|| {
                         let range = primitive.attributes();
                         if range.offset() as usize != attribute_cursor {
@@ -479,7 +480,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             let mut name_bytes = [0_u64; 2];
             for attribute_index in range.clone() {
                 let attribute = &self.input.attributes()[attribute_index];
-                let (bytes, primary) = control
+                let (bytes, primary) = storage
+                    .execution()
                     .run_unit(|| {
                         Ok::<_, GeometryAuthoringSemanticError>((
                             attribute_name_bytes(attribute)?,
@@ -508,19 +510,19 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             })()
             .map_err(StoreRuntimeError::Plan)
             .map_err(TypedStorageBuildError::Control)?;
-            let owner = control
-                .try_retain_storage_prepared(
+            let owner = storage
+                .build_shared_prepared(
                     [field_plans[0][0]],
                     0,
                     0,
-                    |control| match self
+                    |storage| match self
                         .build_primitive(
                             primitive_index,
                             range.clone(),
                             shape,
                             secondary_start,
                             field_plans,
-                            control,
+                            storage,
                         )
                         .map_err(map_geometry_build)
                     {
@@ -531,10 +533,11 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
                 )
                 .map_err(retained_build_error)?;
-            primitives.push(owner, plans[PRIMITIVES], &mut control)?;
+            primitives.push(owner, plans[PRIMITIVES], storage.execution())?;
             attribute_cursor = range.end;
         }
-        control
+        storage
+            .execution()
             .run_unit(|| {
                 if attribute_cursor == self.input.attributes().len() {
                     Ok(())
@@ -549,7 +552,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
 
         let mut primitive_cursor = 0;
         for (mesh_index, mesh) in self.input.logical_meshes().iter().copied().enumerate() {
-            let end = control
+            let end = storage
+                .execution()
                 .run_unit(|| {
                     let range = mesh.primitives();
                     if range.count() == 0 {
@@ -590,7 +594,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 &mut directory.names,
                 plans[NAMES],
                 mesh.name(),
-                &mut control,
+                storage.execution(),
             )?;
             push(
                 &mut directory.logical_meshes,
@@ -602,11 +606,12 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     ),
                     name,
                 },
-                &mut control,
+                storage.execution(),
             )?;
             primitive_cursor = end;
         }
-        control
+        storage
+            .execution()
             .run_unit(|| {
                 if primitive_cursor as usize == primitives.len() {
                     Ok(())
@@ -620,7 +625,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             .map_err(TypedStorageBuildError::Control)??;
         for (index, instance) in self.input.mesh_instances().iter().copied().enumerate() {
             ensure_room(&directory.mesh_instances, plans[INSTANCES])?;
-            control
+            storage
+                .execution()
                 .run_unit(|| {
                     let owner = canonical_index_by_local
                         .get(instance.owner().index() as usize)
@@ -657,7 +663,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         shape: PrimitiveShape,
         secondary_start: usize,
         plans: [[CapacityPlan; 2]; 2],
-        control: &mut StoreOutputExecution<'_, O, PP, U, D>,
+        storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> GeometryConstructionResult<(StoredPrimitive, u64), StoreRuntimeError<D>, E>
     where
         O: OperationOwner,
@@ -673,25 +679,25 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             shape,
             plans[0],
             &mut state,
-            control,
+            storage,
         )?;
         let secondary = if secondary_start == range.end {
             None
         } else {
             Some(
-                control
-                    .try_retain_storage_prepared(
+                storage
+                    .build_shared_prepared(
                         [plans[1][0]],
                         0,
                         0,
-                        |control| match self
+                        |storage| match self
                             .build_attribute_block(
                                 primitive_index,
                                 secondary_start..range.end,
                                 shape,
                                 plans[1],
                                 &mut state,
-                                control,
+                                storage,
                             )
                             .map_err(map_geometry_build)
                         {
@@ -708,9 +714,10 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             && matches!(primitive.indices(), Presence::Present(GeometryIndicesAuthoring::Slice(indices)) if !indices.is_empty())
         {
             state.inferred_vertices =
-                infer_missing_position(primitive, state.inferred_vertices, control)?;
+                infer_missing_position(primitive, state.inferred_vertices, storage.execution())?;
         }
-        control
+        storage
+            .execution()
             .run_unit(|| {
                 if !shape.has_position && state.inferred_vertices != 0 {
                     Err(GeometryAuthoringSemanticError::MissingPosition {
@@ -726,8 +733,9 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         let RetainedPrimitiveTopology {
             payload: topology,
             boundary_corners,
-        } = retain_topology(primitive_index, primitive, shape, control)?;
-        let stored = control
+        } = retain_topology(primitive_index, primitive, shape, storage)?;
+        let stored = storage
+            .execution()
             .run_unit(
                 || -> GeometryBuildResult<StoredPrimitive, StoreRuntimeError<D>> {
                     if let Some(boundary_corners) = boundary_corners
@@ -766,7 +774,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         shape: PrimitiveShape,
         plans: [CapacityPlan; 2],
         state: &mut AttributeWriteState<'input>,
-        control: &mut StoreOutputExecution<'_, O, PP, U, D>,
+        storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> GeometryConstructionResult<(StoredAttributeBlock, u64), StoreRuntimeError<D>, E>
     where
         O: OperationOwner,
@@ -776,7 +784,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     {
         let primitive = self.input.primitives()[primitive_index];
         let mut attributes = allocate(plans[0])?;
-        let write_names = |mut control: &mut StoreOutputExecution<'_, O, PP, U, D>| -> GeometryConstructionResult<
+        let write_names = |storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>| -> GeometryConstructionResult<
             (Vec<u8>, u64),
             StoreRuntimeError<D>,
             E,
@@ -784,7 +792,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             let mut names = allocate(plans[1])?;
             for attribute_index in range {
                 let attribute = &self.input.attributes()[attribute_index];
-                let (attribute_shape, source_origin) = control
+                let (attribute_shape, source_origin) = storage
+                    .execution()
                     .run_unit(|| {
                         let key = (attribute.semantic(), attribute.domain());
                         if let Some(previous) = state.previous_key {
@@ -847,7 +856,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                         &mut names,
                         plans[1],
                         Presence::Present(name.as_str()),
-                        &mut control,
+                        storage.execution(),
                     )?
                     .ok_or(TypedStorageBuildError::Invariant)?,
                     _ => TextRange(TableRange::new(0, 0)),
@@ -856,13 +865,13 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     &mut names,
                     plans[1],
                     attribute.tangent_conventions(),
-                    &mut control,
+                    storage.execution(),
                 )?;
                 let payload = retain_payload(
                     attribute.payload(),
                     attribute_index,
                     attribute_shape,
-                    control,
+                    storage,
                 )?;
                 push(
                     &mut attributes,
@@ -879,23 +888,23 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                         element_count: attribute_shape.element_count,
                         payload,
                     },
-                    &mut control,
+                    storage.execution(),
                 )?;
             }
             let bytes = finish(&names, plans[1])?;
             Ok((names, bytes))
         };
         let names = if plans[1].desired_capacity() == 0 {
-            write_names(control)?;
+            write_names(storage)?;
             None
         } else {
             Some(
-                control
-                    .try_retain_storage_prepared(
+                storage
+                    .build_shared_prepared(
                         [plans[1]],
                         0,
                         0,
-                        |control| match write_names(control).map_err(map_geometry_build) {
+                        |storage| match write_names(storage).map_err(map_geometry_build) {
                             Ok(built) => Ok(Ok(built)),
                             Err(StoreOutputStorageBuildError::Runtime(cause)) => Err(cause),
                             Err(StoreOutputStorageBuildError::Rejected(cause)) => Ok(Err(cause)),
@@ -1422,7 +1431,7 @@ where
 fn geometry_capacities(lengths: [u64; 9]) -> Result<[CapacityPlan; 5], StorePlanError> {
     Ok([
         capacity::<StoredLogicalMesh>(lengths[MESHES])?,
-        capacity::<SharedRetainedStorage<StoredPrimitive>>(lengths[PRIMITIVES])?,
+        capacity::<SharedOutputStorage<StoredPrimitive>>(lengths[PRIMITIVES])?,
         capacity::<StoredAttribute>(lengths[ATTRIBUTES])?,
         capacity::<StoredMeshInstance>(lengths[INSTANCES])?,
         capacity::<u8>(lengths[NAMES])?,
@@ -1457,7 +1466,7 @@ fn check_limits(
     )?;
     let widths = [
         std::mem::size_of::<StoredLogicalMesh>(),
-        std::mem::size_of::<SharedRetainedStorage<StoredPrimitive>>(),
+        std::mem::size_of::<SharedOutputStorage<StoredPrimitive>>(),
         std::mem::size_of::<StoredAttribute>(),
         std::mem::size_of::<StoredMeshInstance>(),
         1,
@@ -1471,7 +1480,7 @@ fn check_limits(
             [
                 usize_count(
                     std::mem::size_of::<GeometryDirectory>()
-                        + std::mem::size_of::<Vec<SharedRetainedStorage<StoredPrimitive>>>()
+                        + std::mem::size_of::<Vec<SharedOutputStorage<StoredPrimitive>>>()
                         + std::mem::size_of::<PrimitiveTableStats>(),
                     "typed geometry header",
                 )?,
@@ -1669,12 +1678,8 @@ fn retain_payload<O, PP, U, D, E: Copy>(
     payload: GeometryAttributePayloadAuthoring<'_, E>,
     attribute: usize,
     shape: AttributeShape,
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
-) -> GeometryConstructionResult<
-    SharedRetainedStorage<StoredAttributePayload>,
-    StoreRuntimeError<D>,
-    E,
->
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
+) -> GeometryConstructionResult<SharedOutputStorage<StoredAttributePayload>, StoreRuntimeError<D>, E>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -1684,8 +1689,8 @@ where
     let plans = payload_capacities(payload, shape)
         .map_err(StoreRuntimeError::Plan)
         .map_err(TypedStorageBuildError::Control)?;
-    execution
-        .try_retain_storage(plans, shape.payload_work, 0, |control| {
+    storage
+        .build_shared(plans, shape.payload_work, 0, |control| {
             write_payload(plans, payload, attribute, control).map_err(map_geometry_build)
         })
         .map_err(retained_build_error)
@@ -2028,7 +2033,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
 }
 
 struct RetainedPrimitiveTopology {
-    payload: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+    payload: Option<SharedOutputStorage<StoredTopologyPayload>>,
     boundary_corners: Option<u32>,
 }
 
@@ -2036,7 +2041,7 @@ fn retain_topology<O, PP, U, D, E: Copy>(
     primitive_index: usize,
     primitive: GeometryPrimitiveAuthoring<'_, E>,
     shape: PrimitiveShape,
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
 ) -> GeometryConstructionResult<RetainedPrimitiveTopology, StoreRuntimeError<D>, E>
 where
     O: OperationOwner,
@@ -2077,8 +2082,8 @@ where
         .checked_add(index_work)
         .ok_or(TypedStorageBuildError::Invariant)?;
     let mut boundary_corners = None;
-    let topology = execution
-        .try_retain_storage([plan], work, 0, |control| {
+    let topology = storage
+        .build_shared([plan], work, 0, |control| {
             let built = (|| {
                 let mut values = GeometryU32Pool::allocate(plan)?;
                 let polygon_boundaries = if let Some(boundaries) = boundaries {

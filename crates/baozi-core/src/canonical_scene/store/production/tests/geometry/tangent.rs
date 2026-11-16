@@ -202,7 +202,9 @@ fn tangent_schema_names_versions_and_mesh_name_presence_are_retained_exactly() {
         );
         let mut operation = fixture_operation();
         let retained = operation
-            .with_output_execution(|execution| construction.retain(execution, &[]))
+            .with_output_execution(|execution| {
+                execution.with_output_storage(|storage| construction.retain(storage, &[]))
+            })
             .unwrap();
         let retained = finish_output(operation, retained);
         let storage = &retained;

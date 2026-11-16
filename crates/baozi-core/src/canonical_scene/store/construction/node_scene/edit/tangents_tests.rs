@@ -189,17 +189,14 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
         replacement.uv_domain = AttributeDomain::Corner;
         let edits = [replacement];
         let original = &input.as_node_scene().tables.profile;
-        let metadata_count = original.state.as_ref().metadata_entries.len();
-        let sources_before = original.sources.as_ref().sources.as_ptr();
-        let metadata_before = original.metadata.as_ref().bytes.as_ptr();
+        let metadata_count = original.state.metadata_entries.len();
+        let sources_before = original.sources.sources.as_ptr();
+        let metadata_before = original.metadata.bytes.as_ptr();
         let output = publish_selected_edit(&mut input, &edits);
         let profile = &input.as_node_scene().tables.profile;
-        assert_eq!(
-            profile.state.as_ref().metadata_entries.len(),
-            metadata_count
-        );
-        assert_eq!(profile.sources.as_ref().sources.as_ptr(), sources_before);
-        assert_eq!(profile.metadata.as_ref().bytes.as_ptr(), metadata_before);
+        assert_eq!(profile.state.metadata_entries.len(), metadata_count);
+        assert_eq!(profile.sources.sources.as_ptr(), sources_before);
+        assert_eq!(profile.metadata.bytes.as_ptr(), metadata_before);
         let tangent = input
             .meshes()
             .next()
@@ -216,7 +213,7 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
                 .unwrap()
                 .is_none()
         );
-        assert!(profile.state.as_ref().source_origins.is_empty());
+        assert!(profile.state.source_origins.is_empty());
         assert_eq!(
             input.as_node_scene().tables.geometry.primitives()[1].attributes()[0]
                 .source_origin
@@ -235,7 +232,7 @@ fn tangent_replacement_remaps_actual_origins_and_shares_metadata_payloads() {
         };
         assert_eq!(&values[..], TANGENTS.as_flattened());
         assert_eq!(input.source_identity_count(), 1);
-        assert!(profile.state.as_ref().source_origins.is_empty());
+        assert!(profile.state.source_origins.is_empty());
         let generation = input.generation();
         drop(input);
         assert_eq!(output.evidence.output_generation(), generation);

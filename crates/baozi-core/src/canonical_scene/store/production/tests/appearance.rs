@@ -1574,7 +1574,7 @@ fn target_bounds_are_checked_by_relations_with_original_global_source_indices() 
     clippy::result_large_err,
     reason = "real owner admission failures retain their original inline construction rejection"
 )]
-fn retained_appearance_keeps_independent_owners_and_refunds_actual_bytes_after_drop() {
+fn retained_appearance_keeps_one_pending_root_and_refunds_actual_bytes_after_drop() {
     fn live_bytes(operation: &mut AppearanceOperation) -> u64 {
         operation
             .with_exclusive_execution::<_, baozi_operation::StoreRuntimeError<TestDimension>>(
@@ -1582,65 +1582,53 @@ fn retained_appearance_keeps_independent_owners_and_refunds_actual_bytes_after_d
             )
             .unwrap()
     }
-    let mut owner_bytes = None;
-    for payload_first in [false, true] {
-        let counts = with_direct_execution(u64::MAX, |operation| {
-            let baseline = live_bytes(operation);
-            let storage = with_input(|input, snapshots| {
-                let construction = AppearanceConstruction::measure(
-                    input,
-                    snapshots,
-                    SceneValidationLimits::default(),
-                    &mut TestControl::default(),
-                )
-                .unwrap();
-                operation
-                    .with_output_execution(|execution| retain_appearance(execution, construction))
-            })?;
-            assert_eq!(
-                storage.payloads.as_ref().image_bytes,
-                [0, 255, 2, 0, 255, 2]
-            );
-            assert_eq!(
-                storage.payloads.as_ref().text,
-                "image/pngsrc:αsrc:α材".as_bytes()
-            );
-            assert!(matches!(
-                storage
-                    .rows
-                    .as_ref()
-                    .validate_relations(&mut RelationControl::default()),
-                Ok(Ok(true))
-            ));
-            let complete = live_bytes(operation);
-            let AppearanceStorage { rows, payloads } = storage;
-            let (row_bytes, payload_bytes) = if payload_first {
-                drop(payloads);
-                let remaining = live_bytes(operation);
-                assert_eq!(rows.as_ref().images.len(), 2);
-                let counts = (remaining - baseline, complete - remaining);
-                drop(rows);
-                counts
-            } else {
-                drop(rows);
-                let remaining = live_bytes(operation);
-                assert_eq!(payloads.as_ref().image_bytes, [0, 255, 2, 0, 255, 2]);
-                let counts = (complete - remaining, remaining - baseline);
-                drop(payloads);
-                counts
-            };
-            assert!(row_bytes > 0 && payload_bytes > 0);
-            assert_eq!(live_bytes(operation), baseline);
-            Ok((baseline, row_bytes, payload_bytes))
-        })
-        .unwrap();
-        if let Some(expected) = owner_bytes {
-            assert_eq!(counts, expected);
-        } else {
-            owner_bytes = Some(counts);
-        }
-    }
-    let (startup, rows, payloads) = owner_bytes.unwrap();
+    let (startup, rows, payloads) = with_direct_execution(u64::MAX, |operation| {
+        let baseline = live_bytes(operation);
+        let storage = with_input(|input, snapshots| {
+            let construction = AppearanceConstruction::measure(
+                input,
+                snapshots,
+                SceneValidationLimits::default(),
+                &mut TestControl::default(),
+            )
+            .unwrap();
+            operation.with_output_execution(|execution| {
+                execution.with_output_storage(|storage| retain_appearance(storage, construction))
+            })
+        })?;
+        let rows = &storage.as_ref().rows;
+        let payloads = &storage.as_ref().payloads;
+        use crate::canonical_scene::store::typed_storage::appearance::StoredSampler;
+        use std::mem::size_of;
+        let row_bytes = (rows.images.capacity() * size_of::<StoredImage>()
+            + rows.samplers.capacity() * size_of::<StoredSampler>()
+            + rows.textures.capacity() * size_of::<StoredTexture>()
+            + rows.bindings.capacity() * size_of::<StoredBinding>()
+            + rows.materials.capacity() * size_of::<StoredMaterial>())
+            as u64;
+        let payload_bytes = (payloads.image_bytes.capacity() + payloads.text.capacity()) as u64;
+        assert_eq!(
+            storage.as_ref().payloads.image_bytes,
+            [0, 255, 2, 0, 255, 2]
+        );
+        assert_eq!(
+            storage.as_ref().payloads.text,
+            "image/pngsrc:αsrc:α材".as_bytes()
+        );
+        assert!(matches!(
+            storage
+                .as_ref()
+                .rows
+                .validate_relations(&mut RelationControl::default()),
+            Ok(Ok(true))
+        ));
+        assert!(row_bytes > 0 && payload_bytes > 0);
+        assert_eq!(live_bytes(operation), baseline + row_bytes + payload_bytes);
+        drop(storage);
+        assert_eq!(live_bytes(operation), baseline);
+        Ok((baseline, row_bytes, payload_bytes))
+    })
+    .unwrap();
     for maximum in [startup + rows - 1, startup + rows + payloads - 1] {
         let result: Result<(), _> = with_direct_execution(maximum, |operation| {
             let result = with_input(|input, snapshots| {
@@ -1651,18 +1639,57 @@ fn retained_appearance_keeps_independent_owners_and_refunds_actual_bytes_after_d
                     &mut TestControl::default(),
                 )
                 .unwrap();
-                operation
-                    .with_output_execution(|execution| retain_appearance(execution, construction))
+                operation.with_output_execution(|execution| {
+                    execution
+                        .with_output_storage(|storage| retain_appearance(storage, construction))
+                })
             });
             let error = result
                 .err()
-                .expect("the actual owner must fit its invocation byte budget");
+                .expect("the complete output must fit its invocation byte budget");
             assert!(error.runtime_error().is_some());
             assert!(!error.is_authoring_rejection());
             assert!(!error.is_draft_built());
             Err(error)
         });
         assert!(result.is_err());
+    }
+
+    use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+        finish_output, fixture_operation,
+    };
+    for payload_first in [false, true] {
+        let allocations = allocation_counter::measure(|| {
+            let mut operation = fixture_operation();
+            let storage = with_input(|input, snapshots| {
+                let construction = AppearanceConstruction::measure(
+                    input,
+                    snapshots,
+                    SceneValidationLimits::default(),
+                    &mut TestControl::default(),
+                )
+                .unwrap();
+                operation
+                    .with_output_execution(|execution| {
+                        execution
+                            .with_output_storage(|storage| retain_appearance(storage, construction))
+                    })
+                    .unwrap()
+            });
+            let AppearanceStorage { rows, payloads } = finish_output(operation, storage);
+            if payload_first {
+                drop(payloads);
+                assert_eq!(rows.images.len(), 2);
+                drop(rows);
+            } else {
+                drop(rows);
+                assert_eq!(payloads.image_bytes, [0, 255, 2, 0, 255, 2]);
+                drop(payloads);
+            }
+        });
+        assert!(allocations.count_total > 0);
+        assert_eq!(allocations.count_current, 0);
+        assert_eq!(allocations.bytes_current, 0);
     }
 }
 
@@ -1692,7 +1719,9 @@ fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_
                 &mut TestControl::default(),
             )
             .expect("local name semantics are checked by the actual writer");
-            operation.with_output_execution(|execution| retain_appearance(execution, construction))
+            operation.with_output_execution(|execution| {
+                execution.with_output_storage(|storage| retain_appearance(storage, construction))
+            })
         });
         let error = result
             .err()

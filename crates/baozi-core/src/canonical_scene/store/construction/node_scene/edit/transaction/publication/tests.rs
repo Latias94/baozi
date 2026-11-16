@@ -83,7 +83,7 @@ fn build_geometry(
 fn assert_original_source(input: &ValidatedScene, generation: SceneGenerationId) {
     assert_eq!(input.generation(), generation);
     assert_eq!(
-        input.as_node_scene().tables.spatial.as_ref().space,
+        input.as_node_scene().tables.spatial.space,
         crate::SceneSpace::UNKNOWN
     );
     assert_eq!(input.as_node_scene().read_nodes().nodes.len(), 2);
@@ -189,7 +189,7 @@ fn space_resolution_observes_the_actual_mutable_source_and_unchanged_keeps_gener
     );
     let generation = input.generation();
     assert_eq!(
-        input.as_node_scene().tables.spatial.as_ref().space,
+        input.as_node_scene().tables.spatial.space,
         crate::SceneSpace::STANDARD_TARGET
     );
 
@@ -210,7 +210,7 @@ fn space_resolution_observes_the_actual_mutable_source_and_unchanged_keeps_gener
     assert_eq!(completed.terminal_cause, StoreTerminalCause::Success);
     assert_eq!(input.generation(), generation);
     assert_eq!(
-        input.as_node_scene().tables.spatial.as_ref().space,
+        input.as_node_scene().tables.spatial.space,
         crate::SceneSpace::STANDARD_TARGET
     );
     assert_eq!(first.evidence.output_generation(), generation);

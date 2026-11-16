@@ -27,7 +27,7 @@ use crate::canonical_scene::store::typed_storage::profile::{
 };
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputExecution, StoreOutputStorageBuildError,
+    StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
@@ -190,7 +190,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
                 rewrite: None,
             });
         }
-        let source = input.tables.profile.state.as_ref();
+        let source = &input.tables.profile.state;
         let mut planning_control = ProfilePlanningControl(poll);
         let changes_metadata = targets
             .changes_attribute_metadata(&source.metadata_entries, &mut planning_control)
@@ -236,7 +236,7 @@ impl ProfileStateRewrite<'_> {
         output_layout: ProfileOwnerLayout,
         control: &mut C,
     ) -> BuildResult<(ProfileState, u64), C::Error> {
-        let source = input.tables.profile.state.as_ref();
+        let source = &input.tables.profile.state;
         let p = self.state.capacities();
         let mut source_origins = allocate(p[0])?;
         for &row in &source.source_origins {
@@ -260,8 +260,7 @@ impl ProfileStateRewrite<'_> {
                             CanonicalMetadataOwner::Entity(owner)
                         }
                         CanonicalMetadataOwner::SourceObject(index) => {
-                            if index as usize >= input.tables.profile.sources.as_ref().sources.len()
-                            {
+                            if index as usize >= input.tables.profile.sources.sources.len() {
                                 return Err(TypedStorageBuildError::Invariant);
                             }
                             entry.owner
@@ -297,7 +296,7 @@ impl ProfileStateRewrite<'_> {
 }
 
 pub(super) fn retain_edited_profile<O, PP, U, D>(
-    execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     input: &SceneStorage,
     plan: NodeSceneEditProfilePlan<'_>,
 ) -> Result<ProfileChanges, StoreRuntimeError<D>>
@@ -313,8 +312,8 @@ where
     };
     let metadata = if plan.metadata.rewrites_payloads() {
         Some(
-            execution
-                .try_retain_inline_storage(
+            storage
+                .build_inline(
                     plan.metadata.capacities(),
                     plan.metadata.work().map_err(StoreRuntimeError::Plan)?,
                     plan.metadata.text_bytes() as u64,
@@ -329,12 +328,12 @@ where
     } else {
         None
     };
-    let state = execution
-        .try_retain_inline_storage_prepared(
+    let state = storage
+        .build_inline_prepared(
             plan.state.capacities(),
             0,
             0,
-            |execution| Ok(plan.build_state(input, output_layout, execution)),
+            |storage| Ok(plan.build_state(input, output_layout, storage.execution())),
             |prepared, _control| prepared.map_err(map_storage_build),
         )
         .map_err(StoreOutputStorageBuildError::into_runtime)?;

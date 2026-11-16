@@ -1,8 +1,8 @@
 //! Concrete metadata compaction when an explicitly authorized edit removes one owner.
 //!
 //! The Scene edit supplies owner mapping. Planning records descriptor changes while gathering
-//! surviving actual ranges into compact pools. A plan that removes no entries shares the source
-//! payload owner instead of calling `build_payloads` or remapping descriptor ranges.
+//! surviving actual ranges into compact pools. A plan that removes no entries keeps the source
+//! payloads in place instead of calling `build_payloads` or remapping descriptor ranges.
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
@@ -52,8 +52,8 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
         control: &mut C,
     ) -> BuildResult<Self, C::Error> {
         Self::for_entries(
-            &profile.state.as_ref().metadata_entries,
-            profile.metadata.as_ref(),
+            &profile.state.metadata_entries,
+            &profile.metadata,
             owners,
             control,
         )
@@ -150,18 +150,14 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
         self.removed_entries
     }
 
-    /// Builds only payload pools, inside the caller's central retained-storage admission.
+    /// Builds only payload pools, inside the caller's pending output storage admission.
     /// Descriptor storage is built independently using `MetadataEditCursor` in source order.
     pub(in crate::canonical_scene::store) fn build_payloads<C: TypedStorageBuildControl>(
         self,
         profile: &ProfileStorage,
         control: &mut C,
     ) -> BuildResult<(MetadataPayloads, u64), C::Error> {
-        self.build_entries(
-            &profile.state.as_ref().metadata_entries,
-            profile.metadata.as_ref(),
-            control,
-        )
+        self.build_entries(&profile.state.metadata_entries, &profile.metadata, control)
     }
 
     fn build_entries<C: TypedStorageBuildControl>(

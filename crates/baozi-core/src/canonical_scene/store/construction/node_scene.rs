@@ -16,7 +16,7 @@ pub(in crate::canonical_scene::store) mod node_spatial;
 pub(in crate::canonical_scene::store) use materialization::NodeSceneConstruction;
 pub use materialization::{
     SceneCommonFunctions, SceneCommonInput, SceneConstructionRejection, SceneGeometryOutput,
-    SceneHead, SceneHeadFunction, SceneTailFunction, SceneTailRejection, finish_scene_tail,
+    SceneHead, SceneHeadFunction, SceneTailFunction, finish_scene_tail,
 };
 mod profile;
 mod publication;
@@ -166,12 +166,12 @@ pub(in crate::canonical_scene::store) struct SceneEvidenceCounts {
 
 impl SceneEvidenceCounts {
     pub(in crate::canonical_scene::store) fn from_tables(tables: &SceneTables) -> Option<Self> {
-        let nodes = tables.nodes.as_ref();
-        let spatial = tables.spatial.as_ref();
-        let appearance = tables.appearance.rows.as_ref();
+        let nodes = &tables.nodes;
+        let spatial = &tables.spatial;
+        let appearance = &tables.appearance.rows;
         let geometry = &tables.geometry;
-        let deformation = tables.deformation.as_ref();
-        let animation = tables.animation.as_ref();
+        let deformation = &tables.deformation;
+        let animation = &tables.animation;
         let count = |value: usize| u32::try_from(value).ok();
         Some(Self {
             node_count: count(nodes.nodes.len())?,
@@ -220,11 +220,11 @@ impl SceneEvidenceCounts {
     }
 }
 /// Actual owners accepted together by the Scene relation closure.
-pub(in crate::canonical_scene::store) struct NodeSceneCandidate {
+pub struct SceneBuiltTables {
     tables: SceneTables,
 }
 
-impl NodeSceneCandidate {
+impl SceneBuiltTables {
     pub(in crate::canonical_scene::store) fn from_tables(tables: SceneTables) -> Self {
         Self { tables }
     }
@@ -254,13 +254,13 @@ impl SceneStorage {
     pub(in crate::canonical_scene::store) fn read_nodes(
         &self,
     ) -> &super::super::typed_storage::NodeStorage {
-        self.tables.nodes.as_ref()
+        &self.tables.nodes
     }
 
     pub(in crate::canonical_scene::store) fn read_spatial(
         &self,
     ) -> &super::super::typed_storage::spatial::SpatialStorage {
-        self.tables.spatial.as_ref()
+        &self.tables.spatial
     }
 
     pub(in crate::canonical_scene::store) fn read_geometry(
@@ -272,13 +272,13 @@ impl SceneStorage {
     pub(in crate::canonical_scene::store) fn read_deformation(
         &self,
     ) -> &super::super::typed_storage::deformation::DeformationStorage {
-        self.tables.deformation.as_ref()
+        &self.tables.deformation
     }
 
     pub(in crate::canonical_scene::store) fn read_animation(
         &self,
     ) -> &super::super::typed_storage::animation::AnimationStorage {
-        self.tables.animation.as_ref()
+        &self.tables.animation
     }
 
     pub(in crate::canonical_scene::store) fn read_appearance(

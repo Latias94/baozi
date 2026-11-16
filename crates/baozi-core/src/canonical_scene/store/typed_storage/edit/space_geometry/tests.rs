@@ -75,7 +75,9 @@ fn converted(
     let plan = GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()).unwrap();
     let mut operation = fixture_operation();
     let value = operation
-        .with_output_execution(|execution| plan.retain(execution))
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| plan.retain(storage))
+        })
         .unwrap();
     (finish_geometry_edit(operation, source.data, value), facts)
 }
@@ -1544,7 +1546,7 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     );
     assert_eq!(
         plan.row_capacity.envelope_delta_bytes().unwrap(),
-        (source.primitives().len() * std::mem::size_of::<SharedRetainedStorage<StoredPrimitive>>())
+        (source.primitives().len() * std::mem::size_of::<SharedOutputStorage<StoredPrimitive>>())
             as u64
     );
     for stop in [0, preflight.completed / 2, preflight.completed - 1] {
@@ -1560,7 +1562,7 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     let mut operation = fixture_operation();
     let result = operation.with_output_execution(|execution| {
         execution.tighten_remaining_work(0)?;
-        plan.retain(execution)
+        execution.with_output_storage(|storage| plan.retain(storage))
     });
     assert!(matches!(result, Err(StoreRuntimeError::Ledger(_))));
     assert_eq!(source.primitives()[0].indices(), None);
@@ -1591,7 +1593,7 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     let changes = operation
         .with_output_execution(|execution| {
             execution.tighten_remaining_work(55)?;
-            let changes = plan.retain(execution)?;
+            let changes = execution.with_output_storage(|storage| plan.retain(storage))?;
             assert_eq!(execution.consumed_work()?, 55);
             Ok::<_, StoreRuntimeError<Dimension>>(changes)
         })

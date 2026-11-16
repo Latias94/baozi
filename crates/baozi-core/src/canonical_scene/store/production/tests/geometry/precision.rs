@@ -482,7 +482,8 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
         let (retained, completed) = operation
             .with_output_execution(|execution| {
                 let before = execution.consumed_work()?;
-                let storage = construction.retain(execution, &[])?;
+                let storage =
+                    execution.with_output_storage(|storage| construction.retain(storage, &[]))?;
                 Ok::<
                     _,
                     StoreOutputStorageBuildError<

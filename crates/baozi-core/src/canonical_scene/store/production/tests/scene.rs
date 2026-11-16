@@ -425,7 +425,9 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let mut geometry_operation = fixture_operation();
     let geometry = geometry_operation
         .with_output_execution(|execution| {
-            geometry_construction.retain(execution, node_batch.canonical_index_by_local())
+            execution.with_output_storage(|storage| {
+                geometry_construction.retain(storage, node_batch.canonical_index_by_local())
+            })
         })
         .expect("empty geometry storage builds independently");
     let geometry_owner = finish_output(geometry_operation, geometry);

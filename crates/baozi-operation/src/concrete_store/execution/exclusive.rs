@@ -12,7 +12,10 @@ use std::rc::Rc;
 
 mod actions;
 pub(in crate::concrete_store) use actions::execute_store_output_parts;
-pub use actions::{StoreActionExecution, StoreOutputExecution, StoreOutputStorageBuildControl};
+pub use actions::{
+    SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreOutputExecution,
+    StoreOutputStorage, StoreOutputStorageBuildControl,
+};
 mod copy_units;
 mod services;
 pub use services::StoreInvocationServices;

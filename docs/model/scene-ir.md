@@ -249,47 +249,45 @@ The private ownership layout is:
 ```text
 SceneTables
   appearance: AppearanceStorage                 (inline root)
-    rows: SharedRetainedStorage<AppearanceRows>
+    rows: AppearanceRows                        (inline)
       images, samplers, textures, bindings, materials  (five Vec tables)
-    payloads: SharedRetainedStorage<AppearancePayloads>
+    payloads: AppearancePayloads                (inline)
       image_bytes, text                             (two Vec<u8> pools)
 ```
 
 Rows contain checked ranges into the pools. Text concatenates image media types, binding source
 keys, then material names, in source order within each section. It is not interned. Equal image
 content does not merge source identities, and a present empty material name differs from absence.
-Both retained children use operation's existing admission and storage-first release; neither
-exposes its lease or owned buffers to callers.
+Fresh construction admits both sets of backing allocations through the candidate's one pending
+output reservation. Neither exposes owned buffers to callers. The complete partial output is
+destroyed before its reservation is refunded on rejection.
 
 | Edit behavior | Row owner | Payload owner |
 | --- | --- | --- |
-| Appearance is unaffected | Shared | Shared |
-| Thickness or displacement changes bits | Newly admitted five-table replacement | The exact original owner is shared |
-| Converted appearance values retain their bits | Shared | Shared |
+| Appearance is unaffected | Kept in the source Scene | Kept in the source Scene |
+| Thickness or displacement changes bits | Newly admitted five-table replacement | Kept in the source Scene |
+| Converted appearance values retain their bits | Kept in the source Scene | Kept in the source Scene |
 
 One `SceneSpacePlan` derives all domain conversions from the same immutable `SceneTables` root.
 Another root cannot be substituted even if its generation matches. Appearance preflight covers all
-bindings and materials. Correspondence requires payload-owner pointer identity and complete row
+bindings and materials. Correspondence requires the same source payloads and complete row
 agreement with that same source plan; a new pool with equal bytes is rejected. Building or checking
 the row replacement copies no payload bytes and contributes zero rebuilt name bytes. Image/text
 addresses remain stable across the conversion. Central validation still checks actual row/range
 and text semantics; explicit snapshot capture separately meters the bytes it hashes.
 
-The initialized canonical footprint includes `size_of::<AppearanceStorage>()`,
-`size_of::<AppearanceRows>()`, and `size_of::<AppearancePayloads>()`, then the five initialized row
-tables and used image/text bytes. Empty appearance still has all three data headers. Shared pools
-remain part of each candidate's logical footprint. The complete checked formula is in
+The initialized canonical footprint counts the inline `AppearanceRows` and `AppearancePayloads`
+headers once, then the five initialized row tables and used image/text bytes. Their containing
+`AppearanceStorage` adds no separate ownership header. Empty appearance retains those inline data
+headers. The complete checked formula is in
 [ADR 0045](../adr/0045-canonical-scene-ownership-construction-and-generation.md#private-typed-storage).
 
-Physical retention uses two independent owners, each with one shared-header allocation and its
-qualified Vec backing allocations. The root's inline handles belong to the containing Scene
-allocation; there is no third appearance shared header. Each physical shared header already contains
-its rows or payloads data header, along with private ownership/account infrastructure. Spare
-capacity and this separately allocated infrastructure are excluded from canonical bytes but included
-in physical admission; the complete inline handles remain included in the canonical root header.
-An unchanged payload owner keeps one physical charge until its own last shared handle
-drops, independently of the row owner's lifetime. Neither accounting measure is process RSS or
-allocator-private overhead.
+Physical admission counts the actual Vec capacity envelopes before allocation and reconciles their
+qualified backing sizes in the pending output's original reservation. Appearance has no independently
+allocated shared or accounting headers. Space edits admit only replacement rows and leave image/text
+buffers in the source Scene, preserving their addresses without copying or charging them again.
+Spare capacity belongs to physical admission rather than initialized canonical bytes. Neither
+accounting measure is process RSS or allocator-private overhead.
 
 ## Skinning, Morphing, and Animation
 

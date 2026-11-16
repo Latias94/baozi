@@ -42,16 +42,15 @@ impl<'a> SceneSpacePlan<'a> {
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, SceneSpacePlanError<C::Error>> {
-        let nodes = NodeSpacePlan::try_new(source.nodes.as_ref(), conversion, control)
+        let nodes = NodeSpacePlan::try_new(&source.nodes, conversion, control)
             .map_err(SceneSpacePlanError::Nodes)?;
         let geometry = GeometrySpacePlan::try_new(&source.geometry, conversion, control)
             .map_err(SceneSpacePlanError::Geometry)?;
-        let deformation =
-            DeformationSpacePlan::try_new(source.deformation.as_ref(), conversion, control)
-                .map_err(SceneSpacePlanError::Deformation)?;
-        let animation = AnimationSpacePlan::try_new(source.animation.as_ref(), conversion, control)
+        let deformation = DeformationSpacePlan::try_new(&source.deformation, conversion, control)
+            .map_err(SceneSpacePlanError::Deformation)?;
+        let animation = AnimationSpacePlan::try_new(&source.animation, conversion, control)
             .map_err(SceneSpacePlanError::Animation)?;
-        let spatial = SpatialSpacePlan::try_new(source.spatial.as_ref(), conversion, control)
+        let spatial = SpatialSpacePlan::try_new(&source.spatial, conversion, control)
             .map_err(SceneSpacePlanError::Spatial)?;
         let appearance = AppearanceSpacePlan::try_new(&source.appearance, conversion, control)
             .map_err(SceneSpacePlanError::Appearance)?;

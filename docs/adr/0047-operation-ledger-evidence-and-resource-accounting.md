@@ -16,7 +16,8 @@ evidence:
   - crates/baozi-operation/src/ledger/work.rs
   - crates/baozi-operation/src/ledger/evidence.rs
   - crates/baozi-operation/src/concrete_store/execution/exclusive/actions/output.rs
-  - crates/baozi-operation/src/retained/allocation/storage.rs
+  - crates/baozi-operation/src/concrete_store/execution/exclusive/actions/output/final_storage.rs
+  - crates/baozi-operation/src/retained/storage.rs
   - docs/research/2026-11-02-typed-format-context-design.md
   - crates/baozi-import/src/scope.rs
   - crates/baozi-import/src/metered_storage.rs
@@ -39,7 +40,7 @@ work, detail/digest byte limits and collapse-evidence dimensions are not charged
 as compatibility micro-units. Actual selection cardinalities, allocations,
 source/metadata writes, physical lifetime and terminal facts retain the same
 original operation and ledger. ADR 0044 separately replaces persistent accounts
-and publication lineage with invocation-local attribution and final-owner release.
+and publication lineage with invocation-local storage admission and independent physical ownership.
 
 ## Status and Authority
 
@@ -48,7 +49,7 @@ admission, public peaks and aggregate/dimension accounting semantics. It superse
 private typestates, complete dimension enumerations, byte transcripts and migration-era command sequences
 remain historical implementation context rather than architectural authority.
 
-ADR 0044 separately owns allocation-bound attribution, immutable sharing and final-owner release.
+ADR 0044 separately owns pending-root admission, independent reservation attribution and physical sharing.
 Domain crates own their closed dimension rows. Lifecycle evidence and observer progress remain separate concerns
 under ADRs 0046 and 0033. This ADR owns the common accounting meaning and the rules that make
 evidence non-refundable and fail closed.
@@ -99,8 +100,9 @@ contains only an `&mut u64` for actual consumed work and a local remaining amoun
 dimension parameter, allocation, `Drop` behavior or global registration. Its loan cannot outlive
 its synchronous host.
 Storage reservations use independently synchronized state in that same ledger. Actual payload
-owners may outlive execution, but published owners retain only weak attribution edges. There is no
-shared-work backend, persistent quota account or second mutable accounting copy.
+owners may outlive execution. Completed canonical fields have no per-field ledger edge; independent
+retained evidence owners keep only weak attribution edges. There is no shared-work backend,
+persistent quota account or second mutable accounting copy.
 
 A dimension that accounts for both work and storage is split by field. Work limits accompany local
 work; live-byte limits accompany storage. Tightening a mixed policy observes
@@ -304,59 +306,66 @@ ceiling to that file length or reject an otherwise legal short-read stream durin
 ### Live Storage
 
 Live capacity is reserved before allocation or growth, bound to one operation/session owner, and
-resized to the actual admitted capacity. Release occurs only after the owned allocation or evidence
-has been destroyed and owner identity has been verified. `mem::forget`, wrong-owner release,
-baseline drift or a surviving alias cannot recover active invocation budget early.
+resized to qualified actual capacity. Unused envelope bytes settle after capacity qualification;
+otherwise active-invocation refund follows actual owner cleanup and identity checks. `mem::forget`,
+wrong-owner release, baseline drift or a surviving alias cannot recover active budget early.
 
 Temporary parser storage uses one `baozi-import`-owned metered-storage module. Format crates may wrap
-it semantically but cannot implement competing reserve/grow/shrink logic. Canonical retained storage
-uses ADR 0044's allocation-bound owner; the ledger records simultaneous new storage and work for
-this invocation. Existing source backing is not newly charged to an edit's storage budget.
+it semantically but cannot implement competing reserve/grow/shrink logic. Canonical construction uses
+one incrementally admitted output root per candidate under ADR 0044. The original ledger records
+simultaneous new storage and work; existing source backing is not newly charged to an edit.
 
-The same retained mechanism applies to import evidence and resource observations. Actual cache,
-resource and request paths, immutable snapshots and returned records retain their actual capacity owners
+Import evidence and resource observations keep independent reservations. Actual cache, resource and
+request paths, immutable snapshots and returned records retain their actual capacity owners
 for their real overlapping lifetimes. Completing observations does not release arrays or strings
 that remain owned during Scene construction. Canonical quotient/transcript/hash and negative-proof
 storage/work no longer exist and receive no accounting dimensions.
 
-Allocation-bound attribution keeps the original ledger identity, dimension position and byte
-envelope. One attribution lives inside each shared allocation through its final actual alias; a
-nonfinal handle drop refunds nothing. The final shared owner frees its header, destroys payload and
-backing, then releases attribution. Inline owners destroy payload before attribution. The same order
-holds during ordinary host unwind. Private live counters may decrease only after real destruction
-while the invocation remains active.
+`StoreOutputExecution::with_output_storage` lends the same executor's `StoreOutputStorage` builder.
+Each final-field factory extends the root's original reservation by its own `CapacityPlan` envelope
+before preparation or allocation. Success substitutes checked actual backing/header bytes for only
+that envelope, preserving nested child contributions to the same total. Real live/peak values and
+aggregate/dimension ceilings include overlap with independent scratch, IO and evidence. The original
+semantic-byte charges, source preparation, admitted work forecasts, action prefixes, bounded control,
+sticky causes, caught-action-panic ineligibility and exact exhaustion remain in the common factory body.
 
-Retained-output classification replaces the strong edge with a `Weak` edge to the same ledger,
-without refunding active live bytes. Pre-completion rollback upgrades that edge and releases the
-original positioned attribution after destruction. Direct completion checks temporary-storage and
-physical reservation residue, retires retained attribution, then destroys the original ledger
-before exposing returned owners. Later owner drops free storage without revising completed
-evidence. No terminal reservation array grows with the resource-relation count.
+Scene domain headers are ordinary inline values. Immutable fields use fallible
+`SharedOutputStorage<T>` backed by ordinary `Arc<T>` with its actual header layout admitted to the
+root. Source sharing checkpoints and clones the physical handle without a new capacity charge.
+Unchanged domain values stay in the Scene; a candidate stages only changed values. The old
+per-field `try_retain_storage*`, `try_retain_inline_storage*`, `try_share_storage` and
+`SharedRetainedStorage<T>` protocol, including its final-owner extraction and late-classification
+interfaces and errors, is removed. There is no second final-output factory backend.
 
-The private attribution capability erases producer labels only. Arc/Weak coercion adds no Box,
-ledger, shared header or alternate accounting state. Classification retains typed owner-mismatch
-and overflow reasons. Actual `CapacityPlan` envelopes, returned-capacity checks, fallible shared
-headers for shared payloads and byte-only reservations remain; binding valid inline storage is
-infallible. Removed physical allocation-count quotas are not replaced by ignored parameters or
-compatibility accounts.
+Every partial output value and capture stays inside the root callback. A final-field failure aborts
+the whole root; cleanup destroys all new payloads and shared headers before refunding its reservation.
+Core does not recover and continue allocating inside that failed root. The returned
+`StoreBuiltOutput<T>` owns the complete value before its attribution in ordinary Rust drop order.
+It stays intact through parser return, relations, evidence creation and final control. Fresh Validate
+and central relations remain outside the storage callback's catch, preserving the same `DraftBuilt`
+and panic boundary. Each independently droppable candidate has its own root reservation.
 
-The eleven Scene domain headers use uniquely owned inline `RetainedStorage<T>`. Their existing
-typed output factory admits actual backing with the same source preparation, work, sticky causes,
-caught-panic ineligibility and capacity reconciliation as shared storage, but adds no shared
-domain-header allocation. Numeric/topology payloads still use actual shared headers and final-alias
-attribution when prepared/source descriptors share them. Unchanged domain owners stay in the Scene;
-they are neither cloned into a complete edit Scene nor newly charged to the edit.
+Raw reservations classify retained output before handing off attribution, preserving typed
+owner-mismatch and overflow reasons. Classification replaces the strong edge with a `Weak` edge
+to the same ledger without refunding active live bytes. Erased attribution preserves the original
+ledger, dimension position and bytes and permits release only; Arc/Weak coercion adds no Box,
+ledger or shared header. Pre-completion rollback releases the original
+positioned bytes after payload destruction. Direct completion checks temporary-storage and physical
+reservation residue, retires attribution and destroys the original ledger. Only the original owning
+host then unwraps the root value. Completed shared fields release at their last physical owner
+without revising evidence. No terminal reservation array grows with the resource-relation count.
 
-Final inline attribution exists only for checked actual backing. A zero backing envelope creates
-no reservation and no shared-ledger promotion; preparation, semantic/work admission, caught-panic
-handling, capacity checks, final control and candidate origin remain. Positive actual capacity
-against a zero envelope rejects. An admitted positive envelope ending with zero actual backing
-releases that admission and returns an unattributed inline value. Byte-only scratch reservations,
-including zero-byte reservations that can grow, retain their original identity and must be released
-before completion; zero live bytes alone does not discharge an active capability. A shared owner
-always admits its actual header. A zero-output-only factory no longer fails solely because an unused
-zero-byte reservation would require administrative backing or
-a reservable storage role; real storage keeps its existing pre-allocation policy checks.
+A closed inline value with no backing adds no storage contribution; a root whose factories all have
+zero-byte envelopes creates no reservation. Preparation, semantic/work admission, caught-panic
+handling, capacity checks, final control and candidate origin still apply. Positive actual capacity
+against a zero envelope rejects; an admitted positive envelope ending with zero backing releases its
+unused contribution. Shared
+values always admit their actual headers. Independent evidence/leases use actual `reserve` or
+`reserve_retained` reservations and infallible `bind_storage` into `RetainedStorage<T>`, whose value
+drops before attribution through ordinary Rust field order. Node/relation scratch and public
+IO/dependency/evidence services keep their separate lifetimes. Growable zero-byte scratch reservations
+retain their original identity and must end before completion; zero live bytes alone does not
+discharge an active capability. Removed physical allocation-count quotas acquire no replacement.
 
 Import's retained admission registers output attribution before allocating its evidence storage.
 The containing owners keep the same reservations through terminal preparation, so this path does
@@ -372,16 +381,17 @@ allocates no dimension snapshot, terminal backing, atomic evidence array or fall
 owns execution and completion. After parser scratch and rejected candidates end, final control and
 control-owner disposal precede generation. Numerical Scene completion preserves its local cause
 and retires retained attribution without destroying surviving output storage.
-The numerical ledger is destroyed before any returned storage owner may release its weak
-attribution. A safely finalized rejection keeps its actual error storage and commits zero Scenes.
+The numerical ledger is destroyed before the original owning host unwraps the pending root or
+returned evidence owners release their weak attribution. A safely finalized rejection keeps its
+actual error storage and commits zero Scenes.
 
 `StoreResourceUsage` contains attempted work, host-observed completed work, invocation peak and
 scratch-role peak. `ImportResourceUsage` keeps those same inline facts and the original terminal
 cause. Public results expose no per-dimension lookup or numerical phase query. The live operation
 still owns its real dimension rows and typed policies; detailed limit errors retain their original
 dimension/value/limit. Ordinary import has no synthetic `LedgerStorage` or `ScenePublications`
-dimension; the actual result owns zero or one Scene. Canonical output bytes retain their real
-storage attribution.
+dimension; the actual result owns zero or one Scene. Canonical output bytes stay admitted under
+their candidate root until rejection cleanup or consuming completion.
 
 Edits use that same direct completion implementation under their own limits. Core's transaction owns
 the actual `&mut ValidatedScene` and one `DirectStoreOperation` from startup through consuming
@@ -394,10 +404,10 @@ private original `LedgerIdentity` rejects a foreign invocation before generation
 success still checks work-row shape, handled failures, final control and control-owner disposal,
 without reserving a generation. Missing required import output still fails.
 
-Typed geometry and Space candidates own only changed tables and complete evidence before terminal
-completion.
-Selected evidence owns typed target rows, corner origins and face offsets in one allocation-bound
-storage owner. Remap lengths come from those buffers; Space report facts are inline.
+Typed geometry and Space candidates each keep changed tables in one `StoreBuiltOutput` root through
+terminal completion. Selected evidence owns typed target rows, corner origins and face offsets in
+its separate reservation-bound storage owner. Remap lengths come from those buffers; Space report
+facts are inline.
 Their fixed `SceneTableChanges` has nine optional owner slots; appearance payloads and profile
 sources stay in the Scene and have no edit slots. All construction, actual relations, budget and
 cancellation checks, terminal progress and final polling, extension/control-owner disposal,
@@ -437,8 +447,8 @@ the owning domain boundary. A handled normal error can request rejection; swallo
 leaving work unresolved or unwinding cannot yield successful no-output completion. Startup and
 local completion failures expose original causes and do not fabricate normal resource facts.
 
-Persistent physical accounts, their snapshots and limits, membership, leases and publication-lineage
-IDs are removed under [ADR0044](0044-retained-physical-storage-ownership-and-account-lineage.md).
+Persistent physical accounts, their snapshots and limits, membership, account leases and
+publication-lineage IDs are removed under [ADR0044](0044-retained-physical-storage-ownership-and-account-lineage.md).
 Private callback-free ledger invariants retain ordinary Rust failure semantics.
 `StoreCompletionError<D>` directly preserves the original typed local Ledger cause; Core separately
 owns generation exhaustion. Counter budgets and actual storage ownership remain independent of that
@@ -504,10 +514,10 @@ keeping physical allocation ownership separate. Chosen.
 Ordinary numeric/topology payload-handle cloning has no independent numerical work protocol.
 Actual domain loops, nonrefundable work/count admissions and control checkpoints bound traversal, acquisition and
 construction. Core's stored source borrow and private fields govern semantic sharing; Operation
-checkpoints and clones the actual immutable owner. One attribution follows that allocation through
-its last alias. There is no reference-clone/typed-handle plan or post-clone numeric failure. An
-accepted import yields one actual Scene; a changed edit updates the actual borrowed
-Scene and yields typed evidence. A read-only operation yields no Scene output. Domain readers expose
+checkpoints and clones the actual immutable owner without a new capacity charge. After completion,
+ordinary aliases determine physical lifetime. There is no reference-clone/typed-handle plan or
+post-clone numeric failure. An accepted import yields one actual Scene; a changed edit updates the
+actual borrowed Scene and yields typed evidence. A read-only operation yields no Scene output. Domain readers expose
 actual report/remap facts without a resource member-count mirror. Logical
 initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
 
@@ -544,8 +554,8 @@ topology summary and consume no discovery actions; the deleted per-primitive sca
 Eligible indexed Smooth normals publish one row per fully covered vertex instead of repeating
 that row at every Corner. Actual Output and retained-write actions shrink with the generated
 field; scratch still accounts for its actual physical capacity. No compatibility work is added.
-Geometry's unchanged mesh/instance/text directory and current primitive/attribute fields have
-separate unique inline retained owners. Fresh construction admits each actual backing once before
+Geometry's unchanged mesh/instance/text directory and current primitive-handle table are ordinary
+inline values. Fresh construction admits each actual backing once into the same pending root before
 numerical source reads, without shared domain headers. An unchanged directory stays in the Scene
 and adds no numerical action. Version31 removes complete edit-Scene construction and unchanged-domain
 reconstruction charges; it introduces no synthetic replacement work. Actual planning, changed-domain
@@ -553,8 +563,8 @@ writes, metadata closure and evidence copying remain admitted. This is an action
 not a performance result.
 Actual named-field deletion still plans, admits and writes its compacted directory; other
 primitive-local edits share unchanged custom/tangent name backing without a new byte charge.
-Fresh nonempty names have an independently admitted immutable owner, so keeping a descriptor
-does not retain its old primitive or refund text while an alias still uses it. Work vocabulary
+Fresh nonempty names contribute their actual immutable header and backing to the pending root;
+after completion, a descriptor keeps text alive independently of its old primitive. Work vocabulary
 v33 removes only the name bytes that are no longer copied; descriptor visits, actual new names,
 numeric output and publication retain their real actions and control frontiers. Unchanged
 mesh/instance/text directories also contribute no planning/copy/text actions or semantic-byte charges.
@@ -574,8 +584,8 @@ N logical rows or charge deleted binary lookups. Face reads retain their real sp
 Explicit selection resolution/duplicates, complex topology and changing requests retain their work.
 Work totals and exact exhaustion boundaries describe this smaller vocabulary without replacement
 charges. Each path keeps its admitted row and completion state local to the callback, event host,
-or prepared factory. Parent directory admission precedes child preparation; it excludes separately
-charged child backings. Exact work/byte boundaries describe
+or prepared factory. Parent directory admission precedes child preparation; its contribution excludes
+child backings whose own envelopes join the same root. Exact work/byte boundaries describe
 this real representation, without synthetic charges for removed pools or copies. The earlier
 label-translation deletion did not itself change the action vocabulary.
 Fresh construction's geometry final validation charges actual material/instance relations,
@@ -634,7 +644,8 @@ Space retains complete source preflight and actual checked writes under the same
 constructor; repeated six-domain output recomputation and Fresh relation replay are removed.
 Fresh construction retains genuine deferred-target closure. No global validation switch, caller skip flag, inherited
 proof or transported count plan replaces these obligations. Bounded control, generation admission,
-invocation live-byte envelopes, actual-capacity checks and final-owner release remain mandatory.
+invocation live-byte envelopes, actual-capacity checks, root cleanup before refund and physical
+last-owner release remain mandatory.
 
 The v14 edit contract additionally removes encoded evidence root words, generic record validation,
 finite publication startup and protected terminal-record construction. Actual allocation sharing
@@ -673,7 +684,7 @@ Negative:
 | Allocation occurs before budget admission | Critical | reserve and validate ownership before allocation/growth |
 | A container retains the executor or grows through a foreign session | High | retain an independent issuer/latch and require a matching explicit execution for growth |
 | A host returns with an unfinished action or forecast | Critical | retain host-owned mutable loans and check local event state and factory exhaustion before success |
-| Active invocation bytes are refunded while an alias remains reachable | Critical | keep one attribution in the shared allocation; free header and payload before final release |
+| Pending output bytes are refunded while partial fields remain reachable | Critical | contain all new fields in one root and destroy its complete partial payload before refund |
 | Shared retained storage is charged once per Scene | High | separate operation attribution from ADR 0044 physical ownership |
 | Failure reporting allocates after exhausted work | High | admit actual bounded error backing before callbacks and move scalar facts at finish |
 | Raw ledger keys become public policy | High | expose domain-owned error labels and compact immutable resource facts |
@@ -691,7 +702,7 @@ Negative:
 | Region ownership | work/control cannot escape or cross threads; session-bound containers can leave a region | compile-fail and compile-pass capability tests |
 | Observed host completion | unmatched events, unexhausted forecasts and caught action panics cannot yield success | event, factory and finalization contract tests |
 | Container lifetime | same-session growth remains admitted; foreign-session growth has no allocation side effects; payload drops before reservation | metered-storage identity, growth, and drop tests |
-| Ownership/evidence separation | aliases share one active attribution; completed output keeps no strong ledger or inherited quota | last-alias, weak-lifetime and multi-generation tests |
+| Ownership/evidence separation | each candidate keeps one root attribution; ordinary completed fields and independent evidence keep their real lifetimes | root-cleanup, independent-lease and multi-generation tests |
 | Terminal availability | every finalizable operation returns original scalar observations; local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |
 
 ## Acceptance Criteria

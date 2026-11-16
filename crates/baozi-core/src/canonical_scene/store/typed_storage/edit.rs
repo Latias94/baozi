@@ -327,7 +327,9 @@ mod tests {
         .unwrap();
         let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution(|execution| plan.retain(execution))
+            .with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            })
             .unwrap();
         let source_facts = geometry_facts(&source);
         let output = finish_geometry_edit(operation, source.data, output);
@@ -545,7 +547,9 @@ mod tests {
             .unwrap();
             let mut operation = fixture_operation();
             let output = operation
-                .with_output_execution(|execution| plan.retain(execution))
+                .with_output_execution(|execution| {
+                    execution.with_output_storage(|storage| plan.retain(storage))
+                })
                 .unwrap();
             let source_facts = geometry_facts(&source);
             let output = finish_geometry_edit(operation, source.data, output);
@@ -777,7 +781,9 @@ mod tests {
         .unwrap();
         let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution(|execution| plan.retain(execution))
+            .with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            })
             .unwrap();
         let source_facts = geometry_facts(&source);
         let output = finish_geometry_edit(operation, source.data, output);

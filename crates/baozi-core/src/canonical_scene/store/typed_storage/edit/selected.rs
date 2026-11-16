@@ -14,7 +14,7 @@ const GENERATED_VECTORS_PER_ACTION: usize = 8;
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    SharedRetainedStorage, StoreOutputExecution, StoreOutputStorageBuildError,
+    SharedOutputStorage, StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
@@ -188,7 +188,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         u32::try_from(output_attribute_count).map_err(|_| overflow())?;
         let row_capacity = (reconstructed_primitive_count > 1)
             .then(|| {
-                capacity::<SharedRetainedStorage<StoredPrimitive>, C::Error>(
+                capacity::<SharedOutputStorage<StoredPrimitive>, C::Error>(
                     source.primitives().len(),
                 )
             })
@@ -232,7 +232,7 @@ impl<'a> GeometrySelectionPlan<'a> {
 
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
-        execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
+        storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> Result<GeometryChanges, StoreRuntimeError<D>>
     where
         O: OperationOwner,
@@ -248,7 +248,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 .find(|&index| self.changed(index))
                 .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
             let row = self.mappings[index].row;
-            let primitive = retain_primitive(self, index, execution)?;
+            let primitive = retain_primitive(self, index, storage)?;
             let stats = self
                 .source
                 .primitives()
@@ -265,12 +265,12 @@ impl<'a> GeometrySelectionPlan<'a> {
             .row_capacity
             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
         let mut stats = None;
-        let rows = execution
-            .try_retain_inline_storage_prepared::<_, _, std::convert::Infallible, 1>(
+        let rows = storage
+            .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
                 [capacity],
                 0,
                 0,
-                |execution| {
+                |storage| {
                     let mut builder =
                         PrimitiveTableBuilder::allocate(capacity).map_err(map_build)?;
                     let mut selected = 0;
@@ -280,17 +280,17 @@ impl<'a> GeometrySelectionPlan<'a> {
                             .get(selected)
                             .filter(|mapping| mapping.row == row);
                         let primitive = if target.is_some() && self.changed(selected) {
-                            retain_primitive(self, selected, execution)?
+                            retain_primitive(self, selected, storage)?
                         } else {
                             let owner = self
                                 .source
                                 .primitives()
                                 .owner(row)
                                 .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-                            execution.try_share_storage(owner)?
+                            storage.share_storage(owner)?
                         };
                         builder
-                            .push(primitive, capacity, execution)
+                            .push(primitive, capacity, storage.execution())
                             .map_err(map_build)?;
                         selected += usize::from(target.is_some());
                     }

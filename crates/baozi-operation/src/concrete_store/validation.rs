@@ -3,7 +3,6 @@
 use super::StorePlanError;
 use crate::control::ControlCause;
 use crate::ledger::LedgerCause;
-use crate::retained::RetainedAllocationError;
 use std::fmt;
 
 /// Failure issued by one borrowed operation-work capability.
@@ -93,7 +92,6 @@ pub enum StoreRuntimeError<D> {
     /// Trusted retained-store construction violated a prequalified internal invariant.
     ConstructionInvariantUnverified,
     AllocationFailed,
-    InvalidStoragePlan,
     /// A controlled callback rejected the success path while preserving evidence publication.
     SuccessOutcomeRejected,
     /// Another producer observed-work owner is still unresolved.
@@ -126,9 +124,6 @@ impl<D: fmt::Debug> fmt::Display for StoreRuntimeError<D> {
             Self::AllocationFailed => {
                 formatter.write_str("retained store allocation failed before payload construction")
             }
-            Self::InvalidStoragePlan => {
-                formatter.write_str("retained storage plan is inconsistent")
-            }
             Self::SuccessOutcomeRejected => {
                 formatter.write_str("retained store success outcome was already rejected")
             }
@@ -154,15 +149,5 @@ impl<D: fmt::Debug + 'static> std::error::Error for StoreRuntimeError<D> {
             Self::Ledger(cause) => Some(cause),
             _ => None,
         }
-    }
-}
-
-pub(super) fn map_allocation_error<D>(error: &RetainedAllocationError) -> StoreRuntimeError<D> {
-    match error {
-        RetainedAllocationError::InlinePayloadTooLarge { .. } => {
-            StoreRuntimeError::InvalidStoragePlan
-        }
-        RetainedAllocationError::AccountingOverflow => StoreRuntimeError::AccountingOverflow,
-        RetainedAllocationError::AllocationFailed => StoreRuntimeError::AllocationFailed,
     }
 }

@@ -96,7 +96,7 @@ where
             let generation = generation.into_id();
             let evidence = handoff(evidence, generation);
             let input = input.as_node_scene_mut();
-            let retired = changes.commit(&mut input.tables);
+            let retired = changes.into_inner().commit(&mut input.tables);
             input.generation = generation;
             drop(retired);
             evidence

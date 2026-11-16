@@ -39,8 +39,8 @@ use crate::canonical_scene::store::typed_storage::edit::space_spatial::SpatialSp
 use crate::identity::{PrimitiveId, SceneGenerationId};
 use crate::space_conversion::{SourceSpaceError, TargetSpace};
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, StoreActionExecution, StoreExecutionPolicy, StoreOutputExecution,
-    StoreOutputOrigin,
+    DirectStoreOperation, StoreActionExecution, StoreBuiltOutput, StoreExecutionPolicy,
+    StoreOutputExecution, StoreOutputOrigin, StoreOutputStorage,
 };
 use baozi_operation::{
     LedgerLimits, OperationControl, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
@@ -95,16 +95,15 @@ impl EditStoragePlan<'_> {
                             .tables
                             .profile
                             .state
-                            .as_ref()
                             .metadata_entries
                             .len()
                             .checked_sub(
                                 output
                                     .profile_state
                                     .as_ref()
-                                    .map(|state| state.as_ref().metadata_entries.len())
+                                    .map(|state| state.metadata_entries.len())
                                     .unwrap_or_else(|| {
-                                        input.tables.profile.state.as_ref().metadata_entries.len()
+                                        input.tables.profile.state.metadata_entries.len()
                                     }),
                             )?,
                     )
@@ -309,7 +308,7 @@ where
 }
 
 struct StagedSceneEdit<E> {
-    changes: SceneTableChanges,
+    changes: StoreBuiltOutput<SceneTableChanges>,
     origin: StoreOutputOrigin,
     evidence: E,
 }
@@ -323,7 +322,7 @@ pub struct SceneGeometryEditCandidate(StagedSceneEdit<evidence::SelectionEvidenc
 pub struct SceneSpaceEditCandidate(StagedSceneEdit<evidence::SpaceConversionEvidenceDraft>);
 
 struct BuiltSceneEdit<'a> {
-    changes: SceneTableChanges,
+    changes: StoreBuiltOutput<SceneTableChanges>,
     origin: StoreOutputOrigin,
     facts: evidence::SceneEditFacts,
     storage: EditStoragePlan<'a>,
@@ -488,9 +487,10 @@ where
             (EditStoragePlan::ConvertSpace, pending)
         }
     };
-    let changes = super::graph::construct_scene_edit(semantic, &pending)?;
+    let changes = semantic
+        .with_output_storage(|storage| super::graph::construct_scene_edit(storage, &pending))?;
     let facts = plan
-        .facts(input.as_node_scene(), replacement, &changes)
+        .facts(input.as_node_scene(), replacement, changes.as_ref())
         .ok_or_else(SceneEditRejection::construction_invariant)?;
     Ok(BuiltSceneEdit {
         changes,
@@ -531,6 +531,33 @@ where
         action: impl FnOnce() -> R,
     ) -> Result<R, Self::Error> {
         StoreOutputExecution::run_bounded(self, max_cost, action).map_err(StoreRuntimeError::from)
+    }
+}
+
+impl<O, PP, U, D> TypedStorageBuildControl for StoreOutputStorage<'_, '_, O, PP, U, D>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    type Error = StoreRuntimeError<D>;
+    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        TypedStorageBuildControl::run_unit(self.execution(), action)
+    }
+    fn run_string_units<R>(
+        &mut self,
+        bytes: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        TypedStorageBuildControl::run_string_units(self.execution(), bytes, action)
+    }
+    fn run_bounded_unit<R>(
+        &mut self,
+        max_cost: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        TypedStorageBuildControl::run_bounded_unit(self.execution(), max_cost, action)
     }
 }
 
@@ -795,14 +822,8 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(actual.space.front_face_winding, FrontFaceWinding::Clockwise);
-        assert_eq!(
-            actual.cameras,
-            scene.as_node_scene().tables.spatial.as_ref().cameras
-        );
-        assert_eq!(
-            actual.lights,
-            scene.as_node_scene().tables.spatial.as_ref().lights
-        );
+        assert_eq!(actual.cameras, scene.as_node_scene().tables.spatial.cameras);
+        assert_eq!(actual.lights, scene.as_node_scene().tables.spatial.lights);
         drop(scene);
     }
 }

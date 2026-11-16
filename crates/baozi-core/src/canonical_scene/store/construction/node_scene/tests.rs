@@ -368,9 +368,9 @@ fn accepted_direct_candidate_keeps_typed_owners_and_generation_after_input_drop(
     let expected_nodes = owner
         .candidate
         .candidate
+        .as_ref()
         .tables
         .nodes
-        .as_ref()
         .nodes
         .as_ptr();
     let completed = owner
@@ -636,12 +636,9 @@ fn many_primitives_materialize_with_primitive_local_fields() {
             .sum::<usize>(),
         PRIMITIVE_COUNT
     );
-    let profile = parts.scene.tables.profile.state.as_ref();
-    assert_eq!(
-        parts.scene.tables.profile.sources.as_ref().resources.len(),
-        1
-    );
-    assert_eq!(parts.scene.tables.profile.sources.as_ref().sources.len(), 1);
+    let profile = &parts.scene.tables.profile.state;
+    assert_eq!(parts.scene.tables.profile.sources.resources.len(), 1);
+    assert_eq!(parts.scene.tables.profile.sources.sources.len(), 1);
     assert_eq!(profile.source_origins.len(), 1);
     assert_eq!(parts.report.terminal_cause, StoreTerminalCause::Success);
     assert!(parts.report.resources.peak_live_bytes() > 0);
@@ -934,7 +931,7 @@ fn present_empty_scene_publishes_all_domains() {
     assert_eq!(semantic.node_count(), 0);
     assert_eq!(semantic.root_count(), 0);
     assert!(parts.scene.read_geometry().primitives().is_empty());
-    let profile = parts.scene.tables.profile.state.as_ref();
+    let profile = &parts.scene.tables.profile.state;
 
     assert!(profile.metadata_entries.is_empty());
     let mut cursor = semantic

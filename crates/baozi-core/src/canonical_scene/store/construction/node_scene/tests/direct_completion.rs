@@ -222,7 +222,7 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
         assert_eq!(*index_reads.borrow(), [(0, 32), (32, 32), (64, 3)]);
         (candidate, expected)
     };
-    let stored = &candidate.candidate.tables.geometry;
+    let stored = &candidate.candidate.as_ref().tables.geometry;
     let StoredAttributePayload::DenseF64(positions) = stored.primitives()[0]
         .attributes()
         .get(0)
@@ -715,7 +715,7 @@ fn direct_completion_keeps_actual_tables_sources_generation_and_resources() {
     for _ in 0..2 {
         let mut operation = operation(OperationControl::default());
         let candidate = materialize(&mut operation).unwrap();
-        let nodes = candidate.candidate.tables.nodes.as_ref().nodes.as_ptr();
+        let nodes = candidate.candidate.as_ref().tables.nodes.nodes.as_ptr();
         let completed: SceneDirectCompletion = candidate
             .complete_direct_with_generation_source(operation, final_progress(), || {
                 SceneGenerationId::reserve_from(&generations)
@@ -1160,7 +1160,6 @@ fn actual_validation_work(
     let before_sizing = execution.consumed_work()?;
     tables
         .deformation
-        .as_ref()
         .relation_requirements(execution)
         .map_err(StoreRuntimeError::from)?
         .expect("the actual skinned points must have valid sizing requirements");
@@ -1194,7 +1193,7 @@ fn direct_core_work_limit_includes_construction_sizing_initialization_and_relati
                     )?;
                 let scene_work = execution.consumed_work()?;
                 let (sizing_work, validation_work) =
-                    actual_validation_work(execution, &candidate.candidate.tables)?;
+                    actual_validation_work(execution, &candidate.candidate.as_ref().tables)?;
                 let construction_work = scene_work.checked_sub(validation_work).unwrap();
                 Ok::<_, SceneConstructionRejection<Dimension>>((
                     construction_work,
@@ -1303,11 +1302,11 @@ fn direct_validate_entry_precedes_actual_deformation_sizing_and_preserves_cancel
                         SceneConstructionUnit::WorkUnits,
                     )?;
                 let scene_consumed = execution.consumed_work()?;
-                let actual = candidate.candidate.tables.deformation.as_ref();
+                let actual = &candidate.candidate.as_ref().tables.deformation;
                 assert_eq!(actual.influence_vertex_offsets.len(), vertex_count + 1);
                 assert_eq!(actual.influence_joints.len(), vertex_count);
                 let (sizing_work, validation_work) =
-                    actual_validation_work(execution, &candidate.candidate.tables)?;
+                    actual_validation_work(execution, &candidate.candidate.as_ref().tables)?;
                 assert!(sizing_work > vertex_count as u64);
                 let construction_consumed = scene_consumed.checked_sub(validation_work).unwrap();
                 Ok::<_, SceneConstructionRejection<Dimension>>((construction_consumed, sizing_work))
@@ -1425,12 +1424,12 @@ fn direct_original_work_limit_interrupts_actual_deformation_sizing() {
                         SceneConstructionUnit::WorkUnits,
                     )?;
                 let scene_consumed = execution.consumed_work()?;
-                let actual = candidate.candidate.tables.deformation.as_ref();
+                let actual = &candidate.candidate.as_ref().tables.deformation;
                 assert_eq!(actual.logical_morphs.len(), 1);
                 assert_eq!(actual.primitives.len(), 1);
                 assert_eq!(actual.influence_vertex_offsets.len(), vertex_count + 1);
                 let (_, validation_work) =
-                    actual_validation_work(execution, &candidate.candidate.tables)?;
+                    actual_validation_work(execution, &candidate.candidate.as_ref().tables)?;
                 let construction_consumed = scene_consumed.checked_sub(validation_work).unwrap();
                 Ok::<_, SceneConstructionRejection<Dimension>>(construction_consumed)
             })

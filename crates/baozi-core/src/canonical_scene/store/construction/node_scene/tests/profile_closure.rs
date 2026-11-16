@@ -12,10 +12,11 @@ use crate::extension::{ExtensionArrayRef, ExtensionMediaType, ExtensionValueRef}
 use crate::math::{Color, Mat4, Vec2, Vec3, Vec4};
 use crate::provenance::{ContentDigest, ResourceIdentity, SourceDisplayName, SourceObjectLocator};
 use baozi_operation::__retained_store_integration::authority::{
-    DirectStoreOperation, StoreExecutionPolicy,
+    DirectStoreOperation, StoreBuiltOutput, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    CancellationSignal, DimensionPolicy, LedgerLimits, OperationControl, StoreRuntimeError,
+    CancellationSignal, DimensionPolicy, FinalProgress, LedgerLimits, OperationControl,
+    StoreRuntimeError,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -140,7 +141,7 @@ fn retain(
     input: ProfileAuthoringBatch<'_>,
     map: &[u32],
     limits: SceneValidationLimits,
-) -> Result<ProfileStorage, Rejection> {
+) -> Result<StoreBuiltOutput<ProfileStorage>, Rejection> {
     let geometry =
         crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
             .finish(
@@ -163,14 +164,42 @@ fn retain(
                 Err(error) => return Ok(Err(Rejection::ProfileAuthoring(error))),
             };
             Ok::<_, RuntimeError>(
-                crate::canonical_scene::store::construction::node_scene::profile::retain_profile(
-                    execution,
-                    construction,
-                )
+                execution.with_output_storage(|storage| {
+                    crate::canonical_scene::store::construction::node_scene::profile::retain_profile(
+                        storage,
+                        construction,
+                    )
+                })
                 .map_err(|rejection| rejection.into_inner()),
             )
         })
         .map_err(Rejection::Materialization)?
+}
+
+fn finish_profile(
+    mut operation: Operation,
+    profile: StoreBuiltOutput<ProfileStorage>,
+) -> ProfileStorage {
+    let origin = operation
+        .with_output_execution::<_, RuntimeError>(|execution| Ok(execution.origin()))
+        .unwrap();
+    let finished = operation
+        .finish_output(
+            Some((origin, profile)),
+            None,
+            FinalProgress::new(
+                SceneConstructionPhase::Validation,
+                SceneConstructionUnit::WorkUnits,
+                1,
+            ),
+            || Ok(()),
+        )
+        .unwrap();
+    finished
+        .output
+        .expect("valid profile storage publishes")
+        .0
+        .into_inner()
 }
 
 fn with_retained<R>(
@@ -181,11 +210,8 @@ fn with_retained<R>(
     let mut operation = operation(OperationControl::default(), u64::MAX);
     let storage = retain(&mut operation, input, map, SceneValidationLimits::default())
         .expect("the real profile writer must accept the fixture");
-    let result = body(&storage);
-    drop(storage);
-    drop(operation);
-
-    result
+    let storage = finish_profile(operation, storage);
+    body(&storage)
 }
 
 fn rejection(
@@ -223,7 +249,7 @@ fn stable_resource_authority_survives_the_actual_writer() {
         let input =
             ProfileAuthoringBatch::new(&resources, lineage.source_identities(), input.metadata());
         with_retained(input, &[1], |profile| {
-            let lineage = profile.sources.as_ref();
+            let lineage = &profile.sources;
             assert_eq!(
                 lineage.resources[0].identity.get_str(&lineage.text),
                 Some("fixtures/profile/stable-model.glb")
@@ -290,8 +316,8 @@ fn interleaved_entity_and_source_metadata_keep_independent_ordered_buckets_and_v
             input.with_metadata(MetadataAuthoringBatch::new(&entries)),
             &[1],
             |profile| {
-                let state = profile.state.as_ref();
-                let payload = profile.metadata.as_ref();
+                let state = &profile.state;
+                let payload = &profile.metadata;
                 let actual: Vec<_> = state
                     .metadata_entries
                     .iter()
@@ -541,33 +567,32 @@ fn retained_profile_outlives_source_storage_and_releases_in_both_drop_orders() {
         });
 
         let inspect = |profile: &ProfileStorage| {
-            let lineage = profile.sources.as_ref();
+            let lineage = &profile.sources;
 
             assert_eq!(
                 lineage.resources[0].identity.get_str(&lineage.text),
                 Some("fixtures/profile/model.glb")
             );
-            let entry = profile.state.as_ref().metadata_entries[0];
+            let entry = profile.state.metadata_entries[0];
             assert_eq!(
-                entry.key.get_str(&profile.metadata.as_ref().text),
+                entry.key.get_str(&profile.metadata.text),
                 Some("test:owned")
             );
             let StoredMetadataValue::String(range) = entry.value else {
                 panic!("string tag changed")
             };
             assert_eq!(
-                range.get_str(&profile.metadata.as_ref().text),
+                range.get_str(&profile.metadata.text),
                 Some("retained 世界 😀")
             );
         };
-        inspect(&profile);
+        inspect(profile.as_ref());
         if storage_first {
             drop(profile);
 
             drop(operation);
         } else {
-            drop(operation);
-
+            let profile = finish_profile(operation, profile);
             inspect(&profile);
             drop(profile);
         }
@@ -666,7 +691,7 @@ fn assert_value(
     actual: StoredMetadataValue,
     expected: ExtensionValueRef<'_>,
 ) {
-    let pools = profile.metadata.as_ref();
+    let pools = &profile.metadata;
     match (actual, expected) {
         (StoredMetadataValue::Bool(range), ExtensionValueRef::Bool(value)) => {
             assert_eq!(range.get(&pools.bools), Some([u8::from(value)].as_slice()))
@@ -853,7 +878,7 @@ fn all_twenty_metadata_tags_empty_arrays_and_exact_numeric_bits_survive_interlea
             input.with_metadata(MetadataAuthoringBatch::new(&entries)),
             &[1],
             |profile| {
-                let state = profile.state.as_ref();
+                let state = &profile.state;
                 assert_eq!(state.metadata_entries.len(), 2 * values.len());
                 for (index, entry) in state.metadata_entries.iter().enumerate() {
                     assert_eq!(
@@ -865,7 +890,7 @@ fn all_twenty_metadata_tags_empty_arrays_and_exact_numeric_bits_survive_interlea
                         }
                     );
                     assert_eq!(
-                        entry.key.get_str(&profile.metadata.as_ref().text),
+                        entry.key.get_str(&profile.metadata.text),
                         Some(keys[index % values.len()].as_str())
                     );
                     assert_value(profile, entry.value, values[index % values.len()]);
@@ -950,8 +975,8 @@ fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_par
 #[test]
 fn missing_origins_are_valid_and_reordered_nodes_keep_their_actual_direct_sources() {
     with_retained(ProfileAuthoringBatch::empty(), &[2, 1], |profile| {
-        assert!(profile.state.as_ref().source_origins.is_empty());
-        assert!(profile.state.as_ref().metadata_entries.is_empty());
+        assert!(profile.state.source_origins.is_empty());
+        assert!(profile.state.metadata_entries.is_empty());
     });
     with_source_inventory(|input| {
         let origins = [

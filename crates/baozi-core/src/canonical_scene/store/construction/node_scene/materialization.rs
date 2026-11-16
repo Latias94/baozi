@@ -14,7 +14,7 @@ use crate::canonical_scene::store::production::{
 use crate::canonical_scene::store::typed_storage::geometry::build::{
     GeometryConstruction, GeometryConstructionRejection,
 };
-use crate::canonical_scene::store::validation::SceneRelationFailure;
+use crate::canonical_scene::store::validation::{SceneRelationFailure, validate_scene_relations};
 
 use super::super::SceneConstructionStartError;
 #[cfg(test)]
@@ -22,10 +22,9 @@ use super::NodeSceneBuildFaults;
 use super::geometry::retain_geometry;
 use super::{NodeSceneConstructionRejection, SceneCandidate};
 mod common;
-use common::SceneTailFailure;
 pub use common::{
     SceneCommonFunctions, SceneCommonInput, SceneGeometryOutput, SceneHead, SceneHeadFunction,
-    SceneTailFunction, SceneTailRejection, finish_scene_tail,
+    SceneTailFunction, finish_scene_tail,
 };
 mod validation;
 #[cfg(test)]
@@ -301,57 +300,57 @@ impl<'input, E: Copy> NodeSceneConstruction<'input, E> {
             animations: self.input.animations(),
             profile: self.input.profile(),
         };
-        let head = (common_functions.head)(execution, common_input, self.limits)
-            .map_err(SceneConstructionRejection::with_source_error_type)?;
-        #[cfg(test)]
-        let head = {
-            let mut head = head;
-            head.faults = self.faults;
-            head
-        };
-        let geometry = GeometryConstruction::measure_with_source_count(
-            self.input.geometry(),
-            self.input.profile().source_identities().len(),
-            head.remaining,
-            &mut ScopedAuthoringControl::new(execution),
-        )
-        .map_err(NodeSceneConstructionRejection::GeometryAuthoring)?;
-        let geometry_facts = geometry_metrics(&geometry);
-        let remaining = remaining_limits_after(geometry_facts, head.remaining)
-            .map_err(NodeSceneConstructionRejection::Aggregate)?;
-        let geometry = retain_geometry(
-            execution,
-            geometry,
-            head.compiled.canonical_index_by_local(),
-        )
-        .map_err(|cause| match cause {
-            StoreOutputStorageBuildError::Runtime(cause) => {
-                NodeSceneConstructionRejection::Materialization(cause).into()
-            }
-            StoreOutputStorageBuildError::Rejected(GeometryConstructionRejection::Semantic(
-                cause,
-            )) => NodeSceneConstructionRejection::GeometryAuthoring(
-                GeometryAuthoringFailure::Semantic(cause),
+        let origin = execution.origin();
+        let candidate = execution.with_output_storage(|storage| {
+            let head = (common_functions.head)(storage, common_input, self.limits)
+                .map_err(SceneConstructionRejection::with_source_error_type)?;
+            let geometry = GeometryConstruction::measure_with_source_count(
+                self.input.geometry(),
+                self.input.profile().source_identities().len(),
+                head.remaining,
+                &mut ScopedAuthoringControl::new(storage.execution()),
             )
-            .into(),
-            StoreOutputStorageBuildError::Rejected(GeometryConstructionRejection::Source(
-                cause,
-            )) => SceneConstructionRejection(SceneConstructionFailure::Source(cause)),
+            .map_err(NodeSceneConstructionRejection::GeometryAuthoring)?;
+            let geometry_facts = geometry_metrics(&geometry);
+            let remaining = remaining_limits_after(geometry_facts, head.remaining)
+                .map_err(NodeSceneConstructionRejection::Aggregate)?;
+            let geometry =
+                retain_geometry(storage, geometry, head.compiled.canonical_index_by_local())
+                    .map_err(|cause| match cause {
+                        StoreOutputStorageBuildError::Runtime(cause) => {
+                            NodeSceneConstructionRejection::Materialization(cause).into()
+                        }
+                        StoreOutputStorageBuildError::Rejected(
+                            GeometryConstructionRejection::Semantic(cause),
+                        ) => NodeSceneConstructionRejection::GeometryAuthoring(
+                            GeometryAuthoringFailure::Semantic(cause),
+                        )
+                        .into(),
+                        StoreOutputStorageBuildError::Rejected(
+                            GeometryConstructionRejection::Source(cause),
+                        ) => SceneConstructionRejection(SceneConstructionFailure::Source(cause)),
+                    })?;
+            (common_functions.tail)(
+                storage,
+                head,
+                SceneGeometryOutput {
+                    geometry,
+                    remaining,
+                },
+            )
+            .map_err(SceneConstructionRejection::with_source_error_type)
         })?;
-        (common_functions.tail)(
-            execution,
-            head,
-            SceneGeometryOutput {
-                geometry,
-                remaining,
-            },
-            validation_phase,
-            validation_unit,
-        )
-        .map_err(|rejection| match rejection.0 {
-            SceneTailFailure::Construction(cause) => cause.with_source_error_type(),
-            SceneTailFailure::Relations(failure) => map_relation_failure(failure, self.input),
-        })
+        execution
+            .report_progress(validation_phase, validation_unit, 0, None)
+            .map_err(StoreRuntimeError::from)
+            .map_err(SceneConstructionRejection::central_interrupted)?;
+        #[cfg(test)]
+        if self.faults.panic_relations {
+            panic!("injected relation-validation panic");
+        }
+        validate_scene_relations(execution, &candidate.as_ref().tables, self.limits)
+            .map_err(|failure| map_relation_failure(failure, self.input))?;
+        Ok(SceneCandidate { candidate, origin })
     }
 }
 

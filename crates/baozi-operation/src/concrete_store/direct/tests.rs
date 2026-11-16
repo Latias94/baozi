@@ -156,9 +156,11 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
         0,
     )
     .unwrap();
-    let origin = operation
+    let (candidate, origin) = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            Ok(execution.origin())
+            let candidate =
+                execution.with_output_storage::<_, StoreRuntimeError<TestDimension>>(|_| Ok(()))?;
+            Ok((candidate, execution.origin()))
         })
         .unwrap();
     let retained = TestDimension::RetainedBytes as usize;
@@ -168,9 +170,11 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
     let denied =
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution
-                .try_retain_storage::<_, u8, 0>([], 1, 0, |_control| {
-                    built = true;
-                    Ok(((), 0))
+                .with_output_storage(|storage| {
+                    storage.build_shared::<_, u8, 0>([], 1, 0, |_control| {
+                        built = true;
+                        Ok(((), 0))
+                    })
                 })
                 .map_err(|cause| match cause {
                     StoreOutputStorageBuildError::Runtime(cause) => cause,
@@ -199,7 +203,7 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
     cancellation.cancel();
     let calls = AtomicUsize::new(0);
     let finished = operation
-        .finish_output::<_, ()>(Some((origin, ())), Some(17), progress(), || {
+        .finish_output::<_, ()>(Some((origin, candidate)), Some(17), progress(), || {
             calls.fetch_add(1, Ordering::Relaxed);
             Err(99)
         })
@@ -254,16 +258,18 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
     let result =
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution
-                .try_retain_storage::<_, u8, 0>([], 9, 0, |control| {
-                    for _ in 0..9 {
-                        let completed = &completed;
-                        let cancellation = &cancellation;
-                        control.run_bounded(32, || {
-                            completed.set(completed.get() + 1);
-                            cancellation.cancel();
-                        })?;
-                    }
-                    Ok(((), 0))
+                .with_output_storage(|storage| {
+                    storage.build_shared::<_, u8, 0>([], 9, 0, |control| {
+                        for _ in 0..9 {
+                            let completed = &completed;
+                            let cancellation = &cancellation;
+                            control.run_bounded(32, || {
+                                completed.set(completed.get() + 1);
+                                cancellation.cancel();
+                            })?;
+                        }
+                        Ok(((), 0))
+                    })
                 })
                 .map_err(|cause| match cause {
                     StoreOutputStorageBuildError::Runtime(cause) => cause,
@@ -397,9 +403,11 @@ fn direct_output_outlives_the_ledger_and_keeps_completed_resource_usage() {
     let (candidate, origin) = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let candidate = execution
-                .try_retain_storage::<_, std::convert::Infallible, 0>([], 1, 0, |control| {
-                    let value = control.run_unit(|| Payload(Arc::clone(&drops)))?;
-                    Ok((value, 0))
+                .with_output_storage(|storage| {
+                    storage.build_shared::<_, Infallible, 0>([], 1, 0, |control| {
+                        let value = control.run_unit(|| Payload(Arc::clone(&drops)))?;
+                        Ok((value, 0))
+                    })
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?;
             Ok((candidate, execution.origin()))
@@ -420,6 +428,7 @@ fn direct_output_outlives_the_ledger_and_keeps_completed_resource_usage() {
     assert!(!probe.is_available());
     let resources = finished.resources;
     let (candidate, generation) = finished.output.unwrap();
+    let candidate = candidate.into_inner();
     assert_eq!(generation, 29);
     assert_eq!(drops.load(Ordering::Relaxed), 0);
     drop(candidate);
@@ -495,9 +504,11 @@ fn consuming_failure_preserves_escaped_scratch_until_its_owner_drops() {
 #[test]
 fn caught_extension_panic_rejects_a_previously_staged_candidate() {
     let (mut operation, _, _) = operation(OperationControl::default());
-    let origin = operation
+    let (candidate, origin) = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            Ok(execution.origin())
+            let candidate =
+                execution.with_output_storage::<_, StoreRuntimeError<TestDimension>>(|_| Ok(()))?;
+            Ok((candidate, execution.origin()))
         })
         .unwrap();
     let result: Result<(), StoreRuntimeError<TestDimension>> =
@@ -511,7 +522,7 @@ fn caught_extension_panic_rejects_a_previously_staged_candidate() {
     assert!(result.is_err());
     let generations = AtomicUsize::new(0);
     let finished = operation
-        .finish_output(Some((origin, ())), None, progress(), || {
+        .finish_output(Some((origin, candidate)), None, progress(), || {
             generations.fetch_add(1, Ordering::Relaxed);
             Ok(())
         })
@@ -531,9 +542,11 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
     let (storage, origin) = source
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let storage = execution
-                .try_retain_storage::<_, std::convert::Infallible, 0>([], 1, 0, |control| {
-                    let value = control.run_unit(|| 37_u64)?;
-                    Ok((value, 0))
+                .with_output_storage(|storage| {
+                    storage.build_shared::<_, Infallible, 0>([], 1, 0, |control| {
+                        let value = control.run_unit(|| 37_u64)?;
+                        Ok((value, 0))
+                    })
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?;
             Ok((storage, execution.origin()))
@@ -544,6 +557,7 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
         .finish_output(Some((origin, storage)), None, progress(), || Ok(11))
         .unwrap();
     let (storage, generation) = finished.output.unwrap();
+    let storage = storage.into_inner();
     assert_eq!(generation, 11);
     assert!(!source_probe.is_available());
     let (mut target, _, _) = operation(OperationControl::default());
@@ -551,10 +565,11 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
     let before = target.dimension_state(retained).unwrap().live_bytes();
     let (shared, origin) = target
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            Ok((execution.try_share_storage(&storage)?, execution.origin()))
+            let shared = execution.with_output_storage(|output| output.share_storage(&storage))?;
+            Ok((shared, execution.origin()))
         })
         .unwrap();
-    assert!(std::ptr::eq(storage.as_ref(), shared.as_ref()));
+    assert!(std::ptr::eq(storage.as_ref(), shared.as_ref().as_ref()));
     let shared_work = target.dimension_state(work).unwrap();
     assert_eq!((shared_work.attempted(), shared_work.consumed()), (0, 0));
     assert_eq!(
@@ -566,6 +581,7 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     let (shared, generation) = finished.output.unwrap();
+    let shared = shared.into_inner();
     assert_eq!(generation, 12);
     drop(storage);
     assert_eq!(*shared.as_ref(), 37);
@@ -819,17 +835,18 @@ fn zero_backing_inline_output_uses_no_storage_admission_or_shared_ledger() {
                 .known_administrative_bytes(),
             Some(evidence)
         );
-        let (mut value, origin) = operation
+        let (value, origin) = operation
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 let value = execution
-                    .try_retain_inline_storage::<_, Infallible, 0>([], 1, 0, |control| {
-                        Ok((control.run_unit(|| 37_u64)?, 0))
+                    .with_output_storage(|storage| {
+                        storage.build_inline::<_, Infallible, 0>([], 1, 0, |control| {
+                            Ok((control.run_unit(|| 37_u64)?, 0))
+                        })
                     })
                     .map_err(StoreOutputStorageBuildError::into_runtime)?;
                 Ok((value, execution.origin()))
             })
             .expect("a zero-backing value creates no storage or shared-ledger evidence");
-        value.prepare_retained_output().unwrap();
         assert_eq!(
             operation
                 .coordinator
@@ -846,7 +863,7 @@ fn zero_backing_inline_output_uses_no_storage_admission_or_shared_ledger() {
         assert_eq!(completed.resources.consumed_work(), 1);
         assert_eq!(completed.resources.peak_live_bytes(), 0);
         let (value, generation) = completed.output.unwrap();
-        assert_eq!(*value.as_ref(), 37);
+        assert_eq!(value.into_inner(), 37);
         assert_eq!(generation, 19);
     }
 }
@@ -857,10 +874,12 @@ fn zero_inline_envelope_rejects_reported_backing_and_keeps_completed_work() {
     let result =
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution
-                .try_retain_inline_storage::<_, Infallible, 0>([], 1, 0, |control| {
-                    let bytes = control.run_unit(|| vec![7_u8])?;
-                    let actual = bytes.capacity() as u64;
-                    Ok((bytes, actual))
+                .with_output_storage(|storage| {
+                    storage.build_inline::<_, Infallible, 0>([], 1, 0, |control| {
+                        let bytes = control.run_unit(|| vec![7_u8])?;
+                        let actual = bytes.capacity() as u64;
+                        Ok((bytes, actual))
+                    })
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)
         });
@@ -895,14 +914,20 @@ fn usage_output_observes_original_roles_and_destroys_the_ledger_before_returning
     let (candidate, origin) = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let candidate = execution
-                .try_retain_storage::<_, Infallible, 0>([], 1, 0, |control| {
-                    Ok((control.run_unit(|| 37_u64)?, 0))
+                .with_output_storage(|storage| {
+                    storage.build_shared::<_, Infallible, 0>([], 1, 0, |control| {
+                        Ok((control.run_unit(|| 37_u64)?, 0))
+                    })
                 })
                 .map_err(StoreOutputStorageBuildError::into_runtime)?;
             Ok((candidate, execution.origin()))
         })
         .unwrap();
-    let header = crate::retained::SharedRetainedStorage::<u64>::header_bytes().unwrap();
+    let header = operation
+        .dimension_state(TestDimension::RetainedBytes as usize)
+        .unwrap()
+        .live_bytes();
+    assert!(header > 0);
     let probe = operation.test_shared_probe();
     drop(scratch);
     let generations = AtomicUsize::new(0);
@@ -921,6 +946,7 @@ fn usage_output_observes_original_roles_and_destroys_the_ledger_before_returning
     assert_eq!(finished.resources.attempted_work(), 1);
     assert_eq!(finished.resources.consumed_work(), 1);
     let (candidate, generation) = finished.output.unwrap();
+    let candidate = candidate.into_inner();
     assert_eq!(generation, 29);
     assert_eq!(*candidate.as_ref(), 37);
 }
@@ -931,10 +957,12 @@ fn usage_without_output_keeps_attempted_work_and_the_completed_prefix_of_a_handl
     let result = operation
         .with_output_execution::<(), StoreOutputStorageBuildError<u8, TestDimension>>(
             |execution| {
-                execution.try_retain_storage::<(), u8, 0>([], 5, 0, |control| {
-                    control.run_unit(|| ())?;
-                    control.run_unit(|| ())?;
-                    Err(StoreOutputStorageBuildError::Rejected(41))
+                execution.with_output_storage(|storage| {
+                    storage.build_shared::<(), u8, 0>([], 5, 0, |control| {
+                        control.run_unit(|| ())?;
+                        control.run_unit(|| ())?;
+                        Err(StoreOutputStorageBuildError::Rejected(41))
+                    })
                 })?;
                 Ok(())
             },

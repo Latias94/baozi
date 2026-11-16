@@ -63,9 +63,9 @@ lets empty and point/line-only Scenes return unchanged between initial and final
 with zero work actions, allocation or canonical publication.
 On error, the original target IDs remain valid for the preserved Scene. Selected evidence owns typed
 target rows, Corner origins and Face offsets independently of Scene lifetime and later edits. Resource
-evidence copies attempted/completed work and live/staging storage peaks from the original admitted
-ledger snapshot, then releases its backing. Dispositions, generations and remap slices describe
-the actual result. The current work contract is `typed-scene-preparation-actions/v31`.
+evidence copies attempted/completed work and live/staging storage peaks from the original completed
+operation, without a dimension snapshot backing. Dispositions, generations and remap slices describe
+the actual result. The current work contract is `typed-scene-preparation-actions/v34`.
 It counts actual planning, changed-domain writes, metadata closure and typed evidence copying;
 removed whole-Scene reconstruction has no synthetic replacement charge.
 
@@ -96,8 +96,11 @@ Corner/Face fields from actual origins while sharing Vertex fields. Replaced num
 not retained through an ancestor geometry root. Import and Space use the same field storage and
 ordinary typed slices.
 
-Scene domain headers are eleven uniquely owned inline `RetainedStorage<T>` values; numerical and
-topology payloads retain their shared storage and final-alias semantics. Candidates stage only
+Scene domain headers are ordinary inline values; immutable fields use fallible
+`SharedOutputStorage<T>` backed by `Arc<T>`. Each changed candidate keeps one
+`StoreBuiltOutput<SceneTableChanges>` root through construction, evidence creation and final control.
+Its factories extend the original reservation before effects and settle their own actual
+contributions while preserving nested child contributions. Candidates stage only
 actually changed owners in nine optional domain slots. Appearance payloads and profile sources
 remain in the Scene and have no edit slots. No complete replacement Scene or shared unchanged
 domain headers are constructed.
@@ -111,8 +114,9 @@ foreign-operation candidate-origin check remain mandatory.
 
 Scratch and all input-sized construction, metadata remapping and relation work finish before
 completion. Terminal progress, final polling, extension/control disposal, generation admission,
-ledger completion and original snapshot extraction all succeed before Core replaces the fixed
-set of staged owners and generation, then drops retired owners after the new root is coherent.
+ledger completion and original resource extraction all succeed before Core unwraps the candidate
+and replaces the fixed set of staged owners and generation, then drops retired owners after the
+new root is coherent.
 `complete_geometry` and `complete_space` accept distinct candidate types and return
 `SceneEditDirectCompletion<SceneGeometrySelectionEvidence>` and
 `SceneEditDirectCompletion<SceneSpaceConversionEvidence>` respectively. Their `evidence` field
@@ -126,18 +130,20 @@ remain part of the same completion contract.
 Accounting uses four fixed rows on the original operation, in
 `PostProcessDimension::{Work, ScratchBytes, SceneOutput, OutcomeEvidence}` order. Work records attempted
 and consumed semantic actions, including delegated Core work. Sharing retained storage
-adds no work actions. ScratchBytes owns staging, mapping,
-execution scratch and the terminal snapshot; SceneOutput owns retained Scene storage; OutcomeEvidence
+adds no work actions or new capacity charge for existing source backing. ScratchBytes owns staging,
+mapping and execution scratch; SceneOutput owns the candidate's new storage root; OutcomeEvidence
 owns retained outcome buffers. Internal calls use row positions, and typed diagnostics retain the
 public dimension labels.
 
 Each edit admits simultaneous staging, new Scene output and outcome evidence under its own byte
 budget, alongside its work limit. Published Scenes and reports retain their storage independently;
 later edits use their own budgets without inheriting the original import quota. Aggregate retention
-across completed results belongs to the application. While the creating invocation is active,
-shared allocations keep their charge until their final actual alias drops. Completion retires
-attribution without retaining a strong ledger or control owner. Inline storage destroys payload
-before refund; final shared release frees its header, destroys payload/backing, then refunds.
+across completed results belongs to the application. A rejected or unwinding candidate destroys
+all its new storage before its root reservation is refunded. Only successful consuming completion
+of its original operation unwraps the changed values. Completed shared fields live until their
+last physical owner ends, without retaining a ledger or control owner. Independent evidence and
+scratch leases keep their actual reservations; `RetainedStorage<T>` drops its value before
+attribution through ordinary Rust destruction.
 Expected overflow and capacity rejections remain typed;
 unused reservations roll back once after their storage is destroyed. Private counter invariant
 failures use native Rust panic and mutex semantics. Generation failure and local Ledger completion

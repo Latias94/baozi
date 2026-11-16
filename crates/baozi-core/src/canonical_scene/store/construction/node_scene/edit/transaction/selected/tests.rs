@@ -845,7 +845,7 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
     let original_bits = f64_bits(input.as_node_scene().read_geometry());
-    let directory = std::ptr::from_ref(input.as_node_scene().read_geometry().directory.as_ref());
+    let directory = std::ptr::from_ref(&input.as_node_scene().read_geometry().directory);
 
     let targets: Vec<_> = input
         .meshes()
@@ -920,7 +920,7 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
 
         assert_eq!(input.generation(), generation);
         let geometry = input.as_node_scene().read_geometry();
-        assert_eq!(std::ptr::from_ref(geometry.directory.as_ref()), directory);
+        assert_eq!(std::ptr::from_ref(&geometry.directory), directory);
         assert_eq!(f64_bits(geometry), original_bits);
         assert_eq!(
             geometry.primitives()[0].topology,
@@ -961,7 +961,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
     let generation = input.generation();
 
     let geometry = input.as_node_scene().read_geometry();
-    let directory = std::ptr::from_ref(geometry.directory.as_ref());
+    let directory = std::ptr::from_ref(&geometry.directory);
     let primitive = std::ptr::from_ref(&geometry.primitives()[0]);
     let original_bits = f64_bits(geometry);
     let target = input
@@ -1017,7 +1017,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
     );
     assert_eq!(input.generation(), generation);
     let geometry = input.as_node_scene().read_geometry();
-    assert_eq!(std::ptr::from_ref(geometry.directory.as_ref()), directory);
+    assert_eq!(std::ptr::from_ref(&geometry.directory), directory);
     assert_eq!(std::ptr::from_ref(&geometry.primitives()[0]), primitive);
     assert_eq!(f64_bits(geometry), original_bits);
     assert_eq!(
@@ -1087,7 +1087,7 @@ fn final_cancellation_releases_retained_remaps_and_preserves_the_source() {
     let generation = input.generation();
 
     let geometry = input.as_node_scene().read_geometry();
-    let directory = std::ptr::from_ref(geometry.directory.as_ref());
+    let directory = std::ptr::from_ref(&geometry.directory);
     let primitive = std::ptr::from_ref(&geometry.primitives()[0]);
     let original_bits = f64_bits(geometry);
     let target = input
@@ -1155,7 +1155,7 @@ fn final_cancellation_releases_retained_remaps_and_preserves_the_source() {
 
     assert_eq!(input.generation(), generation);
     let geometry = input.as_node_scene().read_geometry();
-    assert_eq!(std::ptr::from_ref(geometry.directory.as_ref()), directory);
+    assert_eq!(std::ptr::from_ref(&geometry.directory), directory);
     assert_eq!(std::ptr::from_ref(&geometry.primitives()[0]), primitive);
     assert_eq!(f64_bits(geometry), original_bits);
     assert_eq!(

@@ -354,7 +354,9 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         assert_eq!(mapping.tangent, had_tangent.then_some(3));
         let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution(|execution| plan.retain(execution))
+            .with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            })
             .unwrap();
         let planned_primary_name_bytes = plan.mapping(0).primary_name_bytes;
         let output_fields: Vec<Vec<_>> = source
@@ -623,7 +625,9 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
         let tangent_row = plan.mapping(0).output_tangent.unwrap() as usize;
         let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution(|execution| plan.retain(execution))
+            .with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            })
             .unwrap();
         let source_facts = geometry_facts(&source);
         let output = finish_geometry_edit(operation, source.data, output);
@@ -700,7 +704,9 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
         .unwrap();
         let mut operation = fixture_operation();
         assert!(matches!(
-            operation.with_output_execution(|execution| plan.retain(execution)),
+            operation.with_output_execution(
+                |execution| execution.with_output_storage(|storage| plan.retain(storage))
+            ),
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         assert_eq!(
@@ -729,7 +735,9 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
     .unwrap();
     let mut operation = fixture_operation();
     let output = operation
-        .with_output_execution(|execution| plan.retain(execution))
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| plan.retain(storage))
+        })
         .unwrap();
     let _output = finish_geometry_edit(operation, source.data, output);
 }
@@ -786,7 +794,9 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
         assert_eq!(output_row, source_row + usize::from(!had_tangent));
         let mut operation = fixture_operation();
         let output = operation
-            .with_output_execution(|execution| plan.retain(execution))
+            .with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            })
             .unwrap();
         let source_facts = geometry_facts(&source);
         let output = finish_geometry_edit(operation, source.data, output);
@@ -906,7 +916,9 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
         .unwrap();
         let mut operation = fixture_operation();
         assert!(matches!(
-            operation.with_output_execution(|execution| plan.retain(execution)),
+            operation.with_output_execution(
+                |execution| execution.with_output_storage(|storage| plan.retain(storage))
+            ),
             Err(StoreRuntimeError::ConstructionInvariantUnverified)
         ));
         assert_eq!(

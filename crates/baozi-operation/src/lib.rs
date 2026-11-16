@@ -30,14 +30,14 @@ pub mod __retained_store_integration {
     pub mod authority {
         pub use crate::concrete_store::{
             DirectStoreFinished, DirectStoreOperation, RetainedStoreDimensionState,
-            RetainedStoreReservation, StoreActionExecution, StoreExecutionPolicy,
-            StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary, StoreInvocation,
-            StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
-            StoreOutputExecution, StoreOutputOrigin, StoreOutputStorageBuildControl,
-            StoreOutputStorageBuildError, StoreResourceUsage, StoreStorageObservation,
+            RetainedStoreReservation, SharedOutputStorage, StoreActionExecution, StoreBuiltOutput,
+            StoreExecutionPolicy, StoreExtensionResult, StoreFailureStorage, StoreImporterBoundary,
+            StoreInvocation, StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
+            StoreOutputExecution, StoreOutputOrigin, StoreOutputStorage,
+            StoreOutputStorageBuildControl, StoreOutputStorageBuildError, StoreResourceUsage,
+            StoreStorageObservation,
         };
-        pub use crate::ledger::RetainedStorageAttributionError;
-        pub use crate::retained::{RetainedStorage, SharedRetainedStorage};
+        pub use crate::retained::RetainedStorage;
     }
 }
 pub use control::{

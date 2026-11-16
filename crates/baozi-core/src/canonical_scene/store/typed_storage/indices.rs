@@ -2,7 +2,7 @@
 
 use std::ops::Deref;
 
-use baozi_operation::__retained_store_integration::authority::SharedRetainedStorage;
+use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
 use baozi_operation::CapacityPlan;
 
 #[cfg(test)]
@@ -45,9 +45,9 @@ impl Deref for PrimitiveIndices {
 /// Readers borrow the descriptor; writers must supply a qualified index span with its domain.
 pub(in crate::canonical_scene::store) struct StoredPrimitive {
     row: StoredPrimitiveView,
-    topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+    topology: Option<SharedOutputStorage<StoredTopologyPayload>>,
     primary: StoredAttributeBlock,
-    secondary: Option<SharedRetainedStorage<StoredAttributeBlock>>,
+    secondary: Option<SharedOutputStorage<StoredAttributeBlock>>,
 }
 
 /// Both optional topology streams belong to this primitive, independently of all attributes.
@@ -61,9 +61,9 @@ pub(in crate::canonical_scene::store) struct StoredTopologyPayload {
 impl StoredPrimitive {
     pub(in crate::canonical_scene::store) fn new<E>(
         row: StoredPrimitiveView,
-        topology: Option<SharedRetainedStorage<StoredTopologyPayload>>,
+        topology: Option<SharedOutputStorage<StoredTopologyPayload>>,
         primary: StoredAttributeBlock,
-        secondary: Option<SharedRetainedStorage<StoredAttributeBlock>>,
+        secondary: Option<SharedOutputStorage<StoredAttributeBlock>>,
     ) -> BuildResult<Self, E> {
         if topology
             .as_ref()
@@ -86,7 +86,7 @@ impl StoredPrimitive {
 
     pub(in crate::canonical_scene::store) fn secondary(
         &self,
-    ) -> Option<&SharedRetainedStorage<StoredAttributeBlock>> {
+    ) -> Option<&SharedOutputStorage<StoredAttributeBlock>> {
         self.secondary.as_ref()
     }
 
@@ -132,7 +132,7 @@ impl StoredPrimitive {
 
     pub(in crate::canonical_scene::store) fn topology_payload(
         &self,
-    ) -> Option<&SharedRetainedStorage<StoredTopologyPayload>> {
+    ) -> Option<&SharedOutputStorage<StoredTopologyPayload>> {
         self.topology.as_ref()
     }
 

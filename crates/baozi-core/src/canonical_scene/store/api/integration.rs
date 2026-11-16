@@ -30,9 +30,9 @@ pub use super::super::construction::node_scene::edit::transaction::{
     SceneSpaceConversionIssue, SceneSpaceEditCandidate, SceneTriangleOrigins,
 };
 pub use super::super::construction::node_scene::{
-    SceneCandidate, SceneCommonFunctions, SceneCommonInput, SceneConstructionRejection,
-    SceneDirectCompletion, SceneGeometryOutput, SceneHead, SceneHeadFunction, SceneTailFunction,
-    SceneTailRejection, finish_scene_tail,
+    SceneBuiltTables, SceneCandidate, SceneCommonFunctions, SceneCommonInput,
+    SceneConstructionRejection, SceneDirectCompletion, SceneGeometryOutput, SceneHead,
+    SceneHeadFunction, SceneTailFunction, finish_scene_tail,
 };
 pub use super::super::typed_storage::edit::VectorValues as SceneVectorValues;
 pub use super::construction::{SceneConstruction, SceneConstructionStartError};
