@@ -75,7 +75,11 @@ impl TypedStorageBuildControl for Control {
         self.run(action)
     }
 
-    fn run_string_unit<T>(&mut self, _: impl FnOnce() -> T) -> Result<T, Self::Error> {
+    fn run_string_units<T>(
+        &mut self,
+        _bytes: u16,
+        _: impl FnOnce() -> T,
+    ) -> Result<T, Self::Error> {
         panic!("spatial definitions do not contain text")
     }
 }

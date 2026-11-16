@@ -6,7 +6,8 @@ use crate::entity::AuthoredTransform;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
-    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes, finish,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_text_bytes,
+    backing_bytes, finish,
 };
 use super::super::node::build::NodeStorageShape;
 use super::super::{NodeStorage, StoredNode, StoredTransform};
@@ -132,14 +133,7 @@ impl<'a> NodeSpacePlan<'a> {
             &self.source.children,
             control,
         )?;
-        for &byte in &self.source.names {
-            if names.len() >= name_capacity.desired_capacity() || names.len() == names.capacity() {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-            control
-                .run_string_unit(|| names.push(byte))
-                .map_err(TypedStorageBuildError::Control)?;
-        }
+        append_text_bytes(&mut names, name_capacity, &self.source.names, control)?;
         let bytes = backing_bytes([
             finish(&nodes, node_capacity)?,
             finish(&children, child_capacity)?,

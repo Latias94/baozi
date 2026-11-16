@@ -32,7 +32,13 @@ impl TypedStorageBuildControl for Control {
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, u64> {
         self.step(action)
     }
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, u64> {
+    fn run_string_units<R>(&mut self, bytes: u16, action: impl FnOnce() -> R) -> Result<R, u64> {
+        if bytes == 0 {
+            return Ok(action());
+        }
+        for _ in 1..bytes {
+            self.step(|| ())?;
+        }
         self.step(action)
     }
 }

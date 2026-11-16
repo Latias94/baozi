@@ -197,10 +197,10 @@ impl ObservedWork<'_> {
         self.remaining
     }
 
-    /// Completes one returned action after its host checked the remaining envelope.
-    pub(crate) fn complete_unit(&mut self) {
-        *self.consumed += 1;
-        self.remaining -= 1;
+    /// Completes the returned prefix after its host checked this amount against the envelope.
+    pub(crate) fn complete_units(&mut self, amount: u64) {
+        *self.consumed += amount;
+        self.remaining -= amount;
     }
 
     pub(crate) fn complete_all(&mut self) {

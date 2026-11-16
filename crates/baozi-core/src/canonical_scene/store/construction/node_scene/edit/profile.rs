@@ -131,8 +131,15 @@ impl<D, F: FnMut() -> Result<(), NodeSceneEditPlanError<D>>> TypedStorageBuildCo
         Ok(action())
     }
 
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        self.run_unit(action)
+    fn run_string_units<R>(
+        &mut self,
+        bytes: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        for _ in 0..bytes {
+            (self.0)()?;
+        }
+        Ok(action())
     }
 }
 

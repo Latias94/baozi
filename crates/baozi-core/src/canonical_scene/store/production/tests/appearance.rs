@@ -79,7 +79,18 @@ impl TypedStorageBuildControl for WriteControl {
         Ok(value)
     }
 
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+    fn run_string_units<R>(
+        &mut self,
+        bytes: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        if bytes == 0 {
+            return Ok(action());
+        }
+        for _ in 1..bytes {
+            self.run_unit(|| ())?;
+            self.strings += 1;
+        }
         let value = self.run_unit(action)?;
         self.strings += 1;
         Ok(value)

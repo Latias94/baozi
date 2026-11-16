@@ -592,6 +592,22 @@ fn builder_preserves_exact_zero_and_string_bounds_after_preparation_singletons()
             Some(StoreRuntimeError::ObservedWorkExceedsAdmitted),
         ),
         (2, 1, 1, 1, None),
+        (4, 4, 0, 4, None),
+        (
+            4,
+            3,
+            0,
+            4,
+            Some(StoreRuntimeError::ObservedWorkExceedsAdmitted),
+        ),
+        (
+            3,
+            3,
+            0,
+            4,
+            Some(StoreRuntimeError::ObservedWorkExceedsAdmitted),
+        ),
+        (4, 4, 0, 3, Some(StoreRuntimeError::ObservedWorkIncomplete)),
     ] {
         let mut completed = 0;
         let (result, counters) =
@@ -607,8 +623,10 @@ fn builder_preserves_exact_zero_and_string_bounds_after_preparation_singletons()
                             for _ in 0..units {
                                 control.run_unit(|| completed += 1)?;
                             }
-                            for _ in 0..string_units {
-                                control.run_string_unit(|| completed += 1)?;
+                            if string_units != 0 {
+                                control.run_string_units(string_units, || {
+                                    completed += u64::from(string_units);
+                                })?;
                             }
                             Ok(((), 0))
                         },
@@ -630,6 +648,82 @@ impl CancellationSignal for CountedCancellation {
     fn is_cancelled(&self) -> bool {
         self.polls.fetch_add(1, Ordering::SeqCst);
         self.token.is_cancelled()
+    }
+}
+
+#[test]
+fn string_spans_keep_byte_work_and_poll_before_exceeding_shared_control_credit() {
+    for retained_factory in [false, true] {
+        let token = CancellationToken::new();
+        let control = OperationControl::default().with_cancellation(token.clone());
+        let mut copied = 0;
+        let (result, counters) = run_builder_case(u64::MAX, control, |execution| {
+            if retained_factory {
+                execution
+                    .try_retain_storage_prepared::<(), (), Infallible, 0>(
+                        [],
+                        384,
+                        384,
+                        |execution| execution.run_copy(1, || ()).map_err(Into::into),
+                        |(), control| {
+                            for _ in 0..3 {
+                                control.run_string_units(128, || {
+                                    copied += 128;
+                                    token.cancel();
+                                })?;
+                            }
+                            Ok(((), 0))
+                        },
+                    )
+                    .map(drop)
+                    .map_err(StoreOutputStorageBuildError::into_runtime)
+            } else {
+                execution.run_copy(1, || ())?;
+                for _ in 0..3 {
+                    execution.run_string_units(128, || {
+                        copied += 128;
+                        token.cancel();
+                    })?;
+                }
+                Ok(())
+            }
+        });
+        assert!(matches!(result, Err(StoreRuntimeError::Control(_))));
+        assert_eq!(copied, 128);
+        assert_eq!(counters, (if retained_factory { 385 } else { 129 }, 129));
+    }
+}
+
+#[test]
+fn denied_string_span_never_copies_or_invents_a_completed_suffix() {
+    for retained_factory in [false, true] {
+        let mut copied = false;
+        let (result, counters) = run_builder_case(3, OperationControl::default(), |execution| {
+            if retained_factory {
+                execution
+                    .try_retain_storage::<(), Infallible, 0>([], 4, 4, |control| {
+                        control.run_string_units(4, || copied = true)?;
+                        Ok(((), 0))
+                    })
+                    .map(drop)
+                    .map_err(StoreOutputStorageBuildError::into_runtime)
+            } else {
+                execution
+                    .run_string_units(4, || copied = true)
+                    .map_err(Into::into)
+            }
+        });
+        assert_eq!(
+            result,
+            Err(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                dimension: TestDimension::Work,
+                class: crate::CounterClass::Attempted,
+                value: 4,
+                limit: 3,
+            }))
+        );
+        assert!(!copied);
+        assert_eq!(counters, (4, 0));
     }
 }
 

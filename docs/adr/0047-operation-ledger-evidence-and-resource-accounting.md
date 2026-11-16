@@ -133,12 +133,26 @@ validation, capacity bounds, coalescing and final event, including cancellation 
 terminal publication. Terminal control is executed once by consuming finish; no repeat-call
 result cache is retained.
 
-Each synchronous host owns the local completion boundary. The root observed callback takes one
-position and amount; `Copy` callbacks keep a local host guard; event execution owns the unique work
-view and local Idle/Begun state with the captured control cost; and a storage factory exclusively
-borrows its actual row and owns a local forecast after preparation. Event and factory clients receive
-only a mutable borrow of their host control. No observed-work loan escapes into terminal
-completion.
+Each synchronous host owns the local completion boundary. Root observed callbacks and bounded
+output string copies borrow their original row for one position and amount. String copies retain an
+unfinished marker through unwind; they do not expose the separate event interface during that loan.
+Ordinary one-unit output callbacks use the shared event admission/completion helpers. `Copy`
+callbacks keep a local host guard; event execution owns the unique work view and local Idle/Begun
+state with the captured control cost; and a storage factory exclusively borrows its actual row and
+owns a local forecast after preparation. Event and factory clients receive only a mutable borrow of
+their host control. No observed-work loan escapes into terminal completion.
+
+An event's successful admission already establishes its fixed row, representable completion and
+attempted headroom. Completion does not repeat those checks. It still checks the current consumed
+limit after recording the physical prefix: failed policy tightening can install a lower limit before
+returning its error. String-copy callbacks cannot change work policy during their exclusive row loan.
+
+Copy-only Scene names and profile text use bounded contiguous writes with at most the existing
+256-cost control allowance. Logical work and string forecasts remain byte counts; one chunk is not
+priced as one unit. Normal return completes the copied byte amount, while a denied or unwound chunk
+claims no completion. `String` writes end at UTF-8 boundaries. Animation and deformation name
+semantics retain their actual per-scalar checks and rejecting-byte completion. Capacity admission,
+exact factory exhaustion, source bytes and final backing checks remain in force.
 
 Storage synchronization guards do not cross allocator entry, extension calls or payload
 destruction. The generic public numerical checkpoint, interim full snapshot, generic numerical

@@ -15,8 +15,8 @@ use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::TableRange;
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes,
-    finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
+    append_text_bytes, backing_bytes, finish, push,
 };
 use super::super::deformation::build::DeformationStorageShape;
 use super::super::deformation::{DeformationStorage, StoredMorphDeltaPayload, StoredSkin};
@@ -259,16 +259,7 @@ impl<'a> DeformationSpacePlan<'a> {
             })?;
         }
         backing[8] = finish(&output.inverse_bind_matrices, p[8])?;
-        for &byte in &self.source.names {
-            if output.names.len() >= p[9].desired_capacity()
-                || output.names.len() == output.names.capacity()
-            {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-            control
-                .run_string_unit(|| output.names.push(byte))
-                .map_err(TypedStorageBuildError::Control)?;
-        }
+        append_text_bytes(&mut output.names, p[9], &self.source.names, control)?;
         backing[9] = finish(&output.names, p[9])?;
         copy!(influence_vertex_offsets, 10);
         copy!(influence_joints, 11);

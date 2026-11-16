@@ -634,9 +634,7 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
                 execution
                     .try_retain_storage([capacity], 4, 4, |control| {
                         let mut name = Vec::with_capacity(capacity.envelope_capacity());
-                        for byte in *b"name" {
-                            control.run_string_unit(|| name.push(byte))?;
-                        }
+                        control.run_string_units(4, || name.extend_from_slice(b"name"))?;
                         let bytes = capacity.finish(0, name.capacity()).unwrap();
                         Ok((name, bytes))
                     })
@@ -683,9 +681,7 @@ fn retained_names_budget_rejects_before_storage_admission_and_prepare() {
                     },
                     |(), control| {
                         let mut name = Vec::with_capacity(capacity.envelope_capacity());
-                        for byte in *b"name" {
-                            control.run_string_unit(|| name.push(byte))?;
-                        }
+                        control.run_string_units(4, || name.extend_from_slice(b"name"))?;
                         let bytes = capacity.finish(0, name.capacity()).unwrap();
                         Ok((name, bytes))
                     },

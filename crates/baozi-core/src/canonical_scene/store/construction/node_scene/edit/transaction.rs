@@ -518,8 +518,12 @@ where
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
         StoreOutputExecution::run_unit(self, action).map_err(StoreRuntimeError::from)
     }
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        StoreOutputExecution::run_string_unit(self, action).map_err(StoreRuntimeError::from)
+    fn run_string_units<R>(
+        &mut self,
+        bytes: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        StoreOutputExecution::run_string_units(self, bytes, action).map_err(StoreRuntimeError::from)
     }
     fn run_bounded_unit<R>(
         &mut self,
@@ -604,8 +608,13 @@ mod tests {
             self.0 += 1;
             Ok(action())
         }
-        fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-            self.run_unit(action)
+        fn run_string_units<R>(
+            &mut self,
+            bytes: u16,
+            action: impl FnOnce() -> R,
+        ) -> Result<R, Self::Error> {
+            self.0 += u64::from(bytes);
+            Ok(action())
         }
     }
 

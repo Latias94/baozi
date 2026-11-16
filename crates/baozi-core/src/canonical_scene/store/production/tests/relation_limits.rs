@@ -58,7 +58,11 @@ impl TypedStorageBuildControl for RelationControl {
         Ok(action())
     }
 
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+    fn run_string_units<R>(
+        &mut self,
+        _bytes: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
         Ok(action())
     }
 }

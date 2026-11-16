@@ -89,7 +89,7 @@ fn observed_work_records_the_actual_prefix_and_drops_only_its_local_suffix() {
             let mut observed = view.admit_observed(0, 3).unwrap();
             for prefix in 0..completed {
                 assert_eq!(observed.remaining(), 3 - prefix);
-                observed.complete_unit();
+                observed.complete_units(1);
             }
             assert_eq!(observed.remaining(), 3 - completed);
         }
@@ -113,7 +113,7 @@ fn observed_work_keeps_admitted_headroom_at_the_counter_boundary() {
         let mut observed = view.admit_observed(0, 3).unwrap();
         for _ in 0..3 {
             assert!(observed.remaining() > 0);
-            observed.complete_unit();
+            observed.complete_units(1);
         }
         assert_eq!(observed.remaining(), 0);
     }
@@ -133,7 +133,7 @@ fn observed_work_completes_the_entire_remainder_at_zero_and_the_counter_boundary
             let mut observed = view.admit_observed(0, amount).unwrap();
             assert_eq!(observed.remaining(), amount);
             if observed.remaining() > 0 {
-                observed.complete_unit();
+                observed.complete_units(1);
                 assert_eq!(observed.remaining(), amount - 1);
             }
             observed.complete_all();
@@ -308,8 +308,8 @@ fn work_view_reborrows_actual_fixed_rows_and_header_for_local_observed_work() {
         {
             let mut loan = view.reborrow();
             let mut observed = loan.admit_observed(1, 3).unwrap();
-            observed.complete_unit();
-            observed.complete_unit();
+            observed.complete_units(1);
+            observed.complete_units(1);
             assert_eq!(observed.remaining(), 1);
         }
         assert_eq!(
@@ -319,7 +319,7 @@ fn work_view_reborrows_actual_fixed_rows_and_header_for_local_observed_work() {
         {
             let mut loan = view.reborrow();
             let mut observed = loan.admit_observed(4, 4).unwrap();
-            observed.complete_unit();
+            observed.complete_units(1);
             assert_eq!(observed.remaining(), 3);
         }
         assert_eq!(

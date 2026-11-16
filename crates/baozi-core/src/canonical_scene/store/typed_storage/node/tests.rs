@@ -132,7 +132,18 @@ impl TypedStorageBuildControl for Control {
         self.run(action)
     }
 
-    fn run_string_unit<T>(&mut self, action: impl FnOnce() -> T) -> Result<T, Self::Error> {
+    fn run_string_units<T>(
+        &mut self,
+        bytes: u16,
+        action: impl FnOnce() -> T,
+    ) -> Result<T, Self::Error> {
+        if bytes == 0 {
+            return Ok(action());
+        }
+        for _ in 1..bytes {
+            self.run(|| ())?;
+            self.strings += 1;
+        }
         let result = self.run(action)?;
         self.strings += 1;
         Ok(result)

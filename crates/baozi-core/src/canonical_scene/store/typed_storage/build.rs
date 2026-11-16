@@ -20,11 +20,21 @@ pub(in crate::canonical_scene::store) enum TypedStorageBuildError<E> {
 
 pub(in crate::canonical_scene::store) type BuildResult<T, E> = Result<T, TypedStorageBuildError<E>>;
 
+pub(super) const TEXT_COPY_CHUNK_BYTES: usize = baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
+
 /// Action-scoped work adapter; admission and counters stay in operation.
 pub(in crate::canonical_scene::store) trait TypedStorageBuildControl {
     type Error;
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error>;
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error>;
+    fn run_string_units<R>(
+        &mut self,
+        bytes: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error>;
+
+    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+        self.run_string_units(1, action)
+    }
 
     fn run_bounded_unit<R>(
         &mut self,
@@ -42,8 +52,12 @@ impl<C: TypedStorageBuildControl + ?Sized> TypedStorageBuildControl for &mut C {
         C::run_unit(self, action)
     }
 
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        C::run_string_unit(self, action)
+    fn run_string_units<R>(
+        &mut self,
+        bytes: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        C::run_string_units(self, bytes, action)
     }
 
     fn run_bounded_unit<R>(
@@ -116,6 +130,28 @@ pub(super) fn append<T: Copy, C: TypedStorageBuildControl>(
     Ok(TableRange::new(start, source.len()))
 }
 
+/// Copies trusted text bytes without interpreting or changing their source representation.
+pub(super) fn append_text_bytes<C: TypedStorageBuildControl>(
+    text: &mut Vec<u8>,
+    plan: CapacityPlan,
+    source: &[u8],
+    unit: &mut C,
+) -> BuildResult<TextRange, C::Error> {
+    let start = text.len();
+    for chunk in source.chunks(TEXT_COPY_CHUNK_BYTES) {
+        let end = text
+            .len()
+            .checked_add(chunk.len())
+            .ok_or(TypedStorageBuildError::Invariant)?;
+        if end > plan.desired_capacity() || end > text.capacity() {
+            return Err(TypedStorageBuildError::Invariant);
+        }
+        unit.run_string_units(chunk.len() as u16, || text.extend_from_slice(chunk))
+            .map_err(TypedStorageBuildError::Control)?;
+    }
+    Ok(TextRange(TableRange::new(start, source.len())))
+}
+
 pub(super) fn append_name<C: TypedStorageBuildControl>(
     text: &mut Vec<u8>,
     plan: CapacityPlan,
@@ -125,15 +161,7 @@ pub(super) fn append_name<C: TypedStorageBuildControl>(
     let Presence::Present(name) = name else {
         return Ok(None);
     };
-    let start = text.len();
-    for byte in name.bytes() {
-        if text.len() >= plan.desired_capacity() || text.len() == text.capacity() {
-            return Err(TypedStorageBuildError::Invariant);
-        }
-        unit.run_string_unit(|| text.push(byte))
-            .map_err(TypedStorageBuildError::Control)?;
-    }
-    Ok(Some(TextRange(TableRange::new(start, name.len()))))
+    append_text_bytes(text, plan, name.as_bytes(), unit).map(Some)
 }
 
 pub(in crate::canonical_scene::store) fn finish<T, E>(

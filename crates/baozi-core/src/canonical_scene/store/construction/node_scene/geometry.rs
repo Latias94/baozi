@@ -27,8 +27,12 @@ where
         StoreOutputStorageBuildControl::run_unit(self, action).map_err(StoreRuntimeError::from)
     }
 
-    fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        StoreOutputStorageBuildControl::run_string_unit(self, action)
+    fn run_string_units<R>(
+        &mut self,
+        bytes: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, Self::Error> {
+        StoreOutputStorageBuildControl::run_string_units(self, bytes, action)
             .map_err(StoreRuntimeError::from)
     }
 

@@ -101,8 +101,8 @@ fn moving_state_after_partial_work_preserves_actual_rows_without_refunding_attem
     {
         let mut view = work.view();
         let mut observed = view.admit_observed(0, 5).unwrap();
-        observed.complete_unit();
-        observed.complete_unit();
+        observed.complete_units(1);
+        observed.complete_units(1);
         assert_eq!(observed.remaining(), 3);
     }
     let state = work;
@@ -405,7 +405,7 @@ fn successive_observed_admissions_record_each_actual_prefix() {
         {
             let mut observed = view.admit_observed(1, 1).unwrap();
             assert_eq!(observed.remaining(), 1);
-            observed.complete_unit();
+            observed.complete_units(1);
             assert_eq!(observed.remaining(), 0);
         }
         assert_eq!(row_counters(view.rows), [(0, 0), (completed, completed)]);
@@ -429,7 +429,7 @@ fn denied_next_admission_keeps_the_completed_prefix_and_new_attempt() {
         let mut view = work.view();
         {
             let mut observed = view.admit_observed(0, 1).unwrap();
-            observed.complete_unit();
+            observed.complete_units(1);
             assert_eq!(observed.remaining(), 0);
         }
         assert_eq!(row_counters(view.rows), [(1, 1)]);
@@ -448,7 +448,7 @@ fn next_admission_overflow_keeps_the_last_representable_completed_prefix() {
     let mut view = work.view();
     {
         let mut observed = view.admit_observed(0, 1).unwrap();
-        observed.complete_unit();
+        observed.complete_units(1);
     }
     assert!(matches!(
         view.admit_observed(0, 1),
@@ -803,7 +803,7 @@ fn numeric_interfaces_accept_labels_without_debug_equality_or_ordering() {
             panic!("valid opaque work envelope was rejected");
         };
         assert_eq!(observed.remaining(), 2);
-        observed.complete_unit();
+        observed.complete_units(1);
         assert_eq!(observed.remaining(), 1);
         observed.complete_all();
         assert_eq!(observed.remaining(), 0);

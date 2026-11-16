@@ -4,8 +4,8 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::ResourceIdentityStability;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
-    capacity, count_work, finish, push,
+    BuildResult, TEXT_COPY_CHUNK_BYTES, TypedStorageBuildControl, TypedStorageBuildError, allocate,
+    backing_bytes, capacity, count_work, finish, push,
 };
 use crate::provenance::SourceObjectLocator;
 
@@ -192,25 +192,21 @@ pub(super) fn text<C: TypedStorageBuildControl>(
     control: &mut C,
 ) -> BuildResult<TextRange, C::Error> {
     let start = pool.len();
-    for character in value.chars() {
-        let width = character.len_utf8();
+    let mut remaining = value;
+    while !remaining.is_empty() {
+        let bytes = remaining.floor_char_boundary(TEXT_COPY_CHUNK_BYTES);
+        let (chunk, rest) = remaining.split_at(bytes);
         let end = pool
             .len()
-            .checked_add(width)
+            .checked_add(bytes)
             .ok_or(TypedStorageBuildError::Invariant)?;
         if end > plan.desired_capacity() || end > pool.capacity() {
             return Err(TypedStorageBuildError::Invariant);
         }
-        // The shared control counts UTF-8 bytes. Admit every byte of one scalar before writing
-        // it, keeping String valid even when a later control checkpoint rejects construction.
-        for _ in 1..width {
-            control
-                .run_string_unit(|| ())
-                .map_err(TypedStorageBuildError::Control)?;
-        }
         control
-            .run_string_unit(|| pool.push(character))
+            .run_string_units(bytes as u16, || pool.push_str(chunk))
             .map_err(TypedStorageBuildError::Control)?;
+        remaining = rest;
     }
     Ok(TextRange(TableRange::new(start, value.len())))
 }

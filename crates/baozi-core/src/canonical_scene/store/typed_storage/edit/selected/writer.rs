@@ -1,4 +1,4 @@
-use super::super::super::build::{backing_bytes, finish};
+use super::super::super::build::{TEXT_COPY_CHUNK_BYTES, backing_bytes, finish};
 use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
 use super::*;
@@ -264,15 +264,17 @@ where
             .get(source.names())
             .ok_or(TypedStorageBuildError::Invariant)?;
         let start = names.len();
-        for &byte in bytes {
+        for chunk in bytes.chunks(TEXT_COPY_CHUNK_BYTES) {
             self.execution
-                .run_string_unit(|| {
-                    if names.len() >= self.capacities[1].desired_capacity()
-                        || names.len() == names.capacity()
-                    {
+                .run_string_units(chunk.len() as u16, || {
+                    let end = names
+                        .len()
+                        .checked_add(chunk.len())
+                        .ok_or(TypedStorageBuildError::Invariant)?;
+                    if end > self.capacities[1].desired_capacity() || end > names.capacity() {
                         return Err(TypedStorageBuildError::Invariant);
                     }
-                    names.push(byte);
+                    names.extend_from_slice(chunk);
                     Ok(())
                 })
                 .map_err(StoreRuntimeError::from)

@@ -58,6 +58,19 @@ call still records 45 code faults, versus 45 in the accepted call. Its complete 
 withdrawn, and all accepted source hashes match again. Neither that static size reduction nor
 the finite product acceptance completes the remaining original timing requirement.
 
+The subsequent [event-completion cleanup](../reviews/2026-11-16-admitted-event-completion.md)
+removes already-proved preflight from the same host's pending completion while retaining the
+post-write limit check after failed tightening. The shared
+[bounded text-copy change](../reviews/2026-11-16-bounded-scene-text-copy.md) then replaces six
+copy-only per-byte writers with bounded contiguous copies, keeping byte budgets and both real
+checked-name writers. Its two refined 32-path comparisons have zero qualifying gains or regressions;
+ordinary STL1 Import is 86.3125/79.5835 us versus reference 71.1665/73.5630 and same-campaign
+Assimp 15.6250/14.8330. A valid native call reduces user instructions 113,167→107,855 but records
+46 code faults versus 45. This responsibility reduction is retained without a latency claim.
+The initial overbroad callback generalization and its full negative measurements remain documented;
+ordinary single-unit callbacks again use their existing shared helpers. Current full 110-path/RSS/archive
+authority remains `1beb6119` until a new final-source qualification. U9 and the original goal stay open.
+
 **Active-goal acceptance, 2026-11-14:** The continued goal explicitly retains the
 complete U1–U9 scope and the original measured 3x timing/RSS requirement. The 1.2x
 aspiration remains a diagnostic ambition. Product acceptance, a green scoped test

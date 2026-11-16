@@ -117,8 +117,13 @@ mod tests {
             Ok(action())
         }
 
-        fn run_string_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-            TypedStorageBuildControl::run_unit(self, action)
+        fn run_string_units<R>(
+            &mut self,
+            bytes: u16,
+            action: impl FnOnce() -> R,
+        ) -> Result<R, Self::Error> {
+            self.completed += u64::from(bytes);
+            Ok(action())
         }
     }
 

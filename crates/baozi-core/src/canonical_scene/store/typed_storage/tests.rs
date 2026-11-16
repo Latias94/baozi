@@ -532,7 +532,11 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
             Ok(action())
         }
 
-        fn run_string_unit<T>(&mut self, action: impl FnOnce() -> T) -> Result<T, Self::Error> {
+        fn run_string_units<T>(
+            &mut self,
+            _bytes: u16,
+            action: impl FnOnce() -> T,
+        ) -> Result<T, Self::Error> {
             Ok(action())
         }
     }

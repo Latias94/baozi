@@ -78,13 +78,28 @@ impl<
         max_cost: u16,
         action: impl FnOnce() -> R,
     ) -> Result<R, StoreWorkError<D>> {
+        self.run_admitted(1, max_cost, 0, action)
+    }
+
+    fn run_admitted<R>(
+        &mut self,
+        amount: u16,
+        max_cost: u16,
+        string_bytes: u16,
+        action: impl FnOnce() -> R,
+    ) -> Result<R, StoreWorkError<D>> {
         if let Some(cause) = &self.sticky {
             return Err(StoreWorkError::from_runtime(cause.clone()));
         }
         if self.action_pending {
             return Err(self.reject(StoreRuntimeError::BuilderPanicked));
         }
-        if self.row.as_ref().is_none_or(|row| row.remaining() == 0) {
+        if self.strings_remaining < u64::from(string_bytes)
+            || self
+                .row
+                .as_ref()
+                .is_none_or(|row| row.remaining() < u64::from(amount))
+        {
             return Err(self.reject(StoreRuntimeError::ObservedWorkExceedsAdmitted));
         }
         if let Err(cause) = self.ordinary.before_action(max_cost) {
@@ -96,30 +111,22 @@ impl<
         self.row
             .as_mut()
             .expect("the factory owns its admitted row throughout the action")
-            .complete_unit();
+            .complete_units(u64::from(amount));
         self.action_pending = false;
         if let Err(cause) = self.ordinary.completed_action(max_cost) {
             return Err(self.reject(map_execution_error(cause)));
         }
+        self.strings_remaining -= u64::from(string_bytes);
         Ok(value)
     }
 
-    pub fn run_string_unit<R>(
+    /// Copies one bounded string span, consuming its actual byte work and string allowance.
+    pub fn run_string_units<R>(
         &mut self,
+        bytes: u16,
         action: impl FnOnce() -> R,
     ) -> Result<R, StoreWorkError<D>> {
-        if let Some(cause) = &self.sticky {
-            return Err(StoreWorkError::from_runtime(cause.clone()));
-        }
-        if self.action_pending {
-            return Err(self.reject(StoreRuntimeError::BuilderPanicked));
-        }
-        if self.strings_remaining == 0 {
-            return Err(self.reject(StoreRuntimeError::ObservedWorkExceedsAdmitted));
-        }
-        let value = self.run_unit(action)?;
-        self.strings_remaining -= 1;
-        Ok(value)
+        self.run_admitted(bytes, bytes, bytes, action)
     }
 }
 
@@ -217,11 +224,55 @@ impl<
         self.preserve(result)
     }
 
-    pub fn run_string_unit<R>(
+    /// Copies a bounded span while retaining byte-based work and weighted control cost.
+    pub fn run_string_units<R>(
         &mut self,
+        bytes: u16,
         action: impl FnOnce() -> R,
     ) -> Result<R, StoreWorkError<D>> {
-        self.run_unit(action)
+        if let Some(cause) = &self.sticky {
+            return Err(StoreWorkError::from_runtime(cause.clone()));
+        }
+        if self.actions.action_pending.is_some() {
+            let cause = self
+                .actions
+                .reject_event(StoreRuntimeError::ObservedWorkOutstanding);
+            return Err(self.reject(cause));
+        }
+        let parts = &mut self.actions.context.parts;
+        let ordinary = &mut parts.ordinary;
+        ordinary.before_action(bytes).map_err(|cause| {
+            reject_output_work(
+                ordinary.failure,
+                &mut self.sticky,
+                map_execution_error(cause),
+            )
+        })?;
+        let mut work = parts
+            .work
+            .work
+            .admit_observed(self.actions.work_position, u64::from(bytes))
+            .map_err(|cause| {
+                reject_output_work(
+                    ordinary.failure,
+                    &mut self.sticky,
+                    StoreRuntimeError::Ledger(cause),
+                )
+            })?;
+        // This private callback cannot reenter the event host. Keep its existing unfinished
+        // marker through unwind, while the lexical row loan owns the admitted byte amount.
+        self.actions.action_pending = Some(bytes);
+        let value = action();
+        work.complete_all();
+        self.actions.action_pending = None;
+        ordinary.completed_action(bytes).map_err(|cause| {
+            reject_output_work(
+                ordinary.failure,
+                &mut self.sticky,
+                map_execution_error(cause),
+            )
+        })?;
+        Ok(value)
     }
 
     /// Charges new name bytes only when the operation has an independent semantic-byte budget.

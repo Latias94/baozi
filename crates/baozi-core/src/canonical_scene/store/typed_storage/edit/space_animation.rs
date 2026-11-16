@@ -20,8 +20,8 @@ use super::super::TableRange;
 use super::super::animation::build::{animation_capacities, animation_work};
 use super::super::animation::{AnimationStorage, StoredAnimationChannel, StoredAnimationTarget};
 use super::super::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes,
-    finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
+    append_text_bytes, backing_bytes, finish, push,
 };
 
 #[cfg(test)]
@@ -184,16 +184,7 @@ impl<'a> AnimationSpacePlan<'a> {
                 }
             }
         }
-        for &byte in &self.source.names {
-            if actual.names.len() >= names.desired_capacity()
-                || actual.names.len() == actual.names.capacity()
-            {
-                return Err(TypedStorageBuildError::Invariant);
-            }
-            control
-                .run_string_unit(|| actual.names.push(byte))
-                .map_err(TypedStorageBuildError::Control)?;
-        }
+        append_text_bytes(&mut actual.names, names, &self.source.names, control)?;
         if !complete(self.source, cursors) {
             return Err(TypedStorageBuildError::Invariant);
         }
