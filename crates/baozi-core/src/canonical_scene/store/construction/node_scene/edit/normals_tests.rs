@@ -324,7 +324,7 @@ fn selected_profile_plan<'input>(
 
 /// Owns terminal facts from the exact mutable Scene transaction, never a replacement Scene.
 struct RetainedEdit {
-    completed: SceneEditDirectCompletion<SceneSpaceConversionEvidence>,
+    completed: SceneEditDirectCompletion<TestDimension, SceneSpaceConversionEvidence>,
     rejection: Option<SceneEditRejection<TestDimension>>,
 }
 
@@ -360,6 +360,7 @@ fn retain_controlled_space(
                     resources: completed.resources,
                     terminal_cause: completed.terminal_cause,
                     control_cause: completed.control_cause,
+                    runtime_cause: None,
                 },
                 rejection: Some(cause),
             }

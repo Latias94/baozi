@@ -31,9 +31,23 @@ pub(super) fn try_build_geometry_scene(
     try_build_scene(reserve_generation, true)
 }
 
+pub(super) fn try_build_geometry_scene_with_primitives(
+    reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+    count: usize,
+) -> Option<NodeSceneSuccessParts> {
+    try_build_scene_with_primitives(reserve_generation, count)
+}
+
 fn try_build_scene(
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
     with_geometry: bool,
+) -> Option<NodeSceneSuccessParts> {
+    try_build_scene_with_primitives(reserve_generation, usize::from(with_geometry))
+}
+
+fn try_build_scene_with_primitives(
+    reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+    count: usize,
 ) -> Option<NodeSceneSuccessParts> {
     use crate::attribute::{AttributeDomain, AttributeSemantic};
     use crate::canonical_scene::store::production::{
@@ -44,20 +58,31 @@ fn try_build_scene(
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let nodes = single_trs_batch();
     let appearance = AppearanceAuthoringBatch::empty();
-    let attributes = [GeometryAttributeAuthoring::f64(
-        AttributeSemantic::Position,
-        AttributeDomain::Vertex,
-        3,
-        &[-0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
-    )];
-    let primitives = [GeometryPrimitiveAuthoring::new(
-        GeometryTopologyAuthoring::TriangleList,
-        Presence::Present(&[0, 1, 2]),
-        crate::MaterialAssignment::Unspecified,
-        AuthoringRange::new(0, 1),
-    )];
-    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-    let geometry = if with_geometry {
+    let attributes: Vec<_> = (0..count)
+        .map(|_| {
+            GeometryAttributeAuthoring::f64(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                &[-0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            )
+        })
+        .collect();
+    let primitives: Vec<_> = (0..count)
+        .map(|index| {
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::TriangleList,
+                Presence::Present(&[0, 1, 2]),
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(index as u32, 1),
+            )
+        })
+        .collect();
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
+        0,
+        count as u32,
+    ))];
+    let geometry = if count != 0 {
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[])
     } else {
         GeometryAuthoringBatch::empty()
@@ -313,7 +338,7 @@ pub(super) fn publish_space_edit(
 }
 
 fn finish_edit<E>(
-    completion: super::transaction::SceneEditDirectCompletion<E>,
+    completion: super::transaction::SceneEditDirectCompletion<TestDimension, E>,
 ) -> PublishedEdit<E> {
     assert_eq!(completion.terminal_cause, StoreTerminalCause::Success);
     let evidence = completion

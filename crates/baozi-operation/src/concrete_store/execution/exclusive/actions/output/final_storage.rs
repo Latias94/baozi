@@ -57,6 +57,12 @@ impl<T> AsRef<T> for StoreBuiltOutput<T> {
     }
 }
 
+impl<T> AsMut<T> for StoreBuiltOutput<T> {
+    fn as_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+}
+
 impl<T> StoreBuiltOutput<T> {
     pub(crate) const fn new(value: T, attribution: Option<RetainedStorageAttribution>) -> Self {
         Self {

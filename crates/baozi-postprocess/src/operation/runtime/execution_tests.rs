@@ -44,7 +44,10 @@ impl From<StoreRuntimeError<PostProcessDimension>> for TestError {
 fn with_operation<T>(
     polls: &Arc<AtomicUsize>,
     body: impl FnOnce(&mut DirectEditTransaction<'_>, u64) -> T,
-) -> (SceneEditDirectCompletion<Infallible>, T) {
+) -> (
+    SceneEditDirectCompletion<PostProcessDimension, Infallible>,
+    T,
+) {
     with_operation_and_cancel_at(polls, &Arc::new(AtomicUsize::new(usize::MAX)), body)
 }
 
@@ -52,7 +55,10 @@ fn with_operation_and_cancel_at<T>(
     polls: &Arc<AtomicUsize>,
     cancel_at: &Arc<AtomicUsize>,
     body: impl FnOnce(&mut DirectEditTransaction<'_>, u64) -> T,
-) -> (SceneEditDirectCompletion<Infallible>, T) {
+) -> (
+    SceneEditDirectCompletion<PostProcessDimension, Infallible>,
+    T,
+) {
     let mut scene = test_fixtures::canonical_triangle_scene();
     let control = PostProcessControl::default().with_cancellation_signal(CountPolls {
         polls: Arc::clone(polls),
@@ -70,7 +76,7 @@ fn with_operation_and_cancel_at<T>(
 }
 
 fn assert_failed_prefix(
-    operation: SceneEditDirectCompletion<Infallible>,
+    operation: SceneEditDirectCompletion<PostProcessDimension, Infallible>,
     class: StorePreparationFailureClass,
     attempted: u64,
     consumed: u64,
@@ -345,7 +351,7 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
             assert_eq!(resources.terminal_control_cause(), None);
             assert_eq!(
                 resources.work_action_contract(),
-                "typed-scene-preparation-actions/v36"
+                "typed-scene-preparation-actions/v37"
             );
             assert_eq!(scene.generation(), generation);
             resources

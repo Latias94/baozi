@@ -21,7 +21,10 @@ fn with_operation<T>(
     scene: &mut ValidatedScene,
     control: PostProcessControl,
     body: impl FnOnce(&mut runtime::DirectEditTransaction<'_>) -> T,
-) -> (SceneEditDirectCompletion<Infallible>, T) {
+) -> (
+    SceneEditDirectCompletion<PostProcessDimension, Infallible>,
+    T,
+) {
     runtime::with_test_operation(scene, control, body)
 }
 
@@ -45,7 +48,7 @@ fn with_initial_work<R, E: From<StoreRuntimeError<PostProcessDimension>>>(
 }
 
 fn finish(
-    operation: SceneEditDirectCompletion<Infallible>,
+    operation: SceneEditDirectCompletion<PostProcessDimension, Infallible>,
     failure: Option<StorePreparationFailureClass>,
     attempted: u64,
     consumed: u64,

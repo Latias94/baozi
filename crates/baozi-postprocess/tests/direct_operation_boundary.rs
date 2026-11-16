@@ -40,7 +40,7 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     ));
     assert_eq!(
         report.resources().work_action_contract(),
-        "typed-scene-preparation-actions/v36"
+        "typed-scene-preparation-actions/v37"
     );
     assert!(report.resources().consumed_work_actions() > 0);
 
@@ -172,7 +172,7 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
         .expect("the original read-only preparation counters survive planning rejection");
     assert_eq!(
         resources.work_action_contract(),
-        "typed-scene-preparation-actions/v36"
+        "typed-scene-preparation-actions/v37"
     );
     // The target and topology reads complete before the real ledger allocation is denied.
     assert_eq!(resources.attempted_work_actions(), 2);

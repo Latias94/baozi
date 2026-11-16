@@ -19,7 +19,7 @@ use super::{
 pub(crate) const MAX_WORK: u64 = 100_000_000;
 pub(crate) const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub(crate) const REJECTION_CODE: u32 = 0x5050_0001;
-pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v36";
+pub(crate) const WORK_ACTION_CONTRACT: &str = "typed-scene-preparation-actions/v37";
 
 pub(crate) type DirectEditOperation = DirectStoreOperation<
     PostProcessOwner,
@@ -82,7 +82,7 @@ pub(crate) fn with_test_operation<T>(
     scene: &mut ValidatedScene,
     control: crate::PostProcessControl,
     body: impl FnOnce(&mut DirectEditTransaction<'_>) -> T,
-) -> (SceneEditDirectCompletion<std::convert::Infallible>, T) {
+) -> (SceneEditDirectCompletion<PostProcessDimension>, T) {
     let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
     let mut transaction = plan.start(scene, control.into_runtime()).unwrap();
     let result = body(&mut transaction);

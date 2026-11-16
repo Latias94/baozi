@@ -92,10 +92,21 @@ pub(in crate::canonical_scene::store) enum GeometryChanges {
         primitive: SharedOutputStorage<StoredPrimitive>,
         stats: geometry::PrimitiveTableStats,
     },
+    Batch {
+        rows: Vec<PrimitiveRowChange>,
+        stats: geometry::PrimitiveTableStats,
+    },
     Bulk(geometry::PrimitiveTable),
 }
 
+pub(in crate::canonical_scene::store) struct PrimitiveRowChange {
+    pub(in crate::canonical_scene::store) row: usize,
+    pub(in crate::canonical_scene::store) primitive: SharedOutputStorage<StoredPrimitive>,
+}
+
 impl GeometryChanges {
+    /// Batch rows must already have been swapped into storage by the publication guard.
+    /// Their records hold displaced owners; commit only installs the cached statistics.
     fn commit(self, storage: &mut GeometryStorage) -> Self {
         match self {
             Self::Unchanged => Self::Unchanged,
@@ -111,6 +122,10 @@ impl GeometryChanges {
                     stats,
                 }
             }
+            Self::Batch { rows, stats } => Self::Batch {
+                rows,
+                stats: storage.primitives.replace_stats(stats),
+            },
             Self::Bulk(primitives) => {
                 Self::Bulk(std::mem::replace(&mut storage.primitives, primitives))
             }

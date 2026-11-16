@@ -126,6 +126,22 @@ impl PrimitiveTable {
         let original_stats = std::mem::replace(&mut self.stats, stats);
         (original, original_stats)
     }
+
+    /// Swaps one owner without changing cached statistics during guarded publication.
+    pub(in crate::canonical_scene::store) fn swap_owner(
+        &mut self,
+        row: usize,
+        replacement: &mut SharedOutputStorage<StoredPrimitive>,
+    ) {
+        std::mem::swap(&mut self.rows[row], replacement);
+    }
+
+    pub(in crate::canonical_scene::store) fn replace_stats(
+        &mut self,
+        stats: PrimitiveTableStats,
+    ) -> PrimitiveTableStats {
+        std::mem::replace(&mut self.stats, stats)
+    }
 }
 
 impl Index<usize> for PrimitiveTable {

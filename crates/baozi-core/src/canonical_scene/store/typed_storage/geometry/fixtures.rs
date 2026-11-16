@@ -116,8 +116,16 @@ pub(in crate::canonical_scene::store) fn finish_geometry_edit(
 
 pub(in crate::canonical_scene::store) fn apply_geometry_changes(
     mut source: GeometryStorage,
-    changes: GeometryChanges,
+    mut changes: GeometryChanges,
 ) -> GeometryStorage {
+    // Fixtures have no production publication guard to apply sparse owner swaps.
+    if let GeometryChanges::Batch { rows, .. } = &mut changes {
+        for change in rows {
+            source
+                .primitives
+                .swap_owner(change.row, &mut change.primitive);
+        }
+    }
     drop(changes.commit(&mut source));
     source
 }

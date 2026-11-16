@@ -131,6 +131,12 @@ where
             .identity()
     }
 
+    /// Qualifies an existing pending root before its host performs reversible output work.
+    /// Consuming completion remains responsible for recording a foreign-root rejection.
+    pub fn owns_output_origin(&self, origin: &StoreOutputOrigin) -> bool {
+        origin.identity == self.identity()
+    }
+
     pub(super) fn exclusive_parts(
         &mut self,
     ) -> Result<ExclusiveOperationParts<'_, O, PP, U, D>, ExecutionError<D>> {
@@ -254,7 +260,7 @@ where
         reserve_generation: Option<impl FnOnce() -> Result<G, u32>>,
     ) -> Result<DirectStoreFinished<T, G>, StoreCompletionError<D>> {
         let mut candidate = match candidate {
-            Some((origin, value)) if origin.identity == self.identity() => Some(value),
+            Some((origin, value)) if self.owns_output_origin(&origin) => Some(value),
             Some((_, value)) => {
                 drop(value);
                 record_terminal_cause_with_precedence(

@@ -120,8 +120,8 @@ Before completion, preparation releases generated values, mappings, temporary de
 scratch and rejected partial outputs. All model-sized report/remap buffers already have their
 admitted owner. Mapping storage ends before replacement descriptors, followed by the prepared
 buffers they borrow. `complete_geometry` or `complete_space` then consumes the transaction and its
-matching candidate once, returning `SceneEditDirectCompletion<SceneGeometrySelectionEvidence>` or
-`SceneEditDirectCompletion<SceneSpaceConversionEvidence>` respectively:
+matching candidate once, returning `SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>` or
+`SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>` respectively:
 
 1. Settle execution, seal work and check cleanup. Requested semantic rejection remains provisional;
    the first trusted runtime cause can supersede it, and later causes cannot replace that cause.
@@ -140,7 +140,8 @@ matching candidate once, returning `SceneEditDirectCompletion<SceneGeometrySelec
    dimension snapshot merely to project and destroy it. Import uses the same scalar completion;
    neither path allocates full numerical report backing.
 5. Bind the accepted generation to typed evidence by infallible ownership moves. Replace the
-   staged domain owners with a fixed set of prepared owner replacements, set the Scene generation,
+   staged domain owners/statistics with fixed prepared replacements, accept already applied sparse
+   row swaps, set the Scene generation,
    then destroy retired owners after the new root is coherent. No input-sized writes, remapping,
    validation, allocation, callback or fallible kind check belongs in this commit. Return
    `completion.evidence`, terminal causes and resource facts, ending the mutable Scene borrow. The
@@ -194,7 +195,7 @@ Public terminal live/reservation and administrative audits, Scene-publication co
 evidence-member mirrors are removed. Disposition, generations, target rows and remap lengths expose
 their own semantic facts. Space facts remain inline. The private evidence-storage byte limit,
 `CapacityPlan` admission and returned-capacity checks remain hard boundaries.
-The current work contract is `typed-scene-preparation-actions/v36`, with semantic catalog revision 2.
+The current work contract is `typed-scene-preparation-actions/v37`, with semantic catalog revision 2.
 Earlier numeric work vocabularies have no supported conversion or compatibility alias.
 
 Version36 retains the first discovered changed-item binding through owned input
@@ -276,15 +277,20 @@ delegate to this engine; the previous production reconstruction implementations 
 
 `reconstructed_primitive_count()` counts the primitive owners actually rebuilt. A single target
 does not include unrelated source primitives in that fact. The reconstruction count describes
-the one published preparation, while its work observation includes actual new row-handle
-copies for a bulk replacement.
+the one published preparation, while its work observation includes actual selected-row inspection,
+changed-owner records and reversible preterminal swaps for a selected batch.
 
 Geometry uses primitive-owned attribute descriptions and names above independently retained
 complete attribute and topology payloads. Selected shares untouched primitive owners and
 unchanged fields within changed primitives directly from its exact source;
 Vertex payloads remain unchanged during topology projection, while affected Corner/Face and
 generated fields acquire their own new storage. One target does not reconstruct unrelated
-descriptors or a primitive directory. A bulk operation prepares its actual replacement table.
+descriptors or a primitive directory. A selected batch retains only actual changed owners and row
+addresses. Its original executor applies bounded swaps while the Scene is exclusively hidden; the
+same row buffer holds displaced owners for rollback on any rejection or unwind. Whole-space
+conversion and complete changed coverage prepare their actual final replacement table. Complete
+coverage needs no per-row destination indices or preterminal mutation loop. Single-row retention
+uses the changed selection index already located by planning rather than scanning the request again.
 Neither path has an ancestor-geometry edge.
 Old Normal/Tangent payloads can therefore be released independently of surviving Position/UV/index
 data when their last real owner drops. This follows Assimp's separately replaceable mesh arrays
@@ -308,7 +314,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v36"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v37"` (catalog revision 2). A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner

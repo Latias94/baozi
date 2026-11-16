@@ -418,7 +418,7 @@ generation reservation, ledger completion and resource extraction precede mutati
 Core then replaces staged owners, updates generation and drops retired owners only after the root
 is coherent. Input-sized work never moves into those fixed owner replacements.
 
-The final generation binds evidence by ownership moves only. `SceneEditDirectCompletion<E>` returns
+The final generation binds evidence by ownership moves only. `SceneEditDirectCompletion<D, E>` returns
 typed `completion.evidence` for the already updated Scene and no new Scene. PP wraps it without a
 root swap, post-completion remap allocation or fallible wrong-kind check. Every returned failure,
 including terminal resource-extraction failure, and unchanged success leaves the original contents and
@@ -543,7 +543,7 @@ without creating a terminal dimension vector, reserving its backing or binding a
 snapshot. Real work row shape, live/reservation cleanup, administrative coverage, final control and
 generation checks remain. Removing report-only storage does not fabricate its former budget failure
 or retain a dummy reservation; real output/evidence/scratch capacities remain admitted.
-The preparation action contract is `typed-scene-preparation-actions/v36`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v37`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning a storage handle introduces no numerical micro-actions.
 The independent nonspatial descriptor block is shared on Normal/Tangent edits without
@@ -566,6 +566,17 @@ prepared payloads, so prefix/current peak composition remains truthful. Removed
 canonical selection rebuilding, sorting and repeated field discovery receive no
 compatibility charges. Summary and all-unchanged requests create no ledger.
 Surviving allocation admission, completed prefixes, cleanup and first-failure rules remain.
+Version37 replaces selected batch whole-directory copying with selected-row inspection,
+changed-owner pushes and one actual preterminal owner-swap action per changed row. The admitted
+row records hold displaced owners during completion. Failed publication restores the applied
+prefix as infallible cleanup before candidate backing and its root attribution are destroyed;
+it never requests fresh budget or invokes callbacks during restoration. Removed sibling copies
+receive no synthetic actions or capacity charge. Detailed apply-time runtime causes survive
+terminal settlement beside their resource and supplemental-control observations.
+Complete changed coverage builds its actual final owner table and replaces that owner after
+acceptance, without sparse destination indices, repeated change inspection or reversible swaps.
+Its actual pushes remain counted. Single-row retention reuses planning's first changed index;
+the deleted request rescan adds no synthetic work.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
 topology summary and consume no discovery actions; the deleted per-primitive scan is not charged.
 Eligible indexed Smooth normals publish one row per fully covered vertex instead of repeating

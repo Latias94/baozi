@@ -10,6 +10,9 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod tests;
 
+mod pending;
+use pending::PendingSceneEdit;
+
 use std::fmt::Debug;
 
 use super::evidence::{
@@ -41,7 +44,7 @@ where
         self,
         candidate: SceneGeometryEditCandidate,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion<SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
+    ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
     {
         self.complete_geometry_with_generation_source(
             candidate,
@@ -55,7 +58,7 @@ where
         candidate: SceneGeometryEditCandidate,
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-    ) -> Result<SceneEditDirectCompletion<SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
+    ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
     {
         self.complete_staged(candidate.0, progress, reserve, handoff_selection_evidence)
     }
@@ -64,7 +67,7 @@ where
         self,
         candidate: SceneSpaceEditCandidate,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion<SceneSpaceConversionEvidence>, StoreCompletionError<D>>
+    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, StoreCompletionError<D>>
     {
         self.complete_staged(
             candidate.0,
@@ -80,24 +83,46 @@ where
         progress: FinalProgress<PP, U>,
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
         handoff: impl FnOnce(E, SceneGenerationId) -> Published,
-    ) -> Result<SceneEditDirectCompletion<Published>, StoreCompletionError<D>> {
+    ) -> Result<SceneEditDirectCompletion<D, Published>, StoreCompletionError<D>> {
         let StagedSceneEdit {
             changes,
             origin,
             evidence,
         } = candidate;
-        let Self { input, operation } = self;
+        let Self {
+            input,
+            mut operation,
+        } = self;
+        let mut pending = PendingSceneEdit::new(input, changes);
+        let runtime_cause = if pending.has_sparse_rows() && operation.owns_output_origin(&origin) {
+            operation
+                .with_action_execution(|execution| pending.apply(execution))
+                .err()
+        } else {
+            None
+        };
+        if let Some(cause) = runtime_cause {
+            // Restore the original Scene and release candidate/evidence storage before the
+            // same operation settles its recorded runtime failure and terminal control.
+            drop(pending);
+            drop(evidence);
+            let finished = operation.finish_without_output(None, progress)?;
+            return Ok(SceneEditDirectCompletion {
+                evidence: None,
+                resources: finished.resources,
+                terminal_cause: finished.terminal_cause,
+                control_cause: finished.control_cause,
+                runtime_cause: Some(cause),
+            });
+        }
         let finished =
-            operation.finish_output(Some((origin, (changes, evidence))), None, progress, || {
+            operation.finish_output(Some((origin, (pending, evidence))), None, progress, || {
                 reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
             })?;
-        let evidence = finished.output.map(|((changes, evidence), generation)| {
+        let evidence = finished.output.map(|((pending, evidence), generation)| {
             let generation = generation.into_id();
             let evidence = handoff(evidence, generation);
-            let input = input.as_node_scene_mut();
-            let retired = changes.into_inner().commit(&mut input.tables);
-            input.generation = generation;
-            drop(retired);
+            pending.commit(generation);
             evidence
         });
         Ok(SceneEditDirectCompletion {
@@ -105,6 +130,7 @@ where
             resources: finished.resources,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
+            runtime_cause: None,
         })
     }
 
@@ -112,24 +138,27 @@ where
         self,
         requested: Option<u32>,
         progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion, StoreCompletionError<D>> {
+    ) -> Result<SceneEditDirectCompletion<D>, StoreCompletionError<D>> {
         let finished = self.operation.finish_without_output(requested, progress)?;
         Ok(SceneEditDirectCompletion {
             evidence: None,
             resources: finished.resources,
             terminal_cause: finished.terminal_cause,
             control_cause: finished.control_cause,
+            runtime_cause: None,
         })
     }
 }
 
 /// Accepted evidence and resource facts from the original operation's qualified completion.
 #[must_use = "the direct completion owns its actual output evidence"]
-pub struct SceneEditDirectCompletion<E = std::convert::Infallible> {
+pub struct SceneEditDirectCompletion<D, E = std::convert::Infallible> {
     pub evidence: Option<E>,
     pub resources: StoreResourceUsage,
     pub terminal_cause: StoreTerminalCause,
     pub control_cause: Option<ControlCause>,
+    /// Original detailed failure of reversible publication work, before terminal settlement.
+    pub runtime_cause: Option<baozi_operation::StoreRuntimeError<D>>,
 }
 
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]

@@ -164,7 +164,7 @@ pub(crate) fn finish_changed<'scene, C, E>(
         DirectEditTransaction<'scene>,
         C,
     ) -> Result<
-        SceneEditDirectCompletion<E>,
+        SceneEditDirectCompletion<PostProcessDimension, E>,
         StoreCompletionError<PostProcessDimension>,
     >,
 ) -> EditResult<E> {
@@ -196,7 +196,9 @@ pub(crate) fn finish_changed<'scene, C, E>(
         completed.control_cause.clone(),
     );
     if let StoreTerminalCause::Failure(failure) = completed.terminal_cause {
-        let cause = if failure.code() == SceneEditGenerationRejection.stable_code() {
+        let cause = if let Some(cause) = completed.runtime_cause {
+            EditCause::from(cause)
+        } else if failure.code() == SceneEditGenerationRejection.stable_code() {
             EditCause::GenerationExhausted {
                 code: failure.code(),
             }
@@ -503,6 +505,87 @@ mod error_tests {
             resources.terminal_control_cause(),
             Some(&baozi_operation::ControlCause::Cancelled {
                 origin: baozi_operation::CancellationOrigin::Signal,
+            })
+        );
+    }
+
+    #[test]
+    fn sparse_apply_denial_keeps_exact_runtime_cause_with_late_terminal_cancel() {
+        const OBJ: &[u8] =
+            b"o first\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\no retained\nf 1 2 3\no last\nf 1 2 3\n";
+        let options = crate::TrianglePreparationOptions {
+            normals: Some(crate::NormalOptions::default()),
+            ..Default::default()
+        };
+        let (mut baseline, _) = crate::test_fixtures::import_obj(OBJ).into_parts();
+        let targets: Vec<_> = baseline
+            .meshes()
+            .flat_map(|mesh| mesh.primitives().map(|primitive| primitive.id()))
+            .collect();
+        assert_eq!(targets.len(), 3);
+        let report = crate::prepare_triangles(
+            &mut baseline,
+            &[targets[0], targets[2]],
+            options,
+            crate::PostProcessControl::default(),
+        )
+        .unwrap();
+        let required = report.resources().consumed_work_actions();
+        assert!(required > 2);
+        drop(report);
+        drop(baseline);
+
+        let (mut scene, import) = crate::test_fixtures::import_obj(OBJ).into_parts();
+        let generation = scene.generation();
+        let targets: Vec<_> = scene
+            .meshes()
+            .flat_map(|mesh| mesh.primitives().map(|primitive| primitive.id()))
+            .collect();
+        let result = crate::prepare_triangles(
+            &mut scene,
+            &[targets[0], targets[2]],
+            crate::TrianglePreparationOptions {
+                budgets: crate::PostProcessBudgets {
+                    max_work_actions: required - 1,
+                    ..Default::default()
+                },
+                ..options
+            },
+            crate::PostProcessControl::default()
+                .with_progress_observer(|_| baozi_operation::ProgressDecision::Cancel),
+        );
+        let failure = match result {
+            Err(crate::PostProcessRunError::Preparation { failure }) => failure,
+            _ => panic!("the second sparse swap must retain its actual work denial"),
+        };
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+        assert!(
+            scene
+                .meshes()
+                .flat_map(|mesh| mesh.primitives())
+                .all(|primitive| primitive
+                    .normals(baozi_core::AttributeDomain::Corner)
+                    .is_none())
+        );
+        // The Ledger detail is invocation-local; public resource totals also include the
+        // preceding read-only discovery. Preserve that original domain instead of rewriting it.
+        assert!(
+            matches!(failure.cause(), crate::PreparationCause::Runtime(StoreRuntimeError::Ledger(baozi_operation::LedgerCause::LimitExceeded {
+            dimension: PostProcessDimension::Work,
+            class: baozi_operation::CounterClass::Attempted,
+            value,
+            limit,
+        })) if *value == *limit + 1 && *limit < required - 1),
+            "actual={failure:?}; required={required}"
+        );
+        let resources = failure.resources().unwrap();
+        assert_eq!(resources.attempted_work_actions(), required);
+        assert_eq!(resources.consumed_work_actions(), required - 1);
+        assert_eq!(
+            resources.terminal_control_cause(),
+            Some(&baozi_operation::ControlCause::Cancelled {
+                origin: baozi_operation::CancellationOrigin::Observer,
             })
         );
     }

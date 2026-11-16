@@ -148,7 +148,7 @@ Failure returns zero Scenes and the original work and peak facts without constru
 candidate/assembly `publish` API and its publication-result wrappers are removed.
 
 `SceneDirectCompletion` carries its optional newly constructed Scene, terminal/control causes and
-`StoreResourceUsage` containing the original work and peak facts. `SceneEditDirectCompletion<E>`
+`StoreResourceUsage` containing the original work and peak facts. `SceneEditDirectCompletion<D, E>`
 carries optional typed evidence for the already updated Scene, the same terminal causes and
 resource facts; it carries no new Scene. Neither completion creates a dimension snapshot. Its default
 evidence type is `Infallible` for no-output completion. Numerical phase removal changes none of the
@@ -245,8 +245,8 @@ source, request or scratch borrows. The root stays charged during evidence creat
 independent evidence buffers keep their own reservations. Each candidate has its own root rather
 than sharing a transaction-global reservation.
 `complete_geometry(candidate, progress)` and `complete_space(candidate, progress)` accept their
-respective candidate types and return `SceneEditDirectCompletion<SceneGeometrySelectionEvidence>`
-and `SceneEditDirectCompletion<SceneSpaceConversionEvidence>`. `finish_without_output(requested,
+respective candidate types and return `SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>`
+and `SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>`. `finish_without_output(requested,
 progress)` consumes the transaction with no evidence or generation. The private original
 `LedgerIdentity` comparison rejects a foreign candidate before generation reservation, even for
 the same source generation. No freely pairable build function, raw-operation
@@ -275,10 +275,14 @@ Mapping storage, replacement descriptors and prepared scratch end before the tra
 Every input-sized write, descriptor shift, metadata remap and required relation check is complete
 under bounded work/control before terminal completion. Terminal progress and final polling,
 extension/control-owner disposal, generation reservation, local ledger completion and qualified
-resource extraction all succeed before any source owner changes. Core then unwraps the accepted
-root, replaces the fixed set of staged domain owners, assigns the accepted generation, and only
-afterward destroys retired owners. It performs no allocation, callback, semantic revalidation or
-fallible kind check in those owner replacements. Unchanged owners never leave the Scene.
+resource extraction all succeed before accepted source changes become visible. Selected batches
+first apply their sparse owner swaps under the original bounded executor while the Scene is
+exclusively borrowed. The same admitted row records hold displaced owners; a private guard
+restores the applied prefix on rejection or unwind. Cached statistics stay original until acceptance.
+Core then unwraps the accepted root, installs the fixed remaining domain owners/statistics, assigns
+the accepted generation, and only afterward destroys retired owners. It performs no input-sized
+mutation loop, allocation, callback, semantic revalidation or fallible kind check after acceptance.
+Unchanged owners never leave the Scene.
 
 Consuming completion releases the mutable Scene borrow and returns only typed owned evidence and
 terminal facts for that already updated Scene. Postprocess forms its complete report without swapping
@@ -536,8 +540,13 @@ construction admits the directory and handle backing before numerical source cal
 admits each primitive's actual descriptor/name backing before its writes. Selected and Space
 leave the directory in the Scene. Removing a named declaration compacts names only within its
 changed primitive; mesh and unrelated primitive names do not move. A one-target edit allocates
-no new primitive-handle table. A bulk edit prepares a real replacement table with shared
-untouched primitive owners. Neither path retains an ancestor geometry owner or obsolete field.
+no new primitive-handle table. A selected batch retains only changed owners and destination rows,
+then swaps those owners reversibly under the same invocation before terminal settlement. Its
+work/storage depends on selected/changed rows, not unrelated Scene siblings. Complete changed
+coverage and whole-space edits prepare their real final replacement table, without sparse row
+indices or reversible swaps. Single-row planning reuses its already located changed index.
+Neither route retains an ancestor geometry
+owner or obsolete field.
 Removed directory planning, copying and text writes add no replacement charges.
 
 Fresh writes proceed in input primitive order: each primitive's attributes and topology
@@ -571,7 +580,7 @@ their historical counts. Fresh geometry, appearance and animation final relation
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v36` contract describes the concrete
+`typed-scene-preparation-actions/v37` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 Postprocess can prepare owned numerical values while borrowing the source Scene
 immutably on that same standalone operation. `SceneEditTransaction::from_operation`

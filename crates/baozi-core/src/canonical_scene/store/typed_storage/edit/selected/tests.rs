@@ -131,8 +131,8 @@ fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
         .collect()
 }
 
-// Retention work counts changed descriptor and payload writes. Sharing immutable payload handles
-// adds no numerical work, including during invocation startup.
+// Sparse batch retention counts selected-row inspection, changed row pushes and payload writes.
+// Publication swaps belong to the caller; invocation startup charges no work.
 fn retain(plan: GeometrySelectionPlan<'_>) -> (GeometryChanges, u64) {
     let mut operation = fixtures::fixture_operation();
     let (output, work) = operation
@@ -544,7 +544,7 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         let source_facts = fixtures::geometry_facts(&source);
         let (retained, work) = retain(plan);
         let GeometryChanges::Bulk(table) = &retained else {
-            panic!("multiple changed rows retain an actual replacement table")
+            panic!("complete changed coverage builds its actual final owner table")
         };
         assert_eq!(table.len(), count);
         assert_eq!(table.stats().attribute_count, count * 2);
@@ -767,7 +767,10 @@ fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
 
 #[test]
 fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
-    use baozi_operation::{CancellationOrigin, CancellationSignal, ControlCause, OperationControl};
+    use baozi_operation::{
+        CancellationOrigin, CancellationSignal, ControlCause, FinalProgress, OperationControl,
+    };
+    use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -795,33 +798,58 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
     .unwrap();
 
     let attempt = |stop_at: Option<u64>| {
-        let seen = Arc::new(AtomicU64::new(0));
-        let stop = Arc::new(AtomicU64::new(u64::MAX));
-        let control = OperationControl::default().with_cancellation(CancelAtPoll {
-            seen: Arc::clone(&seen),
-            stop: Arc::clone(&stop),
+        let polls = Cell::new(0);
+        let generation_reserved = Cell::new(false);
+        let allocations = allocation_counter::measure(|| {
+            let seen = Arc::new(AtomicU64::new(0));
+            let stop = Arc::new(AtomicU64::new(u64::MAX));
+            let control = OperationControl::default().with_cancellation(CancelAtPoll {
+                seen: Arc::clone(&seen),
+                stop: Arc::clone(&stop),
+            });
+            let mut operation = fixtures::fixture_operation_with_control(control);
+            seen.store(0, Ordering::SeqCst);
+            stop.store(stop_at.unwrap_or(u64::MAX), Ordering::SeqCst);
+            let result = operation.with_output_execution(|execution| {
+                execution.with_output_storage(|storage| plan.retain(storage))
+            });
+            if stop_at.is_some() {
+                assert!(matches!(
+                    &result,
+                    Err(StoreRuntimeError::Control(ControlCause::Cancelled {
+                        origin: CancellationOrigin::Signal,
+                    }))
+                ));
+            } else {
+                assert!(result.is_ok());
+            }
+            polls.set(seen.load(Ordering::SeqCst));
+            drop(result);
+            let finished = operation
+                .finish_output::<(), ()>(
+                    None,
+                    Some(1),
+                    FinalProgress::new(
+                        crate::canonical_scene::store::construction::SceneConstructionPhase::Validation,
+                        crate::canonical_scene::store::construction::SceneConstructionUnit::WorkUnits,
+                        1,
+                    ),
+                    || {
+                        generation_reserved.set(true);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert!(finished.output.is_none());
+            assert!(finished.resources.consumed_work() <= plan.work());
+            if stop_at.is_none() {
+                assert_eq!(finished.resources.consumed_work(), plan.work());
+            }
         });
-        let mut operation = fixtures::fixture_operation_with_control(control);
-        seen.store(0, Ordering::SeqCst);
-        stop.store(stop_at.unwrap_or(u64::MAX), Ordering::SeqCst);
-        let result = operation.with_output_execution(|execution| {
-            execution.with_output_storage(|storage| plan.retain(storage))
-        });
-        if stop_at.is_some() {
-            assert!(matches!(
-                &result,
-                Err(StoreRuntimeError::Control(ControlCause::Cancelled {
-                    origin: CancellationOrigin::Signal,
-                }))
-            ));
-        } else {
-            assert!(result.is_ok());
-        }
-        let polls = seen.load(Ordering::SeqCst);
-        drop(result);
-        drop(operation);
-
-        polls
+        assert_eq!(allocations.count_current, 0);
+        assert_eq!(allocations.bytes_current, 0);
+        assert!(!generation_reserved.get());
+        polls.get()
     };
     let successful_polls = attempt(None);
     assert!(successful_polls > 0);
@@ -841,101 +869,96 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
 }
 
 #[test]
-fn shared_primitive_rows_keep_the_bounded_cancellation_frontier() {
-    use baozi_operation::{
-        CancellationOrigin, CancellationSignal, ControlCause, FinalProgress, OperationControl,
-    };
-    use std::cell::Cell;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicU64, Ordering};
+fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix() {
+    let normals = [[-0.0_f64, f64::from_bits(1), 1.0]; 3];
+    let mut baseline = [None, None];
+    for prefix in [0, 257] {
+        for inspect_unchanged in [false, true] {
+            let count = prefix + 5;
+            let source = source(count, TopologyKind::TriangleList);
+            let all_edits = requests(count);
+            let mut edits = vec![all_edits[prefix], all_edits[prefix + 3]];
+            for edit in &mut edits {
+                edit.normals = Some(VectorValues::F64(&normals));
+            }
+            if inspect_unchanged {
+                edits.insert(1, all_edits[prefix + 1]);
+            }
+            let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+            let mut plan = None;
+            let allocations = allocation_counter::measure(|| {
+                plan = Some(
+                    GeometrySelectionPlan::try_new(
+                        &source,
+                        SceneGeometryPlanScratch::for_test(&mut rows),
+                        &mut Control::default(),
+                    )
+                    .unwrap(),
+                );
+            });
+            assert_eq!(allocations.count_total, 0);
+            let plan = plan.unwrap();
+            assert_eq!(plan.len(), 2 + usize::from(inspect_unchanged));
+            assert_eq!(plan.reconstructed_primitive_count(), 2);
+            assert_eq!(plan.row_capacity.unwrap().desired_capacity(), 2);
+            let planned_work = plan.work();
+            let original = fixtures::geometry_facts(&source);
+            let (changes, work) = retain(plan);
+            let GeometryChanges::Batch { rows, stats } = &changes else {
+                panic!("two changed rows retain only their indexed owners")
+            };
+            assert_eq!(rows.len(), 2);
+            assert_eq!([rows[0].row, rows[1].row], [prefix, prefix + 3]);
+            assert_eq!(stats.attribute_count, count + 2);
+            assert_eq!(work, 12 + u64::from(inspect_unchanged));
+            assert_eq!(planned_work, work + 2);
+            let measured = (rows.capacity(), work, planned_work);
+            let baseline = &mut baseline[usize::from(inspect_unchanged)];
+            if let Some(baseline) = baseline {
+                assert_eq!(measured, *baseline);
+            } else {
+                *baseline = Some(measured);
+            }
+            assert_eq!(rows.capacity(), 2);
 
-    struct CancelAfterEntry {
-        seen: Arc<AtomicU64>,
-        stop: Arc<AtomicU64>,
-    }
-    impl CancellationSignal for CancelAfterEntry {
-        fn is_cancelled(&self) -> bool {
-            self.seen.fetch_add(1, Ordering::SeqCst) >= self.stop.load(Ordering::SeqCst)
+            let output = fixtures::apply_geometry_changes(source.data, changes);
+            assert_eq!(output.attribute_count(), count + 2);
+            assert_eq!(
+                output.primitives().owner(0).unwrap() as *const _ as usize,
+                original.primitives_backing
+            );
+            check_relations(&output);
+            for (row, primitive) in output.primitives().iter().enumerate() {
+                let changed = row == prefix || row == prefix + 3;
+                assert_eq!(primitive.attributes().len(), if changed { 2 } else { 1 });
+                assert!(std::ptr::eq(
+                    primitive.attributes()[0].payload.as_ref(),
+                    original.primitives()[row].attributes()[0].payload.as_ref(),
+                ));
+                if !changed {
+                    assert_eq!(
+                        std::ptr::from_ref(primitive) as usize,
+                        original.primitives()[row].owner_backing
+                    );
+                    continue;
+                }
+                let attributes = primitive.attributes();
+                let Payload::DenseF64(values) = attributes[1].payload.as_ref() else {
+                    panic!("generated normals retain their width")
+                };
+                assert_eq!(
+                    values
+                        .iter()
+                        .map(|value| value.to_bits())
+                        .collect::<Vec<_>>(),
+                    normals
+                        .iter()
+                        .flatten()
+                        .map(|value| value.to_bits())
+                        .collect::<Vec<_>>()
+                );
+            }
         }
-    }
-
-    const SHARED_PREFIX: usize = 257;
-    let source = source(SHARED_PREFIX + 2, TopologyKind::TriangleList);
-    let original = fixtures::geometry_facts(&source);
-    let mut edits: Vec<_> = requests(SHARED_PREFIX + 2)
-        .into_iter()
-        .skip(SHARED_PREFIX)
-        .collect();
-    for edit in &mut edits {
-        edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
-    }
-    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
-    let plan = GeometrySelectionPlan::try_new(
-        &source,
-        SceneGeometryPlanScratch::for_test(&mut rows),
-        &mut Control::default(),
-    )
-    .unwrap();
-    assert_eq!(plan.reconstructed_primitive_count(), 2);
-    assert!(plan.row_capacity.is_some());
-
-    let generation_reserved = Cell::new(false);
-    let allocations = allocation_counter::measure(|| {
-        let seen = Arc::new(AtomicU64::new(0));
-        let stop = Arc::new(AtomicU64::new(u64::MAX));
-        let control = OperationControl::default().with_cancellation(CancelAfterEntry {
-            seen: Arc::clone(&seen),
-            stop: Arc::clone(&stop),
-        });
-        let mut operation = fixtures::fixture_operation_with_control(control);
-        seen.store(0, Ordering::SeqCst);
-        stop.store(2, Ordering::SeqCst);
-        let result = operation.with_output_execution(|execution| {
-            execution.with_output_storage(|storage| plan.retain(storage))
-        });
-        assert!(matches!(
-            result,
-            Err(StoreRuntimeError::Control(ControlCause::Cancelled {
-                origin: CancellationOrigin::Signal,
-            }))
-        ));
-        // Region and directory entry polls precede 256 actual pushes. The next push polls
-        // before admission; cloning its existing owner is not an independent control step.
-        assert_eq!(seen.load(Ordering::SeqCst), 3);
-        let finished = operation
-            .finish_output::<(), ()>(
-                None,
-                Some(1),
-                FinalProgress::new(
-                    crate::canonical_scene::store::construction::SceneConstructionPhase::Validation,
-                    crate::canonical_scene::store::construction::SceneConstructionUnit::WorkUnits,
-                    1,
-                ),
-                || {
-                    generation_reserved.set(true);
-                    Ok(())
-                },
-            )
-            .unwrap();
-        assert!(finished.output.is_none());
-        assert_eq!(finished.resources.attempted_work(), 256);
-        assert_eq!(finished.resources.consumed_work(), 256);
-        assert!(finished.resources.peak_live_bytes() > 0);
-    });
-    assert_eq!(allocations.count_current, 0);
-    assert_eq!(allocations.bytes_current, 0);
-    assert!(!generation_reserved.get());
-    for (primitive, original) in source.primitives().iter().zip(original.primitives()) {
-        let attributes = primitive.attributes();
-        assert_eq!(attributes.len(), 1);
-        assert!(std::ptr::eq(
-            attributes[0].payload.as_ref(),
-            original.attributes()[0].payload.as_ref(),
-        ));
-        let Payload::DenseF64(values) = attributes[0].payload.as_ref() else {
-            panic!("source positions retain their width")
-        };
-        assert_eq!(values[1].to_bits(), (-0.0_f64).to_bits());
     }
 }
 

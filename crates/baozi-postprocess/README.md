@@ -100,7 +100,7 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of Scene lifetime and later edits. Resource
 evidence copies attempted/completed work and live/staging storage peaks from the original completed
 operation, without a dimension snapshot backing. Dispositions, generations and remap slices describe
-the actual result. The current work contract is `typed-scene-preparation-actions/v36`.
+the actual result. The current work contract is `typed-scene-preparation-actions/v37`.
 It counts actual planning, changed-domain writes, metadata closure and typed evidence copying;
 removed whole-Scene reconstruction has no synthetic replacement charge.
 Version 35 stores each prepared descriptor and its computed mapping in one admitted
@@ -164,13 +164,19 @@ duplicate pointer certificate. Generation-qualified targets, actual domain relat
 foreign-operation candidate-origin check remain mandatory.
 
 Scratch and all input-sized construction, metadata remapping and relation work finish before
-completion. Terminal progress, final polling, extension/control disposal, generation admission,
-ledger completion and original resource extraction all succeed before Core unwraps the candidate
-and replaces the fixed set of staged owners and generation, then drops retired owners after the
-new root is coherent.
+terminal settlement. A selected batch retains only changed row owners. While the Scene remains
+exclusively borrowed, metered row swaps put displaced owners into that same admitted buffer;
+a private guard restores the applied prefix on every rejection or unwind. No sibling directory
+is copied. Terminal progress, final polling, extension/control disposal, generation admission,
+ledger completion and original resource extraction all succeed before Core accepts those swaps,
+installs cached statistics and the fixed remaining domain owners, advances generation and drops
+retired owners. Single-row, complete changed coverage and whole-space edits keep their fixed
+owner replacements. Complete coverage builds only its actual final owner table; it has no
+sparse row indices or preterminal row swaps. Single-row planning retains its first changed
+selection index instead of rescanning the captured request.
 `complete_geometry` and `complete_space` accept distinct candidate types and return
-`SceneEditDirectCompletion<SceneGeometrySelectionEvidence>` and
-`SceneEditDirectCompletion<SceneSpaceConversionEvidence>` respectively. Their `evidence` field
+`SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>` and
+`SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>` respectively. Their `evidence` field
 owns the report facts for the Scene already updated by Core; no fallible kind conversion follows success.
 A discovered unchanged result consumes the same transaction without output or a new generation;
 the earlier lean selection route consumes read-only control without a canonical invocation. There is no

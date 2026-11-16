@@ -24,10 +24,11 @@ use crate::attribute::AttributeDomain;
 use crate::geometry::TopologyKind;
 use crate::identity::PrimitiveId;
 
+use super::super::build::{allocate, finish, push};
 use super::super::geometry::{PrimitiveTable, PrimitiveTableBuilder};
 use super::super::indices::StoredAttributeBlock;
 use super::super::{
-    GeometryChanges, StoredAttributeSemantic as Semantic, StoredTangentBasis,
+    GeometryChanges, PrimitiveRowChange, StoredAttributeSemantic as Semantic, StoredTangentBasis,
     StoredTangentConventions, StoredTangentEncoding, TextRange,
 };
 use super::{
@@ -132,6 +133,7 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     rows: &'a [SelectionRow<'a>],
     row_capacity: Option<CapacityPlan>,
     reconstructed_primitive_count: usize,
+    first_reconstructed: usize,
     work: u64,
 }
 
@@ -147,8 +149,9 @@ impl<'a> GeometrySelectionPlan<'a> {
         let mut face_offset = 0_usize;
         let mut output_attribute_count = source.attribute_count();
         let mut reconstructed_primitive_count = 0_usize;
+        let mut first_reconstructed = 0;
         let mut work = 0_u64;
-        for selection in rows.iter_mut() {
+        for (index, selection) in rows.iter_mut().enumerate() {
             let edit = &selection.replacement;
             let mapping = &mut selection.mapping;
             let row = control
@@ -180,6 +183,9 @@ impl<'a> GeometrySelectionPlan<'a> {
                 .and_then(|count| count.checked_add(mapping.output_count))
                 .ok_or_else(overflow)?;
             if mapping_changed(edit, *mapping) {
+                if reconstructed_primitive_count == 0 {
+                    first_reconstructed = index;
+                }
                 reconstructed_primitive_count = reconstructed_primitive_count
                     .checked_add(1)
                     .ok_or_else(overflow)?;
@@ -202,27 +208,44 @@ impl<'a> GeometrySelectionPlan<'a> {
             }
         }
         u32::try_from(output_attribute_count).map_err(|_| overflow())?;
-        let row_capacity = (reconstructed_primitive_count > 1)
-            .then(|| {
-                capacity::<SharedOutputStorage<StoredPrimitive>, C::Error>(
-                    source.primitives().len(),
-                )
-            })
-            .transpose()?;
+        let full_replacement = reconstructed_primitive_count == source.primitives().len();
+        let row_capacity = if reconstructed_primitive_count <= 1 {
+            None
+        } else if full_replacement {
+            Some(capacity::<SharedOutputStorage<StoredPrimitive>, C::Error>(
+                reconstructed_primitive_count,
+            )?)
+        } else {
+            Some(capacity::<PrimitiveRowChange, C::Error>(
+                reconstructed_primitive_count,
+            )?)
+        };
         if row_capacity.is_some() {
+            // A complete replacement needs only its final owner table. A strict subset
+            // inspects selections, pushes changed records and applies reversible swaps.
             work = work
-                .checked_add(u64::try_from(source.primitives().len()).map_err(|_| overflow())?)
+                .checked_add(u64::try_from(reconstructed_primitive_count).map_err(|_| overflow())?)
                 .ok_or_else(overflow)?;
+            if !full_replacement {
+                for count in [rows.len(), reconstructed_primitive_count] {
+                    work = work
+                        .checked_add(u64::try_from(count).map_err(|_| overflow())?)
+                        .ok_or_else(overflow)?;
+                }
+            }
         }
         Ok(Self {
             source,
             rows,
             row_capacity,
             reconstructed_primitive_count,
+            first_reconstructed,
             work,
         })
     }
 
+    /// Sparse batch work includes retention and one preterminal swap per changed row.
+    /// Unchanged, single and complete replacements include retention only.
     pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
         self.work
     }
@@ -264,9 +287,7 @@ impl<'a> GeometrySelectionPlan<'a> {
             return Ok(GeometryChanges::Unchanged);
         }
         if self.reconstructed_primitive_count == 1 {
-            let index = (0..self.len())
-                .find(|&index| self.changed(index))
-                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+            let index = self.first_reconstructed;
             let row = self.mapping(index).row;
             let primitive = retain_primitive(self, index, storage)?;
             let stats = self
@@ -284,48 +305,65 @@ impl<'a> GeometrySelectionPlan<'a> {
         let capacity = self
             .row_capacity
             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-        let mut stats = None;
+        if self.reconstructed_primitive_count == self.source.primitives().len() {
+            let (rows, stats) = storage
+                .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
+                    [capacity],
+                    0,
+                    0,
+                    |storage| {
+                        let mut builder =
+                            PrimitiveTableBuilder::allocate(capacity).map_err(map_build)?;
+                        // Strict source ordering and complete coverage place every changed
+                        // owner directly at its final ordinal; no row index or sibling copy.
+                        for index in 0..self.len() {
+                            let primitive = retain_primitive(self, index, storage)?;
+                            builder
+                                .push(primitive, capacity, storage.execution())
+                                .map_err(map_build)?;
+                        }
+                        builder.finish(capacity).map_err(map_build)
+                    },
+                    |(rows, stats, bytes), _| Ok(((rows, stats), bytes)),
+                )
+                .map_err(StoreOutputStorageBuildError::into_runtime)?;
+            return Ok(GeometryChanges::Bulk(PrimitiveTable::new(rows, stats)));
+        }
+        let mut stats = self.source.primitives().stats();
         let rows = storage
             .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
                 [capacity],
                 0,
                 0,
                 |storage| {
-                    let mut builder =
-                        PrimitiveTableBuilder::allocate(capacity).map_err(map_build)?;
-                    let mut selected = 0;
-                    for row in 0..self.source.primitives().len() {
-                        let target = self
-                            .rows
-                            .get(selected)
-                            .filter(|selection| selection.mapping.row == row);
-                        let primitive = if target.is_some() && self.changed(selected) {
-                            retain_primitive(self, selected, storage)?
-                        } else {
-                            let owner = self
-                                .source
-                                .primitives()
-                                .owner(row)
-                                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-                            owner.share()
-                        };
-                        builder
-                            .push(primitive, capacity, storage.execution())
-                            .map_err(map_build)?;
-                        selected += usize::from(target.is_some());
+                    let mut rows = allocate(capacity).map_err(map_build)?;
+                    for (index, selection) in self.rows.iter().enumerate() {
+                        let changed = storage.execution().run_unit(|| {
+                            mapping_changed(&selection.replacement, selection.mapping)
+                        })?;
+                        if !changed {
+                            continue;
+                        }
+                        let row = selection.mapping.row;
+                        let primitive = retain_primitive(self, index, storage)?;
+                        stats = stats
+                            .with_replaced(&self.source.primitives()[row], primitive.as_ref())
+                            .ok_or_else(|| map_build(overflow()))?;
+                        push(
+                            &mut rows,
+                            capacity,
+                            PrimitiveRowChange { row, primitive },
+                            storage.execution(),
+                        )
+                        .map_err(map_build)?;
                     }
-                    builder.finish(capacity).map_err(map_build)
-                },
-                |(rows, actual_stats, bytes), _| {
-                    stats = Some(actual_stats);
+                    let bytes = finish(&rows, capacity).map_err(map_build)?;
                     Ok((rows, bytes))
                 },
+                |prepared, _| Ok(prepared),
             )
             .map_err(StoreOutputStorageBuildError::into_runtime)?;
-        Ok(GeometryChanges::Bulk(PrimitiveTable::new(
-            rows,
-            stats.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
-        )))
+        Ok(GeometryChanges::Batch { rows, stats })
     }
 
     pub(in crate::canonical_scene::store) fn contains_output_attribute(
