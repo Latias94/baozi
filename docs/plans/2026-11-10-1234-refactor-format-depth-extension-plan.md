@@ -20,7 +20,23 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Latest complete source authority — direct nodes, 2026-11-16:** Runtime
+**Current inline factory consolidation, 2026-11-17:** The
+[geometry](../reviews/2026-11-17-geometry-one-envelope.md) and
+[Appearance](../reviews/2026-11-17-appearance-one-envelope.md) changes combine
+actual inline fields under their existing pending root without a replacement
+protocol. Their aggregate budget-denial order changes explicitly. Appearance
+passes 2,908 workspace tests/six skips, 29 docs, strict checks, independent
+consumers and fuzz checks. Its two reversed 32-memory comparisons record one
+qualifying gain, OBJ16384 Import (2,360.6875/2,437.9380 to
+2,245.4375/2,282.7295 microseconds), and zero qualifying regressions; the
+removed wrapper's exclusive cost is not established. Small-model differences
+remain. Current-source full-110/RSS/package qualification follows resolution
+of one bounded internal closed-writer contract retirement, avoiding duplicate
+final campaigns. The preceding complete source authority is
+[89ff7ea9](../reviews/2026-11-16-sparse-selected-qualification.md);
+these paired comparisons do not replace it. R10/U9 and the parent goal remain active.
+
+**Historical complete source authority — direct nodes, 2026-11-16:** Runtime
 `c5d79448`, normal `2394d0a5`, owns the
 [current complete qualification](../reviews/2026-11-16-direct-node-qualification.md).
 All original oracles pass in two 110-path rounds. There are 4/3 paths above 3x,

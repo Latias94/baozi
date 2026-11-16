@@ -6,7 +6,8 @@ use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreExecutionPolicy,
 };
 use baozi_operation::{
-    DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, StoreTerminalCause,
+    CounterClass, DimensionPolicy, FinalProgress, LedgerCause, LedgerLimits, OperationControl,
+    StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause,
 };
 
 use crate::appearance::{
@@ -31,7 +32,7 @@ use crate::canonical_scene::store::typed_storage::appearance::error::{
 };
 use crate::canonical_scene::store::typed_storage::appearance::{
     AppearancePayloads, AppearanceRows, AppearanceStorage, StoredBinding, StoredImage,
-    StoredMaterial, StoredTexture,
+    StoredMaterial, StoredSampler, StoredTexture,
 };
 use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError,
@@ -152,6 +153,88 @@ type AppearanceOperation = DirectStoreOperation<
     SceneConstructionUnit,
     TestDimension,
 >;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RetainedDimension {
+    Work,
+    Scratch,
+    Retained,
+    Text,
+}
+
+type RetainedAppearanceOperation = DirectStoreOperation<
+    SceneConstructionOwner,
+    SceneConstructionPhase,
+    SceneConstructionUnit,
+    RetainedDimension,
+>;
+
+fn retained_operation(
+    control: OperationControl<SceneConstructionPhase, SceneConstructionUnit>,
+    [work, scratch, retained, text]: [u64; 4],
+) -> RetainedAppearanceOperation {
+    let limits = LedgerLimits::new(
+        u64::MAX,
+        [
+            (
+                RetainedDimension::Work,
+                DimensionPolicy::counter(work, work),
+            ),
+            (
+                RetainedDimension::Scratch,
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, scratch),
+            ),
+            (
+                RetainedDimension::Retained,
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, retained),
+            ),
+            (
+                RetainedDimension::Text,
+                DimensionPolicy::counter(text, text),
+            ),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    RetainedAppearanceOperation::try_new(
+        control,
+        limits,
+        StoreExecutionPolicy {
+            work_dimension: RetainedDimension::Work as usize,
+            scratch_dimension: RetainedDimension::Scratch as usize,
+            retained_dimension: RetainedDimension::Retained as usize,
+            semantic_bytes_dimension: Some(RetainedDimension::Text as usize),
+        },
+    )
+    .unwrap()
+}
+
+fn retained_state(
+    operation: &mut RetainedAppearanceOperation,
+    dimension: RetainedDimension,
+) -> (u64, u64, u64) {
+    operation
+        .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(|execution| {
+            let state = execution.dimension_state(dimension as usize)?;
+            Ok((state.attempted(), state.consumed(), state.live_bytes()))
+        })
+        .unwrap()
+}
+
+fn appearance_backing_bytes(storage: &AppearanceStorage) -> (u64, u64) {
+    use std::mem::size_of;
+
+    let rows = &storage.rows;
+    let payloads = &storage.payloads;
+    (
+        (rows.images.capacity() * size_of::<StoredImage>()
+            + rows.samplers.capacity() * size_of::<StoredSampler>()
+            + rows.textures.capacity() * size_of::<StoredTexture>()
+            + rows.bindings.capacity() * size_of::<StoredBinding>()
+            + rows.materials.capacity() * size_of::<StoredMaterial>()) as u64,
+        (payloads.image_bytes.capacity() + payloads.text.capacity()) as u64,
+    )
+}
 
 #[allow(
     clippy::result_large_err,
@@ -1596,17 +1679,7 @@ fn retained_appearance_keeps_one_pending_root_and_refunds_actual_bytes_after_dro
                 execution.with_output_storage(|storage| retain_appearance(storage, construction))
             })
         })?;
-        let rows = &storage.as_ref().rows;
-        let payloads = &storage.as_ref().payloads;
-        use crate::canonical_scene::store::typed_storage::appearance::StoredSampler;
-        use std::mem::size_of;
-        let row_bytes = (rows.images.capacity() * size_of::<StoredImage>()
-            + rows.samplers.capacity() * size_of::<StoredSampler>()
-            + rows.textures.capacity() * size_of::<StoredTexture>()
-            + rows.bindings.capacity() * size_of::<StoredBinding>()
-            + rows.materials.capacity() * size_of::<StoredMaterial>())
-            as u64;
-        let payload_bytes = (payloads.image_bytes.capacity() + payloads.text.capacity()) as u64;
+        let (row_bytes, payload_bytes) = appearance_backing_bytes(storage.as_ref());
         assert_eq!(
             storage.as_ref().payloads.image_bytes,
             [0, 255, 2, 0, 255, 2]
@@ -1734,4 +1807,612 @@ fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_
         Err(error)
     });
     assert!(result.is_err());
+}
+
+#[test]
+#[allow(
+    clippy::result_large_err,
+    reason = "real retained admission preserves the original inline runtime cause"
+)]
+fn retained_combined_admission_is_exact_and_rejects_before_allocation() {
+    with_input(|input, snapshots| {
+        let construction = AppearanceConstruction::measure(
+            input,
+            snapshots,
+            SceneValidationLimits::default(),
+            &mut TestControl::default(),
+        )
+        .unwrap();
+        let shape = construction.storage_plan();
+        assert_eq!(shape.rows_work().unwrap(), 11);
+        assert_eq!(shape.payload_work().unwrap(), 38);
+        assert_eq!(shape.name_bytes(), 24);
+        let envelope: u64 = shape
+            .rows_capacities()
+            .unwrap()
+            .into_iter()
+            .chain(shape.payload_capacities().unwrap())
+            .map(|capacity| capacity.envelope_delta_bytes().unwrap())
+            .sum();
+
+        for (work, text, retained) in [
+            (49, 24, envelope),
+            (48, 24, envelope),
+            (49, 23, envelope),
+            (49, 24, envelope - 1),
+        ] {
+            let construction = AppearanceConstruction::measure(
+                input,
+                snapshots,
+                SceneValidationLimits::default(),
+                &mut TestControl::default(),
+            )
+            .unwrap();
+            let mut operation =
+                retained_operation(OperationControl::default(), [work, 8, retained, text]);
+            let existing = operation
+                .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(|execution| {
+                    execution.allocate_bytes(RetainedDimension::Scratch as usize, 8)
+                })
+                .unwrap();
+            assert_eq!(existing.as_ref().capacity(), 8);
+            let mut completed = u64::MAX;
+            let mut requested = None;
+            let allocations = allocation_counter::measure(|| {
+                let result = operation.with_output_execution(|execution| {
+                    let result = execution
+                        .with_output_storage(|storage| retain_appearance(storage, construction));
+                    completed = execution.consumed_work().unwrap();
+                    result
+                });
+                match result {
+                    Ok(storage) => {
+                        assert_eq!((work, text), (49, 24));
+                        assert_eq!(retained, envelope);
+                        assert_eq!(completed, 49);
+                        assert_eq!(
+                            storage.as_ref().payloads.text,
+                            "image/pngsrc:αsrc:α材".as_bytes()
+                        );
+                        let (rows, payloads) = appearance_backing_bytes(storage.as_ref());
+                        assert_eq!(
+                            retained_state(&mut operation, RetainedDimension::Work),
+                            (49, 49, 0)
+                        );
+                        assert_eq!(
+                            retained_state(&mut operation, RetainedDimension::Text),
+                            (24, 24, 0)
+                        );
+                        assert_eq!(
+                            retained_state(&mut operation, RetainedDimension::Scratch),
+                            (0, 0, 8)
+                        );
+                        assert_eq!(
+                            retained_state(&mut operation, RetainedDimension::Retained),
+                            (0, 0, rows + payloads)
+                        );
+                        drop(storage);
+                        assert_eq!(
+                            retained_state(&mut operation, RetainedDimension::Retained),
+                            (0, 0, 0)
+                        );
+                    }
+                    Err(error) => {
+                        let (dimension, class, value, limit) = if text == 23 {
+                            (RetainedDimension::Text, CounterClass::Attempted, 24, 23)
+                        } else if retained < envelope {
+                            (
+                                RetainedDimension::Retained,
+                                CounterClass::Live,
+                                envelope,
+                                retained,
+                            )
+                        } else {
+                            (RetainedDimension::Work, CounterClass::Attempted, 49, 48)
+                        };
+                        assert_eq!(
+                            error.runtime_error(),
+                            Some(&StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                                dimension,
+                                class,
+                                value,
+                                limit,
+                            }))
+                        );
+                        assert_eq!(completed, 0);
+                        assert!(!error.is_authoring_rejection());
+                        assert!(!error.is_draft_built());
+                        requested = Some(error.stable_code());
+                    }
+                }
+            });
+            if requested.is_some() {
+                assert_eq!(allocations.count_total, 0);
+                assert_eq!(allocations.bytes_total, 0);
+            }
+            assert_eq!(allocations.count_current, 0);
+            assert_eq!(allocations.bytes_current, 0);
+            assert_eq!(existing.as_ref().capacity(), 8);
+            drop(existing);
+            let finished = operation
+                .finish_without_output(
+                    requested,
+                    FinalProgress::new(
+                        SceneConstructionPhase::Publication,
+                        SceneConstructionUnit::Scene,
+                        1,
+                    ),
+                )
+                .expect("the actual buffers and pending reservation must be released");
+            assert!(finished.output.is_none());
+            assert!(finished.control_cause.is_none());
+            assert_eq!(
+                finished.resources.attempted_work(),
+                if text == 23 || retained < envelope {
+                    0
+                } else {
+                    49
+                }
+            );
+            assert_eq!(finished.resources.consumed_work(), completed);
+            assert_eq!(finished.resources.peak_staging_bytes(), 8);
+            assert_eq!(
+                finished.resources.peak_live_bytes(),
+                8 + if text == 23 || retained < envelope {
+                    0
+                } else {
+                    envelope
+                }
+            );
+            if requested.is_some() {
+                assert!(matches!(
+                    finished.terminal_cause,
+                    StoreTerminalCause::Failure(cause)
+                        if cause.class() == StorePreparationFailureClass::Ledger
+                ));
+            } else {
+                assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+            }
+        }
+    });
+}
+
+#[test]
+#[allow(
+    clippy::result_large_err,
+    reason = "independent byte ceilings retain their exact original ledger cause"
+)]
+fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independent() {
+    use std::mem::size_of;
+
+    with_input(|input, _| {
+        let encoded = [0_u8, 255, 2, 7];
+        let images = [ImageAuthoring::encoded(&encoded, Presence::Absent)];
+        let textures = [TextureAuthoring::new(
+            ImageLocalId::new(0),
+            SamplerLocalId::new(0),
+        )];
+        let bindings = [MaterialBindingAuthoring::new(
+            TextureLocalId::new(0),
+            input.bindings()[1].semantics(),
+        )];
+        let materials =
+            [
+                MaterialAuthoring::new(AuthoringRange::new(0, 1), input.materials()[0].semantics())
+                    .with_name("材a"),
+            ];
+        let batch = AppearanceAuthoringBatch::new(
+            &images,
+            input.samplers(),
+            &textures,
+            &bindings,
+            &materials,
+        );
+        let construction = AppearanceConstruction::measure(
+            batch,
+            ResourceSnapshotAuthoringTable::empty(),
+            SceneValidationLimits::default(),
+            &mut TestControl::default(),
+        )
+        .unwrap();
+        let shape = construction.storage_plan();
+        assert_eq!(shape.row_counts(), [1; 5]);
+        assert_eq!(shape.payload_counts(), [4, 4]);
+        assert_eq!(shape.work().unwrap(), 16);
+        let final_bytes = (size_of::<StoredImage>()
+            + size_of::<StoredSampler>()
+            + size_of::<StoredTexture>()
+            + size_of::<StoredBinding>()
+            + size_of::<StoredMaterial>()
+            + 8) as u64;
+        let envelope: u64 = shape
+            .rows_capacities()
+            .unwrap()
+            .into_iter()
+            .chain(shape.payload_capacities().unwrap())
+            .map(|capacity| capacity.envelope_delta_bytes().unwrap())
+            .sum();
+        assert_eq!(envelope, final_bytes);
+
+        for existing_dimension in [RetainedDimension::Scratch, RetainedDimension::Retained] {
+            for one_short in [false, true] {
+                let construction = AppearanceConstruction::measure(
+                    batch,
+                    ResourceSnapshotAuthoringTable::empty(),
+                    SceneValidationLimits::default(),
+                    &mut TestControl::default(),
+                )
+                .unwrap();
+                let scratch = if existing_dimension == RetainedDimension::Scratch {
+                    8
+                } else {
+                    0
+                };
+                let retained = 8 - scratch;
+                let ceiling = retained + final_bytes - u64::from(one_short);
+                let mut operation =
+                    retained_operation(OperationControl::default(), [16, scratch, ceiling, 4]);
+                let existing = operation
+                    .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(
+                        |execution| execution.allocate_bytes(existing_dimension as usize, 8),
+                    )
+                    .unwrap();
+                assert_eq!(existing.as_ref().capacity(), 8);
+                let mut completed = u64::MAX;
+                let mut requested = None;
+                let allocations = allocation_counter::measure(|| {
+                    let result = operation.with_output_execution(|execution| {
+                        let result = execution.with_output_storage(|storage| {
+                            retain_appearance(storage, construction)
+                        });
+                        completed = execution.consumed_work().unwrap();
+                        result
+                    });
+                    match result {
+                        Ok(storage) => {
+                            assert!(!one_short);
+                            let (rows, payloads) = appearance_backing_bytes(storage.as_ref());
+                            assert_eq!(rows + payloads, final_bytes);
+                            assert_eq!(storage.as_ref().payloads.image_bytes, encoded);
+                            assert_eq!(storage.as_ref().payloads.text, "材a".as_bytes());
+                            assert_eq!(
+                                retained_state(&mut operation, RetainedDimension::Scratch),
+                                (0, 0, scratch)
+                            );
+                            assert_eq!(
+                                retained_state(&mut operation, RetainedDimension::Retained),
+                                (0, 0, retained + final_bytes)
+                            );
+                            drop(storage);
+                            assert_eq!(
+                                retained_state(&mut operation, RetainedDimension::Retained),
+                                (0, 0, retained)
+                            );
+                        }
+                        Err(error) => {
+                            assert!(one_short);
+                            assert_eq!(
+                                error.runtime_error(),
+                                Some(&StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                                    dimension: RetainedDimension::Retained,
+                                    class: CounterClass::Live,
+                                    value: retained + final_bytes,
+                                    limit: ceiling,
+                                }))
+                            );
+                            assert!(!error.is_authoring_rejection());
+                            assert!(!error.is_draft_built());
+                            requested = Some(error.stable_code());
+                        }
+                    }
+                });
+                assert_eq!(completed, if one_short { 0 } else { 16 });
+                if one_short {
+                    assert_eq!(allocations.count_total, 0);
+                }
+                assert_eq!(
+                    allocations.bytes_total as u64,
+                    if one_short { 0 } else { final_bytes }
+                );
+                assert_eq!(allocations.count_current, 0);
+                assert_eq!(allocations.bytes_current, 0);
+                assert_eq!(existing.as_ref().capacity(), 8);
+                drop(existing);
+                let finished = operation
+                    .finish_without_output(
+                        requested,
+                        FinalProgress::new(
+                            SceneConstructionPhase::Publication,
+                            SceneConstructionUnit::Scene,
+                            1,
+                        ),
+                    )
+                    .expect("independent live reservations must leave no residue");
+                assert!(finished.output.is_none());
+                assert!(finished.control_cause.is_none());
+                assert_eq!(finished.resources.attempted_work(), completed);
+                assert_eq!(finished.resources.consumed_work(), completed);
+                assert_eq!(finished.resources.peak_staging_bytes(), scratch);
+                assert_eq!(
+                    finished.resources.peak_live_bytes(),
+                    8 + if one_short { 0 } else { final_bytes }
+                );
+                if one_short {
+                    assert!(matches!(
+                        finished.terminal_cause,
+                        StoreTerminalCause::Failure(cause)
+                            if cause.class() == StorePreparationFailureClass::Ledger
+                    ));
+                } else {
+                    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+                }
+            }
+        }
+    });
+}
+
+#[test]
+#[allow(
+    clippy::result_large_err,
+    reason = "the real writer keeps both admission precedence and original semantic detail"
+)]
+fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitted_cause() {
+    with_input(|input, snapshots| {
+        let materials = [
+            input.materials()[0],
+            input.materials()[1],
+            input.materials()[2].with_name("bad\nname"),
+        ];
+        let batch = AppearanceAuthoringBatch::new(
+            input.images(),
+            input.samplers(),
+            input.textures(),
+            input.bindings(),
+            &materials,
+        );
+        for (work, text) in [(56, 32), (57, 31), (57, 32)] {
+            let construction = AppearanceConstruction::measure(
+                batch,
+                snapshots,
+                SceneValidationLimits::default(),
+                &mut TestControl::default(),
+            )
+            .expect("the actual row writer owns local material name validation");
+            assert_eq!(construction.storage_plan().rows_work().unwrap(), 11);
+            assert_eq!(construction.storage_plan().payload_work().unwrap(), 46);
+            assert_eq!(construction.storage_plan().name_bytes(), 32);
+            let mut operation =
+                retained_operation(OperationControl::default(), [work, 8, u64::MAX, text]);
+            let existing = operation
+                .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(|execution| {
+                    execution.allocate_bytes(RetainedDimension::Scratch as usize, 8)
+                })
+                .unwrap();
+            let mut completed = u64::MAX;
+            let mut requested = None;
+            let allocations = allocation_counter::measure(|| {
+                let result = operation.with_output_execution(|execution| {
+                    let result = execution
+                        .with_output_storage(|storage| retain_appearance(storage, construction));
+                    completed = execution.consumed_work().unwrap();
+                    result
+                });
+                let error = result.err().expect("every case has a real rejection");
+                assert!(!error.is_draft_built());
+                if work == 56 || text == 31 {
+                    let (dimension, value, limit) = if text == 31 {
+                        (RetainedDimension::Text, 32, 31)
+                    } else {
+                        (RetainedDimension::Work, 57, 56)
+                    };
+                    assert_eq!(
+                        error.runtime_error(),
+                        Some(&StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                            dimension,
+                            class: CounterClass::Attempted,
+                            value,
+                            limit,
+                        }))
+                    );
+                    assert!(!error.is_authoring_rejection());
+                    assert!(error.scene_validation_error().is_none());
+                    assert_eq!(completed, 0);
+                } else {
+                    assert!(error.is_authoring_rejection());
+                    assert!(error.runtime_error().is_none());
+                    assert!(matches!(
+                        error.scene_validation_error(),
+                        Some(crate::SceneValidationError::InvalidMaterialName {
+                            material: 2,
+                            source: EntityNameError::ControlCharacter { offset: 3 },
+                        })
+                    ));
+                    assert_eq!(completed, 11);
+                }
+                requested = Some(error.stable_code());
+            });
+            if work == 57 && text == 32 {
+                assert!(allocations.count_total > 0);
+            } else {
+                assert_eq!(allocations.count_total, 0);
+                assert_eq!(allocations.bytes_total, 0);
+            }
+            assert_eq!(allocations.count_current, 0);
+            assert_eq!(allocations.bytes_current, 0);
+            assert_eq!(existing.as_ref().capacity(), 8);
+            drop(existing);
+            let finished = operation
+                .finish_output::<(), u64>(
+                    None,
+                    requested,
+                    FinalProgress::new(
+                        SceneConstructionPhase::Publication,
+                        SceneConstructionUnit::Scene,
+                        1,
+                    ),
+                    || panic!("a rejected appearance cannot reserve a publication generation"),
+                )
+                .expect("the first cause must survive complete pending-root cleanup");
+            assert!(finished.output.is_none());
+            assert!(finished.control_cause.is_none());
+            assert_eq!(
+                finished.resources.attempted_work(),
+                if text == 31 { 0 } else { 57 }
+            );
+            assert_eq!(finished.resources.consumed_work(), completed);
+            match finished.terminal_cause {
+                StoreTerminalCause::Failure(cause) if work == 57 && text == 32 => {
+                    assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
+                    assert_eq!(Some(cause.code()), requested);
+                }
+                StoreTerminalCause::Failure(cause) => {
+                    assert_eq!(cause.class(), StorePreparationFailureClass::Ledger);
+                }
+                StoreTerminalCause::Success => panic!("the actual first rejection must survive"),
+            }
+        }
+    });
+}
+
+#[test]
+#[allow(
+    clippy::result_large_err,
+    reason = "actual retained payload interruption preserves its original typed control cause"
+)]
+fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_and_partial_pools() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use baozi_operation::{CancellationOrigin, CancellationSignal, ControlCause};
+
+    struct PayloadSignal {
+        polls: Arc<AtomicUsize>,
+        at: Arc<AtomicUsize>,
+        unwind: bool,
+    }
+
+    impl CancellationSignal for PayloadSignal {
+        fn is_cancelled(&self) -> bool {
+            let poll = self.polls.fetch_add(1, Ordering::SeqCst) + 1;
+            if poll < self.at.load(Ordering::SeqCst) {
+                return false;
+            }
+            if self.unwind {
+                std::panic::resume_unwind(Box::new("appearance payload poll panicked"));
+            }
+            true
+        }
+    }
+
+    with_input(|input, snapshots| {
+        let encoded = vec![7_u8; baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS * 4];
+        let media = ExtensionMediaType::new("image/png").unwrap();
+        let images = [
+            ImageAuthoring::encoded(&encoded, Presence::Present(&media)),
+            input.images()[1],
+        ];
+        let batch = AppearanceAuthoringBatch::new(
+            &images,
+            input.samplers(),
+            input.textures(),
+            input.bindings(),
+            input.materials(),
+        );
+        let work = 11 + 8 + encoded.len() as u64 + 3 + 24;
+        for unwind in [false, true] {
+            let construction = AppearanceConstruction::measure(
+                batch,
+                snapshots,
+                SceneValidationLimits::default(),
+                &mut TestControl::default(),
+            )
+            .unwrap();
+            let shape = construction.storage_plan();
+            assert_eq!(shape.rows_work().unwrap(), 11);
+            assert_eq!(shape.work().unwrap(), work);
+            let envelope: u64 = shape
+                .rows_capacities()
+                .unwrap()
+                .into_iter()
+                .chain(shape.payload_capacities().unwrap())
+                .map(|capacity| capacity.envelope_delta_bytes().unwrap())
+                .sum();
+            let polls = Arc::new(AtomicUsize::new(0));
+            let at = Arc::new(AtomicUsize::new(usize::MAX));
+            let allocations = allocation_counter::measure(|| {
+                let mut operation = retained_operation(
+                    OperationControl::default().with_cancellation(PayloadSignal {
+                        polls: Arc::clone(&polls),
+                        at: Arc::clone(&at),
+                        unwind,
+                    }),
+                    [u64::MAX, 8, u64::MAX, u64::MAX],
+                );
+                let existing = operation
+                    .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(
+                        |execution| {
+                            execution.allocate_bytes(RetainedDimension::Scratch as usize, 8)
+                        },
+                    )
+                    .unwrap();
+                at.store(polls.load(Ordering::SeqCst) + 3, Ordering::SeqCst);
+                let mut completed = u64::MAX;
+                let error = operation
+                    .with_output_execution(|execution| {
+                        let result = execution.with_output_storage(|storage| {
+                            retain_appearance(storage, construction)
+                        });
+                        completed = execution.consumed_work().unwrap();
+                        result
+                    })
+                    .err()
+                    .expect("the real payload writer must reach the armed signal");
+                let cause = if unwind {
+                    ControlCause::CancellationSignalPanicked
+                } else {
+                    ControlCause::Cancelled {
+                        origin: CancellationOrigin::Signal,
+                    }
+                };
+                assert_eq!(
+                    error.runtime_error(),
+                    Some(&StoreRuntimeError::Control(cause.clone()))
+                );
+                assert!(!error.is_authoring_rejection());
+                assert!(!error.is_draft_built());
+                assert_eq!(
+                    completed,
+                    baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64,
+                    "two admission checkpoints precede the first payload work checkpoint"
+                );
+                assert_eq!(existing.as_ref().capacity(), 8);
+                drop(existing);
+                let finished = operation
+                    .finish_output::<(), u64>(
+                        None,
+                        Some(error.stable_code()),
+                        FinalProgress::new(
+                            SceneConstructionPhase::Publication,
+                            SceneConstructionUnit::Scene,
+                            1,
+                        ),
+                        || panic!("interrupted appearance cannot reserve a publication generation"),
+                    )
+                    .expect("completed rows, partial pools and their reservation must be gone");
+                assert!(finished.output.is_none());
+                assert_eq!(finished.control_cause, Some(cause));
+                assert!(matches!(
+                    finished.terminal_cause,
+                    StoreTerminalCause::Failure(cause)
+                        if cause.class() == StorePreparationFailureClass::Control
+                ));
+                assert_eq!(finished.resources.attempted_work(), work);
+                assert_eq!(finished.resources.consumed_work(), completed);
+                assert_eq!(finished.resources.peak_live_bytes(), 8 + envelope);
+                assert_eq!(finished.resources.peak_staging_bytes(), 8);
+            });
+            assert_eq!(allocations.count_current, 0);
+            assert_eq!(allocations.bytes_current, 0);
+        }
+    });
 }

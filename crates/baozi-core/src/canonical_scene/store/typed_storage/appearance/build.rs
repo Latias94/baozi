@@ -361,8 +361,8 @@ impl AppearanceConstruction<'_> {
         Ok((storage, bytes))
     }
 
-    /// Copies exact original image/text bytes into their independently admitted
-    /// owner. Each image resolves only against this construction's original table.
+    /// Copies exact original image/text bytes into their admitted payload owner.
+    /// Each image resolves only against this construction's original table.
     pub(in crate::canonical_scene::store) fn build_payloads<C: TypedStorageBuildControl>(
         &self,
         mut control: C,

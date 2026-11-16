@@ -5,7 +5,9 @@ use std::fmt::Debug;
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputStorage, StoreOutputStorageBuildError,
 };
-use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
+use baozi_operation::{
+    OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
+};
 
 use crate::canonical_scene::store::typed_storage::appearance::build::AppearanceStorageBuildError;
 use crate::canonical_scene::store::typed_storage::appearance::construction::AppearanceConstruction;
@@ -28,35 +30,44 @@ where
 {
     let shape = construction.storage_plan();
     let plan_error = StoreRuntimeError::<D>::Plan;
-    let rows = storage
+    let [images, samplers, textures, bindings, materials] =
+        shape.rows_capacities().map_err(plan_error)?;
+    let [image_bytes, text] = shape.payload_capacities().map_err(plan_error)?;
+    let work = shape
+        .rows_work()
+        .map_err(plan_error)?
+        .checked_add(shape.payload_work().map_err(plan_error)?)
+        .ok_or_else(|| plan_error(StorePlanError::SizeOverflow))?;
+    let name_bytes = u64::try_from(shape.name_bytes())
+        .map_err(|_| StoreRuntimeError::<D>::AccountingOverflow)?;
+    let appearance = storage
         .build_inline(
-            shape.rows_capacities().map_err(plan_error)?,
-            shape.rows_work().map_err(plan_error)?,
-            0,
+            [
+                images,
+                samplers,
+                textures,
+                bindings,
+                materials,
+                image_bytes,
+                text,
+            ],
+            work,
+            name_bytes,
             |control| {
-                construction
-                    .build_rows(control)
-                    .map_err(map_appearance_build)
-            },
-        )
-        .map_err(map_rejection)?;
-    // Rows remain local until payload construction succeeds. Any payload rejection
-    // or unwind drops completed rows as well as the payload factory's local buffers.
-    // Neither local writer issues complete-table or DraftBuilt evidence.
-    let payloads = storage
-        .build_inline(
-            shape.payload_capacities().map_err(plan_error)?,
-            shape.payload_work().map_err(plan_error)?,
-            u64::try_from(shape.name_bytes())
-                .map_err(|_| StoreRuntimeError::<D>::AccountingOverflow)?,
-            |control| {
-                construction
+                let (rows, row_bytes) = construction
+                    .build_rows(&mut *control)
+                    .map_err(map_appearance_build)?;
+                let (payloads, payload_bytes) = construction
                     .build_payloads(control)
-                    .map_err(map_appearance_build)
+                    .map_err(map_appearance_build)?;
+                let bytes = row_bytes
+                    .checked_add(payload_bytes)
+                    .ok_or(StoreRuntimeError::AccountingOverflow)?;
+                Ok((AppearanceStorage { rows, payloads }, bytes))
             },
         )
         .map_err(map_rejection)?;
-    Ok(AppearanceStorage { rows, payloads })
+    Ok(appearance)
 }
 
 fn map_appearance_build<D>(
