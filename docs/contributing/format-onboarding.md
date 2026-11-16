@@ -204,7 +204,7 @@ Scene generation; Normal/Tangent reports return that same address. Resolve it th
   attempted/completed work, invocation peak and scratch peak from the qualified original completion,
   without an intermediate dimension snapshot. Public terminal live/reservation and administrative audits, Scene-publication
   counts and evidence-member mirrors are removed; dispositions, generations and remap lengths retain
-  their own semantic facts. Use the current `typed-scene-preparation-actions/v34` contract.
+  their own semantic facts. Use the current `typed-scene-preparation-actions/v36` contract.
   Invocation errors retain their typed vocabulary/limits/runtime/finalization source chain, original
   domain when created, available detailed control and any real preparation prefix.
   Record executed qualification and measurements separately;
