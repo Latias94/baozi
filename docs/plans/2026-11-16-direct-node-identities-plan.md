@@ -1,7 +1,7 @@
 ---
 title: Construct final node identities without a retained permutation
 date: 2026-11-16
-status: in_progress
+status: complete
 ---
 
 # Construct final node identities without a retained permutation
@@ -111,12 +111,16 @@ is verified, commit only intentional paths, and do not push or publish.
 ## Executed checkpoint
 
 The complete compiler/map deletion and base-pose migration are implemented.
-Workspace2,897/six skips,29docs,strict checks,Assets145/one skip,Scene10 and
+Workspace2,897/six skips, 29 docs,strict checks,Assets145/one skip,Scene10 and
 fuzz16/all-bins/fmt pass. A real root-scan cancellation omission found by bounded
 review is fixed and reverified; all original red receipts remain. Two reversed
 32-memory source campaigns have zero qualifying gains and zero qualifying
 regressions. Retain the shared ownership/identity simplification with its explicit
 query trade; do not call it the principal cold-call repair or equivalence.
 The [implementation report](../reviews/2026-11-16-direct-node-identities.md)
-keeps absolute times and source scopes. Actual packages and current complete
-110-path/five-RSS qualification remain open. The parent goal stays active.
+keeps absolute times and source scopes. Subsequent current-source qualification
+passes ten archives/441 exact Rust members, twelve feature consumers, external eight/direct glTF eight+one skip and
+all oracles in two 110-path rounds/five RSS cases. The same three timing identities
+repeat above 3x, forty repeat above 1.2x. See the
+[complete qualification](../reviews/2026-11-16-direct-node-qualification.md).
+This implementation unit is complete; the original parent goal stays active.

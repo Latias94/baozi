@@ -20,18 +20,29 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Latest complete source authority — direct nodes, 2026-11-16:** Runtime
+`c5d79448`, normal `2394d0a5`, owns the
+[current complete qualification](../reviews/2026-11-16-direct-node-qualification.md).
+All original oracles pass in two 110-path rounds. There are 4/3 paths above 3x,
+with the same three repeating (OBJ1 Prepare file/memory,STL1 Import memory);
+STL1 Pipeline memory exceeds3x only in round one. Above 1.2x there are 42/43 paths,
+forty repeating. All five same-method RSS cases pass 3x. Ten actual archives/441
+exact Rust members, twelve feature consumers, external eight and direct glTF
+eight/one skip pass. All 937 qualification inputs match the commit. The separate
+source comparison remains neutral under its declared screen; no cold-call repair,
+equivalence or threshold relaxation follows. R10/U9 and the parent goal remain active.
+
 **Direct final node identities, 2026-11-16:** The
 [node refactor](../reviews/2026-11-16-direct-node-identities.md) removes the BFS
 compiler and all incoming domain maps, uses checked local final IDs and actual
 adjacency, and explicitly migrates base-pose query storage/work. Final workspace
-2,897/six skips,29docs,strict/consumer/fuzz checks pass after a real bounded-root
-control review fix. Two reversed32-memory comparisons have zero qualifying
+2,897/six skips, 29 docs,strict/consumer/fuzz checks pass after a real bounded-root
+control review fix. Two reversed 32-memory comparisons have zero qualifying
 improvements/regressions; no principal first-call gain or equivalence is claimed.
-Current actual packages and complete110/five-RSS qualification remain open.
-R10/U9 and the original goal remain active; baseline39bda189 below is still the
-latest complete authority.
+Current actual packages and complete 110-path/five-RSS qualification have run under
+the new source authority above, with the timing failures explicitly retained. R10/U9 and the original goal remain active.
 
-**Latest complete source authority — discovery-binding qualification, 2026-11-16:**
+**Historical complete source authority — discovery-binding qualification, 2026-11-16:**
 Runtime `39bda189`, normal `ae5f1b8b`, owns
 [new current qualification](../reviews/2026-11-16-prepare-discovery-qualification.md):
 all original oracles pass in two 110-path rounds, with the same three >3x
@@ -99,8 +110,8 @@ and unachieved.
 second periodic counters, three descriptor wrappers and the duplicate public interval constant.
 The same Operation owns weighted debt, actual admission/completion and bounded cancellation.
 Real-executor tests explicitly cover node/profile semantic-versus-unobserved-control ordering,
-exact prefixes, physical release and zero publication. Workspace2,886/six skips,29docs, strict
-checks, Assets145/one skip, Scene10 and fuzz16/bins pass. Two reversed32-memory-path comparisons
+exact prefixes, physical release and zero publication. Workspace2,886/six skips, 29 docs, strict
+checks, Assets145/one skip, Scene10 and fuzz16/bins pass. Two reversed 32-memory-path comparisons
 pass every oracle, with one qualifying GLB32 Extract decrease and zero qualifying regressions;
 the extraction implementation is unchanged and the effect is unattributed. OBJ1 Prepare is
 31.5205/37.2915us versus Assimp5.0205/6.0000; STL1 Import76.8960/72.5415 versus14.7500/16.0625.
@@ -197,7 +208,7 @@ three repeated small-model timing failures against that gate.
 actual-row tightening at fresh entry as well as edits, then deletes independent domain Work
 predictions, cumulative work subtraction, relation-work preflights and edit post-checks. Real
 factory forecasts/exhaustion, shape/capacity/source/semantic checks and public selection metrics
-remain. Budget denial retains its original typed Ledger detail. Workspace2,881/six skips,29docs,
+remain. Budget denial retains its original typed Ledger detail. Workspace2,881/six skips, 29 docs,
 strict checks, Assets145/one skip, Scene10, fuzz16/bins and937 frozen inputs pass. Zero/exact/
 one-short and nonzero-prefix runtime tests pass. Two reversed32-path comparisons establish zero
 repeated gains or regressions. Current paired memory OBJ1 Prepare35.5210/35.6670us versus
@@ -248,14 +259,14 @@ tables before choosing any further capture. Parent goal remains active and unach
 independent global producer/frame/pending protocol across all four actual hosts, unused raw
 callback variants, duplicate invocation-part builders and the now-impossible publication Ledger
 wrapper. Real attempted/completed limits, factory forecasts, event tightening, first cause,
-control and physical/edit ownership remain. Workspace2,882/six skips,29docs, strict checks,
+control and physical/edit ownership remain. Workspace2,882/six skips, 29 docs, strict checks,
 Assets145/one skip, Scene10, fuzz16/bins, ten actual archives/441Rust members and937 frozen inputs
 pass. Two reversed32-path source comparisons establish zero repeated gains and zero regressions.
 Both complete110 rounds pass all oracles;43/39 exceed1.2x with37repeating, and4/3 exceed3x with
 the same three repeated small-model failures. Current memory OBJ1 Prepare39.4165/38.9375us versus
 5.7295/5.6040; STL1 Import73.1040/80.6875 versus15.5835/14.9160; Grid128 Pipeline10429.6460/
 10373.1250 versus8689.3540/8861.9585; GLB32 Import322.7920/318.7500 versus161.2290/162.1875;
-OBJ16384 Extract42.6040/42.3125 versus186.0835/186.5835. Five whole-child RSS cases pass3x;
+OBJ16384 Extract42.6040/42.3125 versus186.0835/186.5835. Five whole-child RSS cases pass 3x;
 GLB32/STL1024 remain above1.2x. Smaller binary size and nominal STL medians do not establish a
 source-paired speedup. Two further closed readers find no new complete empty-domain or forecast
 deletion candidate, and no new runtime experiment follows from those negative results. The
@@ -265,14 +276,14 @@ bounded unit is complete; the parent timing goal remains active.
 [compact Import result](../reviews/2026-11-16-compact-import-resource-usage.md) deletes full
 dimension snapshots, their compulsory backing and duplicate completion branches. Import and edits
 retain the same original four resource facts, actual live budgets, typed failures, source/precision,
-Validate/DraftBuilt, final control and physical owners. Workspace2,900/six skips,29docs, strict
+Validate/DraftBuilt, final control and physical owners. Workspace2,900/six skips, 29 docs, strict
 workspace/consumer checks, Assets145/one skip, Scene10, fuzz16/bins, ten actual archives/441Rust
 members and937 frozen inputs pass. Two reversed32-path comparisons have zero repeated gains or
 regressions. Both original110 rounds pass all oracles;47/47 exceed1.2x and4/3 exceed3x, with three
 repeated identities: OBJ1 Prepare file/memory and STL1 memory Import. Memory OBJ1 Prepare is
 38.2505/39.6875us versus5.5205/5.7090; STL1 Import88.6665/96.3960 versus18.3545/16.6875;
 Grid128 Pipeline10440.1875/10568.6045 versus8740.5630/8830.2290; GLB32 Import325.1460/337.8330
-versus157.0625/162.3750. Five same-method RSS cases pass3x, with GLB32/STL1024 still above1.2x.
+versus157.0625/162.3750. Five same-method RSS cases pass 3x, with GLB32/STL1024 still above1.2x.
 Keep this interface/ownership reduction without claiming it fixes the principal latency gap.
 The parent goal and timing acceptance remain unfinished.
 
@@ -292,12 +303,12 @@ old kernel behind a second path. Do not repeat rejected noquota/catch/layout/PGO
 removes storage admission and attribution only when a closed inline value has no backing or
 shared header. A real zero-backing construction no longer fails by allocating unnecessary
 shared-ledger administration; actual backing, mutable scratch, work/control and candidate origin
-keep their original rules. Workspace2,903/six skips,29docs, strict checks, independent consumers,
+keep their original rules. Workspace2,903/six skips, 29 docs, strict checks, independent consumers,
 ten actual archives/441Rust members and937 frozen inputs pass. Both reversed32-path comparisons
 have zero repeated gains or regressions. The two complete110 rounds pass all oracles, with47/46
-above1.2x and5/5above3x; the same four small-model identities repeat. Current OBJ1 memory
+above1.2x and5/5above 3x; the same four small-model identities repeat. Current OBJ1 memory
 Prepare is38.4995/39.1245us versus5.4165/5.5210; STL1 Import90.2085/90.9165us versus
-18.5210/16.1040. Five same-method RSS cases pass3x; GLB32/STL1024 remain above1.2x.
+18.5210/16.1040. Five same-method RSS cases pass 3x; GLB32/STL1024 remain above1.2x.
 Two new bounded readers establish no new major removable stage: OBJ Prepare is independent of
 Import startup, and STL numerical values are decoded/finite-checked once. Their smaller borrowing,
 fixed-graph-policy and writer-local relation options are unpriced simplifications, not established
@@ -334,9 +345,9 @@ gains and one repeated regression: OBJ16384 Extract42.4165/44.229→53.8535/53.0
 versus contemporary Assimp187.396/183.875us. Its specific user-execution cause remains
 unresolved after input/linked-loop checks and276 matched CPU/fault observations; retain the
 ownership repair as an explicit product tradeoff, without claiming a fixed regression.
-Workspace2890/six skips,29docs, strict checks, independent consumers,10archives/441Rust
+Workspace2890/six skips, 29 docs, strict checks, independent consumers,10archives/441Rust
 members and937 frozen inputs pass. Both original110 rounds pass every oracle, with41/43
-above1.2x and six above3x. All five RSS ratios pass. Current memory OBJ1 Prepare is
+above1.2x and six above 3x. All five RSS ratios pass. Current memory OBJ1 Prepare is
 38.792/38.1255us versus5.8125/5.479; STL1 Import84.4795/80.1875 versus16.3535/15.6875.
 The parent goal remains active; the full export retains every absolute value and limitation.
 
@@ -350,10 +361,10 @@ failure order. All 384 before/after operations preserve literal fields, payload 
 generation and reports. Subsequent M8192 calls fall 1199/1198 to544.5/571.833 us;
 actions become7M+30 and peak1,573,948 B. Descriptors still rebuild and remain O(M).
 This is a common representation repair, with real fresh-name owner cost, not a tiny-model fix.
-Current qualification passes2,889 workspace tests/six skips,29docs, strict checks,
+Current qualification passes2,889 workspace tests/six skips, 29 docs, strict checks,
 independent consumers and10archives/440 exact Rust members. Two ordinary24-path pairs
 have no repeated gains/regressions; both complete110 rounds pass every oracle with43/45
-above1.2x and the same four above3x. All five RSS cases pass. Current OBJ1 memory Prepare
+above1.2x and the same four above 3x. All five RSS cases pass. Current OBJ1 memory Prepare
 is38.5/35.5005us versus5.458/4.896; STL1 Import90.729/91.146 versus17.8335/18.4585.
 The original active goal remains unfinished.
 
@@ -649,7 +660,7 @@ format specialization. Two supplemental nonindexed GLB1024 rounds reduce Prepare
 936.2495/890.4995→392.9165/435.1245us, with two repeated gains and no regressions.
 The six original OBJ1 endpoints have neither a repeated gain nor regression.
 
-Fresh integrated qualification passes2902workspace tests/six skips,29docs,
+Fresh integrated qualification passes2902workspace tests/six skips, 29 docs,
 350Postprocess/two skips,145assets/one skip,9Scene,16fuzz-library, all fuzz bins,
 strict workspace/assets lint,1.100workspace-library lint and formatting.
 Twelve actual archive feature consumers, independent8 and glTF8/one skip pass;
@@ -691,7 +702,7 @@ consumers, independent8 and glTF8/one skip. Ten archives match446Rust members.
 Both complete110 rounds pass all oracles. Current OBJ16384 Import is
 2446.7915/2413.8545us versus2417.333/2383.938; OBJ1 Prepare remains
 41.938/42.771 versus4.9165/4.5835. Both rounds retain the same16historical
-over3identities;41repeat above1.2. All five whole-child RSS cases pass3x.
+over3identities;41repeat above1.2. All five whole-child RSS cases pass 3x.
 
 [Current preparation CPU attribution](../reviews/2026-11-14-preparation-residual-cpu.md)
 separates three causes: small-scene fixed/first-use cost; single1024-face
@@ -728,13 +739,13 @@ is below its IQR; zero repeated qualified wins are claimed. Twelve independent
 shape-control lanes have zero repeated regressions. Retain the concrete binding
 as a design improvement; the original measurement rule stays.
 
-Full qualification passes2902workspace/six skips,29docs, all strict
+Full qualification passes2902workspace/six skips, 29 docs, all strict
 workspace/assets/stable1.100library lint, consumers145/9/16, twelve offline
 feature consumers, independent8 and glTF8/one skip. Ten archives match446Rust
 members. Both original110 rounds pass all oracles; the same16historical paths
-remain above3x and40above1.2 in both. Current OBJ16384 Import is
+remain above 3x and40above1.2 in both. Current OBJ16384 Import is
 2488.542/2506.271us versus2406.8335/2409.3125; OBJ1 Prepare41.2705/41.5835
-versus4.6245/4.854. Five whole-child RSS cases pass3x. The full goal remains open.
+versus4.6245/4.854. Five whole-child RSS cases pass 3x. The full goal remains open.
 The next bounded mathematical experiment may change only the existing zero-term
 determinant guard after a bit-equivalence audit, including an explicit
 all-six-nonzero fallback control. It is not implemented in this checkpoint.

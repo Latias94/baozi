@@ -98,8 +98,8 @@ than assuming either file IDs or BFS storage IDs.
 Reference is normal ae5f1b8b from production 39bda189. Candidate is normal SHA-256
 `2394d0a5e7fe1d95bbe2f4eaf46dd15bf3810f112dfc8658346ca04c1c36d630`,
 5,508,736 bytes, 16,368 bytes smaller. File size is not an executed-page or latency
-claim. Keep Rust1.95 O3/ThinLTO/CGU1/System/unwind, original corpus/endpoint clocks,
-fields, normal policy, billion-unit allowance and Assimp6.0.6 F32/F64 controls.
+claim. Keep Rust 1.95 O3/ThinLTO/CGU1/System/unwind, original corpus/endpoint clocks,
+fields, normal policy, billion-unit allowance and Assimp 6.0.6 F32/F64 controls.
 Each campaign retains twenty fresh workers after three excluded warmups per
 engine/path; reverse source order in round two. Every original model/precision
 oracle passes in all four 32-path reports. All agents/builds/tests/traces and
@@ -125,9 +125,10 @@ is not supported by this result. The separate
 different scaling issue that does not execute for the one-primitive endpoint.
 
 Retain the independently justified identity/ownership simplification with these
-explicit public tradeoffs and measured limits. Current complete 110-path/RSS and
-actual-archive authority still belongs to baseline39bda189 until new qualification
-is executed. Parent R10/U9 and every original requirement remain active; the
+explicit public tradeoffs and measured limits. At this implementation checkpoint,
+complete authority still belongs to baseline 39bda189. Subsequent [current-source qualification](2026-11-16-direct-node-qualification.md)
+covers committed c5d79448 with new actual archives, two 110-path rounds and five RSS
+cases. It retains the same three repeated timing failures. Parent R10/U9 and every original requirement remain active; the
 1.2x aspiration and principal cold-call difference are not achieved by this unit.
 Local direct-node-identities-20261116 artifacts preserve all red/green receipts,
 source freezes, normal binary association, review closure and complete raw paired
