@@ -1,6 +1,6 @@
 use std::{fmt, ops::Range};
 
-use baozi_core::{__scene_integration::integration::SceneGeometrySelectionEvidence, PrimitiveId};
+use baozi_core::PrimitiveId;
 use thiserror::Error;
 
 /// A generation- and mesh-qualified source vertex endpoint.
@@ -32,74 +32,46 @@ pub enum TriangulationRemapError {
     OutOfRange,
 }
 
-/// A direct triangulation's complete input-to-final Corner/Face relation.
+/// A lowered target's complete input-to-final Corner/Face relation.
 ///
-/// The actual rooted evidence store is owned here, independently of either Scene. Borrowing this
-/// value borrows the operation's retained origins; no intermediate Scene generation is invented.
-pub struct TriangulationRemap {
-    preparation: crate::GeometryPreparationReport,
+/// The owning geometry report retains the origins independently of either Scene. This borrowed
+/// view never invents an intermediate generation and can accompany other actual field effects.
+#[derive(Clone, Copy)]
+pub struct TriangulationRemap<'a> {
+    target: crate::PreparedPrimitiveReport<'a>,
 }
 
-impl TriangulationRemap {
-    pub(crate) const fn selected(evidence: SceneGeometrySelectionEvidence) -> Self {
-        Self {
-            preparation: crate::GeometryPreparationReport::new(evidence),
-        }
-    }
-
-    /// Actual selected transaction effects backing this retained origin relation.
-    pub const fn preparation(&self) -> &crate::GeometryPreparationReport {
-        &self.preparation
+impl<'a> TriangulationRemap<'a> {
+    pub(crate) const fn new(target: crate::PreparedPrimitiveReport<'a>) -> Self {
+        Self { target }
     }
 
     pub fn input_target(&self) -> PrimitiveId {
-        self.preparation
-            .evidence
-            .target(0)
-            .expect("published lowering target")
-            .input_target()
+        self.target.input_target()
     }
     pub fn output_target(&self) -> PrimitiveId {
-        self.preparation
-            .evidence
-            .target(0)
-            .expect("published lowering target")
-            .output_target()
+        self.target.output_target()
     }
 
     /// Returns one source corner ordinal for every output corner, in triangle order.
-    pub fn source_corner_origins(&self) -> &[u32] {
-        self.preparation
-            .evidence
-            .target(0)
-            .expect("published lowering target")
-            .corner_origins()
+    pub fn source_corner_origins(&self) -> &'a [u32] {
+        self.target
+            .source_corner_origins()
             .expect("published origins")
     }
 
     /// Returns source-face output-triangle prefix offsets, including both endpoints.
-    pub fn source_face_triangle_offsets(&self) -> &[u32] {
-        self.preparation
-            .evidence
-            .target(0)
-            .expect("published lowering target")
-            .face_offsets()
+    pub fn source_face_triangle_offsets(&self) -> &'a [u32] {
+        self.target
+            .source_face_triangle_offsets()
             .expect("published offsets")
     }
 
     pub fn source_corner_count(&self) -> u32 {
-        self.preparation
-            .evidence
-            .target(0)
-            .expect("published lowering target")
-            .source_corner_count()
+        self.target.source_corner_count()
     }
     pub fn vertex_count(&self) -> u32 {
-        self.preparation
-            .evidence
-            .target(0)
-            .expect("published lowering target")
-            .vertex_count()
+        self.target.vertex_count()
     }
 
     /// Triangulation preserves all vertex values and their order; no vertex is added or removed.
@@ -107,9 +79,12 @@ impl TriangulationRemap {
         true
     }
 
-    /// Authored fields, including normals/tangents, are preserved by their source domain origins.
-    pub const fn preserves_source_fields(&self) -> bool {
-        true
+    /// Whether existing source fields survive through their domain origins.
+    /// Adding a previously absent field does not replace or remove an authored value.
+    pub fn preserves_source_fields(&self) -> bool {
+        !self.target.replaced_authored_normals()
+            && !self.target.replaced_authored_tangents()
+            && !self.target.removed_tangents()
     }
 
     /// Bounds are affected; this declaration does not assert that a bounds cache exists.
@@ -192,7 +167,7 @@ impl TriangulationRemap {
     }
 }
 
-impl fmt::Debug for TriangulationRemap {
+impl fmt::Debug for TriangulationRemap<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("TriangulationRemap")

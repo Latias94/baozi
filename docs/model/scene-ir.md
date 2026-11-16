@@ -346,25 +346,30 @@ for a changed candidate.
 
 ## Edits and Remaps
 
-Every edit operation declares its read sets, write sets, invalidation sets, remap obligations, and
-structural loss classes. It builds only affected replacements and validates affected postconditions in
-a private candidate state. Final commit still runs complete central validation.
+Direct operations borrow `&mut ValidatedScene`, build affected replacements and qualify their
+actual destination relations in a private candidate. Accepted changed completion publishes at
+most one final generation. Every selected output target receives that generation, including
+targets whose own geometry was unchanged. Unchanged results and all returned errors preserve the
+caller's original Scene and generation. Failed private candidates expose no output or remap.
 
-Each passing private step receives a distinct generation token. Final commit publishes the last
-passing step token together with the only new validation proof. A successful report contains ordered
-per-step remaps and composed input-to-final remaps. Remaps are relations:
+The nongeneric `PostProcessReport::outcome()` distinguishes `Unchanged`,
+`Geometry(GeometryPreparationReport)` and `SpaceConversion(SpaceConversionReport)`. Operation,
+resource, generation and disposition facts remain common report methods. All geometry entries
+use one owned preparation report, whose borrowed target rows describe actual optional generated
+Normal/Tangent IDs, Normal mode, authored-field replacements and Tangent removal. Removed metadata
+is an aggregate preparation count. A Normal request that changes only Tangents is a changed
+`Geometry` result. Report evidence and typed error source chains survive source/runtime destruction.
 
-- deletion maps one old identity to none;
-- splitting maps one old identity to ordered new identities;
-- merging maps ordered old identities to one new identity; and
-- generated identities have no old identity and carry derivation provenance.
-
-Vertex, corner, face, and instance domains follow the same contract. A vertex, corner, or face
-endpoint is exactly `(PrimitiveId, domain_index)`; `PrimitiveId` supplies the generation,
-logical-mesh owner, and primitive-local index. An instance-domain endpoint is exactly the owning
-generation-qualified `MeshInstanceId`. A topology-changing operation must remap all present
-affected-domain attributes or fail. Failed private candidates publish neither scene nor remap
-evidence.
+A lowered target lends `TriangulationRemap<'_>` with report-owned Corner origins and Face offsets.
+Corner origins include repeated images; Face offsets include empty ranges. The four mapping queries
+check generation, primitive owner and range on `(PrimitiveId, domain_index)` endpoints.
+Slices borrow the report and remain usable after Scene destruction while the report lives.
+Direct triangulation preserves authored fields and source precision; combined field preservation
+follows actual replacement/removal flags. Adding an absent field preserves existing source values.
+A topology change must transport every
+supported affected-domain attribute or reject unsupported present data. Current direct operations
+do not expose per-step generations or general multi-step remap composition. See
+[ADR 0032](../adr/0032-postprocess-remap-and-derived-data-contract.md#remap-contract).
 
 ## Source Identity, Provenance, and Metadata
 
@@ -388,8 +393,8 @@ The intended public workflow is progressive:
 1. submit an import request;
 2. inspect the validated scene through report read views;
 3. iterate logical meshes, primitives, instances, and typed attributes;
-4. optionally compile and execute a postprocess plan; and
-5. consume the new validated generation together with diagnostics, losses, statistics, and remaps.
+4. optionally invoke explicit postprocess operations; and
+5. consume the current validated generation together with its report's actual outcome and remaps.
 
 Callers do not manipulate proof constructors, ledgers, backend models, or raw collection indices for
 that workflow. The pre-release breaking cutover keeps one canonical v1 vocabulary. Obsolete prototype

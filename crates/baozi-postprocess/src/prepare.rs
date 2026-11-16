@@ -579,51 +579,25 @@ fn report_for(
     resources: PostProcessResourceEvidence,
     evidence: Option<baozi_core::__scene_integration::integration::SceneGeometrySelectionEvidence>,
 ) -> PostProcessReport {
-    match invocation {
-        Invocation::Preparation => PostProcessReport::preparation(
+    let operation = match invocation {
+        Invocation::Preparation => crate::PostProcessOperation::PrepareTriangles {
             input_generation,
             options,
-            output_generation,
-            resources,
-            evidence.map(GeometryPreparationReport::new),
-        ),
-        Invocation::Triangulation(target) => PostProcessReport::triangulation(
-            target,
-            output_generation,
-            resources,
-            evidence.map(crate::TriangulationRemap::selected),
-        ),
-        Invocation::Normals(target, options) => match evidence {
-            Some(evidence)
-                if evidence
-                    .target(0)
-                    .is_some_and(|t| t.normal_attribute().is_some()) =>
-            {
-                PostProcessReport::normals(
-                    target,
-                    options,
-                    output_generation,
-                    resources,
-                    Some(crate::NormalGenerationReport::selected(evidence)),
-                )
-            }
-            Some(evidence) => PostProcessReport::normal_preparation(
-                target,
-                options,
-                output_generation,
-                resources,
-                GeometryPreparationReport::new(evidence),
-            ),
-            None => PostProcessReport::normals(target, options, output_generation, resources, None),
         },
-        Invocation::Tangents(target, options) => PostProcessReport::tangents(
-            target,
-            options,
-            output_generation,
-            resources,
-            evidence.map(crate::TangentGenerationReport::selected),
-        ),
-    }
+        Invocation::Triangulation(target) => crate::PostProcessOperation::Triangulate { target },
+        Invocation::Normals(target, options) => {
+            crate::PostProcessOperation::GenerateNormals { target, options }
+        }
+        Invocation::Tangents(target, options) => {
+            crate::PostProcessOperation::GenerateTangents { target, options }
+        }
+    };
+    PostProcessReport::geometry(
+        operation,
+        output_generation,
+        resources,
+        evidence.map(GeometryPreparationReport::new),
+    )
 }
 
 fn failure(e: PreparationFailure, invocation: Invocation) -> PostProcessRunError {
@@ -823,7 +797,7 @@ mod work_budget_tests {
                 result.disposition(),
                 crate::PostProcessRunDisposition::Changed
             );
-            assert_eq!(result.geometry_preparation().unwrap().len(), 1);
+            assert_eq!(crate::test_fixtures::geometry(&result).len(), 1);
             let resources = result.resources();
             assert!(
                 resources.attempted_work_actions()
@@ -888,8 +862,8 @@ mod work_budget_tests {
                 assert!(actual.matches_scene(&scene));
                 assert_eq!(actual.resources().attempted_work_actions(), completed_work);
                 assert_eq!(actual.resources().consumed_work_actions(), completed_work);
-                let expected = report.geometry_preparation().unwrap().target(0).unwrap();
-                let actual = actual.geometry_preparation().unwrap().target(0).unwrap();
+                let expected = crate::test_fixtures::geometry(&report).target(0).unwrap();
+                let actual = crate::test_fixtures::geometry(&actual).target(0).unwrap();
                 assert_eq!(
                     actual.source_corner_origins(),
                     expected.source_corner_origins()

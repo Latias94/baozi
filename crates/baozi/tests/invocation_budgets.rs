@@ -2,7 +2,8 @@
 
 use baozi::postprocess::{
     ExistingNormals, NormalMode, NormalOptions, PostProcessBudgets, PostProcessControl,
-    PostProcessRunDisposition, TrianglePreparationOptions, prepare_scene_triangles,
+    PostProcessOutcome, PostProcessRunDisposition, TrianglePreparationOptions,
+    prepare_scene_triangles,
 };
 use baozi::{
     AssetPath, ImportConfigOverlay, ImportOperationControl, ImportRequest, ImportRequestLayer,
@@ -58,7 +59,9 @@ fn retained_edit_reports_do_not_reuse_the_import_budget_as_a_lifetime_quota() {
     assert_eq!(scene.meshes().next().unwrap().primitives().count(), 1);
     drop(scene);
     for report in &reports {
-        let preparation = report.geometry_preparation().unwrap();
+        let PostProcessOutcome::Geometry(preparation) = report.outcome() else {
+            panic!("retained normal replacement must report geometry");
+        };
         assert_eq!(preparation.len(), 1);
         let normals = preparation.target(0).unwrap();
         assert_eq!(

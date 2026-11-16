@@ -3,15 +3,15 @@ use std::sync::Arc;
 use baozi::{
     AnimationTarget, AssetPath, AttributeData, AttributeDomain, AttributeElement,
     AttributeSemanticRef, Axis, DiagnosticSeverity, EntityMetadataOwner, FrontFaceWinding,
-    GltfImportOptions, GltfSceneSelection, Handedness, ImportConfigOverlay,
-    ImportOperationControl, ImportRequest, ImportRequestLayer, Importer, Mat4, MaterialAssignment,
-    MemoryAssetIo, MorphDeltaSemantic, OptionCompileLimits, SourceIdentityRef, SourceObjectKind,
+    GltfImportOptions, GltfSceneSelection, Handedness, ImportConfigOverlay, ImportOperationControl,
+    ImportRequest, ImportRequestLayer, Importer, Mat4, MaterialAssignment, MemoryAssetIo,
+    MorphDeltaSemantic, OptionCompileLimits, SourceIdentityRef, SourceObjectKind,
     SourceObjectLocatorRef, SourceScopeSelectionOutcome, SourceScopeSelectionRequest, TargetSpace,
     TopologyKind, ValidatedScene,
     postprocess::{
-        NormalMode, NormalOptions, NormalOrientation, PostProcessControl, PostProcessRunError,
-        SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions, convert_scene_space,
-        generate_normals, list_vertices, prepare_triangles,
+        NormalMode, NormalOptions, NormalOrientation, PostProcessControl, PostProcessOutcome,
+        PostProcessRunError, SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions,
+        convert_scene_space, generate_normals, list_vertices, prepare_triangles,
     },
 };
 use baozi_asset_consumer::{
@@ -605,9 +605,10 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
         )?;
         assert_ne!(scene.generation(), old_generation);
         assert!(scene.node(old_first).is_err());
-        let preparation = prepared
-            .geometry_preparation()
-            .ok_or("missing selected preparation")?;
+        let preparation = match prepared.outcome() {
+            PostProcessOutcome::Geometry(preparation) => preparation,
+            _ => return Err("missing selected preparation".into()),
+        };
         assert_eq!(preparation.geometry_reconstruction_count(), 1);
         let target = preparation.target(0).ok_or("missing selected target")?;
         assert_eq!(target.input_target(), input_target);

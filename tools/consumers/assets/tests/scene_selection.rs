@@ -2,9 +2,8 @@ use std::sync::Arc;
 
 use baozi::{
     AssetPath, GltfImportOptions, GltfSceneSelection, ImmutableMemoryAssetIo, ImportCause,
-    ImportConfigOverlay, ImportEvidence, ImportOperationControl, ImportPlan,
-    ImportPreset, ImportRequest, ImportRequestLayer, Importer, OptionCompileLimits,
-    ResourceLimitsOverlay,
+    ImportConfigOverlay, ImportEvidence, ImportOperationControl, ImportPlan, ImportPreset,
+    ImportRequest, ImportRequestLayer, Importer, OptionCompileLimits, ResourceLimitsOverlay,
     SourceObjectKind, SourceScopeEntityKind, SourceScopeSelectionOutcome,
     SourceScopeSelectionRequest, TopologyKind,
 };

@@ -14,12 +14,12 @@ pub use normal_policy::{NormalIntent, NormalPolicyCause, NormalPolicyFailure};
 use std::{path::Path, time::Instant};
 
 use baozi::{
-    AssetIo, AssetPath, Axis, FrontFaceWinding, Handedness, ImportConfigOverlay,
-    ImportEvidence, ImportOperationControl, ImportRequest, ImportRequestLayer, Importer,
-    OptionCompileLimits, ResourceLimitsOverlay, TargetSpace,
+    AssetIo, AssetPath, Axis, FrontFaceWinding, Handedness, ImportConfigOverlay, ImportEvidence,
+    ImportOperationControl, ImportRequest, ImportRequestLayer, Importer, OptionCompileLimits,
+    ResourceLimitsOverlay, TargetSpace,
     postprocess::{
-        NormalOrientation, PostProcessBudgets, PostProcessControl, PostProcessReport,
-        SpaceConversionOptions, TrianglePreparationOptions, convert_scene_space,
+        NormalOrientation, PostProcessBudgets, PostProcessControl, PostProcessOutcome,
+        PostProcessReport, SpaceConversionOptions, TrianglePreparationOptions, convert_scene_space,
         prepare_scene_triangles,
     },
 };
@@ -127,9 +127,10 @@ pub fn process(io: &dyn AssetIo, source: AssetPath, options: Options) -> Result<
         PostProcessControl::default(),
     )?;
     record(&mut metrics, &report);
-    metrics.selected_geometry_reconstructions = report
-        .geometry_preparation()
-        .map_or(0, |report| report.geometry_reconstruction_count());
+    metrics.selected_geometry_reconstructions = match report.outcome() {
+        PostProcessOutcome::Geometry(preparation) => preparation.geometry_reconstruction_count(),
+        PostProcessOutcome::Unchanged | PostProcessOutcome::SpaceConversion(_) => 0,
+    };
     drop(report);
     let report = convert_scene_space(
         &mut scene,

@@ -5,8 +5,8 @@ use baozi::{
     MaterialAssignment, MemoryAssetIo, SourceObjectKind, SourceObjectLocatorRef, TargetSpace,
     TopologyKind, ValidatedScene,
     postprocess::{
-        PostProcessControl, PostProcessRunDisposition, SpaceConversionOptions, convert_scene_space,
-        list_vertices,
+        PostProcessControl, PostProcessOutcome, PostProcessRunDisposition, SpaceConversionOptions,
+        convert_scene_space, list_vertices,
     },
 };
 use baozi_asset_consumer::{ApplicationAsset, Result};
@@ -426,12 +426,11 @@ fn exercise_influence_sets(sets: usize) -> Result<()> {
     assert_eq!(conversion.disposition(), PostProcessRunDisposition::Changed);
     assert_ne!(scene.generation(), generation);
     assert!(conversion.matches_scene(&scene));
-    assert!(
-        conversion
-            .space_conversion_effects()
-            .ok_or("missing conversion effects")?
-            .reverses_triangle_winding()
-    );
+    let effects = match conversion.outcome() {
+        PostProcessOutcome::SpaceConversion(effects) => effects,
+        _ => return Err("missing conversion effects".into()),
+    };
+    assert!(effects.reverses_triangle_winding());
     assert_scene(&scene, sets, &weights, &CONVERTED_INDICES)?;
     let converted = ApplicationAsset::from_scene(&scene)?;
     drop(scene);

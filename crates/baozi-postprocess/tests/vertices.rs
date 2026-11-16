@@ -1,3 +1,5 @@
+mod common;
+
 use baozi_core::{
     AttributeData, AttributeElement, AttributeSemanticRef, MorphDeltaSemantic, PrimitiveRef,
     SceneEntityKind, SceneLookupError, SceneSnapshotLimits, TopologyKind, Vec3,

@@ -114,7 +114,8 @@ transaction:
 ```rust
 use baozi::{AttributeDomain, Importer};
 use baozi::postprocess::{
-    NormalOptions, PostProcessControl, TrianglePreparationOptions, prepare_triangles,
+    NormalOptions, PostProcessControl, PostProcessOutcome, TrianglePreparationOptions,
+    prepare_triangles,
 };
 
 let import = Importer::new()?.read_bytes(
@@ -133,13 +134,22 @@ let report = prepare_triangles(
     PostProcessControl::default(),
 )?;
 assert!(report.matches_scene(&scene));
-let preparation = report.geometry_preparation().unwrap();
+let PostProcessOutcome::Geometry(preparation) = report.outcome() else {
+    unreachable!("the polygon requires triangle preparation");
+};
 assert_eq!(preparation.geometry_reconstruction_count(), 1);
 let target = preparation.target(0).unwrap().output_target();
 assert_eq!(scene.primitive(target)?.normals(AttributeDomain::Vertex).unwrap().len(), 4);
 ```
 
 Import evidence retains its original generation; the postprocess report identifies the output.
+The nongeneric `PostProcessReport` exposes `outcome()` as `Unchanged`,
+`Geometry(GeometryPreparationReport)`, or `SpaceConversion(SpaceConversionReport)`.
+All geometry operations use one owned preparation report. Its borrowed target rows describe actual
+effects: optional `normal_mode()` and generated Normal/Tangent Attribute IDs, authored-field
+replacement flags and Tangent removal. Preserving a Normal while generating a Tangent is a changed
+`Geometry` outcome with no generated Normal ID or mode. Removed metadata is counted for the whole
+selection by `GeometryPreparationReport::removed_metadata_entries()`.
 Generated Smooth normals can use Vertex or Corner rows according to the actual indexed domain
 and smoothing groups. Read the field's domain when selecting it for a later standalone Tangent
 operation; combined preparation uses the generated field directly.
@@ -151,8 +161,11 @@ failure, cancellation, or exhausted `PostProcessBudgets` preserve the original S
 final-generation IDs for every selected target, including unchanged targets in a mixed request.
 Lowering preserves exact strip/fan assembly and polygon Corner/Face origins. Triangulation rejects malformed or
 numerically unresolved polygons. Its report owns the actual Corner/Face relation independently of
-either Scene. Triangles still retain separate attribute domains; this operation does not produce a
-vertex buffer. The `triangle_vertices` reader described below supplies their draw-order tuples.
+either Scene. A lowered target's `triangulation_remap()` borrows that relation with checked
+generation, owner and range queries; its slices borrow the report and remain usable after Scene
+destruction while the report lives. Triangles still retain separate attribute domains; this
+operation does not produce a vertex buffer. The `triangle_vertices` reader described below supplies
+their draw-order tuples.
 
 Normal generation preserves authored normals by default. `ExistingNormals::Replace` explicitly
 replaces them, and `TangentPolicy::Remove` authorizes deleting invalidated tangents and their

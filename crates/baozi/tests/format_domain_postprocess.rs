@@ -1,8 +1,8 @@
 #![cfg(all(feature = "format-ply", feature = "postprocess"))]
 
 use baozi::postprocess::{
-    PostProcessControl, PostProcessRunDisposition, PostProcessRunError, PrimitiveCorner,
-    PrimitiveFace, TriangulationCause, list_vertices, triangulate_primitive,
+    PostProcessControl, PostProcessOutcome, PostProcessRunDisposition, PostProcessRunError,
+    PrimitiveCorner, PrimitiveFace, TriangulationCause, list_vertices, triangulate_primitive,
 };
 use baozi::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, ImportReport, Importer,
@@ -298,7 +298,10 @@ fn ply_triangulation_duplicates_face_fields_and_maps_corner_seams_without_changi
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
-    let remap = report.triangulation_remap().unwrap();
+    let PostProcessOutcome::Geometry(geometry) = report.outcome() else {
+        panic!("changed triangulation must report geometry");
+    };
+    let remap = geometry.target(0).unwrap().triangulation_remap().unwrap();
     assert_eq!(remap.input_target(), target);
     assert_eq!(remap.source_face_triangle_offsets(), &[0, 2, 3]);
     let primitive = scene.primitive(remap.output_target()).unwrap();

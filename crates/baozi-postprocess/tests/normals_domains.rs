@@ -57,9 +57,13 @@ fn compact_smooth_normals_feed_combined_and_later_tangents() {
         .unwrap();
         assert!(normals.matches_scene(&scene));
         assert!(!import.matches_scene(&scene));
-        assert_eq!(normals.normal_generation().unwrap().input_target(), input);
+        assert_eq!(common::first_target(&normals).input_target(), input);
+        assert_eq!(
+            common::first_target(&normals).normal_mode(),
+            Some(baozi_postprocess::NormalMode::Smooth)
+        );
         if !combined {
-            let target = normals.normal_generation().unwrap().output_target();
+            let target = common::first_target(&normals).output_target();
             let tangents = generate_tangents(
                 &mut scene,
                 target,
@@ -88,7 +92,7 @@ fn compact_smooth_normals_feed_combined_and_later_tangents() {
         };
         assert_eq!(values, [1.0, 0.0, 0.0, 1.0].repeat(6));
         drop(scene);
-        assert_eq!(normals.normal_generation().unwrap().input_target(), input);
+        assert_eq!(common::first_target(&normals).input_target(), input);
     }
 }
 

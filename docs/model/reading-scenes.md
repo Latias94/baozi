@@ -112,13 +112,39 @@ SceneSpace. To reflect or change whole-Scene winding, first lower any polygons/s
 need it, then call `convert_scene_space`; that conversion transports the generated fields and
 Corner tuples together.
 
-For a changed selection, `report.geometry_preparation().targets()` exposes every selected input
-ID, final output ID and `disposition()`, including targets that needed no geometry edit. Their
-values and direct source origins remain unchanged even though their handles acquire the new generation.
-Topology origins and generated-field indices describe only actual effects. The report owns
-this evidence after Scene teardown. An entirely unchanged request returns the original generation,
-so its input IDs remain valid. The single-target triangulation/Normal/Tangent functions use this
-same transaction.
+Match the nongeneric report's `outcome()` explicitly: `PostProcessOutcome::Unchanged` has no
+effects, `Geometry(GeometryPreparationReport)` owns geometry evidence, and
+`SpaceConversion(SpaceConversionReport)` owns conversion declarations and effects. Common
+`operation()`, `resources()`, input/output generations, `disposition()` and `matches_scene()` remain
+on `PostProcessReport`. The request's operation kind does not determine which fields changed.
+
+In a `Geometry` outcome, `geometry.targets()` or `geometry.target(index)` borrows each
+`PreparedPrimitiveReport<'_>`. Every selected input ID, final output ID and target `disposition()`
+is retained, including targets that needed no edit. Those targets' values and direct source
+origins remain unchanged even though their handles acquire the new generation. `normal_mode()`
+is `Some(NormalMode)` only for a generated Normal. `output_normal_attribute()` and
+`output_tangent_attribute()` return optional generated-field IDs; preserved fields have no
+generated ID. `replaced_authored_normals()`, `replaced_authored_tangents()` and `removed_tangents()`
+describe actual effects. Preserving a Normal while generating a Tangent therefore produces a
+changed `Geometry` outcome with no Normal mode or generated Normal ID and a generated Tangent ID.
+`geometry.removed_metadata_entries()` is the aggregate for the complete selection, without
+per-target metadata counts.
+
+For a lowered target, `target.triangulation_remap()` returns a borrowed `TriangulationRemap<'_>`.
+`corner_origin()` maps an output Corner to its source; `corner_images()` enumerates all output
+occurrences of a source Corner. `face_range()` and `face_origin()` use source Face prefix offsets,
+including empty output ranges. These queries check the endpoint's generation, primitive owner
+and range, returning `ForeignOwner` or `OutOfRange` as appropriate. The origin and offset slices
+borrow the owning report, not the temporary remap view. They remain usable after either Scene
+is dropped while that report lives. Direct triangulation preserves authored fields and scalar
+precision; combined preparation reports source-field preservation from actual replacement and
+removal. Adding a previously absent field preserves existing source values. Vertex identity/order
+remains preserved.
+
+An entirely unchanged request retains the original generation and input IDs. Any returned error
+preserves the caller's original Scene; typed error causes and source chains own their evidence
+independently of source/runtime lifetime. Single-target triangulation/Normal/Tangent functions
+use the same transaction and the same geometry evidence owner.
 
 ## Application list buffers
 

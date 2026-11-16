@@ -3,6 +3,8 @@
     reason = "public-operation errors retain complete owned invocation failure evidence"
 )]
 
+mod common;
+
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, DigestAlgorithm,
     MetadataOwnerRef, MetadataValueRef, PrimitiveId, SceneProfileOwner, SceneSnapshot,
@@ -794,22 +796,23 @@ fn assert_changed_report(
     assert_ne!(report.input_generation(), report.output_generation());
     assert!(report.matches_scene(scene));
     assert_finished(report.resources());
-    let normal = report
-        .normal_generation()
-        .expect("published normal effects");
+    let normal = common::first_target(report);
     assert_eq!(normal.input_target(), input);
     assert_eq!(normal.output_target().generation(), scene.generation());
-    assert_eq!(normal.mode(), options.mode);
+    assert_eq!(normal.normal_mode(), Some(options.mode));
     assert_eq!(normal.replaced_authored_normals(), replaced);
     assert_eq!(normal.removed_tangents(), removed);
-    assert_eq!(normal.removed_metadata_entries(), removed_metadata);
+    assert_eq!(
+        common::geometry(report).removed_metadata_entries(),
+        removed_metadata
+    );
     let attribute = scene
         .primitive(normal.output_target())
         .unwrap()
         .attributes()
         .find(|attribute| attribute.semantic() == AttributeSemanticRef::Normal)
         .expect("published Normal attribute");
-    assert_eq!(normal.output_normal_attribute(), attribute.id());
+    assert_eq!(normal.output_normal_attribute(), Some(attribute.id()));
     assert_eq!(
         scene.attribute(attribute.id()).unwrap().id(),
         attribute.id()
@@ -990,14 +993,11 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
     );
     assert!(!first_report.matches_scene(&scene));
     assert_eq!(
-        first_report.normal_generation().unwrap().output_target(),
+        common::first_target(&first_report).output_target(),
         first_target
     );
     assert_eq!(
-        first_report
-            .normal_generation()
-            .unwrap()
-            .removed_metadata_entries(),
+        common::geometry(&first_report).removed_metadata_entries(),
         2
     );
     let second_snapshot = snapshot(&scene);
@@ -1056,13 +1056,11 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
     assert_retained_origins(&scene, output, false, AttributeDomain::Vertex);
     drop(scene);
     drop(import_evidence);
-    let effects = report
-        .normal_generation()
-        .expect("report survives both Scene owners");
+    let effects = common::first_target(&report);
     assert_eq!(effects.input_target(), input);
     assert_eq!(effects.output_target(), output);
-    assert_eq!(effects.output_normal_attribute(), output.attribute(1));
-    assert_eq!(effects.removed_metadata_entries(), 2);
+    assert_eq!(effects.output_normal_attribute(), Some(output.attribute(1)));
+    assert_eq!(common::geometry(&report).removed_metadata_entries(), 2);
     assert!(effects.removed_tangents());
     assert!(!effects.replaced_authored_normals());
     assert_finished(report.resources());
@@ -1083,7 +1081,10 @@ fn default_preserve_keeps_authored_normal_tangent_and_metadata_unchanged() {
     .expect("preserving authored normals does not invalidate Tangent");
     assert_eq!(scene.generation(), input.generation());
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
-    assert!(report.normal_generation().is_none());
+    assert!(matches!(
+        report.outcome(),
+        baozi_postprocess::PostProcessOutcome::Unchanged
+    ));
     assert!(import_evidence.matches_scene(&scene));
     assert_eq!(snapshot(&scene), before);
     assert_finished(report.resources());

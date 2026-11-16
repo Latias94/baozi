@@ -1,3 +1,5 @@
+mod common;
+
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeSemanticRef, Axis, FormatId, FrontFaceWinding,
     Handedness, TangentBasisRef, TangentEncodingRef, TargetSpace, ValidatedScene,
@@ -263,10 +265,7 @@ fn conversion_transports_all_normal_tangent_domains_and_sparse_explicitness() {
     assert_eq!(trs.translation(), Vec3::new(-100.0, 200.0, 300.0));
     assert_eq!(trs.scale(), Vec3::new(-2.0, 0.0, 4.0));
     assert_eq!(scene.space().uv_origin, UvOrigin::LowerLeft);
-    assert_eq!(
-        report.space_conversion_effects().unwrap().source(),
-        TargetSpace::STANDARD
-    );
+    assert_eq!(common::space(&report).source(), TargetSpace::STANDARD);
 }
 
 #[test]
@@ -320,12 +319,7 @@ fn winding_only_conversion_preserves_custom_precision_and_does_not_flip_tangent_
         PostProcessControl::default(),
     )
     .unwrap();
-    assert!(
-        report
-            .space_conversion_effects()
-            .unwrap()
-            .reverses_triangle_winding()
-    );
+    assert!(common::space(&report).reverses_triangle_winding());
     let output = scene.meshes().next().unwrap().primitives().next().unwrap();
     let custom = output
         .attributes()

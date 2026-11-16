@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-15
+updated: 2026-11-16
 authors:
   - Codex
 decision_type: architecture
@@ -62,6 +62,26 @@ owners, generation and contents throughout inspection, construction and every fa
 step. Accepted changed completion updates that same exclusively borrowed Scene inside Core.
 Postprocess then constructs its owning report from typed evidence; it does not swap a Scene root.
 An unchanged result or any returned error preserves the original generation and contents.
+
+`PostProcessReport` is nongeneric and exposes `outcome() -> &PostProcessOutcome` with exactly
+three success outcomes: `Unchanged`, `Geometry(GeometryPreparationReport)` and
+`SpaceConversion(SpaceConversionReport)`. Unchanged has no effects. All geometry entry points
+construct the same owned `GeometryPreparationReport` directly from completed selection evidence.
+Space conversion retains its source/target declarations and conversion effects in its own outcome.
+Common `operation()`, `resources()`, `input_generation()`, `output_generation()`, `disposition()`
+and `matches_scene()` remain on the report. The concrete operation describes the request; callers
+match actual outcomes and inspect target effects rather than inferring changes from that request.
+
+`GeometryPreparationReport::target()` and `targets()` lend `PreparedPrimitiveReport<'_>` rows.
+Each row retains input/output IDs and disposition, actual optional `normal_mode()`, optional
+generated-field `output_normal_attribute()` and `output_tangent_attribute()` IDs,
+`replaced_authored_normals()`, `replaced_authored_tangents()` and `removed_tangents()`.
+Normal mode is present only when a Normal was actually generated; preserved fields have no
+generated ID. A Normal request that preserves authored Normals but generates Tangents is a changed
+`Geometry` result with no Normal mode or generated Normal ID and an actual generated Tangent ID.
+`GeometryPreparationReport::removed_metadata_entries()` counts actual removed metadata across the
+complete selection; no per-target metadata count is inferred. Reports and returned typed errors
+retain their evidence and source chains independently of source/runtime lifetimes.
 
 Core's `SceneEditTransaction` owns the actual `&mut ValidatedScene` and one `DirectStoreOperation` with its
 original coordinator, ledger, execution policy and control. Startup uses the edit's independent
@@ -221,10 +241,11 @@ and metadata follow the actual owner mapping; generated owners receive no invent
 current primitive/attribute directory is rebuilt while unchanged complete field/topology owners
 remain shared. Changed or projected streams acquire their own admitted backing.
 
-`TriangulationRemap` owns selected evidence independently of the Scene's lifetime. Its typed target
-row addresses the actual retained Corner origins and Face offsets. The same checked source mapping
-supplies construction and evidence; selected edits do not replay the constructor as another value
-validator. Actual destination relations and source-field precision obligations remain mandatory.
+The geometry report owns selected evidence independently of the Scene's lifetime. A lowered target's
+`triangulation_remap()` lends `TriangulationRemap<'_>` over its retained Corner origins and Face offsets.
+The same checked source mapping supplies construction and evidence; selected edits do not replay
+the constructor as another value validator. Actual destination relations and source-field precision
+obligations remain mandatory.
 
 ### Selected Geometry Preparation
 
@@ -395,7 +416,8 @@ Cursor scratch changes actual work/peak evidence without changing the options or
 contract. Every bounded physical leaf retains immediate completion and the shared control bound.
 
 `NormalOptions` makes source-field changes explicit. The default `ExistingNormals::Preserve`
-returns the exact input unchanged when a Normal exists. `Replace` authorizes replacement. If a
+retains an existing Normal while the requested Tangent stage can still change the target.
+The invocation is unchanged only if no stage changes it. `Replace` authorizes Normal replacement. If a
 Tangent would be invalidated, `TangentPolicy::Preserve` rejects; `TangentPolicy::Remove` authorizes deleting
 that attribute and only its owner-local metadata. No tangent generation is implied. Vertex,
 Corner, and Face identities, indices, other attributes, and unrelated primitive values remain
@@ -413,9 +435,9 @@ deleted descriptors.
 Postprocess retains generated values in charged scratch while the closed selected writer consumes
 that exact borrowed replacement and validates actual destination relations. It drops scratch before
 consuming direct completion. Source projection, scalar bits and precision remain writer obligations;
-no duplicate value-correspondence replay is performed. `NormalGenerationReport` owns selected
-preparation evidence and exposes its actual Normal and Tangent effects without duplicating decoded payloads. Targets
-whose topology did not change have no Corner/Face origin range.
+no duplicate value-correspondence replay is performed. The shared `GeometryPreparationReport` owns
+selected evidence; borrowed target rows expose actual Normal and Tangent effects without duplicating
+decoded payloads. Targets whose topology did not change have no Corner/Face origin range.
 
 ### Direct Tangent Generation
 
@@ -587,10 +609,13 @@ executed-test result.
 
 ### Remap Contract
 
-A direct structural edit owns its actual input-to-final relation. `TriangulationRemap` and selected
-preparation evidence borrow their typed origin buffers, independently of the Scene and temporary
-kernel scratch. Dropping the edited Scene or performing later edits leaves report-owned origins usable;
-final evidence destruction releases its storage through ADR 0044.
+A direct structural edit's `GeometryPreparationReport` owns its actual input-to-final relation.
+`PreparedPrimitiveReport::triangulation_remap()` returns `Some(TriangulationRemap<'a>)` only when
+that target lowered topology. The remap borrows the report's typed origin buffers, independently
+of the Scene and temporary kernel scratch. `source_corner_origins()` and
+`source_face_triangle_offsets()` return slices borrowed from the report that can outlive a temporary
+remap view. Dropping either Scene or performing later edits leaves these origins usable while the
+report lives; final evidence destruction releases storage through ADR 0044.
 
 Corner origins retain one input Corner ordinal per output Corner in triangle order, including repeated
 occurrences. Face offsets retain one endpoint per source Face plus the final endpoint, describing each
@@ -600,8 +625,11 @@ Every selected target receives the final output generation when any target chang
 whose own geometry is unchanged.
 
 Vertex, Corner and Face query endpoints are `(PrimitiveId, domain_index)`; the primitive includes
-its Scene generation, logical-mesh owner and local identity. Foreign-generation/owner queries and
-out-of-range indices reject. Whole-Scene conversion instead reports its checked triangle lane order
+its Scene generation, logical-mesh owner and local identity. `corner_origin()` maps output to source,
+`corner_images()` enumerates every source Corner's output occurrence, `face_range()` returns a
+source Face's contiguous output range, and `face_origin()` maps an output Face to its source.
+Foreign-generation/owner queries return `TriangulationRemapError::ForeignOwner`; out-of-range
+indices return `OutOfRange`. Whole-Scene conversion instead reports its checked triangle lane order
 and complete source/target declarations; it does not fabricate primitive-local remap buffers.
 
 An operation that changes topology must transport every supported affected-domain attribute or reject
@@ -613,7 +641,11 @@ vertex merging or history-based replay; these are not prerequisites for the dire
 
 Authored Normals and Tangents are canonical attributes. Triangulation preserves their exact source
 domain values and scalar bits through the origin relation; it neither normalizes nor regenerates
-them. `TriangulationRemap::invalidates_bounds()` reports an effect, not the existence or computation
+them. A combined preparation remap's `preserves_source_fields()` follows the target's actual
+replacement/removal flags. Adding an absent field preserves existing source values; direct
+triangulation preserves authored fields.
+`preserves_vertex_identity()` retains Vertex identity and order in both cases.
+`TriangulationRemap::invalidates_bounds()` reports an effect, not the existence or computation
 of a bounds cache. Current borrowed queries and reports do not publish a generic `Derived<T>` cache
 or producer-stamp protocol.
 

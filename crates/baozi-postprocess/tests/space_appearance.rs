@@ -1,3 +1,5 @@
+mod common;
+
 use baozi_core::{NumericConversionError, SceneSnapshotLimits, TargetSpace, ValidatedScene};
 use baozi_import::authoring::{
     AlphaMode, AuthoredTransform, AuthoringRange, Axis, ClearcoatFactors, Color,
@@ -539,7 +541,7 @@ fn reflection_scales_lengths_preserving_dimensionless_height_and_nonlength_truth
     assert!(report.matches_scene(&scene));
     assert!(!evidence.matches_scene(&scene));
     assert_finished(report.resources());
-    let effects = report.space_conversion_effects().unwrap();
+    let effects = common::space(&report);
     assert_eq!(effects.source(), TargetSpace::STANDARD);
     assert_eq!(effects.target(), options(0.5).target);
     assert!(effects.reverses_triangle_winding());

@@ -134,21 +134,27 @@ fn tracing_is_fieldless_and_does_not_change_postprocess_results() {
             primitive(&scene_with_subscriber)
         );
         assert_eq!(without_report.resources(), with_report.resources());
-        assert_eq!(
-            without_report
-                .triangulation_remap()
-                .map(|remap| remap.source_corner_origins()),
-            with_report
-                .triangulation_remap()
-                .map(|remap| remap.source_corner_origins())
-        );
-        assert_eq!(
-            without_report
-                .triangulation_remap()
-                .map(|remap| remap.source_face_triangle_offsets()),
-            with_report
-                .triangulation_remap()
-                .map(|remap| remap.source_face_triangle_offsets())
-        );
+        match (without_report.outcome(), with_report.outcome()) {
+            (
+                baozi_postprocess::PostProcessOutcome::Unchanged,
+                baozi_postprocess::PostProcessOutcome::Unchanged,
+            ) => {}
+            (
+                baozi_postprocess::PostProcessOutcome::Geometry(without),
+                baozi_postprocess::PostProcessOutcome::Geometry(with),
+            ) => {
+                let without = without.target(0).unwrap().triangulation_remap().unwrap();
+                let with = with.target(0).unwrap().triangulation_remap().unwrap();
+                assert_eq!(
+                    without.source_corner_origins(),
+                    with.source_corner_origins()
+                );
+                assert_eq!(
+                    without.source_face_triangle_offsets(),
+                    with.source_face_triangle_offsets()
+                );
+            }
+            outcomes => panic!("tracing must preserve actual triangulation outcomes: {outcomes:?}"),
+        }
     }
 }

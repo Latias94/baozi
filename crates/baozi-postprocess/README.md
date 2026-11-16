@@ -10,6 +10,19 @@ contents and generation in the caller's variable. Reports and errors own their e
 of the Scene. Typed completion returns evidence for the already updated Scene, without a new Scene;
 Postprocess builds the report without swapping a root or returning a wrong-evidence-kind error after success.
 
+`PostProcessReport` stays nongeneric. Match `report.outcome()` to inspect actual effects:
+
+| Outcome | Owned evidence |
+| --- | --- |
+| `PostProcessOutcome::Unchanged` | No effects; input and output generations are equal |
+| `PostProcessOutcome::Geometry(GeometryPreparationReport)` | One owner for all selected geometry targets and their actual effects |
+| `PostProcessOutcome::SpaceConversion(SpaceConversionReport)` | Effective source/target declarations and conversion effects |
+
+Common `operation()`, `resources()`, `input_generation()`, `output_generation()`, `disposition()`
+and `matches_scene()` remain available on the report. The operation records the request; the
+outcome records what happened. Triangulation, Normal generation, Tangent generation and combined
+preparation all construct the same `GeometryPreparationReport` directly from selected evidence.
+
 `prepare_scene_triangles` uses the existing immutable topology summary to finish unchanged
 when every surface is already a triangle list, no normals are requested, and tangents are
 preserved. Such requests consume zero discovery actions and storage, including with a zero
@@ -57,6 +70,28 @@ fn prepare(scene: &mut ValidatedScene) -> Result<PostProcessReport, PostProcessR
 
 After a changed success, use the report's output target IDs with the updated Scene.
 All selected targets receive the final generation, including targets whose geometry was unchanged.
+Within a `Geometry` outcome, `target(index)` and `targets()` borrow `PreparedPrimitiveReport<'_>`
+rows. Each row exposes input/output IDs and its own disposition. `normal_mode()` is present only
+when a Normal was generated. `output_normal_attribute()` and `output_tangent_attribute()` return
+optional generated-field IDs, not IDs for preserved fields. `replaced_authored_normals()` and
+`replaced_authored_tangents()` record actual replacements; `removed_tangents()` records deletion.
+A Normal request that preserves authored Normals but generates Tangents is a changed `Geometry`
+outcome with `normal_mode() == None`, no generated Normal ID and a generated Tangent ID.
+`GeometryPreparationReport::removed_metadata_entries()` is the aggregate removed metadata count
+for the selection; targets do not invent individual metadata counts.
+
+A target's `triangulation_remap()` returns `Some(TriangulationRemap<'_>)` only when topology was
+lowered. This view borrows the preparation report. `corner_origin()` and `corner_images()` retain
+the forward and inverse Corner relation, including repeated images; `face_range()` and
+`face_origin()` retain contiguous Face ranges, including empty source ranges. Queries reject
+foreign generations or primitive owners with `TriangulationRemapError::ForeignOwner`, and invalid
+indices with `OutOfRange`. `source_corner_origins()` and `source_face_triangle_offsets()` return
+slices borrowed from the report, so they can outlive the temporary view and either Scene while
+the report lives. Vertex identity/order and source precision are preserved. Direct triangulation
+preserves authored fields; a combined result's `preserves_source_fields()` reflects actual
+replacement or removal. Adding a previously absent field preserves existing source values.
+`invalidates_bounds()` declares an effect without creating a cache.
+
 For whole-Scene preparation, a changed report includes retained points and lines as unchanged
 targets in that final generation. The constant-time `scene.topologies().has_surfaces()` query
 lets empty and point/line-only Scenes return unchanged between initial and final control,

@@ -50,3 +50,34 @@ pub fn canonical_triangle_scene() -> ValidatedScene {
 pub fn canonical_quad_scene() -> ValidatedScene {
     canonical_quad_import().into_parts().0
 }
+
+pub fn geometry(
+    report: &baozi_postprocess::PostProcessReport,
+) -> &baozi_postprocess::GeometryPreparationReport {
+    match report.outcome() {
+        baozi_postprocess::PostProcessOutcome::Unchanged => {
+            panic!("expected geometry effects, got an unchanged outcome")
+        }
+        baozi_postprocess::PostProcessOutcome::Geometry(geometry) => geometry,
+        baozi_postprocess::PostProcessOutcome::SpaceConversion(_) => {
+            panic!("expected geometry effects, got a space conversion outcome")
+        }
+    }
+}
+
+pub fn first_target(
+    report: &baozi_postprocess::PostProcessReport,
+) -> baozi_postprocess::PreparedPrimitiveReport<'_> {
+    geometry(report)
+        .target(0)
+        .expect("expected the first geometry target")
+}
+
+pub fn space(
+    report: &baozi_postprocess::PostProcessReport,
+) -> &baozi_postprocess::SpaceConversionReport {
+    match report.outcome() {
+        baozi_postprocess::PostProcessOutcome::SpaceConversion(space) => space,
+        outcome => panic!("expected space conversion effects, got {outcome:?}"),
+    }
+}

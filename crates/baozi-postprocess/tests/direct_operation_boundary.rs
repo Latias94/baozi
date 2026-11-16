@@ -34,7 +34,10 @@ fn unchanged_operation_preserves_input_identity_and_import_evidence() {
     assert_eq!(report.input_generation(), generation);
     assert_eq!(report.output_generation(), generation);
     assert!(report.matches_scene(&scene));
-    assert!(report.triangulation_remap().is_none());
+    assert!(matches!(
+        report.outcome(),
+        baozi_postprocess::PostProcessOutcome::Unchanged
+    ));
     assert_eq!(
         report.resources().work_action_contract(),
         "typed-scene-preparation-actions/v34"
@@ -223,12 +226,14 @@ fn public_direct_operation_types_preserve_thread_transfer_contracts() {
     assert_send_sync::<PostProcessRunError>();
     assert_send_sync::<TriangulationCause>();
     assert_send_sync::<TriangulationFailure>();
-    assert_send_sync::<TriangulationRemap>();
+    assert_send_sync::<TriangulationRemap<'static>>();
     assert_send_sync::<baozi_postprocess::NormalMode>();
     assert_send_sync::<baozi_postprocess::NormalOptions>();
     assert_send_sync::<baozi_postprocess::NormalCause>();
     assert_send_sync::<baozi_postprocess::NormalFailure>();
-    assert_send_sync::<baozi_postprocess::NormalGenerationReport>();
+    assert_send_sync::<baozi_postprocess::PostProcessOutcome>();
+    assert_send_sync::<baozi_postprocess::GeometryPreparationReport>();
+    assert_send_sync::<baozi_postprocess::PreparedPrimitiveReport<'static>>();
     assert_send_sync::<baozi_postprocess::SpaceConversionOptions>();
     assert_send_sync::<baozi_postprocess::SpaceConversionCause>();
     assert_send_sync::<baozi_postprocess::SpaceConversionFailure>();
@@ -266,7 +271,7 @@ fn direct_operation_and_detached_report_can_move_between_threads() {
         );
         assert_eq!(report.input_generation(), target.generation());
         assert_eq!(report.output_generation(), output_generation);
-        let remap = report
+        let remap = common::first_target(&report)
             .triangulation_remap()
             .expect("the detached report must retain actual origins");
         assert_eq!(remap.input_target(), target);

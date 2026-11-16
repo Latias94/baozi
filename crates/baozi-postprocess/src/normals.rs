@@ -4,14 +4,12 @@ mod error;
 pub(crate) mod input;
 pub(crate) mod kernel;
 mod options;
-mod report;
 
 #[cfg(test)]
 mod runtime_tests;
 
 pub use error::{NormalCause, NormalFailure, NormalIssue};
 pub use options::{ExistingNormals, NormalMode, NormalOptions};
-pub use report::NormalGenerationReport;
 
 use crate::{PostProcessControl, PostProcessReport, PostProcessRunError};
 use baozi_core::{PrimitiveId, ValidatedScene};

@@ -26,6 +26,15 @@ Geometry retains admitted F32/F64 widths. Primitive material assignments disting
 binding from a generated format default, and bounded owned Scene relations support parent and
 node-to-instance navigation without repeated full-Scene scans.
 
+Postprocess operations return one nongeneric `PostProcessReport`. Match its `outcome()` as
+`PostProcessOutcome::{Unchanged, Geometry, SpaceConversion}`. Every geometry entry uses the same
+owned `GeometryPreparationReport`; its borrowed targets describe actual generated fields,
+replacements and topology relations. Common operation, resource, generation and disposition
+methods stay on the report. An unchanged result or any returned error preserves the caller's
+Scene and generation; reports and typed error source chains own their evidence independently.
+See the [postprocess report contract](https://github.com/Latias94/baozi/blob/main/crates/baozi-postprocess/README.md)
+for target effects and borrowed remaps.
+
 Use memory or custom asset IO with `Importer::read_asset` for portable imports.
 Byte-only imports deny dependencies; sidecars require an asset IO/resolver path.
 The [host bundle example](https://github.com/Latias94/baozi/blob/main/crates/baozi/examples/import_host_bundle.rs)

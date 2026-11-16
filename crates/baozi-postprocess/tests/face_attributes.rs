@@ -1,3 +1,5 @@
+mod common;
+
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, Axis,
     CustomAttributeSemantic, FormatId, FrontFaceWinding, Handedness, MaterialAssignment,
@@ -369,7 +371,7 @@ fn f64_colors_keep_literal_bits_through_selected_triangulation_and_numeric_space
         )
         .unwrap();
         let mut prepared = scene;
-        let remap = report.geometry_preparation().unwrap().target(0).unwrap();
+        let remap = common::geometry(&report).target(0).unwrap();
         assert_eq!(remap.source_face_triangle_offsets().unwrap(), &[0, 2, 3]);
         let corners: Vec<_> = remap
             .source_corner_origins()
@@ -547,9 +549,7 @@ fn replacing_face_normals_keeps_custom_keys_colors_and_binds_tangents_to_vertex_
     .unwrap();
     let output = scene;
     let selected = primitive(&output, 0);
-    let corners: Vec<_> = report
-        .geometry_preparation()
-        .unwrap()
+    let corners: Vec<_> = common::geometry(&report)
         .target(0)
         .unwrap()
         .source_corner_origins()

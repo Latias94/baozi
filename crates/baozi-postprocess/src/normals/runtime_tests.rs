@@ -57,7 +57,13 @@ fn run(stop: usize, panic: bool) -> usize {
     if stop == usize::MAX {
         let report = result.expect("the baseline must publish normals");
         drop(scene);
-        assert_eq!(report.normal_generation().unwrap().input_target(), target);
+        assert_eq!(
+            crate::test_fixtures::geometry(&report)
+                .target(0)
+                .unwrap()
+                .input_target(),
+            target
+        );
     } else {
         let failure = result.expect_err("the selected poll must stop generation");
         assert_eq!(scene.generation(), generation);
@@ -175,7 +181,13 @@ fn caller_unwind_releases_scene_and_detached_normal_evidence() {
             .unwrap();
             if detach {
                 drop(scene);
-                assert_eq!(report.normal_generation().unwrap().input_target(), target);
+                assert_eq!(
+                    crate::test_fixtures::geometry(&report)
+                        .target(0)
+                        .unwrap()
+                        .input_target(),
+                    target
+                );
                 panic!("caller unwind with a detached normal report");
             }
             std::hint::black_box((&scene, &report));

@@ -4,7 +4,6 @@ mod error;
 pub(crate) mod input;
 pub(crate) mod kernel;
 mod options;
-mod report;
 mod wide;
 
 #[cfg(test)]
@@ -13,7 +12,6 @@ mod runtime_tests;
 pub use error::{TangentCause, TangentFailure};
 pub use kernel::TangentIssue;
 pub use options::{ExistingTangents, TangentOptions};
-pub use report::TangentGenerationReport;
 
 use crate::{PostProcessControl, PostProcessReport, PostProcessRunError};
 use baozi_core::{PrimitiveId, ValidatedScene};

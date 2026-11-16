@@ -3,8 +3,9 @@ use baozi::{
     Handedness, Importer, SceneSpaceField, TargetSpace, TopologyKind,
     postprocess::{
         ExistingNormals, NormalOptions, PostProcessControl, PostProcessOperation,
-        PostProcessRunDisposition, PrimitiveCorner, SpaceConversionOptions, VertexAttribute,
-        convert_scene_space, generate_normals, triangle_vertices, triangulate_primitive,
+        PostProcessOutcome, PostProcessRunDisposition, PrimitiveCorner, SpaceConversionOptions,
+        VertexAttribute, convert_scene_space, generate_normals, triangle_vertices,
+        triangulate_primitive,
     },
 };
 
@@ -35,7 +36,14 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
 
-    let remap = report.triangulation_remap().unwrap();
+    let PostProcessOutcome::Geometry(triangulation) = report.outcome() else {
+        panic!("changed triangulation must report geometry");
+    };
+    let remap = triangulation
+        .target(0)
+        .unwrap()
+        .triangulation_remap()
+        .unwrap();
     let output = scene.primitive(remap.output_target()).unwrap();
     assert_eq!(output.topology(), TopologyKind::TriangleList);
     assert_eq!(
@@ -117,6 +125,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
         preserved.disposition(),
         PostProcessRunDisposition::Unchanged
     );
+    assert!(matches!(preserved.outcome(), PostProcessOutcome::Unchanged));
     assert_eq!(scene.generation(), normal_target.generation());
     assert_eq!(preserved.output_generation(), scene.generation());
     assert!(preserved.matches_scene(&scene));
@@ -134,14 +143,21 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     .expect("explicit normal replacement must publish");
     assert_eq!(generated.disposition(), PostProcessRunDisposition::Changed);
     assert!(generated.matches_scene(&scene));
-    let normal_evidence = generated.normal_generation().unwrap();
+    let PostProcessOutcome::Geometry(normal_geometry) = generated.outcome() else {
+        panic!("normal replacement must report geometry");
+    };
+    let normal_evidence = normal_geometry.target(0).unwrap();
     assert_eq!(normal_evidence.input_target(), normal_target);
     assert!(normal_evidence.replaced_authored_normals());
     assert!(!normal_evidence.removed_tangents());
-    assert_eq!(normal_evidence.removed_metadata_entries(), 0);
+    assert_eq!(normal_geometry.removed_metadata_entries(), 0);
     let output = scene.primitive(normal_evidence.output_target()).unwrap();
     assert!(output.normals(AttributeDomain::Corner).is_none());
     assert_eq!(output.normals(AttributeDomain::Vertex).unwrap().len(), 4);
+    assert_eq!(
+        normal_evidence.output_normal_attribute(),
+        Some(output.normals(AttributeDomain::Vertex).unwrap().id())
+    );
     let AttributeData::DenseF32 { values, lanes: 3 } =
         output.normals(AttributeDomain::Vertex).unwrap().data()
     else {
@@ -177,7 +193,9 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
         PostProcessControl::default(),
     )
     .expect("the public static Scene must convert to an explicit space");
-    let effects = conversion.space_conversion_effects().unwrap();
+    let PostProcessOutcome::SpaceConversion(effects) = conversion.outcome() else {
+        panic!("changed space conversion must report its effects");
+    };
     assert_eq!(effects.input_generation(), source_generation);
     assert_eq!(effects.output_generation(), scene.generation());
     assert_eq!(effects.target(), target);

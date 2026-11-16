@@ -6,7 +6,8 @@ use baozi::{
     SceneLookupError, TextureRole, TopologyKind,
     postprocess::{
         ExistingNormals, NormalMode, NormalOptions, NormalOrientation, PostProcessControl,
-        PostProcessRunDisposition, TangentPolicy, TrianglePreparationOptions, prepare_triangles,
+        PostProcessOutcome, PostProcessRunDisposition, TangentPolicy, TrianglePreparationOptions,
+        prepare_triangles,
     },
 };
 use baozi_asset_consumer::{ApplicationAsset, DrawBuffer, Result};
@@ -251,9 +252,10 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
         assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
         assert!(report.matches_scene(&scene));
         assert!(!evidence.matches_scene(&scene));
-        let effects = report
-            .geometry_preparation()
-            .ok_or("missing selected preparation report")?;
+        let effects = match report.outcome() {
+            PostProcessOutcome::Geometry(effects) => effects,
+            _ => return Err("missing selected preparation report".into()),
+        };
         assert_eq!(effects.len(), 2);
         assert_eq!(effects.geometry_reconstruction_count(), 1);
         assert_eq!(
@@ -386,19 +388,11 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
         drop(scene);
         // Detached remap evidence is readable after its Scene has been destroyed.
         assert_eq!(
-            report
-                .geometry_preparation()
-                .unwrap()
-                .target(0)
-                .unwrap()
-                .source_corner_origins()
-                .unwrap(),
+            effects.target(0).unwrap().source_corner_origins().unwrap(),
             quad_origins
         );
         assert!(
-            report
-                .geometry_preparation()
-                .unwrap()
+            effects
                 .targets()
                 .all(|target| target.output_target().generation() == final_generation)
         );

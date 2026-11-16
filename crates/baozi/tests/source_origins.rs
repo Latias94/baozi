@@ -366,9 +366,9 @@ fn facade_rejects_tokens_from_another_scene_even_when_the_origin_is_absent() {
 #[test]
 fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion() {
     use baozi::postprocess::{
-        ExistingNormals, NormalMode, NormalOptions, PostProcessControl, PostProcessRunDisposition,
-        SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions, convert_scene_space,
-        prepare_triangles, triangulate_primitive,
+        ExistingNormals, NormalMode, NormalOptions, PostProcessControl, PostProcessOutcome,
+        PostProcessRunDisposition, SpaceConversionOptions, TangentPolicy,
+        TrianglePreparationOptions, convert_scene_space, prepare_triangles, triangulate_primitive,
     };
     use baozi::{
         AttributeSemanticRef, Axis, FrontFaceWinding, Handedness, TargetSpace, TopologyKind,
@@ -388,7 +388,10 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
         scene.source_origin(old_owner),
         Err(SourceOriginLookupError::GenerationMismatch { .. })
     ));
-    let remap = triangulated.triangulation_remap().unwrap();
+    let PostProcessOutcome::Geometry(geometry) = triangulated.outcome() else {
+        panic!("changed triangulation must report geometry");
+    };
+    let remap = geometry.target(0).unwrap().triangulation_remap().unwrap();
     assert_eq!(remap.input_target(), target);
     assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
     assert_eq!(remap.source_corner_origins().len(), 6);

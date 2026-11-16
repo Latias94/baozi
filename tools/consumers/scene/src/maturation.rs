@@ -99,8 +99,8 @@ fn selected_geometry(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
     use baozi::{
         AttributeDomain, TopologyKind,
         postprocess::{
-            NormalOptions, PostProcessBudgets, PostProcessControl, TrianglePreparationOptions,
-            prepare_triangles,
+            NormalOptions, PostProcessBudgets, PostProcessControl, PostProcessOutcome,
+            TrianglePreparationOptions, prepare_triangles,
         },
     };
     let report = importer.read_bytes("batch.obj", b"o first\nv 0 0 0\nv 2 0 0\nv 2 1 0\nv 0 1 0\nf 1 2 3 4\no second\nv 0 0 1\nv 2 0 1\nv 2 1 1\nv 0 1 1\nf 5 6 7 8\n")?;
@@ -126,7 +126,9 @@ fn selected_geometry(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
     )?;
     assert!(!import_evidence.matches_scene(&scene));
     assert!(report.matches_scene(&scene));
-    let preparation = report.geometry_preparation().unwrap();
+    let PostProcessOutcome::Geometry(preparation) = report.outcome() else {
+        panic!("selected geometry must report its preparation");
+    };
     assert_eq!(preparation.geometry_reconstruction_count(), 1);
     assert_eq!(preparation.len(), 2);
     for target in targets {

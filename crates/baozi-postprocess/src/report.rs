@@ -1,8 +1,8 @@
 use baozi_core::{PrimitiveId, SceneGenerationId, ValidatedScene};
 
 use crate::{
-    NormalGenerationReport, NormalOptions, PostProcessResourceEvidence, SpaceConversionOptions,
-    SpaceConversionReport, TangentGenerationReport, TangentOptions, TriangulationRemap,
+    GeometryPreparationReport, NormalOptions, PostProcessResourceEvidence, SpaceConversionOptions,
+    SpaceConversionReport, TangentOptions,
 };
 
 /// The concrete operation evaluated against an input Scene.
@@ -47,58 +47,32 @@ pub struct PostProcessReport {
     operation: PostProcessOperation,
     output_generation: SceneGenerationId,
     resources: PostProcessResourceEvidence,
-    result: OperationResult,
+    result: PostProcessOutcome,
 }
 
+/// The actual owned effects of a successful operation.
 #[derive(Debug)]
-enum OperationResult {
+pub enum PostProcessOutcome {
+    /// No canonical write occurred; input and output generations are equal.
     Unchanged,
-    Triangulation(TriangulationRemap),
-    Normals(NormalGenerationReport),
-    Tangents(TangentGenerationReport),
+    /// Geometry targets and their actual field and topology effects.
+    Geometry(GeometryPreparationReport),
+    /// Effective source/target space declarations and conversion effects.
     SpaceConversion(SpaceConversionReport),
-    Preparation(crate::GeometryPreparationReport),
 }
 
 impl PostProcessReport {
-    pub(crate) fn preparation(
-        input_generation: SceneGenerationId,
-        options: crate::TrianglePreparationOptions,
+    pub(crate) fn geometry(
+        operation: PostProcessOperation,
         output_generation: SceneGenerationId,
         resources: PostProcessResourceEvidence,
-        effects: Option<crate::GeometryPreparationReport>,
+        effects: Option<GeometryPreparationReport>,
     ) -> Self {
         Self {
-            operation: PostProcessOperation::PrepareTriangles {
-                input_generation,
-                options,
-            },
+            operation,
             output_generation,
             resources,
-            result: effects.map_or(OperationResult::Unchanged, OperationResult::Preparation),
-        }
-    }
-    pub const fn geometry_preparation(&self) -> Option<&crate::GeometryPreparationReport> {
-        match &self.result {
-            OperationResult::Preparation(r) => Some(r),
-            OperationResult::Triangulation(r) => Some(r.preparation()),
-            OperationResult::Normals(r) => Some(r.preparation()),
-            OperationResult::Tangents(r) => Some(r.preparation()),
-            _ => None,
-        }
-    }
-    pub(crate) fn normal_preparation(
-        target: PrimitiveId,
-        options: NormalOptions,
-        output_generation: SceneGenerationId,
-        resources: PostProcessResourceEvidence,
-        preparation: crate::GeometryPreparationReport,
-    ) -> Self {
-        Self {
-            operation: PostProcessOperation::GenerateNormals { target, options },
-            output_generation,
-            resources,
-            result: OperationResult::Preparation(preparation),
+            result: effects.map_or(PostProcessOutcome::Unchanged, PostProcessOutcome::Geometry),
         }
     }
 
@@ -116,88 +90,22 @@ impl PostProcessReport {
             },
             output_generation,
             resources,
-            result: effects.map_or(OperationResult::Unchanged, OperationResult::SpaceConversion),
+            result: effects.map_or(
+                PostProcessOutcome::Unchanged,
+                PostProcessOutcome::SpaceConversion,
+            ),
         }
     }
 
-    /// Returns retained source/target declarations and winding effects for a changed conversion.
-    pub const fn space_conversion_effects(&self) -> Option<&SpaceConversionReport> {
-        match &self.result {
-            OperationResult::SpaceConversion(report) => Some(report),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn triangulation(
-        target: PrimitiveId,
-        output_generation: SceneGenerationId,
-        resources: PostProcessResourceEvidence,
-        remap: Option<TriangulationRemap>,
-    ) -> Self {
-        Self {
-            operation: PostProcessOperation::Triangulate { target },
-            output_generation,
-            resources,
-            result: match remap {
-                Some(remap) => OperationResult::Triangulation(remap),
-                None => OperationResult::Unchanged,
-            },
-        }
-    }
-
-    pub(crate) fn normals(
-        target: PrimitiveId,
-        options: NormalOptions,
-        output_generation: SceneGenerationId,
-        resources: PostProcessResourceEvidence,
-        normal: Option<NormalGenerationReport>,
-    ) -> Self {
-        Self {
-            operation: PostProcessOperation::GenerateNormals { target, options },
-            output_generation,
-            resources,
-            result: match normal {
-                Some(report) => OperationResult::Normals(report),
-                None => OperationResult::Unchanged,
-            },
-        }
-    }
-
-    /// Returns the published normal-field and explicit source-loss evidence for a changed operation.
-    pub const fn normal_generation(&self) -> Option<&NormalGenerationReport> {
-        match &self.result {
-            OperationResult::Normals(report) => Some(report),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn tangents(
-        target: PrimitiveId,
-        options: TangentOptions,
-        output_generation: SceneGenerationId,
-        resources: PostProcessResourceEvidence,
-        tangent: Option<TangentGenerationReport>,
-    ) -> Self {
-        Self {
-            operation: PostProcessOperation::GenerateTangents { target, options },
-            output_generation,
-            resources,
-            result: tangent.map_or(OperationResult::Unchanged, OperationResult::Tangents),
-        }
-    }
-
-    /// Returns the generated tangent attribute and explicit authored-field replacement evidence.
-    pub const fn tangent_generation(&self) -> Option<&TangentGenerationReport> {
-        match &self.result {
-            OperationResult::Tangents(report) => Some(report),
-            _ => None,
-        }
+    /// Borrows actual effects, independently of which operation requested them.
+    pub const fn outcome(&self) -> &PostProcessOutcome {
+        &self.result
     }
 
     /// Returns whether the operation preserved the input or published a replacement.
     pub const fn disposition(&self) -> PostProcessRunDisposition {
         match self.result {
-            OperationResult::Unchanged => PostProcessRunDisposition::Unchanged,
+            PostProcessOutcome::Unchanged => PostProcessRunDisposition::Unchanged,
             _ => PostProcessRunDisposition::Changed,
         }
     }
@@ -225,14 +133,6 @@ impl PostProcessReport {
     /// Returns the generation of the caller's Scene after the successful operation.
     pub const fn output_generation(&self) -> SceneGenerationId {
         self.output_generation
-    }
-
-    /// Returns the actual retained Corner/Face relation for a changed triangulation.
-    pub const fn triangulation_remap(&self) -> Option<&TriangulationRemap> {
-        match &self.result {
-            OperationResult::Triangulation(remap) => Some(remap),
-            _ => None,
-        }
     }
 
     /// Returns whether the report is generation-bound to the provided Scene.

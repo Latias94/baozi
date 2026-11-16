@@ -56,7 +56,13 @@ fn run(stop: usize, panic: bool) -> usize {
     if stop == usize::MAX {
         let report = result.expect("baseline must publish Tangents");
         drop(scene);
-        assert_eq!(report.tangent_generation().unwrap().input_target(), target);
+        assert_eq!(
+            crate::test_fixtures::geometry(&report)
+                .target(0)
+                .unwrap()
+                .input_target(),
+            target
+        );
     } else {
         let failure = result.expect_err("the selected poll must stop generation");
         assert_eq!(scene.generation(), generation);

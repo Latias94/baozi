@@ -48,7 +48,8 @@ fn smooth_normals_cross_uv_seams_and_keep_authored_data() {
         }
     );
     assert!(!import_evidence.matches_scene(&scene));
-    let evidence = report.normal_generation().unwrap();
+    let evidence = common::first_target(&report);
+    assert_eq!(evidence.normal_mode(), Some(NormalMode::Smooth));
     let output = scene.primitive(evidence.output_target()).unwrap();
     assert_eq!(output.indices().unwrap(), indices);
     assert_eq!(
@@ -102,10 +103,7 @@ fn smooth_normals_cross_uv_seams_and_keep_authored_data() {
     let output_target = evidence.output_target();
     drop(scene);
     drop(import_evidence);
-    assert_eq!(
-        report.normal_generation().unwrap().output_target(),
-        output_target
-    );
+    assert_eq!(common::first_target(&report).output_target(), output_target);
 }
 
 #[test]
@@ -142,7 +140,7 @@ fn flat_normals_and_zero_smoothing_groups_keep_hard_edges() {
         )
         .unwrap();
         let primitive = scene
-            .primitive(report.normal_generation().unwrap().output_target())
+            .primitive(common::first_target(&report).output_target())
             .unwrap();
         let AttributeData::DenseF32 { values, .. } =
             primitive.normals(AttributeDomain::Corner).unwrap().data()
@@ -185,7 +183,10 @@ fn authored_normals_require_explicit_replacement() {
     .unwrap();
     assert_eq!(scene.generation(), generation);
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
-    assert!(report.normal_generation().is_none());
+    assert!(matches!(
+        report.outcome(),
+        baozi_postprocess::PostProcessOutcome::Unchanged
+    ));
     let options = NormalOptions {
         existing: ExistingNormals::Replace,
         ..NormalOptions::default()
@@ -198,14 +199,9 @@ fn authored_normals_require_explicit_replacement() {
         PostProcessControl::default(),
     )
     .unwrap();
-    assert!(
-        report
-            .normal_generation()
-            .unwrap()
-            .replaced_authored_normals()
-    );
+    assert!(common::first_target(&report).replaced_authored_normals());
     let primitive = scene
-        .primitive(report.normal_generation().unwrap().output_target())
+        .primitive(common::first_target(&report).output_target())
         .unwrap();
     let AttributeData::DenseF32 { values, .. } =
         primitive.normals(AttributeDomain::Corner).unwrap().data()
@@ -248,10 +244,10 @@ fn normal_generation_and_detached_evidence_cross_threads_on_a_one_mib_stack() {
     let output_generation = scene.generation();
     drop(scene);
     std::thread::spawn(move || {
-        let normals = report.normal_generation().unwrap();
+        let normals = common::first_target(&report);
         assert_eq!(normals.input_target(), target);
         assert_eq!(normals.output_target().generation(), output_generation);
-        assert_eq!(normals.mode(), NormalMode::Smooth);
+        assert_eq!(normals.normal_mode(), Some(NormalMode::Smooth));
     })
     .join()
     .expect("detached normal evidence thread");

@@ -567,7 +567,7 @@ fn explicit_lowering_preserves_deformation_owners_origins_and_source_identity_ta
         )
         .unwrap();
         assert!(!import.matches_scene(&scene));
-        let target = report.geometry_preparation().unwrap().target(0).unwrap();
+        let target = crate::common::geometry(&report).target(0).unwrap();
         assert_eq!(target.source_corner_origins().unwrap(), origins);
         assert_eq!(
             tuples(scene.primitive(target.output_target()).unwrap()),

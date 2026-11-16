@@ -4,8 +4,8 @@ use baozi::{
     AssetPath, AttributeData, AttributeDomain, AttributeSemanticRef, Importer, TangentBasisRef,
     TangentEncodingRef,
     postprocess::{
-        PostProcessControl, PostProcessRunDisposition, SpaceConversionOptions, TangentOptions,
-        convert_scene_space, generate_tangents,
+        PostProcessControl, PostProcessOutcome, PostProcessRunDisposition, SpaceConversionOptions,
+        TangentOptions, convert_scene_space, generate_tangents,
     },
 };
 use baozi_asset_consumer::{ApplicationAsset, Options, Result};
@@ -42,6 +42,7 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
     let tangent = primitive
         .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
         .unwrap();
+    let tangent_attribute = tangent.id();
     let conventions = tangent.tangent_conventions().unwrap();
     assert_eq!(conventions.basis, TangentBasisRef::TriangleUvDerivative);
     assert_eq!(conventions.encoding, TangentEncodingRef::SignInW);
@@ -61,12 +62,10 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
         },
         PostProcessControl::default(),
     )?;
-    assert!(
-        converted
-            .space_conversion_effects()
-            .unwrap()
-            .reverses_triangle_winding()
-    );
+    let PostProcessOutcome::SpaceConversion(effects) = converted.outcome() else {
+        panic!("changed space conversion must report its effects");
+    };
+    assert!(effects.reverses_triangle_winding());
     let asset = ApplicationAsset::from_scene(&scene)?;
     drop(scene);
     assert_eq!(asset.draws.len(), 1);
@@ -92,16 +91,16 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
                 < 1e-6
         );
     }
+    let PostProcessOutcome::Geometry(geometry) = generated.outcome() else {
+        panic!("generated tangents must report geometry");
+    };
+    let generated_target = geometry.target(0).unwrap();
+    assert_eq!(generated_target.input_target(), target);
     assert_eq!(
-        generated.tangent_generation().unwrap().input_target(),
-        target
+        generated_target.output_tangent_attribute(),
+        Some(tangent_attribute)
     );
-    assert!(
-        !generated
-            .tangent_generation()
-            .unwrap()
-            .replaced_authored_tangents()
-    );
+    assert!(!generated_target.replaced_authored_tangents());
     assert!(import_evidence.loss_evidence().is_empty());
     Ok(())
 }

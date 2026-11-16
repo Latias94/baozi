@@ -204,14 +204,14 @@ fn ordinary_and_mirrored_uvs_publish_corner_tangents_and_detached_evidence() {
         assert!(report.matches_scene(&scene));
         assert!(!import_evidence.matches_scene(&scene));
         assert_eq!(scene.attribute_count(), input_count + 1);
-        let evidence = report.tangent_generation().unwrap();
+        let evidence = common::first_target(&report);
         assert_eq!(evidence.input_target(), input);
         assert!(!evidence.replaced_authored_tangents());
         let output = scene.primitive(evidence.output_target()).unwrap();
         let tangent = output
             .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
             .unwrap();
-        let tangent_id = evidence.output_tangent_attribute();
+        let tangent_id = evidence.output_tangent_attribute().unwrap();
         assert_eq!(tangent_id, tangent.id());
         assert_eq!(tangent_id.primitive(), output.id());
         assert_eq!(scene.attribute(tangent_id).unwrap().id(), tangent.id());
@@ -232,14 +232,11 @@ fn ordinary_and_mirrored_uvs_publish_corner_tangents_and_detached_evidence() {
         let output = evidence.output_target();
         drop(scene);
         drop(import_evidence);
-        assert_eq!(report.tangent_generation().unwrap().input_target(), input);
-        assert_eq!(report.tangent_generation().unwrap().output_target(), output);
+        assert_eq!(common::first_target(&report).input_target(), input);
+        assert_eq!(common::first_target(&report).output_target(), output);
         assert_eq!(
-            report
-                .tangent_generation()
-                .unwrap()
-                .output_tangent_attribute(),
-            tangent_id
+            common::first_target(&report).output_tangent_attribute(),
+            Some(tangent_id)
         );
     }
 }
@@ -266,7 +263,7 @@ fn changed_tangent_generation_fits_a_one_mib_caller_stack() {
     let (scene, report) = success;
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_ne!(scene.generation(), target.generation());
-    let evidence = report.tangent_generation().unwrap();
+    let evidence = common::first_target(&report);
     assert_eq!(evidence.input_target(), target);
     let output = scene.primitive(evidence.output_target()).unwrap();
     assert_eq!(generated_tangents(output).len(), 6);
@@ -767,12 +764,7 @@ fn reflection_transports_generated_tangents_using_their_own_sign_encoding() {
         PostProcessControl::default(),
     )
     .unwrap();
-    assert!(
-        report
-            .space_conversion_effects()
-            .unwrap()
-            .reverses_triangle_winding()
-    );
+    assert!(common::space(&report).reverses_triangle_winding());
     let output = primitive(&scene);
     assert_eq!(output.indices(), Some([0, 2, 1, 0, 3, 2].as_slice()));
     let tangents = generated_tangents(output);
@@ -1206,7 +1198,10 @@ fn default_preserve_keeps_one_or_multiple_authored_streams_and_their_declaration
         let report =
             generate_tangents(&mut scene, target, options, PostProcessControl::default()).unwrap();
         assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
-        assert!(report.tangent_generation().is_none());
+        assert!(matches!(
+            report.outcome(),
+            baozi_postprocess::PostProcessOutcome::Unchanged
+        ));
         assert_eq!(scene.generation(), generation);
         assert!(import_evidence.matches_scene(&scene));
         assert_eq!(snapshot(&scene).digest(), before.digest());
@@ -1256,12 +1251,7 @@ fn explicit_replace_removes_the_single_authored_domain_and_publishes_corner_outp
     )
     .unwrap();
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-    assert!(
-        report
-            .tangent_generation()
-            .unwrap()
-            .replaced_authored_tangents()
-    );
+    assert!(common::first_target(&report).replaced_authored_tangents());
     assert_eq!(scene.attribute_count(), attribute_count);
     assert_eq!(non_tangent_fields(primitive(&scene)), before);
     assert!(
@@ -1404,7 +1394,10 @@ fn preserve_returns_before_morph_rejection_but_replace_rejects_the_same_input() 
     )
     .unwrap();
     assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
-    assert!(report.tangent_generation().is_none());
+    assert!(matches!(
+        report.outcome(),
+        baozi_postprocess::PostProcessOutcome::Unchanged
+    ));
     assert!(import_evidence.matches_scene(&scene));
     assert_eq!(snapshot(&scene).digest(), before.digest());
     drop(assert_rejected(

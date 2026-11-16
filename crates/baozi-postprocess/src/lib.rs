@@ -2,6 +2,9 @@
 
 //! Controlled operations that atomically commit changed validated Scene domains.
 
+#[cfg(test)]
+extern crate self as baozi_postprocess;
+
 mod direct_error;
 mod error;
 mod normals;
@@ -41,21 +44,22 @@ pub use operation::{
 pub use remap::{
     PrimitiveCorner, PrimitiveFace, PrimitiveVertex, TriangulationRemap, TriangulationRemapError,
 };
-pub use report::{PostProcessOperation, PostProcessReport, PostProcessRunDisposition};
+pub use report::{
+    PostProcessOperation, PostProcessOutcome, PostProcessReport, PostProcessRunDisposition,
+};
 pub use triangulate::triangulate_primitive;
 pub use triangulation::PolygonError as TriangulationIssue;
 
 pub use normals::{
-    ExistingNormals, NormalCause, NormalFailure, NormalGenerationReport, NormalIssue, NormalMode,
-    NormalOptions, generate_normals,
+    ExistingNormals, NormalCause, NormalFailure, NormalIssue, NormalMode, NormalOptions,
+    generate_normals,
 };
 pub use space::{
     SpaceConversionCause, SpaceConversionFailure, SpaceConversionIssue, SpaceConversionOptions,
     SpaceConversionReport, convert_scene_space,
 };
 pub use tangents::{
-    ExistingTangents, TangentCause, TangentFailure, TangentGenerationReport, TangentIssue,
-    TangentOptions, generate_tangents,
+    ExistingTangents, TangentCause, TangentFailure, TangentIssue, TangentOptions, generate_tangents,
 };
 pub use vertices::{
     ListAttribute, ListVertex, ListVertices, VertexAttribute, VertexLayoutError, list_vertices,

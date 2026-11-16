@@ -1622,3 +1622,18 @@ Single current STL Import traces show 107,354→102,805 instructions against Ass
 bounded product audits establish concrete format/extension/failure test mappings and lead to
 three maintained-document corrections; they do not replace execution/package qualification.
 Current-source full 110/RSS/archive acceptance and U9 remain open.
+
+
+**2026-11-16 actual postprocess outcomes.** The
+[bounded result-interface replacement](2026-11-16-postprocess-outcomes-plan.md) unifies actual
+geometry evidence behind one nongeneric report with explicit unchanged/geometry/space outcomes.
+It removes owning Normal/Tangent wrappers and universal optional kind getters, preserves real
+field facts and checked borrowed Corner/Face remaps, and migrates applications/fuzz/docs. A
+confirmed source-preservation review finding is reproduced and fixed through existing flags;
+final workspace 2,887/six skips, 29 docs, strict and independent consumers pass. The
+[paired measurements](../reviews/2026-11-16-postprocess-outcomes.md) find five no-change Prepare
+reductions of 0.542–0.939 us beyond both IQRs in both rounds, below the unchanged 1 us screen.
+The actual STL Prepare trace has 206 instructions, no report destructor and no VM faults,
+versus 272/one fault before. This closes the located temporary-report mechanism without
+claiming a principal OBJ1 Prepare/STL1 Import repair. Final current-source 110/RSS/archive
+qualification remains necessary; parent U9 remains active.

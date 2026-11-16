@@ -2,8 +2,8 @@ use baozi::{
     AttributeData, AttributeDomain, AttributeRef, Handedness, SceneLookupError, SceneSpaceField,
     SourceSpaceError, TopologyKind,
     postprocess::{
-        NormalMode, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
-        SpaceConversionCause, TriangulationCause,
+        GeometryPreparationReport, NormalMode, PostProcessOutcome, PostProcessReport,
+        PostProcessRunDisposition, PostProcessRunError, SpaceConversionCause, TriangulationCause,
     },
 };
 
@@ -18,6 +18,13 @@ fn changed(result: &Option<Result<PostProcessReport, PostProcessRunError>>) -> &
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_ne!(report.input_generation(), report.output_generation());
     report
+}
+
+fn geometry(report: &PostProcessReport) -> &GeometryPreparationReport {
+    let PostProcessOutcome::Geometry(geometry) = report.outcome() else {
+        panic!("the seed must report changed geometry");
+    };
+    geometry
 }
 
 fn assert_original(run: &LifecycleRun) {
@@ -41,7 +48,9 @@ fn quad_seed_really_changes_triangulation() {
     let report = changed(&run.triangulation);
     assert!(run.normals.is_none());
     assert!(run.conversion.is_none());
-    let remap = report
+    let remap = geometry(report)
+        .target(0)
+        .unwrap()
         .triangulation_remap()
         .expect("changed triangulation origins");
     let primitive = run
@@ -90,12 +99,13 @@ fn smooth_and_flat_seeds_really_generate_normals() {
         let report = changed(&run.normals);
         assert!(run.triangulation.is_none());
         assert!(run.conversion.is_none());
-        let normals = report.normal_generation().expect("changed normal field");
-        assert_eq!(normals.mode(), mode);
+        let normals = geometry(report).target(0).expect("changed normal field");
+        assert_eq!(normals.normal_mode(), Some(mode));
         assert!(!normals.replaced_authored_normals());
         let primitive = run.scene.primitive(normals.output_target()).unwrap();
         assert_eq!(primitive.corner_count(), corners);
         let generated = primitive.normals(domain).unwrap();
+        assert_eq!(normals.output_normal_attribute(), Some(generated.id()));
         assert_eq!(generated.len(), normal_rows);
         for normal in dense_f32(generated).chunks_exact(3) {
             assert_eq!(normal, &[0.0, 0.0, 1.0]);
@@ -109,11 +119,13 @@ fn replacement_seed_changes_authored_normals() {
         "../corpus/edit_lifecycle/normals_replace.bin"
     ))
     .unwrap();
-    let normals = changed(&run.normals).normal_generation().unwrap();
+    let normals = geometry(changed(&run.normals)).target(0).unwrap();
     assert!(normals.replaced_authored_normals());
     let primitive = run.scene.primitive(normals.output_target()).unwrap();
     assert_eq!(primitive.corner_count(), 3);
-    for normal in dense_f32(primitive.normals(AttributeDomain::Corner).unwrap()).chunks_exact(3) {
+    let generated = primitive.normals(AttributeDomain::Corner).unwrap();
+    assert_eq!(normals.output_normal_attribute(), Some(generated.id()));
+    for normal in dense_f32(generated).chunks_exact(3) {
         assert_eq!(normal, &[0.0, 0.0, 1.0]);
     }
 }
@@ -125,7 +137,10 @@ fn coordinate_seed_really_changes_numeric_positions() {
     ))
     .unwrap();
     let report = changed(&run.conversion);
-    assert!(report.space_conversion_effects().is_some());
+    assert!(matches!(
+        report.outcome(),
+        PostProcessOutcome::SpaceConversion(_)
+    ));
     assert_eq!(run.scene.space().handedness, Handedness::Left);
     assert_eq!(run.scene.space().unit_scale_to_meters, Some(0.01));
     let primitive = run
@@ -155,7 +170,7 @@ fn selected_preparation_publishes_both_meshes_once() {
     assert_eq!(report.output_generation(), run.scene.generation());
     assert!(run.triangulation.is_none());
     assert!(run.normals.is_none());
-    let effects = report.geometry_preparation().unwrap();
+    let effects = geometry(report);
     assert_eq!(effects.geometry_reconstruction_count(), 1);
     assert_eq!(effects.len(), 2);
     for primitive in run.scene.meshes().flat_map(|mesh| mesh.primitives()) {
@@ -204,8 +219,13 @@ fn complete_workflows_reacquire_ids_across_all_three_publications() {
         assert_eq!(normals.output_generation(), conversion.input_generation());
         assert_eq!(conversion.output_generation(), run.scene.generation());
         assert_eq!(
-            triangulation.triangulation_remap().unwrap().output_target(),
-            normals.normal_generation().unwrap().input_target()
+            geometry(triangulation)
+                .target(0)
+                .unwrap()
+                .triangulation_remap()
+                .unwrap()
+                .output_target(),
+            geometry(normals).target(0).unwrap().input_target()
         );
         let primitive = run
             .scene

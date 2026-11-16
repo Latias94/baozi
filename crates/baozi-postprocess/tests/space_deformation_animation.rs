@@ -1,3 +1,5 @@
+mod common;
+
 use baozi_core::{
     AnimationChannelRef, AnimationExtrapolation, AnimationInterpolation, AnimationTarget,
     AnimationTimeDomain, AttributeDomain, AttributeSemanticRef, Axis, FormatId, FrontFaceWinding,
@@ -1023,7 +1025,7 @@ fn conversion_conjugates_skin_matrices_and_transports_all_morph_representations(
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
     assert_finished(report.resources());
-    let effects = report.space_conversion_effects().unwrap();
+    let effects = common::space(&report);
     assert_eq!(effects.source(), TargetSpace::STANDARD);
     assert_eq!(effects.target(), mixed_options(0.5).target);
     assert!(effects.reverses_triangle_winding());
@@ -1275,12 +1277,7 @@ fn winding_only_shares_deformation_and_animation_storage_and_preserves_every_val
         .expect("winding-only conversion must admit correspondence over both shared owners");
     let scene = input;
     assert_finished(report.resources());
-    assert!(
-        report
-            .space_conversion_effects()
-            .unwrap()
-            .reverses_triangle_winding()
-    );
+    assert!(common::space(&report).reverses_triangle_winding());
     assert_deformation(
         &scene,
         INVERSE_BINDS,
@@ -1387,7 +1384,7 @@ fn populated_deformation_animation_conversion_fits_a_one_mib_stack() {
     let output_generation = scene.generation();
     drop(scene);
     drop(import_evidence);
-    let effects = report.space_conversion_effects().unwrap();
+    let effects = common::space(&report);
     assert_eq!(effects.input_generation(), input_generation);
     assert_eq!(effects.output_generation(), output_generation);
     assert_finished(report.resources());

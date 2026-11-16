@@ -42,7 +42,7 @@ fn triangulation_publishes_changed_scene_and_retains_rooted_remap() {
     assert!(report.resources().peak_staging_bytes() > 0);
     assert!(report.resources().attempted_work_actions() > 0);
 
-    let remap = report
+    let remap = common::first_target(&report)
         .triangulation_remap()
         .expect("changed triangulation must expose rooted remap evidence");
     assert_eq!(remap.input_target(), input_id);
@@ -50,6 +50,9 @@ fn triangulation_publishes_changed_scene_and_retains_rooted_remap() {
     assert_eq!(remap.vertex_count(), 4);
     assert_eq!(remap.source_corner_origins().len(), 6);
     assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
+    assert!(remap.preserves_vertex_identity());
+    assert!(remap.preserves_source_fields());
+    assert!(remap.invalidates_bounds());
 
     let output_id = remap.output_target();
     let output_primitive = output
@@ -112,10 +115,19 @@ fn triangulation_publishes_changed_scene_and_retains_rooted_remap() {
         Err(TriangulationRemapError::ForeignOwner)
     );
     let origins = remap.source_corner_origins().to_vec();
+    let (retained_origins, retained_offsets) = {
+        let borrowed = common::first_target(&report).triangulation_remap().unwrap();
+        (
+            borrowed.source_corner_origins(),
+            borrowed.source_face_triangle_offsets(),
+        )
+    };
     drop(output);
     drop(import_evidence);
     assert_eq!(remap.source_corner_origins(), origins);
     assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
+    assert_eq!(retained_origins, origins);
+    assert_eq!(retained_offsets, &[0, 2]);
 }
 
 #[test]
@@ -143,7 +155,10 @@ fn triangle_list_returns_the_original_scene_unchanged() {
         }
     );
     assert_eq!(report.input_generation(), generation);
-    assert!(report.triangulation_remap().is_none());
+    assert!(matches!(
+        report.outcome(),
+        baozi_postprocess::PostProcessOutcome::Unchanged
+    ));
     assert_eq!(report.output_generation(), generation);
 }
 
@@ -231,7 +246,7 @@ fn success_and_failure_release_all_allocations_after_the_final_owner() {
             .expect("the lifetime fixture must triangulate");
         drop(scene);
         assert_eq!(
-            report
+            common::first_target(&report)
                 .triangulation_remap()
                 .unwrap()
                 .source_face_triangle_offsets(),
@@ -283,7 +298,7 @@ fn triangulation_preserves_corner_attributes_and_face_smoothing() {
         .id();
     let result = triangulate_primitive(&mut scene, target, PostProcessControl::default())
         .expect("Corner and Face attributes must not prevent triangulation");
-    let remap = result.triangulation_remap().unwrap();
+    let remap = common::first_target(&result).triangulation_remap().unwrap();
     let primitive = scene.primitive(remap.output_target()).unwrap();
     let baozi_core::AttributeData::DenseU32 { lanes: 1, values } = primitive
         .attribute(

@@ -49,7 +49,10 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
     let target = primitive(&scene).id();
     let triangles =
         triangulate_primitive(&mut scene, target, PostProcessControl::default()).unwrap();
-    let target = triangles.triangulation_remap().unwrap().output_target();
+    let target = common::first_target(&triangles)
+        .triangulation_remap()
+        .unwrap()
+        .output_target();
     let normals = generate_normals(
         &mut scene,
         target,
@@ -83,7 +86,7 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
     assert_ne!(scene.generation(), input_generation);
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
-    let effects = report.space_conversion_effects().unwrap();
+    let effects = common::space(&report);
     assert_eq!(effects.input_generation(), input_generation);
     assert_eq!(effects.output_generation(), scene.generation());
     assert_eq!(effects.source(), TargetSpace::STANDARD);
@@ -166,12 +169,7 @@ fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchang
     .unwrap();
     assert_ne!(scene.generation(), original);
     assert!(!evidence.matches_scene(&scene));
-    assert!(
-        !first
-            .space_conversion_effects()
-            .unwrap()
-            .reverses_triangle_winding()
-    );
+    assert!(!common::space(&first).reverses_triangle_winding());
     let declared = scene.generation();
     drop(first);
     let unchanged = convert_scene_space(
@@ -185,7 +183,10 @@ fn declaring_unknown_source_facts_is_a_change_and_a_second_conversion_is_unchang
         unchanged.disposition(),
         PostProcessRunDisposition::Unchanged
     );
-    assert!(unchanged.space_conversion_effects().is_none());
+    assert!(matches!(
+        unchanged.outcome(),
+        baozi_postprocess::PostProcessOutcome::Unchanged
+    ));
     assert_eq!(
         dense_f32(primitive(&scene).positions().unwrap(), 3),
         &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
@@ -312,7 +313,7 @@ fn whole_scene_conversion_and_detached_evidence_fit_a_one_mib_stack() {
     let output = scene.generation();
     drop(scene);
     std::thread::spawn(move || {
-        let effects = report.space_conversion_effects().unwrap();
+        let effects = common::space(&report);
         assert_eq!(effects.output_generation(), output);
         assert_eq!(effects.source(), TargetSpace::STANDARD);
         assert_eq!(effects.target(), reflected_centimeters());

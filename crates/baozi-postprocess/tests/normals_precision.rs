@@ -1,3 +1,5 @@
+mod common;
+
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, FormatId, PrimitiveRef,
     SceneSpace,
@@ -322,7 +324,8 @@ fn generate(
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
-    let generation = report.normal_generation().unwrap();
+    let generation = common::first_target(&report);
+    assert_eq!(generation.normal_mode(), Some(mode));
     assert_eq!(
         generation.replaced_authored_normals(),
         fixture.normal.is_some()
@@ -868,7 +871,10 @@ fn preserving_authored_f64_normals_keeps_the_original_generation_without_kernel_
     .unwrap();
     assert!(evidence.matches_scene(&scene));
     assert_eq!(result.disposition(), PostProcessRunDisposition::Unchanged);
-    assert!(result.normal_generation().is_none());
+    assert!(matches!(
+        result.outcome(),
+        baozi_postprocess::PostProcessOutcome::Unchanged
+    ));
     let primitive = scene.primitive(target).unwrap();
     assert_positions(primitive, &fixture);
     let AttributeData::SparseF64 {

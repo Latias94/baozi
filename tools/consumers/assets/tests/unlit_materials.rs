@@ -2,10 +2,9 @@ use std::sync::Arc;
 
 use baozi::{
     AlphaMode, AssetOpenErrorKind, AssetPath, AttributeData, AttributeDomain, AttributeSemanticRef,
-    DiagnosticSeverity, ImmutableMemoryAssetIo, ImportCause, ImportConfigOverlay,
-    ImportLossKind, ImportOperationControl, ImportRequest, ImportRequestLayer, Importer,
-    LossPolicy, MaterialAssignment, OptionCompileLimits, ScopeAbortCause, ShadingModel,
-    ResourceLimitsOverlay,
+    DiagnosticSeverity, ImmutableMemoryAssetIo, ImportCause, ImportConfigOverlay, ImportLossKind,
+    ImportOperationControl, ImportRequest, ImportRequestLayer, Importer, LossPolicy,
+    MaterialAssignment, OptionCompileLimits, ResourceLimitsOverlay, ScopeAbortCause, ShadingModel,
     SourceObjectKind, SourceScopeEntityKind, TextureRole, TextureTransform, ValidatedScene,
     postprocess::{
         PostProcessControl, PostProcessRunDisposition, SpaceConversionOptions, convert_scene_space,

@@ -1,3 +1,5 @@
+mod common;
+
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef,
     CustomAttributeSemantic, FormatId, FrontFaceWinding, MaterialAssignment, SceneSpace,
@@ -699,7 +701,10 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
                 report.disposition(),
                 baozi_postprocess::PostProcessRunDisposition::Unchanged
             );
-            assert!(report.geometry_preparation().is_none());
+            assert!(matches!(
+                report.outcome(),
+                baozi_postprocess::PostProcessOutcome::Unchanged
+            ));
         } else {
             let failure = result.expect_err("zero faces do not waive topology rejection");
             assert_eq!(scene.generation(), generation);
@@ -778,7 +783,7 @@ fn strip_and_fan_preserve_exact_borrowed_tuple_order_sparse_domains_and_source_b
                 .unwrap();
                 assert!(!evidence.matches_scene(&scene));
                 assert_eq!(scene.space(), space);
-                let changed = report.geometry_preparation().unwrap().target(0).unwrap();
+                let changed = common::geometry(&report).target(0).unwrap();
                 assert_eq!(
                     changed.source_corner_origins().unwrap(),
                     expected.iter().map(|v| v.0).collect::<Vec<_>>()
@@ -870,7 +875,7 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
             options: reported,
         } if input_generation == generation && reported == options
     ));
-    let effects = report.geometry_preparation().unwrap();
+    let effects = common::geometry(&report);
     let after = field_bits(&scene);
     for index in [0, 2] {
         let unchanged = effects.target(index).unwrap();
@@ -892,7 +897,7 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
         ));
     }
     drop(scene);
-    let effects = report.geometry_preparation().unwrap();
+    let effects = common::geometry(&report);
     assert_eq!(effects.len(), 3);
     assert_eq!(effects.geometry_reconstruction_count(), 1);
     assert_eq!(
@@ -918,6 +923,8 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
         assert_eq!(unchanged.output_target().generation(), output_generation);
         assert!(unchanged.source_corner_origins().is_none());
         assert!(unchanged.source_face_triangle_offsets().is_none());
+        assert_eq!(unchanged.normal_mode(), None);
+        assert!(unchanged.triangulation_remap().is_none());
         assert!(unchanged.output_normal_attribute().is_none());
         assert!(unchanged.output_tangent_attribute().is_none());
         assert!(!unchanged.removed_tangents());
@@ -978,8 +985,8 @@ fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
                 AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. }
             )));
         }
-        let effects = report.geometry_preparation().unwrap();
-        let expected = expected.geometry_preparation().unwrap();
+        let effects = common::geometry(&report);
+        let expected = common::geometry(&expected);
         assert_eq!(effects.len(), ids.len());
         assert_eq!(expected.len(), 2);
         assert_eq!(effects.geometry_reconstruction_count(), 1);
@@ -1097,7 +1104,10 @@ fn scene_selection_empty_and_non_surfaces_preserve_authored_fields_without_stora
             report.disposition(),
             baozi_postprocess::PostProcessRunDisposition::Unchanged
         );
-        assert!(report.geometry_preparation().is_none());
+        assert!(matches!(
+            report.outcome(),
+            baozi_postprocess::PostProcessOutcome::Unchanged
+        ));
         let resources = report.resources();
         assert_eq!(resources.attempted_work_actions(), 0);
         assert_eq!(resources.consumed_work_actions(), 0);
@@ -1168,7 +1178,10 @@ fn scene_selection_preserved_lists_and_non_surfaces_need_no_work_or_storage() {
             report.disposition(),
             baozi_postprocess::PostProcessRunDisposition::Unchanged
         );
-        assert!(report.geometry_preparation().is_none());
+        assert!(matches!(
+            report.outcome(),
+            baozi_postprocess::PostProcessOutcome::Unchanged
+        ));
         let resources = report.resources();
         assert_eq!(resources.attempted_work_actions(), 0);
         assert_eq!(resources.consumed_work_actions(), 0);
@@ -1232,7 +1245,10 @@ fn scene_selection_exact_real_work_and_one_short_budgets_keep_atomicity() {
                 report.disposition(),
                 baozi_postprocess::PostProcessRunDisposition::Unchanged
             );
-            assert!(report.geometry_preparation().is_none());
+            assert!(matches!(
+                report.outcome(),
+                baozi_postprocess::PostProcessOutcome::Unchanged
+            ));
             continue;
         }
         assert!(required > 0);
@@ -1377,7 +1393,7 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
             assert_eq!(expected, output_generation);
             assert_eq!(actual, generation);
         }
-        let effects = report.geometry_preparation().unwrap();
+        let effects = common::geometry(&report);
         assert_eq!(effects.len(), selected_indices.len());
         assert_eq!(effects.geometry_reconstruction_count(), 1);
         assert_eq!(effects.reconstructed_primitive_count(), 2);
@@ -1388,7 +1404,7 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
             resources.consumed_work_actions()
         );
         drop(scene);
-        let effects = report.geometry_preparation().unwrap();
+        let effects = common::geometry(&report);
         assert_eq!(
             effects
                 .targets()
@@ -1451,11 +1467,17 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             PostProcessControl::default(),
         )
         .unwrap();
-        let effects = report.geometry_preparation().unwrap();
+        let effects = common::geometry(&report);
         assert_eq!(effects.len(), 4);
         for target in effects.targets() {
             let normal = target.output_normal_attribute().unwrap();
             let tangent = target.output_tangent_attribute().unwrap();
+            assert!(!target.replaced_authored_normals());
+            assert!(!target.replaced_authored_tangents());
+            assert!(!target.removed_tangents());
+            if let Some(remap) = target.triangulation_remap() {
+                assert!(remap.preserves_source_fields());
+            }
             assert_eq!(normal, target.output_target().attribute(1));
             assert_eq!(tangent, target.output_target().attribute(2));
             let primitive = batch.primitive(target.output_target()).unwrap();
@@ -1555,13 +1577,13 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
     let id = targets(&scene)[0];
     let lowered = triangulate_primitive(&mut scene, id, PostProcessControl::default()).unwrap();
     assert_eq!(
-        lowered
+        common::first_target(&lowered)
             .triangulation_remap()
             .unwrap()
             .source_corner_origins(),
         [1, 2, 0, 2, 3, 0]
     );
-    let preparation = lowered.geometry_preparation().unwrap();
+    let preparation = common::geometry(&lowered);
     assert_eq!(preparation.geometry_reconstruction_count(), 1);
     assert_eq!(
         preparation
@@ -1569,7 +1591,7 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             .unwrap()
             .source_corner_origins()
             .unwrap(),
-        lowered
+        common::first_target(&lowered)
             .triangulation_remap()
             .unwrap()
             .source_corner_origins()
@@ -1624,7 +1646,7 @@ fn single_target_reconstruction_keeps_work_and_storage_independent_of_other_prim
                 PostProcessControl::default(),
             )
             .unwrap();
-            let evidence = report.geometry_preparation().unwrap();
+            let evidence = common::geometry(&report);
             assert_eq!(evidence.reconstructed_primitive_count(), 1);
             assert_eq!(evidence.len(), 1);
             let output = evidence.target(0).unwrap().output_target();
@@ -1668,11 +1690,8 @@ fn single_target_reconstruction_keeps_work_and_storage_independent_of_other_prim
             }
             drop(scene);
             assert_eq!(
-                report
-                    .normal_generation()
-                    .unwrap()
-                    .output_normal_attribute(),
-                output.attribute(1)
+                common::first_target(&report).output_normal_attribute(),
+                Some(output.attribute(1))
             );
         }
     }
@@ -1700,7 +1719,7 @@ fn single_normal_edit_does_not_scan_unrelated_entity_metadata() {
                 PostProcessControl::default(),
             )
             .unwrap();
-            let evidence = report.geometry_preparation().unwrap();
+            let evidence = common::geometry(&report);
             assert_eq!(evidence.reconstructed_primitive_count(), 1);
             let work = report.resources().consumed_work_actions();
             let peak = report.resources().peak_live_bytes();
@@ -1745,7 +1764,7 @@ fn fixed_primitive_reconstruction_is_linear_at_32_128_512_and_publishes_once() {
         let ids = targets(&scene);
         let report =
             prepare_triangles(&mut scene, &ids, recipe(), PostProcessControl::default()).unwrap();
-        let proof = report.geometry_preparation().unwrap();
+        let proof = common::geometry(&report);
         assert_eq!(proof.len(), count);
         assert_eq!(proof.geometry_reconstruction_count(), 1);
         assert_eq!(proof.reconstructed_primitive_count(), count);
@@ -1900,12 +1919,7 @@ fn orientation_changes_normals_and_tangent_w_without_reordering_or_relabeling_sc
             }
             let report = result.unwrap();
             assert_eq!(scene.space(), space);
-            let target = report
-                .geometry_preparation()
-                .unwrap()
-                .target(0)
-                .unwrap()
-                .output_target();
+            let target = common::geometry(&report).target(0).unwrap().output_target();
             let p = scene.primitive(target).unwrap();
             assert_eq!(p.indices(), Some(&[0, 1, 2][..]));
             let selected = if winding == FrontFaceWinding::Unknown {
@@ -1997,14 +2011,7 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
                 assert_eq!(space.handedness, handedness);
                 assert!(!conversion.matches_scene(&scene));
                 let p = scene
-                    .primitive(
-                        report
-                            .geometry_preparation()
-                            .unwrap()
-                            .target(0)
-                            .unwrap()
-                            .output_target(),
-                    )
+                    .primitive(common::geometry(&report).target(0).unwrap().output_target())
                     .unwrap();
                 assert_eq!(p.indices().unwrap(), indices);
                 let normal_sign = if winding == FrontFaceWinding::Clockwise {
@@ -2042,7 +2049,7 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
 }
 
 #[test]
-fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_truthfully() {
+fn single_normal_call_reports_generated_tangent_and_tangent_only_replacement_truthfully() {
     let (mut scene, _) = import(Fixture::lists(1)).into_parts();
     let target = targets(&scene)[0];
     let tangent = TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Vertex);
@@ -2054,8 +2061,8 @@ fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_
         PostProcessControl::default(),
     )
     .unwrap();
-    let normal = normal_report.normal_generation().unwrap();
-    let normal_id = normal.output_normal_attribute();
+    let normal = common::first_target(&normal_report);
+    let normal_id = normal.output_normal_attribute().unwrap();
     let tangent_id = normal.output_tangent_attribute().unwrap();
     assert_eq!(normal_id, normal.output_target().attribute(1));
     assert_eq!(tangent_id, normal.output_target().attribute(2));
@@ -2067,7 +2074,10 @@ fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_
         scene.attribute(tangent_id).unwrap().semantic(),
         AttributeSemanticRef::Tangent
     );
-    assert_eq!(normal.preparation().geometry_reconstruction_count(), 1);
+    assert_eq!(
+        common::geometry(&normal_report).geometry_reconstruction_count(),
+        1
+    );
     let target = normal.output_target();
     let before = field_bits(&scene);
     let report = generate_normals(
@@ -2081,9 +2091,19 @@ fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_
         PostProcessControl::default(),
     )
     .unwrap();
-    assert!(report.normal_generation().is_none());
-    let prepared = report.geometry_preparation().unwrap().target(0).unwrap();
+    assert_eq!(
+        report.disposition(),
+        baozi_postprocess::PostProcessRunDisposition::Changed
+    );
+    assert!(matches!(
+        report.outcome(),
+        baozi_postprocess::PostProcessOutcome::Geometry(_)
+    ));
+    let prepared = common::geometry(&report).target(0).unwrap();
+    assert_eq!(prepared.normal_mode(), None);
     assert!(prepared.output_normal_attribute().is_none());
+    assert!(!prepared.replaced_authored_normals());
+    assert!(prepared.replaced_authored_tangents());
     let replacement_tangent = prepared.output_tangent_attribute().unwrap();
     assert_eq!(replacement_tangent, prepared.output_target().attribute(2));
     assert_eq!(
@@ -2098,7 +2118,7 @@ fn single_normal_wrapper_reports_generated_tangent_and_tangent_only_replacement_
     }
     assert_eq!(field_bits(&scene), before);
     drop(scene);
-    assert_eq!(normal.output_normal_attribute(), normal_id);
+    assert_eq!(normal.output_normal_attribute(), Some(normal_id));
     assert_eq!(normal.output_tangent_attribute(), Some(tangent_id));
     assert_eq!(
         prepared.output_tangent_attribute(),

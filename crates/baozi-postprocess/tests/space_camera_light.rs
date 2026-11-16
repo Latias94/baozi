@@ -1,3 +1,5 @@
+mod common;
+
 use baozi_core::{
     AnimationTarget, AttributeData, CameraProjectionError, Mat4, NumericConversionError,
     TargetSpace, ValidatedScene,
@@ -671,7 +673,7 @@ fn shared_definitions_convert_frames_and_distances_without_changing_placements_o
     assert!(!evidence.matches_scene(&scene));
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_finished(report.resources());
-    let effects = report.space_conversion_effects().unwrap();
+    let effects = common::space(&report);
     assert_eq!(effects.source(), TargetSpace::STANDARD);
     assert_eq!(effects.target(), options(0.5).target);
     assert!(effects.reverses_triangle_winding());
@@ -819,7 +821,7 @@ fn shared_spatial_conversion_and_detached_evidence_fit_a_one_mib_stack() {
     assert!(!evidence.matches_scene(&scene));
     let generation = scene.generation();
     drop(scene);
-    let effects = report.space_conversion_effects().unwrap();
+    let effects = common::space(&report);
     assert_eq!(effects.output_generation(), generation);
     assert_finished(report.resources());
 }

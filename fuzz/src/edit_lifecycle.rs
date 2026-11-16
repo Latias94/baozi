@@ -8,10 +8,10 @@ use baozi::{
     postprocess::{
         ExistingNormals, NormalCause, NormalMode, NormalOptions, PostProcessBudgets,
         PostProcessCancellationOrigin, PostProcessCancellationToken, PostProcessControl,
-        PostProcessControlCause, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
-        SpaceConversionCause, SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions,
-        TriangulationCause, convert_scene_space, generate_normals, prepare_triangles,
-        triangle_vertices, triangulate_primitive,
+        PostProcessControlCause, PostProcessOutcome, PostProcessReport, PostProcessRunDisposition,
+        PostProcessRunError, SpaceConversionCause, SpaceConversionOptions, TangentPolicy,
+        TrianglePreparationOptions, TriangulationCause, convert_scene_space, generate_normals,
+        prepare_triangles, triangle_vertices, triangulate_primitive,
     },
 };
 use baozi_format_obj::{FORMAT_ID as OBJ_FORMAT_ID, ObjImporter};
@@ -261,8 +261,9 @@ fn finish_edit(
                 report.resources().work_action_contract(),
                 "typed-scene-preparation-actions/v34"
             );
-            match report.disposition() {
-                PostProcessRunDisposition::Changed => {
+            match report.outcome() {
+                PostProcessOutcome::Geometry(_) | PostProcessOutcome::SpaceConversion(_) => {
+                    assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
                     assert_ne!(scene.generation(), before.generation);
                     if let Some(stale) = before.target {
                         assert!(matches!(
@@ -272,10 +273,10 @@ fn finish_edit(
                     }
                     read_digest(scene);
                 }
-                PostProcessRunDisposition::Unchanged => {
+                PostProcessOutcome::Unchanged => {
+                    assert_eq!(report.disposition(), PostProcessRunDisposition::Unchanged);
                     before.assert_unchanged(scene);
                 }
-                other => panic!("unhandled successful disposition: {other:?}"),
             }
             Ok(report)
         }

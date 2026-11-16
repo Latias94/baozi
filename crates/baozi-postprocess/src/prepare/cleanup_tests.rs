@@ -505,7 +505,7 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
     assert_ne!(scene.generation(), input_target.generation());
     assert!(report.matches_scene(&scene));
     assert_eq!(report.input_generation(), input_target.generation());
-    let evidence = report.geometry_preparation().unwrap();
+    let evidence = crate::test_fixtures::geometry(&report);
     assert_eq!(evidence.geometry_reconstruction_count(), 1);
     let selected = evidence.target(0).unwrap();
     assert_eq!(
@@ -534,7 +534,7 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
     drop(scene);
     drop(import);
     std::thread::spawn(move || {
-        let selected = report.geometry_preparation().unwrap().target(0).unwrap();
+        let selected = crate::test_fixtures::geometry(&report).target(0).unwrap();
         assert_eq!(selected.input_target(), input_target);
         assert_eq!(
             selected.source_corner_origins().unwrap(),

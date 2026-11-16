@@ -4,7 +4,8 @@ use baozi::{
     Importer, MaterialAssignment, MetadataOwnerRef, SceneLookupError, SourceOriginLookupError,
     ValidatedScene,
     postprocess::{
-        NormalOptions, PostProcessControl, TrianglePreparationOptions, prepare_triangles,
+        NormalOptions, PostProcessControl, PostProcessOutcome, TrianglePreparationOptions,
+        prepare_triangles,
     },
 };
 
@@ -60,13 +61,10 @@ fn selected_edit_preserves_implicit_assignment_without_inventing_a_source() {
     .unwrap();
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
-    assert_eq!(
-        report
-            .geometry_preparation()
-            .unwrap()
-            .geometry_reconstruction_count(),
-        1
-    );
+    let PostProcessOutcome::Geometry(preparation) = report.outcome() else {
+        panic!("selected geometry must report its preparation");
+    };
+    assert_eq!(preparation.geometry_reconstruction_count(), 1);
     assert!(matches!(
         scene.material(input_material),
         Err(SceneLookupError::GenerationMismatch { .. })
