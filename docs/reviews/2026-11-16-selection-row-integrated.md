@@ -200,3 +200,50 @@ The native inclusive instruction counts do not separately price numerical copyin
 No new registry, provider framework, unsafe conversion, validation bypass or
 performance candidate is selected by this source-only result. The bounded report
 is `.git/baozi-review/format-depth-execution/owned-numeric-after-pending-root-20261116.md`.
+
+## Current normal generation and final-field retention
+
+The subsequent diagnostic prices the two complete function intervals on actual
+`4293c8ac`: Postprocess `normals/input.rs::generate` and Core
+`selected/writer.rs::retain_generated`. It uses the existing isolated build source,
+two nonoverlapping intervals and one stderr observation after each stopped
+interval. No mathematical loop, action, budget, allocation or validation is
+removed. Each of four original memory cases has 23 fresh children per round;
+exclude the first three, reverse case order in round two. All 184 diagnostic
+children pass the original semantic/precision oracle. Eight plain `c1d30395`
+controls also pass, and their complete non-time JSON matches all corresponding
+diagnostic children.
+
+| Case | Final Normal tuples | Generation us R1 / R2 | Final-field retention us R1 / R2 | Retention / instrumented Prepare R1 / R2 |
+| --- | ---: | ---: | ---: | ---: |
+| obj-repeated-1 | 3 | 3.4165 / 4.4995 | 1.2500 / 1.3750 | 3.891% / 3.569% |
+| obj-repeated-1024 | 3 | 35.5835 / 39.2290 | 1.2080 / 1.4585 | 1.868% / 1.963% |
+| obj-repeated-16384 | 3 | 517.0625 / 499.4170 | 1.5205 / 1.5415 | 0.270% / 0.284% |
+| obj-grid-128 | 16,641 | 1,150.2295 / 1,145.7705 | 39.8125 / 39.9170 | 3.218% / 3.231% |
+
+These are interval medians; the percentage is the median of each child's ratio.
+The [eight-row export](2026-11-16-current-normal-retention.csv) preserves medians
+and IQRs. Generation includes real scratch, workspace, kernel and cleanup. Final
+retention includes real admission, allocation, destination checks, copying and
+the shared header. Neither interval is pure arithmetic or pure memcpy, and
+neither is entirely removable. Outer Prepare includes logging and instrumentation
+effects; its remainder is not a measurement of removable framework work. None of
+these values replaces the normal timing qualification above.
+
+Current compact Vertex normals leave only three final tuples even on repeated
+OBJ16384. The older roughly 100 us retention observation therefore cannot price
+this implementation. The current complete small-OBJ final-field interval is only
+1.25–1.38 us; it does not explain the roughly 27–29 us ordinary Baozi/Assimp
+Prepare gap. This result does not justify a large Scratch-to-Output transfer
+protocol as the principal repair. The much larger repeated-OBJ generation loop
+is a separate responsibility, not evidence of a large final copy.
+
+Diagnostic SHA-256 is
+`5a717def0202ff8b29866de42f4eb8bc697f8203e8f51fc384c55d853c4d55c7`.
+All 1,666 isolated baseline inputs are restored; all 936 production qualification
+inputs and the ordinary `c1d30395` executable are unchanged. Build and collection
+exit zero, and no recorder, collector, build or test remains active. Local
+`current-normal-retention-20261116-*` retains protocol, source/build manifests,
+184 observations, eight plain controls, receipt and verified summary. This is
+diagnostic evidence only; production and full qualification still belong to
+`4293c8ac` and the parent goal remains active.
