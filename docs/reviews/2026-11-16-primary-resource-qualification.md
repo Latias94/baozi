@@ -84,3 +84,10 @@ reports, RSS, earlier source-paired reports and native extraction pair. The earl
 instruction/page capture belongs to runtime `66e680f3`; it is not relabelled as a current
 STL capture. No production code changes here. The next optimization still needs a concrete
 responsibility and its measured consequences; remaining timing differences stay open.
+
+A later capability check exports the retained `66e680f3` STL trace's existing
+`processor-trace-points` table. The command succeeds and returns 29 periodic count rows with
+exactly timestamp, process, thread, instructions and cycles columns. It exports no PC, branch
+address or basic-block range. It therefore adds no executed-byte coverage beyond the existing
+interval/fault-PC evidence. No new recorder, decoder or source instrumentation is introduced;
+the machine-local `native-points-capability-20261116` receipt preserves the table and this limit.
