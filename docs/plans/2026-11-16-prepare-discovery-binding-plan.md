@@ -1,7 +1,7 @@
 ---
 title: Retain Prepare discovery through owned preparation
 date: 2026-11-16
-status: in_progress
+status: complete
 ---
 
 # Retain Prepare discovery through owned preparation
@@ -91,4 +91,15 @@ regressions; OBJ1 Prepare is nominally slower within both IQRs. The independent
 source review has no concrete production finding. No principal latency repair
 or equivalence is claimed. See the
 [implementation report](../reviews/2026-11-16-prepare-discovery-binding.md).
-Actual packages and current complete 110-path/five-RSS qualification remain open.
+Those checks are followed by the current complete qualification below.
+
+## Complete source qualification
+
+Runtime `39bda189` and its normal `ae5f1b8b` executable have new current-source
+qualification: all original oracles pass in two 110-path rounds, with the same
+three paths above 3x in both; five RSS cases are below 3x. Above 1.2x there are
+41/40 paths, 39 repeating. Ten actual archives/440 exact Rust members, twelve
+feature consumers, independent format eight and direct glTF eight/one skip pass.
+The [qualification report](../reviews/2026-11-16-prepare-discovery-qualification.md)
+retains every absolute result and source scope. This implementation unit is
+complete; parent R10/U9 remains active and unachieved.

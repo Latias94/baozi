@@ -115,12 +115,15 @@ as a speedup, equal performance, a component price or evidence that duplicate
 binding explains the cold-call gap.
 
 Retain the independently specified data-flow/selection-lifecycle simplification
-with those measured limits. The most recent complete 110-path/RSS/archive
-qualification still belongs to
-[runtime 4293c8ac](2026-11-16-selection-row-integrated.md), not this source. New
-actual-package and complete qualification remain open, along with parent R10/U9
-and every original timing requirement. The next attribution remains the actual
-first-call execution rather than another copy or validation bypass.
+with those measured limits. At this implementation checkpoint, the most recent
+complete qualification still belongs to
+[runtime 4293c8ac](2026-11-16-selection-row-integrated.md). Subsequent
+[current-source qualification](2026-11-16-prepare-discovery-qualification.md)
+covers committed `39bda189` with new actual packages, two complete 110-path rounds
+and five RSS cases. It still has the same three repeated timing failures. Parent
+R10/U9 and every original timing requirement remain open. The next attribution
+remains the actual first-call execution rather than another copy or validation
+bypass.
 
 Local `prepare-discovery-binding-20261116-*` preserves both red/green integration
 receipts, the two source freezes, actual review hashes, complete checks, normal

@@ -20,6 +20,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Latest complete source authority — discovery-binding qualification, 2026-11-16:**
+Runtime `39bda189`, normal `ae5f1b8b`, owns
+[new current qualification](../reviews/2026-11-16-prepare-discovery-qualification.md):
+all original oracles pass in two 110-path rounds, with the same three >3x
+identities in both (OBJ1 Prepare file/memory, STL1 Import memory). Above 1.2x
+there are 41/40 paths, 39 repeating. Five whole-child RSS cases pass 3x.
+Ten new real archives/440 exact Rust members, twelve feature consumers,
+independent format eight and direct glTF eight/one skip pass. All 936/603
+qualification/runtime inputs match the commit. Source-specific behavior scopes,
+paired neutral results and all remaining failures stay explicit. R10/U9 and
+the parent goal remain active; no original criterion is relaxed.
+
 **Subsequent discovery-binding refactor, 2026-11-16:** The
 [Prepare change](../reviews/2026-11-16-prepare-discovery-binding.md) keeps the first
 discovered field binding and existing unordered selection backing through owned
@@ -28,9 +40,9 @@ It removes canonical selection rebuilding and repeated sorting/field binding;
 ordered IDs retain ordinary public lookup without a new Vec. Final workspace
 2,892/six skips, strict checks and real consumers/fuzz pass. Two ordinary 32-path
 comparisons have zero qualifying gains/regressions; no cold-call repair or
-equivalence is claimed. New actual packages, complete 110-path and RSS
-qualification are open. R10/U9 and the original requirements remain active;
-the complete source authority below still belongs to `4293c8ac`.
+equivalence is claimed. The subsequent complete qualification above supplies
+current actual packages, 110-path and RSS evidence. R10/U9 and the original
+requirements remain active.
 
 **Subsequent immutable-sharing simplification, 2026-11-16:** The
 [plain sharing change](../reviews/2026-11-16-plain-storage-shares.md) removes the
@@ -41,10 +53,11 @@ test keeps the 256-credit bound, complete physical cleanup and zero publication.
 Workspace 2,890/six skips, 29 docs, strict checks, Assets 145/one skip and Scene ten
 pass. Two ordinary 32-memory-path comparisons have zero qualifying gains or
 regressions; no speedup or equivalence is claimed. This source has no new complete
-110-path/RSS/archive qualification. The complete source authority below remains
-`4293c8ac`; R10/U9 and their original criteria remain active.
+110-path/RSS/archive qualification at that checkpoint. The complete authority
+then belonged to `4293c8ac`; current qualification above supersedes it. R10/U9
+and their original criteria remain active.
 
-**Latest source authority — selection-row integration, 2026-11-16:**
+**Historical complete source authority — selection-row integration, 2026-11-16:**
 
 The [combined selection-row integration](../reviews/2026-11-16-selection-row-integrated.md)
 removes the second descriptor allocation and mapping-only initialization, with
