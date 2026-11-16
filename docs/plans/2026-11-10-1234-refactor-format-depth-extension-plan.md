@@ -1716,3 +1716,7 @@ qualification remains necessary; parent U9 remains active.
 ## 2026-11-17 geometry compilation-owner experiment
 
 The [complete geometry-input experiment](../reviews/2026-11-17-geometry-compilation-owner.md) locates per-format code generation and anchors a fixed-input materializer in a true Import-owned static table. Actual linked materializers/writers fall from four to one and text falls by 428,780 bytes. Two reversed original32-memory comparisons yield zero qualifying repeated gains and zero qualifying repeated regressions; all original oracles pass. Retire the isolated protocol rather than adopt it for text size alone. Production remains 89ff7ea9 and its existing complete110/RSS/archive authority; U9 and the original latency goal remain active. The failed complete-input and const-pointer gates are retained separately.
+
+## 2026-11-17 current STL native attribution
+
+The [current-source native attribution](../reviews/2026-11-17-current-stl-instruction-attribution.md) qualifies original STL1 memory Import with normal defa/89ff7ea9 and pinned Assimp: 99,212/85,204 instructions, 42/3 distinct main-code fault pages and zero endpoint gaps. The retired static-owner candidate records 100,395 instructions/46 pages despite smaller total text. These are diagnostic observations, not ordinary latency or removable-cost values. Current production and complete110/RSS/archive authority are unchanged. The next bounded source question concerns actual exclusive execution-state ownership; no new implementation is selected from total text size. U9 remains active.
