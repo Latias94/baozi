@@ -41,8 +41,13 @@ now observes runtime `971c3f05` directly: 97,111 versus 85,477 instructions
 and 41 versus three main code-fault pages in one qualified original call
 per engine, with both original oracles and zero endpoint gaps. These are
 diagnostic counts, not ordinary latency savings or an isolated cost for
-the deleted protocol. Existing native scheduling findings remain tied to
-their older captures. The current ordinary timing failures stay open.
+the deleted protocol. Exports of these same current traces show both calls
+on CPU10/P-core at priority31; Baozi has a 584ns interruption, retained
+explicitly, while Assimp remains Running. This does not establish ordinary
+scheduling equivalence. A bounded FormatId consumer review finds no complete
+direct-text cut satisfying its current dynamic-allocation obligations; no
+new ownership framework or runtime experiment follows. The current ordinary
+timing failures stay open.
 
 **Closed-writer contract, 2026-11-17:** The
 [closed-writer change](../reviews/2026-11-17-closed-factory-writers.md) removes

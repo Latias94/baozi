@@ -57,10 +57,22 @@ page. The different external-image instruction totals remain part of the
 whole endpoint and cannot be omitted by comparing only application images.
 
 The exported cycle ratio is about 2.045x in these instrumented calls. Neither
-it nor fault-event durations are an ordinary elapsed-cost estimate. This
-pair contains one recording per engine; it does not establish matching
-scheduling, cache state or instruction cost throughout the ordinary campaign.
-Earlier CPU9/P-core observations belong to the earlier captures.
+it nor fault-event durations are an ordinary elapsed-cost estimate.
+
+A subsequent export of the same traces' actual thread-state, CPU-state and
+context-switch tables checks exact target PIDs against the verified endpoint
+intervals. Both calls stay on **CPU 10 (P Core), Default priority 31**.
+Baozi has **584 ns Interrupted** within its 421,001 ns trace interval,
+about 0.139%; Assimp is Running throughout its 65,417 ns interval. The two
+table views independently cover both complete intervals. Keep the actual
+Interrupted/Running events: an initial parser expectation of fully Running
+was rejected by this data, and no replacement recording was made.
+
+This rules out P/E-core placement as the explanation for these two native
+calls. Their scheduling, cache state or instruction cost are not established
+for the ordinary campaign. Zero decoder gaps and a recorded interrupt are
+compatible observations. Earlier CPU9/P-core and zero-switch findings remain
+tied to their earlier captures.
 
 Selected actual Baozi function ranges:
 
@@ -82,6 +94,17 @@ Source inspection confirms that `FormatId::as_str` reconstructs text from
 its validated ASCII array; a bounded consumer review must account for its
 const/runtime identities and actual storage obligations before selecting a
 representation change. These counts alone do not select it as the main gap.
+
+A bounded review of the direct identity consumers finds no complete
+representation change under the existing construction/admission boundary.
+Dynamic IDs remain owning and registry-independent, and late error-owner
+inspection has no storage-admission argument. Ordinary owned text would
+introduce allocating clones; sharing avoids clone allocation but leaves
+fresh dynamic construction unresolved. Scene profile text already has its
+own admitted String pool and is not a collection of cloned FormatIds.
+Retain the current representation rather than introduce an additional
+allocation protocol for this unpriced, small part of the observed work.
+No production change or timing experiment follows from that review.
 
 The historical `89ff7ea9` capture had 99,212 instructions and 42 code-fault
 pages. The current 97,111/41 observations are from another executable and
