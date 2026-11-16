@@ -94,19 +94,18 @@ fn nested_fields_keep_the_parent_envelope_and_shrink_only_their_own_contribution
     let child_envelope = child_plan.envelope_delta_bytes().unwrap();
     let ((root, independent), origin) = operation
         .with_output_execution::<_, RuntimeError>(|execution| {
-            let independent = execution.with_output_storage(|storage| {
-                storage
-                    .build_inline::<_, Infallible, 1>([independent_plan], 1, 0, |control| {
-                        let mut bytes = Vec::<u8>::new();
-                        bytes
-                            .try_reserve_exact(independent_plan.allocator_additional())
-                            .map_err(|_| RuntimeError::AllocationFailed)?;
-                        let actual = independent_plan.finish(0, bytes.capacity()).unwrap();
-                        control.run_unit(|| bytes.push(7))?;
-                        Ok((bytes, actual))
-                    })
-                    .map_err(StoreOutputStorageBuildError::into_runtime)
-            })?;
+            let mut reservation = execution.actions.reserve_retained(
+                keys.dimension,
+                independent_plan.envelope_delta_bytes().unwrap(),
+            )?;
+            let mut bytes = Vec::<u8>::new();
+            bytes
+                .try_reserve_exact(independent_plan.allocator_additional())
+                .map_err(|_| RuntimeError::AllocationFailed)?;
+            let actual = independent_plan.finish(0, bytes.capacity()).unwrap();
+            execution.actions.resize(&mut reservation, actual)?;
+            execution.run_unit(|| bytes.push(7))?;
+            let independent = reservation.bind_output_storage(bytes);
             let independent_bytes = independent.as_ref().capacity() as u64;
             let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                 storage
@@ -171,7 +170,14 @@ fn nested_fields_keep_the_parent_envelope_and_shrink_only_their_own_contribution
             .dimension(keys.retained_dimension)
             .unwrap()
             .current_live_bytes(),
-        independent_bytes + actual
+        actual
+    );
+    assert_eq!(
+        operation
+            .dimension(keys.dimension)
+            .unwrap()
+            .current_live_bytes(),
+        independent_bytes
     );
     let finished = operation
         .finish_output(
@@ -199,7 +205,7 @@ fn nested_fields_keep_the_parent_envelope_and_shrink_only_their_own_contribution
     let (parent, child) = root.into_inner();
     assert_eq!(parent, [11, 17]);
     assert_eq!(child, [23]);
-    assert_eq!(independent.as_ref().as_slice(), &[7]);
+    assert_eq!(independent.into_inner(), [7]);
 }
 
 #[test]

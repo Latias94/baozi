@@ -58,6 +58,13 @@ impl<T> AsRef<T> for StoreBuiltOutput<T> {
 }
 
 impl<T> StoreBuiltOutput<T> {
+    pub(crate) const fn new(value: T, attribution: Option<RetainedStorageAttribution>) -> Self {
+        Self {
+            value,
+            _attribution: attribution,
+        }
+    }
+
     /// Unwraps accepted output after its owning host has consumed the original operation.
     pub fn into_inner(self) -> T {
         let Self {
@@ -127,10 +134,7 @@ impl<
                 Some(reservation.raw.take_storage_owner())
             }
         };
-        Ok(StoreBuiltOutput {
-            value,
-            _attribution: attribution,
-        })
+        Ok(StoreBuiltOutput::new(value, attribution))
     }
 }
 

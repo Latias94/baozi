@@ -141,9 +141,10 @@ later edits use their own budgets without inheriting the original import quota. 
 across completed results belongs to the application. A rejected or unwinding candidate destroys
 all its new storage before its root reservation is refunded. Only successful consuming completion
 of its original operation unwraps the changed values. Completed shared fields live until their
-last physical owner ends, without retaining a ledger or control owner. Independent evidence and
-scratch leases keep their actual reservations; `RetainedStorage<T>` drops its value before
-attribution through ordinary Rust destruction.
+last physical owner ends, without retaining a ledger or control owner. Selection evidence keeps
+its own reservation until accepted completion, then publishes ordinary owned remap buffers.
+Independent scratch leases keep their actual reservations; `RetainedStorage<T>` drops its value
+before attribution through ordinary Rust destruction.
 Expected overflow and capacity rejections remain typed;
 unused reservations roll back once after their storage is destroyed. Private counter invariant
 failures use native Rust panic and mutex semantics. Generation failure and local Ledger completion

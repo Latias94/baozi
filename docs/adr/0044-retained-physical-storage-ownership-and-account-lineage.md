@@ -121,6 +121,9 @@ control checkpoint and shares the real immutable owner without a new capacity ch
 sharing transaction. Existing source backing is independent of the new candidate's reservation.
 IO/dependency/evidence owners and node/relation scratch retain separate reservations for their actual
 lifetimes. Independent inline leases use `RetainedStorage<T>` through `reservation.bind_storage`.
+Selected edit evidence instead binds its own reservation into `StoreBuiltOutput` until the original
+operation accepts completion. Its public handoff then owns ordinary target/Corner/Face buffers;
+the inactive ledger attribution has no consumer in the published evidence and is retired there.
 
 Geometry keeps its mesh/instance/text directory and current primitive/attribute directory in
 independent owners. Each complete attribute has one owner, including its sparse selectors, values

@@ -406,8 +406,9 @@ without reserving a generation. Missing required import output still fails.
 
 Typed geometry and Space candidates each keep changed tables in one `StoreBuiltOutput` root through
 terminal completion. Selected evidence owns typed target rows, corner origins and face offsets in
-its separate reservation-bound storage owner. Remap lengths come from those buffers; Space report
-facts are inline.
+its separate reservation-bound `StoreBuiltOutput` during staging. After accepted original completion,
+the public handoff unwraps ordinary buffers and retires their inactive attribution. Remap lengths
+come from those same buffers; Space report facts are inline.
 Their fixed `SceneTableChanges` has nine optional owner slots; appearance payloads and profile
 sources stay in the Scene and have no edit slots. All construction, actual relations, budget and
 cancellation checks, terminal progress and final polling, extension/control-owner disposal,

@@ -45,6 +45,8 @@ Domain values are ordinary inline data; immutable shared fields use fallible
 evidence creation, and final control. Only consuming completion of the original operation unwraps
 that value. Rejection or unwind destroys its new fields before releasing the root reservation.
 IO, evidence, node compilation and relation scratch retain their separate reservation lifetimes.
+Selection evidence keeps its independent reservation in a pending-output carrier until accepted
+completion; the public evidence then owns ordinary remap buffers without an inactive ledger edge.
 
 A completed Scene or report carries no persistent quota account or strong invocation ledger.
 Several retained results can collectively exceed any one invocation's storage limit.

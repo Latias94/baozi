@@ -3,7 +3,7 @@
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    RetainedStorage, StoreActionExecution,
+    StoreActionExecution, StoreBuiltOutput,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
@@ -54,11 +54,11 @@ pub(super) struct SelectionEvidenceBuffers {
     pub(super) faces: Vec<u32>,
 }
 
-/// Fully owned before completion; generation binding only moves these admitted owners.
+/// Independently admitted until completion; the accepted handoff publishes ordinary buffers.
 pub(super) struct SelectionEvidenceDraft {
     pub(super) input_generation: SceneGenerationId,
     pub(super) facts: SelectionFacts,
-    pub(super) buffers: RetainedStorage<SelectionEvidenceBuffers>,
+    pub(super) buffers: StoreBuiltOutput<SelectionEvidenceBuffers>,
 }
 
 pub(super) struct SpaceConversionEvidenceDraft {
@@ -178,6 +178,6 @@ where
     Ok(SelectionEvidenceDraft {
         input_generation,
         facts,
-        buffers: reservation.bind_storage(buffers),
+        buffers: reservation.bind_output_storage(buffers),
     })
 }

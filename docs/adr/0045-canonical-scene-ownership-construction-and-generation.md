@@ -440,8 +440,11 @@ Before preparation or allocation, each factory extends that root's original rese
 envelope. Successful settlement replaces only that envelope with actual backing/header bytes,
 preserving nested child contributions. Preparation, semantic-byte charges, exact work forecasts,
 sticky causes, caught-action-panic ineligibility and capacity reconciliation remain unchanged.
-Independent evidence/path storage still uses `reservation.bind_storage` and `RetainedStorage<T>`;
-public IO/dependency owners and node/relation scratch keep their actual separate lifetimes.
+Independent path/evidence leases use `reservation.bind_storage` and `RetainedStorage<T>`.
+Selection evidence keeps its separate reservation in `StoreBuiltOutput<SelectionEvidenceBuffers>`
+through final acceptance, then its public handoff unwraps ordinary buffers. No post-completion
+ledger edge remains in that public value. Public IO/dependency owners and node/relation scratch
+keep their actual separate lifetimes.
 
 Final relation validation borrows the actual immutable tables and scalar pools. It allocates only
 mutable marks, traversal state, and caches required by an algorithm; immutable node, geometry, spatial,

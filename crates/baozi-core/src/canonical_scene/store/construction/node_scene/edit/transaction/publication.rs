@@ -24,7 +24,6 @@ use crate::identity::{
 };
 use crate::scene_space::SceneSpaceField;
 use crate::space_conversion::TargetSpace;
-use baozi_operation::__retained_store_integration::authority::RetainedStorage;
 use baozi_operation::{
     ControlCause, FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, StoreCompletionError,
     StoreResourceUsage, StoreTerminalCause,
@@ -194,7 +193,7 @@ fn handoff_selection_evidence(
     generation: SceneGenerationId,
 ) -> SceneGeometrySelectionEvidence {
     SceneGeometrySelectionEvidence {
-        buffers: evidence.buffers,
+        buffers: evidence.buffers.into_inner(),
         input_generation: evidence.input_generation,
         output_generation: generation,
         reconstruction_work_items: evidence.facts.reconstruction_work_items,
@@ -217,9 +216,9 @@ fn handoff_space_evidence(
     }
 }
 
-/// Selected target descriptors and remaps with their own admitted storage lifetime.
+/// Selected target descriptors and remaps owned after the original operation completes.
 pub struct SceneGeometrySelectionEvidence {
-    buffers: RetainedStorage<SelectionEvidenceBuffers>,
+    buffers: SelectionEvidenceBuffers,
     input_generation: SceneGenerationId,
     output_generation: SceneGenerationId,
     reconstruction_work_items: u64,
@@ -247,15 +246,15 @@ impl SceneGeometrySelectionEvidence {
         self.removed_metadata
     }
     pub fn len(&self) -> usize {
-        self.buffers.as_ref().targets.len()
+        self.buffers.targets.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.buffers.as_ref().targets.is_empty()
+        self.buffers.targets.is_empty()
     }
     pub fn target(&self, index: usize) -> Option<SceneGeometryTargetEvidence<'_>> {
         Some(SceneGeometryTargetEvidence {
             owner: self,
-            row: self.buffers.as_ref().targets.get(index)?,
+            row: self.buffers.targets.get(index)?,
         })
     }
 }
@@ -321,15 +320,10 @@ impl<'a> SceneGeometryTargetEvidence<'a> {
     pub fn corner_origins(self) -> Option<&'a [u32]> {
         self.owner
             .buffers
-            .as_ref()
             .corners
             .get(self.row.corner_range.clone()?)
     }
     pub fn face_offsets(self) -> Option<&'a [u32]> {
-        self.owner
-            .buffers
-            .as_ref()
-            .faces
-            .get(self.row.face_range.clone()?)
+        self.owner.buffers.faces.get(self.row.face_range.clone()?)
     }
 }
