@@ -131,3 +131,25 @@ Local `current-slow-endpoints-20261116-*` preserves receipt, source/copy hashes,
 JSON/oracles, UUID/function starts, native endpoint summary and corrected main-function/page
 mapping. The owned temporary root in the receipt retains actual bundles and exported XML.
 Current source and complete qualification remain unchanged; no package upload, PR or push occurs.
+
+
+## Final forecast necessity follow-up
+
+A bounded current-source audit revisits the actual factory forecast/exact-exhaustion protocol.
+Exact schedule exhaustion is not a geometric semantic certificate. Nevertheless full-field work
+admission has a concrete callback frontier: a one-chunk source field needing one read and one
+write, with only one work unit remaining, currently rejects before calling the source reader.
+Actual-action admission would execute that read and could return its Source error instead of
+Ledger denial. Actual budget, first-cause and callback side effects cannot be silently conflated
+with removal of a private loop-count check. Existing source shape/precision/capacity validation
+would still be necessary under either schedule.
+
+The independent Core ceiling is already gone, but the earlier actual-action treatment and the
+surviving work-formula/capacity consumers remain. The audit finds no new forecast-only traversal,
+no new complete cut preserving the present field-level frontier, and no new production candidate.
+Do not rerun the retired Operation-only experiment or claim its neutral outcome prices all
+prediction arithmetic. Its current report is
+`.git/baozi-review/format-depth-execution/factory-work-forecast-necessity-20261116.md`.
+No new source edit, toolchain, measurement or correctness-test claim follows from that read.
+The reviewer is closed; current-source qualification and the three unresolved timing identities
+remain as recorded above.
