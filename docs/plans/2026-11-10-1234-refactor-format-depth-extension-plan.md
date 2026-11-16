@@ -20,6 +20,21 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Latest complete source authority — confirmed-format routing, 2026-11-17:**
+Runtime `4491346b`, normal `0041225c`, owns the
+[current complete qualification](../reviews/2026-11-17-confirmed-detection-qualification.md).
+Both original 110-path rounds pass all model/precision oracles. Above 3x there
+are 3/4 paths, with the same three repeating: OBJ1 Prepare file/memory and
+STL1 memory Import. Above 1.2x there are 39/40 paths, 37 repeating. Five
+same-method RSS ratios range 0.582–1.602; GLB32 and STL1024 remain above 1.2x.
+Ten actual archives match 444 Rust members, twelve feature consumers execute,
+independent format eight and direct glTF eight/one skip pass. All 1,068
+distinct ordinary/qualification inputs match committed Git bytes. Workspace
+2,910/six skips, 29 docs, strict/consumer/fuzz/fmt and 512 sanitizer runs pass.
+No original timing completion or principal small-call cause is claimed; R10/U9
+and the parent goal remain active. Historical native traces keep their own
+source identity.
+
 **Confirmed-format routing, 2026-11-17:** The
 [new execution cut](2026-11-17-confirmed-format-detection-plan.md) deliberately
 retires default all-detector/global-highest-confidence arbitration. A strong
@@ -34,8 +49,8 @@ passes 2,910 workspace tests/six skips, 29 docs, strict/consumer/fuzz checks,
 comparisons. All oracles pass, with one qualifying integrated Grid128 Pipeline
 gain (6.257% / 5.117%) and zero qualifying repeated regressions. Small-call gaps
 and nominal increases remain explicit; the full pipeline difference is not
-priced as detector time. Current full-source qualification follows. The last
-complete authority below remains attached to its actual committed runtime.
+priced as detector time. The full qualification above now covers this source;
+preceding complete authorities retain their actual historical identities.
 
 **Subsequent zero-scratch interface cleanup, 2026-11-17:** The
 [bounded cleanup](../reviews/2026-11-17-zero-domain-scratch-metrics.md) removes
@@ -45,7 +60,7 @@ refusal details remain. The logical remainder fixture preserves a nonzero
 scratch allowance unchanged. No performance or new full-source qualification
 is claimed; the following complete authority retains its actual runtime.
 
-**Latest complete source authority — initialized-byte policy retirement, 2026-11-17:**
+**Preceding complete source authority — initialized-byte policy retirement, 2026-11-17:**
 Runtime `dbf8a27f`, ordinary `f93af958`, owns the
 [current full qualification](../reviews/2026-11-17-layout-byte-quota-qualification.md).
 All original oracles pass in two 110-path rounds. Four paths per round exceed

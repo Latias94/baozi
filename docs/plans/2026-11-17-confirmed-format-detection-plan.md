@@ -115,5 +115,9 @@ regressions. Nominal increases and unresolved small-call gaps remain explicit.
 
 Retain the complete default replacement. The ordinary candidate is SHA-256
 `0041225c40aa39b9f3408a5943a11aeb5830d9ca65ec47b797d81bdf050a7876`.
-Current full-110/RSS/actual-package qualification follows the implementation
-checkpoint. The parent's original requirements remain active.
+The [current complete qualification](../reviews/2026-11-17-confirmed-detection-qualification.md)
+now passes all original model/precision oracles in two full 110-path rounds,
+five same-method RSS cases and actual package consumers. Ten archives match
+444 Rust members and twelve feature configurations execute. Three/four timing
+paths remain above 3x, with the same three repeating; 39/40 exceed 1.2x. The
+parent's original requirements remain active.
