@@ -1712,3 +1712,7 @@ The actual STL Prepare trace has 206 instructions, no report destructor and no V
 versus 272/one fault before. This closes the located temporary-report mechanism without
 claiming a principal OBJ1 Prepare/STL1 Import repair. Final current-source 110/RSS/archive
 qualification remains necessary; parent U9 remains active.
+
+## 2026-11-17 geometry compilation-owner experiment
+
+The [complete geometry-input experiment](../reviews/2026-11-17-geometry-compilation-owner.md) locates per-format code generation and anchors a fixed-input materializer in a true Import-owned static table. Actual linked materializers/writers fall from four to one and text falls by 428,780 bytes. Two reversed original32-memory comparisons yield zero qualifying repeated gains and zero qualifying repeated regressions; all original oracles pass. Retire the isolated protocol rather than adopt it for text size alone. Production remains 89ff7ea9 and its existing complete110/RSS/archive authority; U9 and the original latency goal remain active. The failed complete-input and const-pointer gates are retained separately.
