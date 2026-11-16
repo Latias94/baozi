@@ -91,3 +91,27 @@ association, four source-comparison reports, two complete timing reports and RSS
 `prepare-discovery-binding-final-20261116-*` retains the committed source freeze,
 new package rehearsal, exact archive check and combined qualification receipt.
 All collection/package sessions are terminal and all agents are closed.
+
+## Subsequent current-source native observation
+
+Processor Trace is enabled and successfully records the same current `ae5f1b8b`
+STL1 memory Import. Recorder and target exit zero, the original model/precision
+oracle passes, image UUID and actual endpoint function range match, and the
+endpoint has no exported trace gaps. It exports 102,848 user instructions,
+65,445 main-image instructions including stubs, and 64,560 instructions mapped
+inside actual main `__TEXT,__text` function ranges. There are 43 main code-page
+faults, three constant-page faults and five zero fills. Page size is 16 KiB.
+
+The materialization subtree includes 53,029 instructions; format selection
+includes 11,769, the construction head 15,352 and tail 16,808. These trees overlap
+and do not price removable work. This remains distributed first-use/construction
+evidence rather than a newly dominant validation pass. Instrumented elapsed time
+is ineligible for the ordinary table above. No production change or speedup
+follows from these counts.
+
+The subsequent current OBJ1 Prepare recording reaches target exit but stalls
+during recorder finalization. The bounded attempt is terminated, has no accepted
+export and is not retried. It supplies no current OBJ instruction or page result.
+Local `current-discovery-binding-20261116-*` retains both recording outcomes,
+the successful STL export, address-qualified self/subtree attribution and original
+worker oracle. The preceding complete timing/package qualification stays valid.
