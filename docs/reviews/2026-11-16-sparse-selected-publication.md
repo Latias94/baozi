@@ -143,8 +143,8 @@ retains late observer cancellation as supplemental evidence. The bounded guard
 review reports zero confirmed defects; the separate dense refinement review's
 one confirmed stale private assertion is fixed and actually passes afterward.
 
-Complete 110-path/RSS and actual package qualification are recorded separately
-for this source. The parent goal remains active; no performance acceptance
+[Complete 110-path/RSS and actual package qualification](2026-11-16-sparse-selected-qualification.md)
+are recorded separately for committed runtime `89ff7ea9`. The parent goal remains active; no performance acceptance
 threshold or product capability is weakened. Local
 `sparse-selected-publication-dense-20261116-*` retains final input freezes,
 same-path builds, restoration, all children, paired summaries and decisions.

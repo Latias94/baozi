@@ -1,7 +1,9 @@
 # Sparse selected geometry publication
 
-Status: implemented in the working tree; verification and paired measurements in progress.
-Parent format-depth goal remains active.
+Status: complete in `89ff7ea9`; current timing/RSS and actual package qualification complete.
+Parent format-depth goal remains active. See the
+[implementation and paired measurements](../reviews/2026-11-16-sparse-selected-publication.md)
+and [current complete qualification](../reviews/2026-11-16-sparse-selected-qualification.md).
 
 ## Problem and scope
 
