@@ -4,7 +4,7 @@ type: refactor
 date: 2026-11-17
 parent: docs/plans/2026-11-10-1234-refactor-format-depth-extension-plan.md
 baseline: 304dc4a2f0feb26081d233d2d349201b78c6c171
-status: implemented_pending_complete_qualification
+status: complete
 ---
 
 # One Import work budget
@@ -129,6 +129,9 @@ repairs, final 2,911 workspace passes/six skips, 29 docs, strict/consumer/fuzz
 checks and 512 sanitizer runs. All workers are closed. The normal candidate
 is `66336865`, 5,408,992 bytes. Two reversed original32 comparisons retain every
 model/precision oracle and establish zero qualifying repeated gains or
-regressions. Retain the simpler contract without claiming a speedup. Current
-complete110/RSS/archive qualification remains pending; parent U9 and the
-original goal stay active.
+regressions. Retain the simpler contract without claiming a speedup. The
+[complete qualification](../reviews/2026-11-17-single-import-work-qualification.md)
+binds accepted `01e64d42` to both complete110 rounds, five same-method RSS
+cases and ten actual archives/444 exact Rust members with twelve feature
+consumers. This unit is complete; the same three repeated over3 paths keep
+parent U9 and the original goal active.

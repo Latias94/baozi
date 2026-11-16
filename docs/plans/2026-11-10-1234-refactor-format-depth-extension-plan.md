@@ -20,17 +20,24 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current implementation — one Import work allowance, 2026-11-17:**
+**Latest complete source authority — one Import work allowance, 2026-11-17:**
 The [breaking work-contract simplification](../reviews/2026-11-17-single-import-work-budget.md)
 moves original detector, decoder and graph work into the original WorkUnits,
 removes four independent policies and keeps real quantity/IO/storage bounds.
 It passes 2,911 workspace tests/six skips, 29 docs, strict/consumer/fuzz/fmt and
 512 sanitizer runs. Normal `66336865` has zero qualifying gains/regressions in
-two reversed original32 comparisons. This is a product-interface simplification,
-not the principal small-call repair. Its complete110/RSS/archive qualification
-is pending; the following older source remains the latest complete authority.
+two reversed original 32-path comparisons. This is a product-interface simplification,
+not the principal small-call repair. Accepted `01e64d42` owns the
+[complete qualification](../reviews/2026-11-17-single-import-work-qualification.md):
+all original oracles pass both 110-path rounds, with 3/4 paths above 3x and the same
+three repeated identities. Above 1.2x there are 41/42, forty repeating. Five RSS
+ratios range 0.582–1.583, all below 3x, with GLB32/STL1024 above 1.2x.
+Ten actual archives match 444 Rust members; twelve feature consumers, eight
+independent-format tests and direct glTF eight/one skip pass. All 1,068 distinct
+build/check inputs match accepted Git bytes. Parent U9
+and the original goal remain active for the timing failures.
 
-**Latest complete source authority — confirmed-format routing, 2026-11-17:**
+**Previous complete source authority — confirmed-format routing, 2026-11-17:**
 Runtime `4491346b`, normal `0041225c`, owns the
 [current complete qualification](../reviews/2026-11-17-confirmed-detection-qualification.md).
 Both original 110-path rounds pass all model/precision oracles. Above 3x there

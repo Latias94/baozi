@@ -131,10 +131,12 @@ confidence interval. Nominal reductions, four fewer rows and a smaller
 executable are not established speedups.
 
 This result does not explain or close OBJ1 Prepare's independent edit cost or
-STL1's remaining first-use cost. The latest completed full110/RSS/archive
-authority remains [4491346b](2026-11-17-confirmed-detection-qualification.md)
-until the new source is separately qualified. The original goal and 1.2x
-aspiration remain unmet. No push, PR or package publication occurs.
+STL1's remaining first-use cost. The subsequent
+[complete qualification](2026-11-17-single-import-work-qualification.md)
+associates this same checked/measured source with accepted `01e64d42`,
+including two complete110 rounds, five RSS cases and actual archives.
+The original goal and 1.2x aspiration remain unmet. No push, PR or package
+publication occurs.
 
 Machine-local `single-import-work-20261117-*` preserves the initial red runs,
 repairs, source freezes, checks, build identity/restoration and four ordinary
