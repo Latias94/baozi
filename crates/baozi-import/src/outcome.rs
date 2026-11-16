@@ -190,6 +190,7 @@ impl ImportPhaseEvidence {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// The real outcome of one scheduled detector dispatch, including host poison rejection.
 pub struct DetectionEvidence {
     format: FormatId,
     outcome: DetectionOutcome,
@@ -552,6 +553,9 @@ impl ImportFailure {
         self.selected_format.as_ref()
     }
 
+    /// Completed detector outcomes in actual invocation order, before this failure.
+    ///
+    /// Confirmed hints can stop detection early; missing registrations were not consulted.
     pub fn detection_evidence(&self) -> &[DetectionEvidence] {
         &self.detection
     }

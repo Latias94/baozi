@@ -20,6 +20,23 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Confirmed-format routing, 2026-11-17:** The
+[new execution cut](2026-11-17-confirmed-format-detection-plan.md) deliberately
+retires default all-detector/global-highest-confidence arbitration. A strong
+preferred result, or the unique strongest result among declared-extension
+claimants, confirms selection; weak or incorrect hints still require content
+fallback. Actual invocation-order evidence, budget/control/poison and parser
+qualification remain. Borrow the original source hint and remove the candidate
+entry mirror. This differs from the rejected semantics-preserving Certain-only
+shortcut. The [implemented result](../reviews/2026-11-17-confirmed-format-detection.md)
+passes 2,910 workspace tests/six skips, 29 docs, strict/consumer/fuzz checks,
+512 address-sanitized registry runs and both reversed original 55-memory-path
+comparisons. All oracles pass, with one qualifying integrated Grid128 Pipeline
+gain (6.257% / 5.117%) and zero qualifying repeated regressions. Small-call gaps
+and nominal increases remain explicit; the full pipeline difference is not
+priced as detector time. Current full-source qualification follows. The last
+complete authority below remains attached to its actual committed runtime.
+
 **Subsequent zero-scratch interface cleanup, 2026-11-17:** The
 [bounded cleanup](../reviews/2026-11-17-zero-domain-scratch-metrics.md) removes
 all seven private constant-zero scratch getters and their cumulative metric/

@@ -1,14 +1,10 @@
 use crate::asset_open::{AssetOpenContext, open_asset};
-use crate::config::FormatSelection;
 use crate::dependency::{
     DenyDependencies, DependencyOriginIssuer, DependencyResolver, ResolverBinding,
 };
-use crate::detection::DetectionScope;
 use crate::diagnostic::DiagnosticSink;
-use crate::error::{
-    DetectionFailure, ImportCause, ScopeAbort, ScopeAbortCause, TrustedExtensionBoundary,
-};
-use crate::format::{DetectionOutcome, Probe, ReadConfidence, discard_untrusted_panic_payload};
+use crate::error::{ImportCause, ScopeAbort, ScopeAbortCause, TrustedExtensionBoundary};
+use crate::format::discard_untrusted_panic_payload;
 use crate::ledger::{
     ImportDimension, ImportOperationControl, ImportProgressPhase, ImportProgressUnit,
     ImportResourceUsage, ImportTerminalCause, ImportTerminalFailureClass,
@@ -45,24 +41,27 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ReadHint {
-    source: Option<AssetPath>,
+mod selection;
+
+/// Source metadata borrowed for a synchronous detector invocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReadHint<'source> {
+    source: Option<&'source AssetPath>,
 }
 
-impl ReadHint {
-    pub fn from_source(source: AssetPath) -> Self {
+impl<'source> ReadHint<'source> {
+    pub fn from_source(source: &'source AssetPath) -> Self {
         Self {
             source: Some(source),
         }
     }
 
     pub fn source(&self) -> Option<&AssetPath> {
-        self.source.as_ref()
+        self.source
     }
 
     pub fn extension(&self) -> Option<&str> {
-        self.source.as_ref().and_then(AssetPath::extension)
+        self.source.and_then(AssetPath::extension)
     }
 }
 
@@ -472,274 +471,10 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         let _span = tracing::info_span!("baozi.detect").entered();
 
         self.poll_boundary()?;
-        let bytes = self
-            .data
-            .primary_snapshot
-            .as_ref()
-            .ok_or_else(|| {
-                Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                    code: "primary-snapshot-missing",
-                })
-            })?
-            .as_slice();
-        let probe_len =
-            usize::try_from(self.request.config().detection_options().max_probe_bytes())
-                .unwrap_or(usize::MAX)
-                .min(bytes.len());
-        let probe = Probe::new(&bytes[..probe_len], bytes.len() as u64);
-        let _hint_reservation = self
-            .store
-            .with_root_execution(|exec| {
-                reserve_exact_bytes(
-                    exec,
-                    ImportDimension::ScratchBytes,
-                    self.data.source.as_str().len() as u64,
-                )
-            })
-            .map_err(Self::scope_cause)?;
-        let hint = ReadHint::from_source(self.data.source.try_clone().map_err(|_| {
-            Self::scope_cause(ScopeAbortCause::Allocation {
-                resource: "detection-source-hint",
-            })
-        })?);
-        let entry_count = match self.request.config().format_selection() {
-            FormatSelection::Forced(id) => usize::from(self.request.entry(id).is_some()),
-            FormatSelection::Automatic | FormatSelection::Preferred(_) => {
-                self.request.snapshot().entries().count()
-            }
-        };
-        let mut entries = AccountedVec::new();
-        self.store
-            .with_root_execution(|exec| {
-                entries.try_reserve(entry_count, "detection-candidates", |bytes| {
-                    reserve_required_bytes(exec, ImportDimension::ScratchBytes, bytes)
-                })
-            })
-            .map_err(Self::scope_cause)?;
-        match self.request.config().format_selection() {
-            FormatSelection::Forced(id) => {
-                if let Some(entry) = self.request.entry(id) {
-                    entries.try_push_reserved(entry).map_err(|_| {
-                        Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                            code: "detection-candidate-slots-not-admitted",
-                        })
-                    })?;
-                }
-            }
-            FormatSelection::Automatic | FormatSelection::Preferred(_) => {
-                for entry in self.request.snapshot().entries() {
-                    entries.try_push_reserved(entry).map_err(|_| {
-                        Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                            code: "detection-candidate-slots-not-admitted",
-                        })
-                    })?;
-                }
-            }
-        }
-        if !self.data.detection.is_empty() || self.data.detection.capacity_bytes() != 0 {
-            return Err(Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                code: "detection-storage-reserved-more-than-once",
-            }));
-        }
-        self.store
-            .with_root_execution(|exec| {
-                self.data
-                    .detection
-                    .try_reserve(entries.len(), "detection-evidence", |bytes| {
-                        reserve_retained_bytes(exec, ImportDimension::ScratchBytes, bytes)
-                    })
-            })
-            .map_err(Self::scope_cause)?;
-        let total = entries.len() as u64;
-        for (index, entry) in entries.iter().enumerate() {
-            self.store
-                .with_root_execution(|exec| exec.poll())
-                .map_err(store_cause)?;
-            let outcome = self.store.with_root_execution(|exec| {
-                let mut scope = DetectionScope::new(exec, &self.data.terminal);
-                let outcome = entry.detect(&probe, &hint, &mut scope);
-                if let Some(abort) = scope.into_terminal_abort() {
-                    return Err(ImportCause::Scope(abort));
-                }
-                Ok(outcome)
-            })?;
-            self.store
-                .with_root_execution(|exec| exec.poll())
-                .map_err(store_cause)?;
-            let outcome = outcome.map_err(|_| {
-                Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                    code: "detection-abort-without-terminal-cause",
-                })
-            })?;
-            self.data
-                .detection
-                .try_push_reserved(DetectionEvidence::new(entry.format_id().clone(), outcome))
-                .map_err(|_| {
-                    Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                        code: "detection-evidence-slots-not-admitted",
-                    })
-                })?;
-            self.store
-                .with_root_execution(|exec| {
-                    exec.report_progress(
-                        ImportProgressPhase::Detect,
-                        ImportProgressUnit::Candidates,
-                        (index + 1) as u64,
-                        Some(total),
-                    )
-                })
-                .map_err(store_cause)?;
-        }
-
-        let selected = self.choose_candidate(&entries)?;
+        let selected = selection::select(self.request, self.data, &mut self.store)?;
         self.data.selected = Some(selected);
         self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::SelectionCompleted);
         Ok(())
-    }
-
-    fn choose_candidate(
-        &mut self,
-        entries: &[RegistryEntry],
-    ) -> Result<RegistryEntry, ImportCause> {
-        if matches!(
-            self.request.config().format_selection(),
-            FormatSelection::Forced(_)
-        ) {
-            let entry = entries
-                .first()
-                .cloned()
-                .ok_or(ImportCause::UnsupportedFormat)?;
-            return match self.data.detection.first().map(DetectionEvidence::outcome) {
-                Some(DetectionOutcome::Match(_)) | Some(DetectionOutcome::Inconclusive(_)) => {
-                    Ok(entry)
-                }
-                Some(DetectionOutcome::NoMatch) => Err(ImportCause::Detection(
-                    DetectionFailure::ForcedFormatContradiction {
-                        format: entry.format_id().clone(),
-                    },
-                )),
-                Some(DetectionOutcome::Fault(_)) => Err(ImportCause::Detection(
-                    DetectionFailure::ForcedDetectorFault {
-                        format: entry.format_id().clone(),
-                    },
-                )),
-                None => Err(ImportCause::UnsupportedFormat),
-            };
-        }
-
-        let strongest = self
-            .data
-            .detection
-            .iter()
-            .filter_map(|evidence| match evidence.outcome() {
-                DetectionOutcome::Match(confidence) => Some(*confidence),
-                _ => None,
-            })
-            .max();
-        let Some(strongest) = strongest else {
-            return Err(self.no_selection_cause());
-        };
-        let candidates = || {
-            entries.iter().zip(self.data.detection.iter()).filter_map(|(entry, evidence)| {
-            matches!(evidence.outcome(), DetectionOutcome::Match(confidence) if *confidence == strongest).then_some(entry)
-        })
-        };
-        let count = candidates().count();
-        let unique_unhinted_allowed = strongest >= ReadConfidence::Likely;
-        if count == 1 && unique_unhinted_allowed {
-            return Ok(candidates().next().expect("one matching detector").clone());
-        }
-        if let FormatSelection::Preferred(preferred) = self.request.config().format_selection()
-            && let Some(entry) = candidates().find(|entry| entry.format_id() == preferred)
-        {
-            return Ok(entry.clone());
-        }
-        let source_extension = self.data.source.extension();
-        let mut extension_matches = candidates().filter(|entry| {
-            source_extension.is_some_and(|extension| {
-                entry
-                    .descriptor()
-                    .extensions()
-                    .any(|candidate| candidate.eq_ignore_ascii_case(extension))
-            })
-        });
-        let first = extension_matches.next();
-        let multiple_extensions = extension_matches.next().is_some();
-        if let Some(entry) = first
-            && !multiple_extensions
-        {
-            return Ok(entry.clone());
-        }
-        if first.is_none() && !unique_unhinted_allowed {
-            return Err(self.no_selection_cause());
-        }
-        self.ambiguous(entries, strongest, count)
-    }
-
-    fn no_selection_cause(&self) -> ImportCause {
-        let had_match = self
-            .data
-            .detection
-            .iter()
-            .any(|evidence| matches!(evidence.outcome(), DetectionOutcome::Match(_)));
-        let had_inconclusive = self
-            .data
-            .detection
-            .iter()
-            .any(|evidence| matches!(evidence.outcome(), DetectionOutcome::Inconclusive(_)));
-        let had_fault = self
-            .data
-            .detection
-            .iter()
-            .any(|evidence| matches!(evidence.outcome(), DetectionOutcome::Fault(_)));
-        if !had_match && !had_inconclusive && !had_fault {
-            ImportCause::UnsupportedFormat
-        } else {
-            ImportCause::Detection(DetectionFailure::NoSelection {
-                had_match,
-                had_inconclusive,
-                had_fault,
-            })
-        }
-    }
-
-    fn ambiguous(
-        &mut self,
-        entries: &[RegistryEntry],
-        strongest: ReadConfidence,
-        count: usize,
-    ) -> Result<RegistryEntry, ImportCause> {
-        let mut format_ids = AccountedVec::new();
-        self.store
-            .with_root_execution(|exec| {
-                format_ids.try_reserve(count, "ambiguous-format-candidates", |bytes| {
-                    reserve_retained_bytes(exec, ImportDimension::ScratchBytes, bytes)
-                })
-            })
-            .map_err(Self::scope_cause)?;
-        for (entry, evidence) in entries.iter().zip(self.data.detection.iter()) {
-            if matches!(evidence.outcome(), DetectionOutcome::Match(confidence) if *confidence == strongest)
-            {
-                format_ids
-                    .try_push_reserved(entry.format_id().clone())
-                    .map_err(|_| {
-                        Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                            code: "ambiguous-format-candidate-slots-not-admitted",
-                        })
-                    })?;
-            }
-        }
-        format_ids.sort_unstable();
-        format_ids.dedup();
-        let candidates = self
-            .store
-            .with_root_execution(|exec| {
-                crate::error::DetectionCandidates::try_new(format_ids, exec)
-            })
-            .map_err(Self::scope_cause)?;
-        Err(ImportCause::Detection(DetectionFailure::Ambiguous {
-            candidates,
-        }))
     }
 
     fn freeze_selected_limits(&mut self, entry: &RegistryEntry) -> Result<(), ImportCause> {
@@ -1279,33 +1014,6 @@ struct TerminalFailureCause {
 
 fn store_cause(cause: crate::store::ImportStoreHostError) -> ImportCause {
     ImportCause::Scope(ScopeAbort::new(cause.into_scope_abort_cause()))
-}
-
-fn reserve_exact_bytes(
-    exec: &mut ImportRootExecution<'_, '_>,
-    dimension: ImportDimension,
-    bytes: u64,
-) -> Result<Option<ImportStoreReservation>, ScopeAbortCause> {
-    if bytes == 0 {
-        return Ok(None);
-    }
-    exec.reserve(dimension, bytes)
-        .map(Some)
-        .map_err(crate::store::ImportStoreHostError::into_scope_abort_cause)
-}
-
-fn reserve_required_bytes(
-    exec: &mut ImportRootExecution<'_, '_>,
-    dimension: ImportDimension,
-    bytes: u64,
-) -> Result<ImportStoreReservation, ScopeAbortCause> {
-    if bytes == 0 {
-        return Err(ScopeAbortCause::DescriptorContract {
-            code: "zero-byte-required-reservation",
-        });
-    }
-    exec.reserve(dimension, bytes)
-        .map_err(crate::store::ImportStoreHostError::into_scope_abort_cause)
 }
 
 fn reserve_retained_bytes(

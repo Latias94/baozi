@@ -211,6 +211,10 @@ pub trait Format: Send + Sync + RefUnwindSafe + 'static {
         Err(OptionCompileError::OptionsUnsupported)
     }
 
+    /// Examines a bounded probe when this registration is scheduled for selection.
+    ///
+    /// Each selection calls a registration at most once. Strong preferred or extension matches
+    /// can finish selection before unrelated detectors run. `Maybe` alone does not confirm a hint.
     fn detect(
         &self,
         _probe: &Probe<'_>,

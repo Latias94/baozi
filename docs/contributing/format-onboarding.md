@@ -46,6 +46,9 @@ the public parser interface.
 - Read [ADR 0018](../adr/0018-parser-tooling-and-format-owned-parser-policy.md) and
   [ADR 0019](../adr/0019-parser-diagnostic-streaming-and-generated-code-contract.md).
 - Read [ADR 0046](../adr/0046-import-session-lifecycle-and-outcome-ownership.md).
+- Follow [ADR 0029](../adr/0029-format-detection-stable-input-and-failure-contract.md): a detector
+  may be skipped after a preferred/extension confirmation. Use `Likely` or `Certain` for actual
+  content evidence, `Maybe` for weak hints, and keep parsing responsible for full qualification.
 - Before adding a parser helper, generator, decoder library, or optional backend, complete the
   [Parser Tool Audit Checklist](../architecture/parser-tool-audit-checklist.md).
 - Read [CI Policy](ci.md) before adding parser jobs, fuzz targets, or workflow tooling.

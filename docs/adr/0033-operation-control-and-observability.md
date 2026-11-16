@@ -157,6 +157,10 @@ transient delivery limits still preserve the mandatory final event and cancellat
 Primary Exact lengths can supply known byte totals; primary Hint/absent lengths and aggregate
 dependency acquisition retain unknown totals. A completed callback count is not a percentage
 of semantic parsing, and validation need not emit a completed-equals-total event.
+Automatic/preferred Detect events count real completed detector dispatches with an unknown total;
+strong hint confirmation may stop before other registrations are consulted. Forced detection has
+one known candidate. No event is manufactured for a skipped detector, and the deciding real event
+remains cancellable before selection and parser entry.
 
 `ImportProgressPhase` is transient observer vocabulary owned by `baozi-import`. It is distinct from
 ADR 0046's sealed `ImportPhaseEvidence` and ADR 0047's `ImportLedgerPhase`. Progress events may be

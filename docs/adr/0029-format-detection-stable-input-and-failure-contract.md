@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-11
+updated: 2026-11-17
 authors:
   - Codex
 decision_type: architecture
@@ -84,7 +84,7 @@ allocation failures are primary failures, not importer-local detector faults.
 
 ### Detector Outcome
 
-Each enabled importer returns exactly one typed outcome:
+Each consulted importer returns exactly one typed outcome:
 
 | Outcome | Meaning |
 | --- | --- |
@@ -98,30 +98,36 @@ available. Their detail text follows diagnostic byte and sensitive-path bounds.
 
 ### Selection
 
-Automatic and preferred-format detection run all enabled detectors against the same probe. Evidence
-is retained in stable `FormatId` order, independent of registry insertion order. Forced-format mode
-runs only the validated forced importer and records that single candidate's evidence.
+Detection confirms an explicit preferred format or a declared-extension cohort before content
+fallback. The earlier promise of a global confidence contest on every automatic read is retired.
+It required invoking unrelated extensions after the hinted detector had confirmed the input.
+Assimp 6.0.6's extension-first routing is a mature reference; Baozi still requires an actual strong
+detector outcome and preserves deterministic same-extension ambiguity rather than choosing by
+registration order.
 
-Selection rules are:
+1. Forced mode consults only its validated format, with the outcome rules below.
+2. Preferred mode consults that detector first. `Likely` or `Certain` confirms it immediately.
+3. Otherwise consult all remaining declared-extension matches in stable `FormatId` order. A unique
+   strongest `Likely` or `Certain` confirms the cohort. A tie at that strongest confidence is typed
+   ambiguity with sorted IDs; unrelated formats do not break that tie.
+4. If the hints remain unconfirmed, consult every not-yet-called detector once in stable `FormatId`
+   order. Rank all actual matches `Certain > Likely > Maybe`. A unique strong match wins; tied
+   matches use preferred ID, then a unique extension match, then typed ambiguity. A preferred or
+   unique extension-matching `Maybe` can win when no strong content match exists. An unhinted
+   `Maybe` alone is insufficient.
+5. Without a selected match, preserve the actual fault/inconclusive outcomes as `DetectionFailure`.
+   `UnsupportedFormat` requires that every enabled detector was consulted and reported `NoMatch`.
 
-1. Rank content confidence `Certain > Likely > Maybe`; `NoMatch`, `Inconclusive`, and `Fault` are never
-   candidates. If any `Certain` or `Likely` exists, form the candidate pool from only the highest such
-   confidence. A lower-confidence preferred or extension-matching format cannot enter that pool.
-2. A unique candidate in that pool wins.
-3. Among tied candidates at that same confidence, the validated caller `preferred FormatId` wins when
-   it is present in the pool. Preference is explicit routing authority, but only within equal content
-   confidence.
-4. If preference did not select, a unique normalized extension match in the pool wins. Extension is a
-   weaker tie-break and never overrides an equal-confidence preferred candidate or stronger content.
-5. If the highest `Certain`/`Likely` pool remains tied, return typed ambiguity with sorted IDs.
-6. If no `Certain` or `Likely` exists, consider only `Maybe` outcomes. A preferred `Maybe` candidate
-   wins; otherwise a unique extension-matching `Maybe` candidate wins. A unique unhinted `Maybe` is
-   insufficient, and multiple extension-matching `Maybe` candidates are ambiguous.
-7. Otherwise, return no selection with all evidence.
+A hinted `Maybe` therefore cannot prevent a different format's strong content fallback. A strong
+hint confirmation can intentionally precede an uncalled, potentially higher-confidence format.
+Parser rejection after confirmation remains that parser's failure; it does not retry another parser.
 
-A valid strongest match is not discarded because another detector faults. `UnsupportedFormat` is
-returned only when every enabled detector cleanly reports `NoMatch`. Any fault or inconclusive outcome
-without a selected match yields `DetectionFailure`, preserving every candidate outcome.
+Evidence records only actual calls, in invocation order. Cohort order and results are independent
+of registration insertion. Uncalled formats produce no outcome, work, fault or poison event.
+Automatic/preferred Detect progress reports actual completed calls with unknown total while
+fallback is undecided; Forced has the known total one. Every real boundary remains cancellable.
+`ReadHint` borrows the session's original source path through the synchronous callback, without
+cloning that path or constructing a separate candidate-entry list.
 
 ### Forced and Preferred Formats
 
@@ -135,20 +141,20 @@ examines the shared probe:
 - `Fault` is a detection failure.
 
 Forcing a format never grants IO, budget, recovery, or validation exceptions. A preferred format is
-validated against the same immutable registry snapshot before primary IO. It is only a tie-break among
-candidates at the winning confidence, precedes extension within that pool, and never overrides
-stronger content, `NoMatch`, `Inconclusive`, or `Fault`. Preference for a `Maybe` supplies the explicit
-hint required by rule 6 but grants no parse, resource, recovery, or validation exception.
+validated against the same immutable registry snapshot before primary IO. A strong preferred
+detector confirms it before extension routing. Its weak result remains only a fallback tie-break;
+`NoMatch`, `Inconclusive`, and `Fault` do not confirm it. Preference for a `Maybe` supplies an explicit
+fallback hint but grants no parse, resource, recovery, or validation exception.
 
 ### Failure Evidence
 
-Detection uses the full bounded candidate outcomes to make its order-independent selection.
+Detection uses the bounded outcomes of the cohorts actually consulted.
 Successful `ImportReport` and detached `ImportEvidence` retain only `selected_detection()` and its
 actual detail; they do not own a transcript of unsuccessful detectors. The old success-side
 `detection_evidence()` accessor is removed rather than reinterpreted as a one-row transcript.
 
 An import failure after detection retains the source identity, last completed lifecycle phase,
-selected format when any, original candidate outcomes, bounded diagnostics and compact resource facts.
+selected format when any, original consulted outcomes, bounded diagnostics and compact resource facts.
 `ImportFailure::detection_evidence()` remains the failure diagnostic view. The parser cannot replace
 that evidence, and removing the success transcript does not weaken forced-format contradiction,
 ambiguity or detector-fault classification.
@@ -176,7 +182,7 @@ sequenceDiagram
     Session->>Registry: immutable registry snapshot
     Registry->>Detectors: same bounded Probe + hint
     Detectors-->>Registry: typed outcomes
-    Registry-->>Session: selection or typed failure + sorted evidence
+    Registry-->>Session: confirmed selection or fallback failure + actual call evidence
     Session->>Parser: ParseScope borrowing same backing store
     Parser-->>Session: Scene draft or typed cause
     Session-->>Facade: selected evidence on success; candidate outcomes on failure
@@ -189,10 +195,11 @@ sequenceDiagram
 This saves a primary snapshot in some cases but lets cursor behavior and registration order affect
 selection and requires repeated IO for non-seekable backends. Rejected.
 
-### Option B: Trust extension only and parse on detector match
+### Option B: Trust extension without a confirming detector
 
-This is fast but treats short probes as matches/no-matches inconsistently and loses ambiguity/fault
-evidence. Rejected.
+This treats short probes as sufficient confirmation and loses same-extension ambiguity. Rejected.
+The chosen extension-first policy still requires `Likely` or `Certain`, or completes content
+fallback; forcing remains separate explicit caller authority.
 
 ### Option C: One immutable snapshot, typed outcomes, and deterministic aggregate evidence
 
@@ -223,7 +230,7 @@ Negative:
 | --- | --- | --- |
 | Snapshot plus parser models multiplies memory | High | Peak-live accounting and phase release under ADR 0047. |
 | A greedy detector dominates weak formats | High | Confidence conformance fixtures and ambiguity instead of arbitrary ID tie-break. |
-| Extension hint overrides content | High | Use extension only at equal confidence or unique `Maybe` fallback. |
+| Wrong extension hides valid content | High | Require actual strong confirmation; weak/negative hints continue content fallback. Parsing always validates the selected source. |
 | Forced format becomes a validation bypass | High | Forced selection changes only routing; all parse, budget, and validation gates remain. |
 | Detector panic aborts the process | High | Catch unwind where available; document abort/hostile extension need for process isolation. |
 | Direct bytes gain ambient sidecar access | Critical | Give each session a fresh opaque authority domain and deny dependencies unless the caller chooses an explicit IO/bundle entry path. |
@@ -237,8 +244,8 @@ Negative:
 | Direct-byte evidence | Physical-open attempted and consumed are both zero; logical primary/total byte admission precedes input processing, and borrowed input creates no physical live charge. |
 | Direct-byte authority | Reused public source labels do not reuse the fresh session authority domain; dependency requests perform no backend open and required dependencies fail. |
 | Probe boundaries | Zero, below, exact, and above probe limits distinguish `Inconclusive` from `NoMatch`. |
-| Order independence | Every registration permutation yields identical selected format and ambiguity; failure evidence is sorted independently of registration. |
-| Fault aggregation | Greedy/faulting/valid detector combinations follow the strongest-match and no-clean-unsupported rules. |
-| Forced/preferred behavior | Forced success, contradiction, inconclusive authority, and fault are explicit tests; preferred-versus-extension conflicts at `Certain`, `Likely`, and `Maybe` prove the complete ordering. |
-| Evidence retention | Successful reports retain selected detection detail; parse, validation and cancellation failures retain their original candidate outcomes. |
+| Order independence | Every registration permutation yields identical selection/ambiguity and actual cohort call evidence. |
+| Fault aggregation | Called faults remain evidence; uncalled faults are not fabricated. Content fallback retains strongest-match and no-clean-unsupported rules. |
+| Forced/preferred behavior | Forced outcomes, strong preferred confirmation, weak-preferred fallback, wrong extension and shared-extension ambiguity are exercised. |
+| Evidence retention | Success retains selected detection detail; downstream failures retain only actual consulted outcomes in invocation order. |
 | Panic boundary | An unwindable detector panic becomes bounded `Fault` evidence and cannot poison other candidates. |

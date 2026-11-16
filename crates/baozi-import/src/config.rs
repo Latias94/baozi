@@ -59,8 +59,11 @@ impl std::error::Error for DetectionOptionsError {}
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum FormatSelection {
     #[default]
+    /// Confirms declared-extension candidates before falling back to content detection.
     Automatic,
+    /// Tries this format first; a strong content match confirms it before extension routing.
     Preferred(FormatId),
+    /// Consults only this format, including its explicit inconclusive/contradiction handling.
     Forced(FormatId),
 }
 

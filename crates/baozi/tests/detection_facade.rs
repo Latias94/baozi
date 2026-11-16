@@ -72,3 +72,64 @@ end_header\n\
     assert_eq!(snapshot.logical_mesh_count(), 1);
     Ok(())
 }
+
+#[cfg(all(
+    feature = "format-stl",
+    feature = "format-ply",
+    feature = "format-gltf"
+))]
+#[test]
+fn confirmed_and_mislabeled_builtin_formats_keep_real_geometry() -> Result<()> {
+    let obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec();
+    let ply = b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar uint vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n".to_vec();
+    let gltf = br#"{
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0}],
+        "buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]
+    }"#.to_vec();
+    let importer = Importer::new()?;
+    for (format, bytes, names) in [
+        (
+            "org.baozi.stl",
+            large_binary_stl(1),
+            ["mesh", "mesh.unknown", "mesh.obj", "mesh.StL"],
+        ),
+        (
+            "org.baozi.obj",
+            obj,
+            ["mesh", "mesh.unknown", "mesh.ply", "mesh.ObJ"],
+        ),
+        (
+            "org.baozi.ply",
+            ply,
+            ["mesh", "mesh.unknown", "mesh.obj", "mesh.PlY"],
+        ),
+        (
+            "org.baozi.gltf",
+            gltf,
+            ["mesh", "mesh.unknown", "mesh.obj", "mesh.GlTf"],
+        ),
+    ] {
+        for source in names {
+            let report = importer.read_bytes(source, &bytes)?;
+            assert_eq!(report.format().id().as_str(), format, "source {source}");
+            let mut meshes = report.scene().meshes();
+            let mesh = meshes.next().expect("one real triangle mesh");
+            assert!(meshes.next().is_none());
+            let primitive = mesh.primitives().next().expect("one triangle primitive");
+            let positions = primitive.positions().expect("authored positions");
+            assert_eq!(
+                positions.data(),
+                baozi::AttributeData::DenseF32 {
+                    lanes: 3,
+                    values: &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                },
+                "exact authored positions for {source}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -197,6 +197,9 @@ finalize an outcome or publish a Scene.
 Detection and opaque IO callbacks complete through the synchronous host's scalar row loan. The
 host retains unwind state and the completion boundary; formats receive no escaping work permit.
 Parser `charge` and `charge_batch` record attempted work without claiming arbitrary body completion.
+ADR 0029 schedules preferred, extension and content-fallback detector cohorts. Strong confirmation
+can complete selection after a subset; subsequent failure retains only real completed outcomes
+in invocation order. This does not alter input binding, parser acceptance or final publication.
 
 Immutable input and origin getters expose their actual session lifetimes. Scratch containers retain
 values, reservations, an independent session issuer and the terminal latch; they borrow no mutable

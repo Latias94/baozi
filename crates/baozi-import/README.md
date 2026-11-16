@@ -10,6 +10,13 @@ registry, storage, and proof mechanisms retain their internal/backend status.
 Dependencies require origin-qualified resolver authority. Registering a format
 does not establish Baozi maturity or authorize filesystem or network access.
 
+Default reads try a strong preferred match, then declared-extension candidates, before content
+fallback. `Likely` or `Certain` confirms the hinted format; `Maybe` still permits other formats'
+content detection. Shared extensions retain deterministic ambiguity. Every scheduled detector runs
+at most once, and a selected parser failure is terminal. Failure detection evidence contains only
+actual completed calls in invocation order; success retains the actual selected outcome.
+`ReadHint::from_source` borrows an `AssetPath` for the synchronous detector call.
+
 `max_work_units` bounds attempted and consumed general import work, including parser-declared
 actions, acquisition, hashing and delegated Core work. Parser `charge` and `charge_batch` admit
 attempted work only; host-owned IO and Core actions record completion at their own boundaries.

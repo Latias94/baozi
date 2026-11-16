@@ -809,7 +809,7 @@ have no in-process terminal guarantee and require process isolation.
 
 - `ValidatedScene`, never an unvalidated mutable Scene;
 - selected immutable format descriptor;
-- complete sorted detection evidence;
+- the selected detector's actual outcome, as governed by ADR 0029;
 - bounded diagnostics and explicit loss evidence;
 - an immutable attempted, consumed, peak-live, committed-canonical-output,
   published-outcome-evidence, and final-current ledger snapshot;
@@ -837,7 +837,7 @@ output while it overlapped with snapshot, backend, normalized, validation, or re
 - a typed cause category and owning lower-layer cause;
 - last completed import phase;
 - normalized source identity and selected format when known;
-- complete detection evidence accumulated before the failure;
+- actual completed detector outcomes in invocation order, without a registry-completeness claim;
 - bounded diagnostics/loss evidence;
 - bounded terminal partial resource-graph evidence without a successful-manifest claim; and
 - immutable ledger evidence including attempted and consumed counters, peak-live, zero committed

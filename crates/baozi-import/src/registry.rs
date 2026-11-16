@@ -1167,7 +1167,8 @@ mod tests {
         let second = builder.freeze(RegistryBuildLimits::default()).unwrap();
         let id = FormatId::new("org.example.panicking-detector").unwrap();
         let probe = Probe::new(&[], 0);
-        let hint = ReadHint::from_source(AssetPath::new("model.panic").unwrap());
+        let source = AssetPath::new("model.panic").unwrap();
+        let hint = ReadHint::from_source(&source);
 
         let DetectionOutcome::Fault(first_fault) =
             detect_entry(&first.entry(&id).unwrap(), &probe, &hint)?
@@ -1235,14 +1236,16 @@ mod tests {
         let left_format = format.clone();
         let left = thread::spawn(move || {
             let probe = Probe::new(&[], 0);
-            let hint = ReadHint::from_source(AssetPath::new("model.left").unwrap());
+            let source = AssetPath::new("model.left").unwrap();
+            let hint = ReadHint::from_source(&source);
             detect_entry(&left_snapshot.entry(&left_format).unwrap(), &probe, &hint)
         });
         let right_snapshot = snapshot.clone();
         let right_format = format.clone();
         let right = thread::spawn(move || {
             let probe = Probe::new(&[], 0);
-            let hint = ReadHint::from_source(AssetPath::new("model.right").unwrap());
+            let source = AssetPath::new("model.right").unwrap();
+            let hint = ReadHint::from_source(&source);
             detect_entry(&right_snapshot.entry(&right_format).unwrap(), &probe, &hint)
         });
         let concurrent_detection = (left.join().unwrap()?, right.join().unwrap()?);
@@ -1251,12 +1254,12 @@ mod tests {
             detect_entry(
                 &snapshot.entry(&format).unwrap(),
                 &probe,
-                &ReadHint::from_source(AssetPath::new("model.left").unwrap()),
+                &ReadHint::from_source(&AssetPath::new("model.left").unwrap()),
             )?,
             detect_entry(
                 &snapshot.entry(&format).unwrap(),
                 &probe,
-                &ReadHint::from_source(AssetPath::new("model.right").unwrap()),
+                &ReadHint::from_source(&AssetPath::new("model.right").unwrap()),
             )?,
         );
         assert_eq!(concurrent_detection, serial_detection);
@@ -1286,7 +1289,7 @@ mod tests {
             detect_entry(
                 &panic_snapshot.entry(&panic_format).unwrap(),
                 &Probe::new(&[], 0),
-                &ReadHint::from_source(AssetPath::new("model.panic").unwrap()),
+                &ReadHint::from_source(&AssetPath::new("model.panic").unwrap()),
             )
         });
         let success_snapshot = snapshot.clone();
@@ -1295,7 +1298,7 @@ mod tests {
             detect_entry(
                 &success_snapshot.entry(&success_format).unwrap(),
                 &Probe::new(&[], 0),
-                &ReadHint::from_source(AssetPath::new("model.ok").unwrap()),
+                &ReadHint::from_source(&AssetPath::new("model.ok").unwrap()),
             )
         });
         entered.wait();
@@ -1321,7 +1324,7 @@ mod tests {
         let DetectionOutcome::Fault(later_fault) = detect_entry(
             &snapshot.entry(&format).unwrap(),
             &Probe::new(&[], 0),
-            &ReadHint::from_source(AssetPath::new("model.ok").unwrap()),
+            &ReadHint::from_source(&AssetPath::new("model.ok").unwrap()),
         )?
         else {
             panic!("later invocation must be rejected before extension entry");
@@ -1354,7 +1357,7 @@ mod tests {
             detect_entry(
                 &panic_snapshot.entry(&panic_format).unwrap(),
                 &Probe::new(&[], 0),
-                &ReadHint::from_source(AssetPath::new("model.panic").unwrap()),
+                &ReadHint::from_source(&AssetPath::new("model.panic").unwrap()),
             )
         });
         let abort_snapshot = snapshot.clone();
@@ -1363,7 +1366,7 @@ mod tests {
             detect_entry_abort_code(
                 &abort_snapshot.entry(&abort_format).unwrap(),
                 &Probe::new(&[], 0),
-                &ReadHint::from_source(AssetPath::new("model.abort").unwrap()),
+                &ReadHint::from_source(&AssetPath::new("model.abort").unwrap()),
             )
         });
         entered.wait();
@@ -1414,7 +1417,7 @@ mod tests {
             let DetectionOutcome::Fault(fault) = detect_entry(
                 &snapshot.entry(&format).unwrap(),
                 &Probe::new(&[], 0),
-                &ReadHint::from_source(AssetPath::new("model.late").unwrap()),
+                &ReadHint::from_source(&AssetPath::new("model.late").unwrap()),
             )?
             else {
                 panic!("existing snapshot must observe permanent poison");

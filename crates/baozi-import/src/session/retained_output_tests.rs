@@ -4,10 +4,10 @@ use crate::authoring::{
 };
 use crate::{
     CapabilityStatus, CompiledOptions, DependencyRequirement, DependencyRoleId, DetectionOutcome,
-    DetectionResult, DiagnosticCode, DiagnosticSeverity, Format, FormatCapability,
+    DetectionResult, DetectionScope, DiagnosticCode, DiagnosticSeverity, Format, FormatCapability,
     FormatDescriptor, FormatEncoding, ImportConfigOverlay, ImportLossDisposition, ImportLossKind,
     ImportLossSubject, ImportRequest, ImportRequestLayer, LossPolicy, NoFormatOptions,
-    OptionCompileError, OptionCompileLimits, ReadConfidence, RegistryBuildLimits,
+    OptionCompileError, OptionCompileLimits, Probe, ReadConfidence, RegistryBuildLimits,
     RegistryBuildScope, RegistryBuilder, SourceScopeDisposition, SourceScopeEntityKind,
     SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };

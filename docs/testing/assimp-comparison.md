@@ -59,6 +59,15 @@ The initial corpus contains only triangle lists and points; point cases have no 
 Both workers reject unsupported topology or missing requested fields rather than fabricate values.
 The memory/file modes use the same bytes; their backend and security-policy differences are named in reports.
 
+Original source labels, including their extensions, remain part of both public calls. Assimp 6.0.6
+selects a unique extension claimant directly, tests shared claimants with `CanRead`, and uses
+signature fallback only when no importer was selected. Baozi's ADR 0029 confirms a strong preferred
+or extension-cohort detector result before content fallback. A weak `Maybe` still permits other
+formats' content detection. Neither library retries another parser after its selected parser fails.
+The changed Baozi default withdraws exhaustive/global-highest-confidence detection; it must be
+disclosed with that source's measurements, rather than benchmarked using forced formats or
+rewritten labels. Wrong-extension recovery is separate behavior coverage, outside this corpus.
+
 ## Timers and Ownership
 
 | Endpoint | Before clock | Timed work | State at stop |

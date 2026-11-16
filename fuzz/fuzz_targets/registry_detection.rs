@@ -366,22 +366,14 @@ fn assert_expected_observation(case: &FuzzCase<'_>, observation: &Observation) {
         .plans
         .map(|plan| plan.expected(case.primary, case.probe_bytes));
 
-    let expected = expected_selected(case, &outcomes);
+    let (expected, consulted) = expected_route(case, &outcomes);
     if let Some(index) = expected {
         assert_eq!(observation.detection.len(), 1);
         assert_evidence(&observation.detection[0], index, &outcomes[index]);
     } else {
-        match case.selection {
-            Selection::Forced(index) => {
-                assert_eq!(observation.detection.len(), 1);
-                assert_evidence(&observation.detection[0], index, &outcomes[index]);
-            }
-            Selection::Automatic | Selection::Preferred(_) => {
-                assert_eq!(observation.detection.len(), DETECTOR_COUNT);
-                for (index, evidence) in observation.detection.iter().enumerate() {
-                    assert_evidence(evidence, index, &outcomes[index]);
-                }
-            }
+        assert_eq!(observation.detection.len(), consulted.len());
+        for (evidence, index) in observation.detection.iter().zip(consulted) {
+            assert_evidence(evidence, index, &outcomes[index]);
         }
     }
 
@@ -397,61 +389,91 @@ fn assert_evidence(evidence: &DetectionEvidence, index: usize, expected: &Detect
     assert_eq!(evidence.outcome(), expected);
 }
 
-fn expected_selected(
+fn expected_route(
     case: &FuzzCase<'_>,
     outcomes: &[DetectionOutcome; DETECTOR_COUNT],
-) -> Option<usize> {
+) -> (Option<usize>, Vec<usize>) {
     if let Selection::Forced(index) = case.selection {
-        return match &outcomes[index] {
+        let selected = match &outcomes[index] {
             DetectionOutcome::Match(_) | DetectionOutcome::Inconclusive(_) => Some(index),
             DetectionOutcome::NoMatch | DetectionOutcome::Fault(_) => None,
         };
+        return (selected, vec![index]);
     }
-
-    let strongest = outcomes
+    let preferred = match case.selection {
+        Selection::Preferred(index) => Some(index),
+        Selection::Automatic => None,
+        Selection::Forced(_) => unreachable!(),
+    };
+    let mut consulted = Vec::new();
+    if let Some(index) = preferred {
+        consulted.push(index);
+        if matches!(
+            outcomes[index],
+            DetectionOutcome::Match(ReadConfidence::Likely | ReadConfidence::Certain)
+        ) {
+            return (Some(index), consulted);
+        }
+    }
+    let extension_start = consulted.len();
+    for (index, (_, extension)) in DETECTORS.iter().enumerate() {
+        if Some(index) != preferred && extension.eq_ignore_ascii_case(case.extension) {
+            consulted.push(index);
+        }
+    }
+    let strongest_extension = consulted[extension_start..]
         .iter()
-        .filter_map(|outcome| match outcome {
-            DetectionOutcome::Match(confidence) if *confidence >= ReadConfidence::Likely => {
-                Some(*confidence)
+        .filter_map(|&index| match outcomes[index] {
+            DetectionOutcome::Match(confidence) if confidence >= ReadConfidence::Likely => {
+                Some(confidence)
             }
             _ => None,
         })
         .max();
-    let selected_confidence = strongest.unwrap_or(ReadConfidence::Maybe);
-    let mut candidates = [false; DETECTOR_COUNT];
-    let mut candidate_count = 0;
-    for (index, outcome) in outcomes.iter().enumerate() {
-        if matches!(outcome, DetectionOutcome::Match(confidence) if *confidence == selected_confidence)
-        {
-            candidates[index] = true;
-            candidate_count += 1;
+    if let Some(strongest) = strongest_extension {
+        let matches: Vec<_> = consulted[extension_start..]
+            .iter()
+            .copied()
+            .filter(|&index| outcomes[index] == DetectionOutcome::Match(strongest))
+            .collect();
+        return ((matches.len() == 1).then(|| matches[0]), consulted);
+    }
+    for (index, (_, extension)) in DETECTORS.iter().enumerate() {
+        if Some(index) != preferred && !extension.eq_ignore_ascii_case(case.extension) {
+            consulted.push(index);
         }
     }
-    if candidate_count == 0 {
-        return None;
+    let strongest = outcomes
+        .iter()
+        .filter_map(|outcome| match outcome {
+            DetectionOutcome::Match(confidence) => Some(*confidence),
+            _ => None,
+        })
+        .max();
+    let Some(strongest) = strongest else {
+        return (None, consulted);
+    };
+    let candidates: Vec<_> = outcomes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, outcome)| {
+            (*outcome == DetectionOutcome::Match(strongest)).then_some(index)
+        })
+        .collect();
+    if strongest >= ReadConfidence::Likely && candidates.len() == 1 {
+        return (Some(candidates[0]), consulted);
     }
-    if strongest.is_some() && candidate_count == 1 {
-        return candidates.iter().position(|candidate| *candidate);
-    }
-    if let Selection::Preferred(index) = case.selection
-        && candidates[index]
+    if let Some(index) = preferred
+        && candidates.contains(&index)
     {
-        return Some(index);
+        return (Some(index), consulted);
     }
-
-    let mut extension_match = None;
-    let mut extension_match_count = 0;
-    for (index, candidate) in candidates.iter().enumerate() {
-        if *candidate && DETECTORS[index].1.eq_ignore_ascii_case(case.extension) {
-            extension_match = Some(index);
-            extension_match_count += 1;
-        }
-    }
-    if extension_match_count == 1 {
-        extension_match
-    } else {
-        None
-    }
+    let extensions: Vec<_> = candidates
+        .iter()
+        .copied()
+        .filter(|&index| DETECTORS[index].1.eq_ignore_ascii_case(case.extension))
+        .collect();
+    ((extensions.len() == 1).then(|| extensions[0]), consulted)
 }
 
 fn format_id(index: usize) -> FormatId {

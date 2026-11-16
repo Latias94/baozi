@@ -143,7 +143,9 @@ semantics.
 Successful freeze returns an immutable snapshot containing captured descriptors, optional option
 schemas, private registrations, shared health, and one cached default prepared invocation per format.
 Plans and sessions may share that snapshot across threads; builder registration/removal cannot affect
-them. Detection, descriptor enumeration, and evidence use stable `FormatId` order.
+them. Descriptor enumeration uses stable `FormatId` order. ADR 0029 schedules preferred,
+extension and fallback detector cohorts; each cohort uses stable IDs, while evidence retains
+actual invocation order. An uncalled registration contributes no detector or health outcome.
 
 `RegistrySnapshot::plan(&ImportRequest, OptionCompileLimits)` resolves common configuration and
 validates all submitted target metadata before invoking any target's option compiler. It compiles

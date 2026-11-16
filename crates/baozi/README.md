@@ -12,6 +12,11 @@ profile. Individual `format-stl`, `format-obj`, `format-ply`, and `format-gltf`
 features select each backend. Format declarations are `Unverified`, with no
 assigned Baozi maturity; enabling a feature does not imply full format coverage.
 
+Default selection confirms strong declared-extension matches before content fallback; an explicit
+Preferred format is tried first. Weak or incorrect hints still permit other detectors. A selected
+parser failure is terminal. Failure detection evidence records only actual completed calls;
+success retains the selected outcome. This replaces the pre-release all-detector global ranking.
+
 The [glTF/GLB restrictions](https://github.com/Latias94/baozi/blob/main/docs/formats/gltf.md) apply, including selected
 scene closure and limited extension support, and encoded images without pixel decoding. Import
 retains all seven glTF primitive modes; triangle preparation accepts only its documented topology
