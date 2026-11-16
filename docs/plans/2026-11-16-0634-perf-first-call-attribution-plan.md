@@ -105,6 +105,13 @@ is explicitly stopped. The source audit selects one local same-owner resize/clas
 settlement cut with unknown benefit, while finding no cross-factory lock replacement. Do not
 infer ordinary savings from heavily perturbed fault durations or retry failed launches unchanged.
 
+**Settlement outcome:** The [complete local trial](../reviews/2026-11-16-factory-settlement.md)
+passes Operation228/228 and strict lint/fmt, then fails its declared retention gate in both
+reversed32-path campaigns: zero qualifying gains, zero qualifying regressions. The complete
+eight-path patch is withdrawn;606 runtime and937 qualification inputs match the accepted source
+again. Do not reopen neighboring lock variants. The instruction/fault evidence remains a
+locating result; the next implementation still needs a larger complete responsibility boundary.
+
 ### U3. Select one falsifiable responsibility or representation change
 
 Use the successful current-source attribution, if available, to name a concrete producer,

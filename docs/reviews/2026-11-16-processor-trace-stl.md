@@ -144,6 +144,17 @@ edit path. It does not establish an Assimp Prepare instruction denominator. Shar
 names differ between exports, so named pthread counts are not used as a cross-recording lock
 counter. The source audit below establishes the actual synchronization boundary independently.
 
+Verify main-image names as well. Instruments labels several offsets as Rust's `CharSearcher`,
+but matching those exact offsets against the copied probe's own `nm` output identifies
+`PrimitiveRef::attributes`, `PrimitiveRef::indices`, `PrimitiveRef::polygon_face_sizes`,
+`PrimitiveRef::attribute`, `AttributeRef::from_stored` and `AttributeRef::data`. Do not infer
+string parsing or repeated identifier validation from those wrong names. The exact entry offsets
+for the three public regions match their own binary symbols: Assimp `Native::import` at
+0x2eec, Baozi `prepare_scene` at 0x16780 and Baozi `ImportPlan::read_bytes` at 0x3d71b0. Region
+instruction totals do not depend on the misleading leaf names. Nearest-symbol lookup alone
+also does not name linker stubs or establish a containing function; it is insufficient for a
+whole-profile function attribution without section/range checks.
+
 The fourth target, Assimp OBJ1 Prepare, emits a success JSON observation that passes the model
 oracle. Instruments reports target exit but then remains at finalization: the owned recorder
 and helper use zero CPU, and the partial bundle and stdout have no modification for over 200
@@ -172,6 +183,12 @@ Do not remove central relations, profile ownership or the ledger merely because 
 in this trace. A source treatment still needs ordinary measurements against the unchanged formal
 tasks and must address a real responsibility or representation problem. In particular, this
 local synchronization cut is not a prediction that all remaining 3x failures will disappear.
+
+The subsequent [one-guard trial](2026-11-16-factory-settlement.md) passes focused Operation
+checks but has zero qualifying gains across two reversed 32-path ordinary comparisons. Its
+complete owned source patch is withdrawn and the accepted runtime hashes are restored. The
+source audit remains useful evidence of a local duplicate acquisition, not a retained fix or
+a demonstrated ordinary bottleneck.
 
 Machine-local evidence under `target/review/format-depth-execution/` uses these prefixes:
 

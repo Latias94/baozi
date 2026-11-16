@@ -46,6 +46,9 @@ timing or price a removable cost. A bounded source audit selects only the retain
 adjacent same-owner resize/output-classification settlement for one-guard consolidation; its
 benefit remains unknown. Cross-factory admissions and physical lifetimes retain their actual
 owners. U9 and the original timing requirement remain open; the five current RSS ratios pass.
+The [implemented settlement trial](../reviews/2026-11-16-factory-settlement.md) then fails its
+predeclared ordinary retention gate and is withdrawn exactly. No repeated qualifying gain or
+regression appears in its two32-path comparisons; the accepted runtime remains unchanged.
 
 **Active-goal acceptance, 2026-11-14:** The continued goal explicitly retains the
 complete U1–U9 scope and the original measured 3x timing/RSS requirement. The 1.2x
