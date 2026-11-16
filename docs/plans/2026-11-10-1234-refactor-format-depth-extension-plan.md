@@ -35,6 +35,26 @@ No original timing completion or principal small-call cause is claimed; R10/U9
 and the parent goal remain active. Historical native traces keep their own
 source identity.
 
+**Current attribution and retired whole-responsibility candidates, 2026-11-17:**
+The [current STL trace](../reviews/2026-11-17-confirmed-detection-stl-attribution.md)
+uses runtime `4491346b`/normal `0041225c`: 86,746 versus 86,220 instructions,
+37 versus three main code fault pages, no endpoint gaps, original oracles and
+normal target exits. Both run on P cores; Baozi has no endpoint interruption.
+These diagnostic counts do not replace ordinary elapsed medians or price a
+deletion. Two isolated original sixteen-path reverse-order experiments then
+retire the [whole geometry survey omission](../reviews/2026-11-17-geometry-survey-counterfactual.md)
+and [unique single session value](../reviews/2026-11-17-unique-session-cell.md):
+both have zero qualifying repeated gains/regressions. All original oracles
+pass, but the survey diagnostic deliberately omits logical/work behavior and
+the unique-value candidate has no full boundary qualification; neither is
+integrated. All 1,068 production inputs and original isolation inputs remain
+exact. The [resource consumer audit](../reviews/2026-11-17-resource-contract-consumers.md)
+separates six explicitly configured fields from conditional semantic-policy
+retirements and the real remaining protection duties. General WorkUnits does
+not automatically aggregate other categories. No broad quota deletion or
+principal first-call repair is selected. Current full qualification remains
+the authority above; R10/U9 and the parent goal stay active.
+
 **Confirmed-format routing, 2026-11-17:** The
 [new execution cut](2026-11-17-confirmed-format-detection-plan.md) deliberately
 retires default all-detector/global-highest-confidence arbitration. A strong
