@@ -109,12 +109,17 @@ cycles/page-fault durations convert directly into ordinary elapsed savings.
 This is one successful recording per executable, not timing medians or a
 repeated native experiment.
 
-A bounded source follow-up is assigned only to the current exclusive
-failure/execution/action ownership state: determine whether it contains one
-complete removable protocol while preserving first-cause precedence,
-cancellation, admitted callback refusal, unwind and physical lifetime. A
-one-line duplicate guard or a new generalized control framework is insufficient.
-No new runtime implementation is selected by this native evidence alone.
+The bounded source follow-up on exclusive failure/execution/action ownership
+finds zero complete removable protocols. KnownError can coexist with an empty
+cause slot until the real host supplies its semantic code; a locally caught
+action panic still needs its unfinished-action fact; identical attempted/completed
+counters can describe different pending events; and a prior Ledger terminal
+cause can coexist with later detailed cancellation. These are distinct retained
+consumer obligations. Three repeated successful-path guard observations are
+identified, but they do not retire a protocol or establish an untouched code
+page. No runtime implementation is selected. The exact source witness and
+counterexamples are retained in machine-local
+`current-execution-state-single-owner-20261117.md`; its reviewer is closed.
 
 Machine-local `current-qualified-stl-native-20261117-*`,
 `current-stl-native-20261117-comparison.json`,
