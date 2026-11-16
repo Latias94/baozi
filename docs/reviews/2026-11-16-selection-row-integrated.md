@@ -140,3 +140,37 @@ association, both full timing reports and RSS. `selection-row-integrated-final-2
 owns the exact source freeze, new package log/receipt and archive member-byte check.
 The original candidate behavior freezes, full/targeted receipts, bounded review,
 red outcomes, withdrawn trial and identity diagnostics keep their original names.
+
+
+## Current-source native Prepare observation
+
+A subsequent bounded recording observes the actual committed `4293c8ac` normal
+`c1d30395` executable on original OBJ1 memory changed Prepare. Recorder and target
+exit zero, the original model/precision oracle passes, actual executable UUID and
+function-start endpoint membership match, and exported endpoint gaps are empty.
+Source remains exactly the 936 committed qualification inputs; no code, clock,
+normal policy or work allowance changes. This is one instrumented execution,
+not a new ordinary qualification or a source-paired latency experiment.
+
+It executes 36,154 user instructions, including 18,537 main-image instructions.
+It observes twenty code-page and one constant-page Page Cache Hits. The prior
+`cf5c0ab3` native observation had 38,736 instructions and twenty-one code pages.
+Those captures have different source/binary/process states; their difference is
+not an ordinary time saving or proof of a single changed mechanism. The current
+full ordinary Prepare medians above remain the timing authority.
+
+Actual inclusive subtrees include source input preparation 7,608 instructions,
+normal generation 3,687, candidate materialization 11,030 and primitive retention
+4,692. They overlap and must not be added or described as removable costs.
+Original action begin/complete entries are observed 27/32 times; the original
+poll entry appears 21 times. These are actual observed function entries, not
+reconstructed counts of all inlined actions or retained descriptor rows. Some
+nearest-symbol names at stubs are misleading and are not assigned product duties.
+The remaining cost still spans necessary preparation, storage and final completion,
+with a broad first-use footprint. No new deletion or thread/async explanation is
+selected solely from this tree.
+
+Local `current-selection-row-prepare-20261116-*` retains the actual recording,
+original worker JSON/oracle, UUID/function starts, endpoint/user/main counts,
+page operations and unchanged-source verification. Its native evidence applies
+to current `4293c8ac`; older `cf5c0ab3` traces keep their historical identity.
