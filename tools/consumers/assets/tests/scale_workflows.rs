@@ -469,26 +469,28 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
     ] {
         assert_eq!(actual, count(&expected["counts"][key]), "{key}");
     }
-    // Canonical nodes preserve forest order in breadth-first layout; source array indices
-    // are source identity, not application node indices. Derive the fixture's mapping from
-    // its independent roots/child lists instead of assuming source order equals storage order.
+    // Match independent source roots/ordered children to published identities, without
+    // assuming either source-file or library storage numbering in this consumer.
     let roots = integers(&expected["scene_roots"]);
-    let mut source_order = roots.clone();
+    assert_eq!(roots.len(), asset.roots.len());
+    let mut correspondence: Vec<_> = roots.iter().copied().zip(asset.roots.iter().copied()).collect();
+    let mut source_order = vec![usize::MAX; asset.nodes.len()];
+    let mut node_indices = vec![usize::MAX; source.document["nodes"].as_array().unwrap().len()];
     let mut next = 0;
-    while next < source_order.len() {
-        let index = source_order[next];
+    while let Some(&(authored, actual)) = correspondence.get(next) {
         next += 1;
-        if let Some(children) = source.document["nodes"][index].get("children") {
-            source_order.extend(integers(children));
-        }
-        assert!(source_order.len() <= asset.nodes.len());
-    }
-    assert_eq!(source_order.len(), asset.nodes.len());
-    let mut node_indices = vec![usize::MAX; asset.nodes.len()];
-    for (canonical, &authored) in source_order.iter().enumerate() {
         assert_eq!(node_indices[authored], usize::MAX);
-        node_indices[authored] = canonical;
+        assert_eq!(source_order[actual], usize::MAX);
+        node_indices[authored] = actual;
+        source_order[actual] = authored;
+        let children = source.document["nodes"][authored].get("children")
+            .map(integers).unwrap_or_default();
+        assert_eq!(children.len(), asset.nodes[actual].children.len());
+        correspondence.extend(children.into_iter().zip(asset.nodes[actual].children.iter().copied()));
+        assert!(correspondence.len() <= asset.nodes.len());
     }
+    assert_eq!(correspondence.len(), asset.nodes.len());
+    assert!(source_order.iter().all(|&source| source != usize::MAX));
     assert_eq!(
         asset.roots,
         roots

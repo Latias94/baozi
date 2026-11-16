@@ -8,16 +8,14 @@ use crate::canonical_scene::store::production::{
     GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
     GeometryTopologyAuthoring, LogicalMeshLocalId, LogicalMorphAuthoring,
     MeshInstanceDeformationAuthoring, MorphTargetDefinitionAuthoring, MorphTargetIdentity,
-    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, PrimitiveDeformationAuthoring,
-    PrimitiveMorphTargetAuthoring, ScopedAuthoringControl,
+    NodeLocalId, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring,
+    ScopedAuthoringControl,
 };
 use crate::canonical_scene::store::typed_storage::deformation::construction::DeformationConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_output, fixture_operation,
 };
-use crate::canonical_scene::store::typed_storage::node::construction::NodeConstruction;
-use crate::entity::AuthoredTransform;
 
 use super::*;
 
@@ -103,18 +101,9 @@ impl TypedStorageBuildControl for Control {
     }
 }
 
-fn node(parent: Presence<NodeParent>) -> NodeAuthoringNode<'static> {
-    NodeAuthoringNode::new(
-        parent,
-        AuthoredTransform::identity_trs(),
-        Presence::Absent,
-        Presence::Absent,
-    )
-}
-
 fn retain_geometry(
     input: GeometryAuthoringBatch<'_>,
-    canonical_index_by_local: &[u32],
+    authored_node_count: usize,
     limits: SceneValidationLimits,
 ) -> GeometryStorage {
     let mut operation = fixture_operation();
@@ -126,33 +115,19 @@ fn retain_geometry(
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            execution.with_output_storage(|storage| {
-                construction.retain(storage, canonical_index_by_local)
-            })
+            execution
+                .with_output_storage(|storage| construction.retain(storage, authored_node_count))
         })
         .unwrap();
     finish_output(operation, geometry)
 }
 
 fn with_fixture<T>(
-    action: impl FnOnce(AnimationAuthoringBatch<'_>, &[u32], &GeometryStorage, &DeformationStorage) -> T,
+    action: impl FnOnce(AnimationAuthoringBatch<'_>, usize, &GeometryStorage, &DeformationStorage) -> T,
 ) -> T {
     let limits = SceneValidationLimits::default();
     let mut authoring = AuthoringControl;
-    // The writer resolves targets through this nontrivial authored-to-canonical mapping.
-    let roots = [NodeLocalId::new(2), NodeLocalId::new(1)];
-    let source_nodes = [
-        node(Presence::Present(NodeParent::new(NodeLocalId::new(2), 0))),
-        node(Presence::Absent),
-        node(Presence::Absent),
-    ];
-    let nodes = NodeConstruction::compile(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
-    assert_eq!(nodes.canonical_index_by_local(), [3, 2, 1]);
+    let authored_node_count = 3;
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
@@ -166,7 +141,7 @@ fn with_fixture<T>(
     ];
     let geometry_storage = retain_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &[], &instances),
-        nodes.canonical_index_by_local(),
+        authored_node_count,
         limits,
     );
     let definitions = [2, 0, 1].map(|identity| {
@@ -192,7 +167,7 @@ fn with_fixture<T>(
             &deformations,
         ),
         &geometry_storage,
-        nodes.canonical_index_by_local(),
+        authored_node_count,
         limits,
         &mut authoring,
     )
@@ -327,7 +302,7 @@ fn with_fixture<T>(
     ];
     action(
         AnimationAuthoringBatch::new(&clips, &channels),
-        nodes.canonical_index_by_local(),
+        authored_node_count,
         &geometry_storage,
         &deformation_storage,
     )
@@ -343,9 +318,9 @@ fn measure(input: AnimationAuthoringBatch<'_>) -> AnimationConstruction<'_> {
 }
 
 #[test]
-fn build_owns_bits_names_domains_canonical_targets_and_key_major_payloads() {
+fn build_owns_bits_names_domains_direct_targets_and_key_major_payloads() {
     let (mut storage, canonical_bytes, control) =
-        with_fixture(|input, mapping, geometry, deformation| {
+        with_fixture(|input, authored_node_count, geometry, deformation| {
             let construction = measure(input);
             assert_eq!(construction.row_counts(), [5, 6]);
             assert_eq!(
@@ -359,7 +334,7 @@ fn build_owns_bits_names_domains_canonical_targets_and_key_major_payloads() {
             let canonical_bytes = construction.canonical_bytes();
             let mut control = Control::default();
             let storage = construction
-                .build(mapping, geometry, deformation, &mut control)
+                .build(authored_node_count, geometry, deformation, &mut control)
                 .unwrap()
                 .0;
             (storage, canonical_bytes, control)
@@ -417,8 +392,8 @@ fn build_owns_bits_names_domains_canonical_targets_and_key_major_payloads() {
         AnimationTimeDomain::Ticks { rate: None }
     );
     let targets = [
-        StoredAnimationTarget::NodeTranslation(StoredNodeIndex(3)),
-        StoredAnimationTarget::NodeRotation(StoredNodeIndex(1)),
+        StoredAnimationTarget::NodeTranslation(StoredNodeIndex(1)),
+        StoredAnimationTarget::NodeRotation(StoredNodeIndex(3)),
         StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(1)),
         StoredAnimationTarget::NodeScale(StoredNodeIndex(2)),
         StoredAnimationTarget::MeshInstanceMorphWeights(StoredMeshInstanceIndex(0)),
@@ -643,7 +618,7 @@ fn build_owns_bits_names_domains_canonical_targets_and_key_major_payloads() {
 
 #[test]
 fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
-    with_fixture(|input, mapping, geometry, deformation| {
+    with_fixture(|input, authored_node_count, geometry, deformation| {
         let work = measure(input).work().unwrap() as usize;
         // Entry, name copy, time/value writes, a later channel, and the last row.
         for before in [0, 1, 9, 50, work - 1] {
@@ -654,7 +629,7 @@ fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
             };
             let allocations = allocation_counter::measure(|| {
                 assert!(
-                    matches!(construction.build(mapping, geometry, deformation, &mut control),
+                    matches!(construction.build(authored_node_count, geometry, deformation, &mut control),
                         Err(AnimationStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before
                     )
                 );
@@ -670,7 +645,7 @@ fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
             };
             let allocations = allocation_counter::measure(|| {
                 let unwind = catch_unwind(AssertUnwindSafe(|| {
-                    construction.build(mapping, geometry, deformation, &mut control)
+                    construction.build(authored_node_count, geometry, deformation, &mut control)
                 }));
                 assert!(unwind.is_err());
                 drop(unwind);
@@ -681,7 +656,12 @@ fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
         }
         let allocations = allocation_counter::measure(|| {
             let (storage, bytes) = measure(input)
-                .build(mapping, geometry, deformation, &mut Control::default())
+                .build(
+                    authored_node_count,
+                    geometry,
+                    deformation,
+                    &mut Control::default(),
+                )
                 .unwrap();
 
             assert!(bytes >= 8 + 11 * 8 + (36 + 14 + 14) * 4);
@@ -694,7 +674,7 @@ fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
 
 #[test]
 fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
-    with_empty_targets(|mapping, geometry, deformation| {
+    with_empty_targets(|authored_node_count, geometry, deformation| {
         let construction = measure(AnimationAuthoringBatch::empty());
         assert_eq!(
             construction
@@ -713,7 +693,7 @@ fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
         let mut control = Control::default();
         let allocations = allocation_counter::measure(|| {
             let (storage, bytes) = construction
-                .build(mapping, geometry, deformation, &mut control)
+                .build(authored_node_count, geometry, deformation, &mut control)
                 .unwrap();
             assert_eq!(bytes, 0);
             assert!(storage.clips.is_empty() && storage.channels.is_empty());
@@ -782,27 +762,16 @@ fn derived_width_rejects_empty_misaligned_or_wrong_trs_shape_without_panicking()
 }
 
 fn with_empty_targets<T>(
-    action: impl FnOnce(&[u32], &GeometryStorage, &DeformationStorage) -> T,
+    action: impl FnOnce(usize, &GeometryStorage, &DeformationStorage) -> T,
 ) -> T {
     let limits = SceneValidationLimits::default();
     let mut authoring = AuthoringControl;
-    let source_nodes = [node(Presence::Absent)];
-    let roots = [NodeLocalId::new(0)];
-    let nodes = NodeConstruction::compile(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
-    let geometry = retain_geometry(
-        GeometryAuthoringBatch::empty(),
-        nodes.canonical_index_by_local(),
-        limits,
-    );
+    let authored_node_count = 1;
+    let geometry = retain_geometry(GeometryAuthoringBatch::empty(), authored_node_count, limits);
     let deformation = DeformationConstruction::measure(
         DeformationAuthoringBatch::empty(),
         &geometry,
-        nodes.canonical_index_by_local(),
+        authored_node_count,
         limits,
         &mut authoring,
     )
@@ -810,7 +779,7 @@ fn with_empty_targets<T>(
     .build(&mut Control::default())
     .unwrap()
     .0;
-    action(nodes.canonical_index_by_local(), &geometry, &deformation)
+    action(authored_node_count, &geometry, &deformation)
 }
 
 fn channel<'a>(
@@ -845,8 +814,8 @@ fn build_input(
     input: AnimationAuthoringBatch<'_>,
     control: &mut Control,
 ) -> Result<(AnimationStorage, u64), AnimationStorageBuildError<Interrupted>> {
-    with_empty_targets(|mapping, geometry, deformation| {
-        measure(input).build(mapping, geometry, deformation, control)
+    with_empty_targets(|authored_node_count, geometry, deformation| {
+        measure(input).build(authored_node_count, geometry, deformation, control)
     })
 }
 
@@ -1224,7 +1193,7 @@ fn writer_preserves_tangent_presence_and_reports_local_shape_errors() {
 }
 
 #[test]
-fn writer_reports_missing_or_invalid_node_mapping_in_original_coordinates() {
+fn writer_reports_out_of_range_nodes_in_original_coordinates() {
     let channels = [
         channel(
             4,
@@ -1256,17 +1225,41 @@ fn writer_reports_missing_or_invalid_node_mapping_in_original_coordinates() {
         }
     ));
     with_empty_targets(|_, geometry, deformation| {
-        for mapping in [&[][..], &[0][..], &[2][..]] {
+        for (authored_node_count, node) in [(0, 0), (1, 1), (1, u32::MAX)] {
             let clips = [clip(5, 0, 1)];
-            let result = measure(AnimationAuthoringBatch::new(&clips, &channels[..1])).build(
-                mapping,
-                geometry,
-                deformation,
-                &mut Control::default(),
-            );
-            assert!(
-                matches!(result, Err(AnimationStorageBuildError::Semantic(AnimationAuthoringSemanticError::NodeTargetOutOfRange { clip: 0, channel: 0, node: 0, node_count })) if node_count == mapping.len())
-            );
+            for (target, values) in [
+                (
+                    AnimationTargetAuthoring::NodeTranslation(NodeLocalId::new(node)),
+                    &[0.0; 3][..],
+                ),
+                (
+                    AnimationTargetAuthoring::NodeRotation(NodeLocalId::new(node)),
+                    &[0.0, 0.0, 0.0, 1.0][..],
+                ),
+                (
+                    AnimationTargetAuthoring::NodeScale(NodeLocalId::new(node)),
+                    &[1.0; 3][..],
+                ),
+            ] {
+                let channels = [channel(4, target, &[0.0], values)];
+                let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
+                    authored_node_count,
+                    geometry,
+                    deformation,
+                    &mut Control::default(),
+                );
+                assert!(matches!(
+                    result,
+                    Err(AnimationStorageBuildError::Semantic(
+                        AnimationAuthoringSemanticError::NodeTargetOutOfRange {
+                            clip: 0,
+                            channel: 0,
+                            node: actual,
+                            node_count,
+                        }
+                    )) if actual == node && node_count == authored_node_count
+                ));
+            }
         }
     });
 }
@@ -1371,7 +1364,7 @@ fn rotation_values_require_unit_quaternions_while_derivatives_only_require_finit
 
 #[test]
 fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_typed() {
-    with_fixture(|_, mapping, geometry, deformation| {
+    with_fixture(|_, authored_node_count, geometry, deformation| {
         let clips = [clip(11, 0, 1)];
         let values = [0.0, 0.0, 0.0, 0.0, f32::NAN, 0.0];
         let channels = [channel(
@@ -1381,7 +1374,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
             &values,
         )];
         let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
-            mapping,
+            authored_node_count,
             geometry,
             deformation,
             &mut Control::default(),
@@ -1406,7 +1399,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
             &values,
         )];
         let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
-            mapping,
+            authored_node_count,
             geometry,
             deformation,
             &mut Control::default(),
@@ -1441,14 +1434,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
     ));
     let limits = SceneValidationLimits::default();
     let mut authoring = AuthoringControl;
-    let source_nodes = [node(Presence::Absent)];
-    let roots = [NodeLocalId::new(0)];
-    let nodes = NodeConstruction::compile(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
-        limits,
-        &mut authoring,
-    )
-    .unwrap();
+    let authored_node_count = 1;
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let primitives = [GeometryPrimitiveAuthoring::new(
         GeometryTopologyAuthoring::Points,
@@ -1462,7 +1448,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
     )];
     let geometry = retain_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &[], &instances),
-        nodes.canonical_index_by_local(),
+        authored_node_count,
         limits,
     );
     for target_count in [0, 2] {
@@ -1491,7 +1477,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
         let deformation = DeformationConstruction::measure(
             DeformationAuthoringBatch::new(&[], &definitions, &logical, &primitives, &instances),
             &geometry,
-            nodes.canonical_index_by_local(),
+            authored_node_count,
             limits,
             &mut authoring,
         )
@@ -1515,7 +1501,7 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
             )]
         };
         let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
-            nodes.canonical_index_by_local(),
+            authored_node_count,
             &geometry,
             &deformation,
             &mut Control::default(),
@@ -1550,11 +1536,11 @@ fn nonfinite_morph_coordinates_use_actual_definitions_and_invalid_shape_stays_ty
 
 #[test]
 fn nonfinite_implicit_morph_samples_keep_target_errors_before_shape_and_scalar_errors() {
-    with_fixture(|_, mapping, geometry, _| {
+    with_fixture(|_, authored_node_count, geometry, _| {
         let deformation = DeformationConstruction::measure(
             DeformationAuthoringBatch::empty(),
             geometry,
-            mapping,
+            authored_node_count,
             SceneValidationLimits::default(),
             &mut AuthoringControl,
         )
@@ -1614,7 +1600,7 @@ fn nonfinite_implicit_morph_samples_keep_target_errors_before_shape_and_scalar_e
                         ),
                     ];
                     let result = measure(AnimationAuthoringBatch::new(&clips, &channels)).build(
-                        mapping,
+                        authored_node_count,
                         geometry,
                         &deformation,
                         &mut Control::default(),

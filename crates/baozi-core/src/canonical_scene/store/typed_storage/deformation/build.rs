@@ -7,6 +7,7 @@ use crate::canonical_scene::store::production::input::deformation::{
     InfluenceRowsAuthoring, MorphDeltaAuthoring, MorphDeltaPayloadAuthoring,
     PrimitiveDeformationAuthoring, SkinAuthoring,
 };
+use crate::canonical_scene::store::typed_storage::authoring_node_index;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
     capacity, finish,
@@ -233,7 +234,7 @@ impl DeformationConstruction<'_, '_> {
                 &mut storage,
                 index,
                 skin,
-                self.canonical_index_by_local,
+                self.authored_node_count,
                 &mut control,
             )?;
         }
@@ -465,7 +466,7 @@ impl DeformationStorageBuilder {
         storage: &mut DeformationStorage,
         skin_index: usize,
         skin: SkinAuthoring<'_>,
-        node_map: &[u32],
+        authored_node_count: usize,
         control: &mut C,
     ) -> DeformationBuildResult<(), C::Error> {
         let name_start = storage.names.len();
@@ -492,15 +493,15 @@ impl DeformationStorageBuilder {
                 check_skin_spaces(skin_index, skin.matrix_spaces())?;
                 let skeleton_root = match skin.skeleton_root() {
                     Presence::Absent => None,
-                    Presence::Present(root) => Some(project_node(
-                        root.index(),
-                        node_map,
-                        Semantic::SkeletonRootOutOfRange {
-                            skin: skin_index,
-                            node: root.index(),
-                            node_count: node_map.len(),
-                        },
-                    )?),
+                    Presence::Present(root) => Some(StoredNodeIndex(
+                        authoring_node_index(root.index(), authored_node_count).ok_or(
+                            Semantic::SkeletonRootOutOfRange {
+                                skin: skin_index,
+                                node: root.index(),
+                                node_count: authored_node_count,
+                            },
+                        )?,
+                    )),
                 };
                 Ok(StoredSkin {
                     name: name_range(name_start, skin.name()),
@@ -530,16 +531,16 @@ impl DeformationStorageBuilder {
                 self.capacities[JOINTS],
                 control,
                 || {
-                    project_node(
-                        node.index(),
-                        node_map,
-                        Semantic::JointNodeOutOfRange {
-                            skin: skin_index,
-                            joint,
-                            node: node.index(),
-                            node_count: node_map.len(),
-                        },
-                    )
+                    Ok(StoredNodeIndex(
+                        authoring_node_index(node.index(), authored_node_count).ok_or(
+                            Semantic::JointNodeOutOfRange {
+                                skin: skin_index,
+                                joint,
+                                node: node.index(),
+                                node_count: authored_node_count,
+                            },
+                        )?,
+                    ))
                 },
             )?;
         }
@@ -932,18 +933,6 @@ fn write_bounded<T, C: TypedStorageBuildControl>(
             Ok(())
         })
         .map_err(TypedStorageBuildError::Control)?
-}
-
-fn project_node<E>(
-    node: u32,
-    node_map: &[u32],
-    error: Semantic,
-) -> DeformationBuildResult<StoredNodeIndex, E> {
-    let canonical = *node_map.get(node as usize).ok_or(error)?;
-    if canonical == 0 {
-        return Err(TypedStorageBuildError::Invariant.into());
-    }
-    Ok(StoredNodeIndex(canonical))
 }
 
 fn check_skin_spaces(skin: usize, spaces: SkinMatrixSpaces) -> Result<(), Semantic> {

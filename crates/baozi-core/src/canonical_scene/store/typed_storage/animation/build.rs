@@ -9,12 +9,12 @@ use crate::canonical_scene::store::production::{
     AnimationRateKind, AnimationSamplePart, AnimationTargetAuthoring, CanonicalAuthoringControl,
     Presence,
 };
-use crate::canonical_scene::store::typed_storage::GeometryStorage;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes,
     capacity, finish,
 };
 use crate::canonical_scene::store::typed_storage::deformation::DeformationStorage;
+use crate::canonical_scene::store::typed_storage::{GeometryStorage, authoring_node_index};
 use crate::entity::{EntityNameError, MAX_ENTITY_NAME_BYTES};
 use crate::math::Quat;
 
@@ -170,7 +170,7 @@ impl<'input> AnimationConstruction<'input> {
 
     pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         self,
-        canonical_index_by_local: &[u32],
+        authored_node_count: usize,
         geometry: &GeometryStorage,
         deformation: &DeformationStorage,
         mut control: C,
@@ -291,7 +291,7 @@ impl<'input> AnimationConstruction<'input> {
                             clip_index,
                             channel_index,
                             input.target(),
-                            canonical_index_by_local,
+                            authored_node_count,
                         )?;
                         storage.channels.push(StoredAnimationChannel {
                             source_index: input.source_index(),
@@ -553,7 +553,7 @@ fn stored_target(
     clip: usize,
     channel: usize,
     target: AnimationTargetAuthoring,
-    canonical_index_by_local: &[u32],
+    authored_node_count: usize,
 ) -> Result<StoredAnimationTarget, AnimationAuthoringSemanticError> {
     let node = match target {
         AnimationTargetAuthoring::NodeTranslation(node)
@@ -565,25 +565,23 @@ fn stored_target(
             ));
         }
     };
-    let canonical = canonical_index_by_local
-        .get(node.index() as usize)
-        .copied()
-        .filter(|&canonical| canonical != 0 && canonical as usize <= canonical_index_by_local.len())
-        .ok_or(AnimationAuthoringSemanticError::NodeTargetOutOfRange {
+    let stored = authoring_node_index(node.index(), authored_node_count).ok_or(
+        AnimationAuthoringSemanticError::NodeTargetOutOfRange {
             clip,
             channel,
             node: node.index(),
-            node_count: canonical_index_by_local.len(),
-        })?;
+            node_count: authored_node_count,
+        },
+    )?;
     Ok(match target {
         AnimationTargetAuthoring::NodeTranslation(_) => {
-            StoredAnimationTarget::NodeTranslation(StoredNodeIndex(canonical))
+            StoredAnimationTarget::NodeTranslation(StoredNodeIndex(stored))
         }
         AnimationTargetAuthoring::NodeRotation(_) => {
-            StoredAnimationTarget::NodeRotation(StoredNodeIndex(canonical))
+            StoredAnimationTarget::NodeRotation(StoredNodeIndex(stored))
         }
         AnimationTargetAuthoring::NodeScale(_) => {
-            StoredAnimationTarget::NodeScale(StoredNodeIndex(canonical))
+            StoredAnimationTarget::NodeScale(StoredNodeIndex(stored))
         }
         AnimationTargetAuthoring::MeshInstanceMorphWeights(_) => unreachable!(),
     })

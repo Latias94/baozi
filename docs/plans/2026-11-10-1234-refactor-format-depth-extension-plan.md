@@ -20,6 +20,17 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Direct final node identities, 2026-11-16:** The
+[node refactor](../reviews/2026-11-16-direct-node-identities.md) removes the BFS
+compiler and all incoming domain maps, uses checked local final IDs and actual
+adjacency, and explicitly migrates base-pose query storage/work. Final workspace
+2,897/six skips,29docs,strict/consumer/fuzz checks pass after a real bounded-root
+control review fix. Two reversed32-memory comparisons have zero qualifying
+improvements/regressions; no principal first-call gain or equivalence is claimed.
+Current actual packages and complete110/five-RSS qualification remain open.
+R10/U9 and the original goal remain active; baseline39bda189 below is still the
+latest complete authority.
+
 **Latest complete source authority — discovery-binding qualification, 2026-11-16:**
 Runtime `39bda189`, normal `ae5f1b8b`, owns
 [new current qualification](../reviews/2026-11-16-prepare-discovery-qualification.md):

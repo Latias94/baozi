@@ -3,14 +3,14 @@ use super::public_metadata_read::build_metadata_scene;
 use crate::{SourceOriginLookupError, ValidatedScene};
 
 #[test]
-fn direct_origins_are_sparse_borrowed_and_use_canonical_node_mapping() {
+fn direct_origins_are_sparse_borrowed_and_retain_local_node_identity() {
     let parts = build_metadata_scene();
     let scene = ValidatedScene::from_node_scene(parts.scene);
     let allocations = allocation_counter::measure(|| {
         assert_eq!(scene.source_origin(scene.metadata_owner()), Ok(None));
-        let first = scene.nodes().next().unwrap();
+        let first = scene.nodes().nth(1).unwrap();
         assert_eq!(scene.source_origin(first.metadata_owner()), Ok(None));
-        let declared = scene.nodes().nth(1).unwrap();
+        let declared = scene.nodes().next().unwrap();
         let source = scene
             .source_origin(declared.metadata_owner())
             .unwrap()

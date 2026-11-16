@@ -36,6 +36,7 @@ use super::{
 };
 
 mod direct_completion;
+mod direct_node_identity;
 mod gltf_capability;
 mod index_invariants;
 mod obj_capability;
@@ -471,11 +472,11 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
             .expect("source-ordered forest semantic cursor");
         let mut roots = cursor.take_roots().expect("source-ordered forest roots");
         assert_eq!(roots.declared_count(), 2);
-        assert_eq!(roots.next().expect("first root"), Some(0));
+        assert_eq!(roots.next().expect("first root"), Some(3));
         assert_eq!(roots.next().expect("second root"), Some(1));
         assert_eq!(roots.next().expect("root cursor exhaustion"), None);
 
-        let expected_children: [&[usize]; 5] = [&[2, 3], &[4], &[], &[], &[]];
+        let expected_children: [&[usize]; 5] = [&[], &[4], &[], &[2, 0], &[]];
         for (expected_source, expected_children) in expected_children.into_iter().enumerate() {
             let node = cursor
                 .next_node()
@@ -502,7 +503,7 @@ fn source_ordered_forest_materializes_canonical_graph_and_preserves_authored_bit
                 .is_none()
         );
 
-        let canonical_local_order = [3, 1, 2, 0, 4];
+        let canonical_local_order = [0, 1, 2, 3, 4];
         for (canonical_source, local) in canonical_local_order.into_iter().enumerate() {
             let inspected = parts
                 .scene
@@ -955,7 +956,13 @@ fn typed_canonical_byte_limit_rejection_preserves_the_node_domain_error() {
         let build = finish_node_batch(
             test_limits(),
             single_trs_batch(),
-            SceneValidationLimits::default().with_max_canonical_bytes(node_bytes - 1),
+            SceneValidationLimits::default().with_max_canonical_bytes(
+                node_bytes
+                    + std::mem::size_of::<
+                        crate::canonical_scene::store::typed_storage::spatial::SpatialStorage,
+                    >() as u64
+                    - 1,
+            ),
         );
         let NodeSceneDraftBuild::Failure {
             authoring_rejection: Some(rejection),

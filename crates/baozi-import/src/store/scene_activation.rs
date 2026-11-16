@@ -43,16 +43,13 @@ fn build_scene_head<'input>(
     execution: &mut ImportSceneStorage<'_, '_>,
     input: SceneCommonInput<'input>,
     limits: baozi_core::SceneValidationLimits,
-) -> Result<
-    SceneHead<'input, ImportOperationOwner, ImportDimension>,
-    SceneConstructionRejection<ImportDimension>,
-> {
+) -> Result<SceneHead<'input>, SceneConstructionRejection<ImportDimension>> {
     SceneHead::build(execution, input, limits)
 }
 
 fn finish_import_scene_tail(
     execution: &mut ImportSceneStorage<'_, '_>,
-    head: SceneHead<'_, ImportOperationOwner, ImportDimension>,
+    head: SceneHead<'_>,
     geometry: SceneGeometryOutput,
 ) -> Result<SceneBuiltTables, SceneConstructionRejection<ImportDimension>> {
     finish_scene_tail(execution, head, geometry)

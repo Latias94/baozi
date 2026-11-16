@@ -314,22 +314,21 @@ impl<'input, E: Copy> NodeSceneConstruction<'input, E> {
             let geometry_facts = geometry_metrics(&geometry);
             let remaining = remaining_limits_after(geometry_facts, head.remaining)
                 .map_err(NodeSceneConstructionRejection::Aggregate)?;
-            let geometry =
-                retain_geometry(storage, geometry, head.compiled.canonical_index_by_local())
-                    .map_err(|cause| match cause {
-                        StoreOutputStorageBuildError::Runtime(cause) => {
-                            NodeSceneConstructionRejection::Materialization(cause).into()
-                        }
-                        StoreOutputStorageBuildError::Rejected(
-                            GeometryConstructionRejection::Semantic(cause),
-                        ) => NodeSceneConstructionRejection::GeometryAuthoring(
-                            GeometryAuthoringFailure::Semantic(cause),
-                        )
-                        .into(),
-                        StoreOutputStorageBuildError::Rejected(
-                            GeometryConstructionRejection::Source(cause),
-                        ) => SceneConstructionRejection(SceneConstructionFailure::Source(cause)),
-                    })?;
+            let geometry = retain_geometry(storage, geometry, head.nodes.authored_node_count())
+                .map_err(|cause| match cause {
+                    StoreOutputStorageBuildError::Runtime(cause) => {
+                        NodeSceneConstructionRejection::Materialization(cause).into()
+                    }
+                    StoreOutputStorageBuildError::Rejected(
+                        GeometryConstructionRejection::Semantic(cause),
+                    ) => NodeSceneConstructionRejection::GeometryAuthoring(
+                        GeometryAuthoringFailure::Semantic(cause),
+                    )
+                    .into(),
+                    StoreOutputStorageBuildError::Rejected(
+                        GeometryConstructionRejection::Source(cause),
+                    ) => SceneConstructionRejection(SceneConstructionFailure::Source(cause)),
+                })?;
             (common_functions.tail)(
                 storage,
                 head,

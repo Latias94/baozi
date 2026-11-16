@@ -20,12 +20,13 @@ const IDENTITY: [[f64; 4]; 4] = [
 
 /// Explicit bounds for a derived spatial query, independent of Scene storage accounting.
 ///
-/// World-table work counts one unit per source node for evaluating and initializing its final world
-/// matrix. Bounds-query work counts visited instances, effective morph weights, primitives, inspected
-/// attribute descriptors, and transformed logical Position elements. Each unit includes its fixed-size
-/// F64 arithmetic. Bytes bound the actual capacity of the owned transform table at
-/// `size_of::<[[f64; 4]; 4]>()` bytes per slot, excluding its inline owner. Traversal needs no separate
-/// queue; bounds queries allocate no heap storage or dense copies of sparse attributes.
+/// World-table work counts two units per source node: one to initialize its output slot and one
+/// to evaluate and write its world matrix and enqueue its node index. Bounds-query work counts
+/// visited instances, effective morph weights, primitives, inspected attribute descriptors, and
+/// transformed logical Position elements. Each unit includes its fixed-size F64 arithmetic.
+/// World-table bytes bound the combined actual capacities of the owned F64 transform table and
+/// temporary `usize` traversal queue, excluding their inline owners. Bounds queries allocate no heap
+/// storage or dense copies of sparse attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpatialQueryLimits {
     max_work: u64,
@@ -134,6 +135,8 @@ impl BasePoseWorldTransforms {
     }
 
     /// Actual owned transform capacity in bytes, excluding this table's inline fields.
+    ///
+    /// The temporary traversal queue is released during construction and is not included here.
     pub fn allocated_bytes(&self) -> usize {
         self.transforms.capacity() * size_of::<[[f64; 4]; 4]>()
     }
@@ -339,12 +342,15 @@ impl ValidatedScene {
     /// Traverses the retained forest, composing `parent_world * local`, with no dependence on
     /// source node order. The internal synthetic root contributes identity. The query preserves
     /// the Scene and its generation. Cancellation is checked before allocation, once per work
-    /// unit, and before returning; the complete table is discarded on any failure.
+    /// unit, when dequeuing each parent, and before returning. Both query buffers are discarded
+    /// on any failure.
     ///
-    /// Construction charges one work unit per source node for evaluating and initializing its final
-    /// world matrix, and the actual F64 transform capacity in bytes. The complete node work and
-    /// requested capacity are checked before allocation; the allocator's returned capacity is checked
-    /// before initialization. No traversal stack or attribute copies are allocated.
+    /// For N source nodes, construction charges 2N work units: N to initialize output slots and
+    /// N to evaluate and write matrices at their actual node indices and enqueue those indices.
+    /// An N-entry `usize` queue traverses the ordered forest independently of node enumeration.
+    /// The complete work and combined requested matrix/queue capacity are checked before allocation;
+    /// combined actual capacities are checked before initialization. The queue is released before
+    /// returning, and the result's `allocated_bytes()` describes only its retained matrix storage.
     pub fn base_pose_world_transforms(
         &self,
         limits: SpatialQueryLimits,
@@ -353,40 +359,47 @@ impl ValidatedScene {
         let mut query = Query::new(limits, cancellation)?;
         let count = self.node_count();
         let work = u64::try_from(count).map_err(|_| SpatialQueryError::SizeOverflow)?;
+        let work = work.checked_mul(2).ok_or(SpatialQueryError::SizeOverflow)?;
         check_limit(SpatialQueryLimit::Work, work, limits.max_work)?;
-        query.bytes(table_bytes(count)?)?;
+        query.bytes(world_table_bytes(count, count)?)?;
         let mut transforms = Vec::new();
         transforms
             .try_reserve_exact(count)
             .map_err(|_| SpatialQueryError::AllocationFailed)?;
-        query.bytes(table_bytes(transforms.capacity())?)?;
-        // Canonical storage is a complete breadth-first sequence: all roots come first in
-        // declared order, then each canonical parent's children occupy the next consecutive
-        // indices in child-ordinal order. These loops append exactly the final-matrix prefix
-        // 0..count: each next public node index equals transforms.len(), and each non-root's
-        // parent already has its final matrix in that prefix. This retained invariant is
-        // stronger than parent-before-child order and is independent of authoring IDs.
+        query.bytes(world_table_bytes(transforms.capacity(), count)?)?;
+        let mut queue = Vec::<usize>::new();
+        queue
+            .try_reserve_exact(count)
+            .map_err(|_| SpatialQueryError::AllocationFailed)?;
+        query.bytes(world_table_bytes(transforms.capacity(), queue.capacity())?)?;
+        for _ in 0..count {
+            query.step()?;
+            transforms.push(IDENTITY);
+        }
         for root in self.base_pose_children(None) {
             query.step()?;
-            let world = local_columns(self.base_pose_transform(root.index() as usize));
-            transforms.push(world);
+            let index = root.index() as usize;
+            transforms[index] = local_columns(self.base_pose_transform(index));
+            queue.push(index);
         }
-        for node in self.nodes() {
+        let mut next = 0;
+        while let Some(&node) = queue.get(next) {
             query.poll()?;
-            let parent = transforms[node.id().index() as usize];
-            for child in self.base_pose_children(Some(node.id().index() as usize)) {
+            next += 1;
+            let parent = transforms[node];
+            for child in self.base_pose_children(Some(node)) {
                 query.step()?;
-                let world = compose(
-                    parent,
-                    local_columns(self.base_pose_transform(child.index() as usize)),
-                )
-                .map_err(|source| SpatialQueryError::TransformNumeric {
-                    node: child,
-                    source,
-                })?;
-                transforms.push(world);
+                let index = child.index() as usize;
+                let world = compose(parent, local_columns(self.base_pose_transform(index)))
+                    .map_err(|source| SpatialQueryError::TransformNumeric {
+                        node: child,
+                        source,
+                    })?;
+                transforms[index] = world;
+                queue.push(index);
             }
         }
+        drop(queue);
         query.poll()?;
         Ok(BasePoseWorldTransforms {
             generation: self.generation(),
@@ -395,9 +408,15 @@ impl ValidatedScene {
     }
 }
 
-fn table_bytes(transforms: usize) -> Result<u64, SpatialQueryError> {
-    let bytes = transforms
+fn world_table_bytes(transforms: usize, queued_nodes: usize) -> Result<u64, SpatialQueryError> {
+    let transform_bytes = transforms
         .checked_mul(size_of::<[[f64; 4]; 4]>())
+        .ok_or(SpatialQueryError::SizeOverflow)?;
+    let queue_bytes = queued_nodes
+        .checked_mul(size_of::<usize>())
+        .ok_or(SpatialQueryError::SizeOverflow)?;
+    let bytes = transform_bytes
+        .checked_add(queue_bytes)
         .ok_or(SpatialQueryError::SizeOverflow)?;
     u64::try_from(bytes).map_err(|_| SpatialQueryError::SizeOverflow)
 }

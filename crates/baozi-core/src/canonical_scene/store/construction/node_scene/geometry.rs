@@ -49,7 +49,7 @@ where
 pub(super) fn retain_geometry<O, PP, U, D, E: Copy>(
     execution: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     construction: GeometryConstruction<'_, E>,
-    canonical_index_by_local: &[u32],
+    authored_node_count: usize,
 ) -> Result<GeometryStorage, StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>>
 where
     O: OperationOwner,
@@ -57,7 +57,7 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    construction.retain(execution, canonical_index_by_local)
+    construction.retain(execution, authored_node_count)
 }
 
 pub(super) fn map_build<D>(

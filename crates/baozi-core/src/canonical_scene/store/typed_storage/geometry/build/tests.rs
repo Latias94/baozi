@@ -1,7 +1,9 @@
 use super::*;
-use crate::canonical_scene::store::production::ScopedAuthoringControl;
 use crate::canonical_scene::store::production::input::geometry::{
-    AuthoringRange, GeometryLogicalMeshAuthoring,
+    AuthoringRange, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
+};
+use crate::canonical_scene::store::production::{
+    LogicalMeshLocalId, NodeLocalId, ScopedAuthoringControl,
 };
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_output, fixture_operation,
@@ -58,6 +60,80 @@ impl TypedStorageBuildControl for Control {
 }
 
 #[test]
+fn instance_owners_use_checked_direct_node_rows_and_original_error_coordinates() {
+    let meshes = [
+        GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1)),
+        GeometryLogicalMeshAuthoring::new(AuthoringRange::new(1, 1)),
+    ];
+    let attributes = std::array::from_fn::<_, 2, _>(|_| {
+        GeometryAttributeAuthoring::f32(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            &[0., 0., 0.],
+            Presence::Absent,
+        )
+    });
+    let primitives = std::array::from_fn::<_, 2, _>(|local| {
+        GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(local as u32, 1),
+        )
+    });
+    for (authored_node_count, owner, expected) in [
+        (3, 0, Some(1)),
+        (3, 2, Some(3)),
+        (0, 0, None),
+        (3, 3, None),
+        (3, u32::MAX, None),
+    ] {
+        let instances = [GeometryMeshInstanceAuthoring::new(
+            NodeLocalId::new(owner),
+            LogicalMeshLocalId::new(1),
+        )];
+        let input: GeometryAuthoringBatch<'_> =
+            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances);
+        let mut operation = fixture_operation();
+        let result = operation.with_output_execution(|execution| {
+            let construction = GeometryConstruction::measure(
+                input,
+                SceneValidationLimits::default(),
+                &mut ScopedAuthoringControl::new(execution),
+            )
+            .unwrap();
+            execution
+                .with_output_storage(|storage| construction.retain(storage, authored_node_count))
+        });
+        if let Some(stored) = expected {
+            let geometry = finish_output(operation, result.unwrap());
+            assert_eq!(
+                geometry.mesh_instances()[0].owner_node,
+                StoredNodeIndex(stored),
+            );
+            assert_eq!(
+                geometry.mesh_instances()[0].logical_mesh,
+                StoredLogicalMeshIndex(1),
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(StoreOutputStorageBuildError::Rejected(
+                    GeometryConstructionRejection::Semantic(
+                        GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
+                            instance: 0,
+                            owner: actual,
+                            node_count,
+                        }
+                    )
+                )) if actual == owner && node_count == authored_node_count
+            ));
+        }
+    }
+}
+
+#[test]
 fn attribute_source_reference_is_checked_before_reading_numeric_values() {
     use crate::canonical_scene::store::production::SourceIdentityLocalId;
 
@@ -95,7 +171,7 @@ fn attribute_source_reference_is_checked_before_reading_numeric_values() {
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            execution.with_output_storage(|storage| construction.retain(storage, &[]))
+            execution.with_output_storage(|storage| construction.retain(storage, 0))
         });
         if source_index == 0 {
             let geometry = result.unwrap();
@@ -172,7 +248,7 @@ fn fresh_primitive_owners_keep_names_and_descriptors_local() {
             )
             .unwrap();
             let geometry =
-                execution.with_output_storage(|storage| construction.retain(storage, &[]))?;
+                execution.with_output_storage(|storage| construction.retain(storage, 0))?;
             Ok::<_, StoreOutputStorageBuildError<GeometryConstructionRejection<Infallible>, _>>(
                 geometry,
             )
@@ -593,7 +669,7 @@ fn retained_topology_distinguishes_absent_streams_from_present_empty_streams() {
                     &mut ScopedAuthoringControl::new(execution),
                 )
                 .unwrap();
-                execution.with_output_storage(|storage| construction.retain(storage, &[]))
+                execution.with_output_storage(|storage| construction.retain(storage, 0))
             })
             .unwrap();
         let geometry = finish_output(operation, geometry);
@@ -663,7 +739,7 @@ fn primitive_order_rejection_releases_the_root_and_previous_primitive_fields() {
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            execution.with_output_storage(|storage| construction.retain(storage, &[]))
+            execution.with_output_storage(|storage| construction.retain(storage, 0))
         });
         if indices[2] == 3 {
             assert!(matches!(

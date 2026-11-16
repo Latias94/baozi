@@ -6,7 +6,7 @@ use super::finite::FiniteScalarPool;
 use super::geometry::fixtures::{GeometryFixtureData, GeometryFixtures};
 use super::geometry::relations::GeometryRelationError;
 use super::node::build::NodeStorageShape;
-use super::node::construction::NodeConstruction;
+use super::node::build::{build_nodes, measure_nodes};
 use super::spatial::construction::SpatialConstruction;
 use super::validation::TypedStorageValidationControl;
 use super::*;
@@ -555,7 +555,7 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
         )
         .with_name(""),
     ];
-    let construction = NodeConstruction::compile(
+    let construction = measure_nodes(
         NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
         limits,
         &mut control,
@@ -570,7 +570,13 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
     .build(&mut control)
     .unwrap()
     .0;
-    let (storage, bytes) = construction.build(&spatial, &mut control).unwrap();
+    let (storage, bytes) = build_nodes(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
+        construction,
+        &spatial,
+        &mut control,
+    )
+    .unwrap();
     let shape = NodeStorageShape::for_storage(&storage).unwrap();
     assert_eq!(shape, construction.storage_shape());
     assert_eq!(
@@ -589,18 +595,16 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
             + storage.children.capacity() * std::mem::size_of::<StoredNodeIndex>()) as u64
     );
 
-    assert_eq!(construction.canonical_index_by_local(), [2, 1]);
-    drop(construction);
     assert_eq!(
         storage.roots(),
-        Some(&[StoredNodeIndex(1), StoredNodeIndex(2)][..])
+        Some(&[StoredNodeIndex(2), StoredNodeIndex(1)][..])
     );
     assert!(matches!(
         storage.nodes[0].transform,
         StoredTransform::Synthetic
     ));
     let matrix = storage
-        .source_node(0)
+        .source_node(1)
         .unwrap()
         .transform
         .authored()
@@ -608,7 +612,7 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
     assert_eq!(matrix.authored_matrix(), Some(Mat4::IDENTITY));
     assert!(matrix.authored_trs().is_none());
     let trs = storage
-        .source_node(1)
+        .source_node(0)
         .unwrap()
         .transform
         .authored()
@@ -617,14 +621,14 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
     assert!(trs.has_same_authored_bits(AuthoredTransform::identity_trs()));
     assert_eq!(
         storage
-            .source_node(0)
+            .source_node(1)
             .unwrap()
             .name
             .unwrap()
             .get(&storage.names),
         Some("")
     );
-    assert!(storage.source_node(1).unwrap().name.is_none());
+    assert!(storage.source_node(0).unwrap().name.is_none());
     for node in &storage.nodes[1..] {
         assert_eq!(node.children.get(&storage.children), Some(&[][..]));
     }

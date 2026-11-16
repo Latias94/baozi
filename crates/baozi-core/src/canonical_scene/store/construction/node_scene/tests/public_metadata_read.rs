@@ -18,7 +18,7 @@ const JSON: &[u8] = br#" { "nested": [null, {"x": 1e+02}], "escape": "\u0061" } 
 const PRECISE: f64 = f64::from_bits(0x3ff0_0000_0000_0001);
 
 pub(super) fn build_metadata_scene() -> NodeSceneSuccessParts {
-    // The metadata's authored node zero becomes canonical node two.
+    // The child precedes its root in local order; its final stored row remains one.
     let roots = [NodeLocalId::new(1)];
     let node_rows = [
         NodeAuthoringNode::new(
@@ -247,14 +247,14 @@ fn metadata_readers_borrow_all_value_variants_and_source_fields_without_allocati
             assert_eq!(array.len(), 1);
         }
         let node_entry = entries.next().unwrap();
-        let node = scene.nodes().nth(1).unwrap();
+        let node = scene.nodes().next().unwrap();
         assert_eq!(
             node_entry.owner(),
             MetadataOwnerRef::Entity(node.metadata_owner())
         );
         assert_eq!(
             node.metadata_owner().descriptor(),
-            SceneProfileOwner::Node(2)
+            SceneProfileOwner::Node(1)
         );
         for (index, entry) in entries.enumerate() {
             assert_eq!(entry.key(), "test:json");

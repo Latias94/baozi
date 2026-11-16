@@ -1,7 +1,7 @@
 use super::ProfileAuthoringSemanticError;
 pub(in crate::canonical_scene::store) use super::error::ProfileOwnerCatalogError;
 use crate::canonical_scene::store::production::{MetadataAuthoringOwner, ProfileOwner};
-use crate::canonical_scene::store::typed_storage::GeometryStorage;
+use crate::canonical_scene::store::typed_storage::{GeometryStorage, authoring_node_index};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(in crate::canonical_scene::store) enum CanonicalProfileOwner {
@@ -98,10 +98,9 @@ impl ProfileOwnerLayout {
     }
 }
 
-/// The existing source-local to canonical node mapping and destination domains.
+/// Actual destination owners and their node domain, with row zero reserved for the synthetic root.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct ProfileOwnerCatalog<'nodes> {
-    canonical_index_by_local: &'nodes [u32],
     geometry: &'nodes GeometryStorage,
     layout: ProfileOwnerLayout,
 }
@@ -110,7 +109,6 @@ impl std::fmt::Debug for ProfileOwnerCatalog<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ProfileOwnerCatalog")
-            .field("canonical_index_by_local", &self.canonical_index_by_local)
             .field("layout", &self.layout)
             .finish_non_exhaustive()
     }
@@ -118,15 +116,10 @@ impl std::fmt::Debug for ProfileOwnerCatalog<'_> {
 
 impl<'nodes> ProfileOwnerCatalog<'nodes> {
     pub(in crate::canonical_scene::store) const fn new(
-        canonical_index_by_local: &'nodes [u32],
         geometry: &'nodes GeometryStorage,
         layout: ProfileOwnerLayout,
     ) -> Self {
-        Self {
-            canonical_index_by_local,
-            geometry,
-            layout,
-        }
+        Self { geometry, layout }
     }
 
     pub(in crate::canonical_scene::store) fn normalize(
@@ -137,9 +130,7 @@ impl<'nodes> ProfileOwnerCatalog<'nodes> {
             ProfileOwner::Scene => CanonicalProfileOwner::Scene,
             ProfileOwner::SyntheticRoot => CanonicalProfileOwner::SyntheticRoot,
             ProfileOwner::Node(local) => CanonicalProfileOwner::Node(
-                *self
-                    .canonical_index_by_local
-                    .get(local.index() as usize)
+                authoring_node_index(local.index(), self.layout.counts.nodes as usize)
                     .ok_or(ProfileAuthoringSemanticError::OwnerOutOfRange { owner })?,
             ),
             ProfileOwner::Camera(index) => CanonicalProfileOwner::Camera(index),

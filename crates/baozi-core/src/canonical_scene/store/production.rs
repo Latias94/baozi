@@ -23,7 +23,6 @@ pub(super) use super::typed_storage::deformation::error::{
 pub(super) use super::typed_storage::geometry::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
-pub(super) use super::typed_storage::node::construction::NodeConstruction;
 pub(super) use super::typed_storage::node::{
     NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError,
 };

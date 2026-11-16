@@ -85,7 +85,6 @@ fn catalog(
     geometry: &crate::canonical_scene::store::typed_storage::GeometryStorage,
 ) -> ProfileOwnerCatalog<'_> {
     ProfileOwnerCatalog::new(
-        &[],
         geometry,
         ProfileOwnerLayout::try_new(ProfileOwnerCounts {
             nodes: 0,

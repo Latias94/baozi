@@ -27,8 +27,8 @@ use crate::canonical_scene::store::production::{
     DeformationConstruction,
 };
 use crate::canonical_scene::store::production::{
-    NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError, NodeConstruction,
-    SpatialConstruction, node_metrics, remaining_limits_after, spatial_metrics,
+    NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError, SpatialConstruction,
+    node_metrics, remaining_limits_after, spatial_metrics,
 };
 use crate::canonical_scene::store::production::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,
@@ -37,6 +37,9 @@ use crate::canonical_scene::store::production::{
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
+use crate::canonical_scene::store::typed_storage::node::build::{
+    NodeBuildShape, build_nodes, measure_nodes,
+};
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 use crate::deform::SkinMatrixSpaces;
 use crate::entity::{
@@ -47,7 +50,7 @@ use crate::math::{Color, Mat4};
 use crate::scene_space::SceneSpace;
 use crate::{LocalAxes, SceneValidationLimits};
 
-use super::{TestControl, compile, parent, profile_fixture, trs};
+use super::{TestControl, measure_node_shape, parent, profile_fixture, trs};
 
 struct RelationControl;
 
@@ -97,7 +100,7 @@ impl CanonicalAuthoringControl for RelationControl {
 }
 
 fn expect_node_semantic(
-    result: Result<NodeConstruction<'_, ()>, NodeAuthoringFailure<Infallible>>,
+    result: Result<NodeBuildShape, NodeAuthoringFailure<Infallible>>,
 ) -> NodeAuthoringSemanticError {
     match result {
         Err(NodeAuthoringFailure::Semantic(error)) => error,
@@ -113,7 +116,7 @@ fn node_relation_limits_reject_each_one_short() {
     let input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
 
     let mut edge_control = RelationControl;
-    let edge_error = expect_node_semantic(NodeConstruction::compile(
+    let edge_error = expect_node_semantic(measure_nodes(
         input,
         SceneValidationLimits::default().with_max_edges(1),
         &mut edge_control,
@@ -127,7 +130,7 @@ fn node_relation_limits_reject_each_one_short() {
         }
     ));
     let mut reference_control = RelationControl;
-    let reference_error = expect_node_semantic(NodeConstruction::compile(
+    let reference_error = expect_node_semantic(measure_nodes(
         input,
         SceneValidationLimits::default().with_max_references(1),
         &mut reference_control,
@@ -235,7 +238,7 @@ fn geometry_measurement_accepts_exact_relation_limits_and_rejects_each_one_short
     let mut operation = fixture_operation();
     let geometry = operation
         .with_output_execution(|execution| {
-            execution.with_output_storage(|storage| measured.retain(storage, &[]))
+            execution.with_output_storage(|storage| measured.retain(storage, 0))
         })
         .expect("geometry admitted at exact relation limits must build");
     let _geometry = finish_output(operation, geometry);
@@ -369,13 +372,13 @@ fn deformation_relation_limits_reject_each_one_short() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(0, 0))];
     let mut setup_control = TestControl::default();
-    let compiled_nodes = compile(
+    let node_shape = measure_node_shape(
         Presence::Present(&roots),
         &nodes,
         SceneValidationLimits::default(),
         &mut setup_control,
     )
-    .expect("the two skin-joint nodes must compile");
+    .expect("the two skin-joint nodes must be measurable");
     let construction = GeometryConstruction::measure(
         GeometryAuthoringBatch::empty(),
         SceneValidationLimits::default(),
@@ -386,7 +389,7 @@ fn deformation_relation_limits_reject_each_one_short() {
     let geometry = operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| {
-                construction.retain(storage, compiled_nodes.canonical_index_by_local())
+                construction.retain(storage, node_shape.authored_node_count())
             })
         })
         .expect("empty geometry storage must build for the skin fixture");
@@ -407,7 +410,7 @@ fn deformation_relation_limits_reject_each_one_short() {
     let edge_error = expect_deformation_semantic(DeformationConstruction::measure(
         input,
         geometry,
-        compiled_nodes.canonical_index_by_local(),
+        node_shape.authored_node_count(),
         SceneValidationLimits::default().with_max_edges(1),
         &mut edge_control,
     ));
@@ -423,7 +426,7 @@ fn deformation_relation_limits_reject_each_one_short() {
     let reference_error = expect_deformation_semantic(DeformationConstruction::measure(
         input,
         geometry,
-        compiled_nodes.canonical_index_by_local(),
+        node_shape.authored_node_count(),
         SceneValidationLimits::default().with_max_references(1),
         &mut reference_control,
     ));
@@ -466,11 +469,11 @@ fn node_attachments_consume_scene_relation_limits_before_spatial_definitions() {
         .with_max_edges(3)
         .with_max_references(3);
     let mut control = RelationControl;
-    let construction = NodeConstruction::compile(node_input, exact, &mut control)
+    let shape = measure_nodes(node_input, exact, &mut control)
         .expect("one synthetic-root edge and both attachment edges fit exact limits");
-    assert_eq!(construction.edge_count(), 1 + 2);
-    assert_eq!(construction.reference_count(), 1 + 2);
-    let spatial_limits = remaining_limits_after(node_metrics(&construction), exact)
+    assert_eq!(shape.edge_count(), 1 + 2);
+    assert_eq!(shape.reference_count(), 1 + 2);
+    let spatial_limits = remaining_limits_after(node_metrics(&shape), exact)
         .expect("node relations consume the same Scene remainder");
     assert_eq!(spatial_limits.max_edges(), 0);
     assert_eq!(spatial_limits.max_references(), 0);
@@ -486,8 +489,7 @@ fn node_attachments_consume_scene_relation_limits_before_spatial_definitions() {
         .build(&mut control)
         .expect("actual definitions must build")
         .0;
-    let actual = construction
-        .build(&spatial, &mut control)
+    let actual = build_nodes(node_input, shape, &spatial, &mut control)
         .expect("node attachments bind the actual spatial tables")
         .0;
     assert_eq!(actual.nodes[1].camera, Some(0));
@@ -498,7 +500,7 @@ fn node_attachments_consume_scene_relation_limits_before_spatial_definitions() {
         (NodeAuthoringLimit::References, exact.with_max_references(2)),
     ] {
         assert!(matches!(
-            expect_node_semantic(NodeConstruction::compile(node_input, limits, &mut control)),
+            expect_node_semantic(measure_nodes(node_input, limits, &mut control)),
             NodeAuthoringSemanticError::LimitExceeded { limit, actual: 3, maximum: 2 }
                 if limit == expected_limit
         ));
@@ -539,7 +541,6 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
         animation_channels: 0,
     })
     .expect("the actual fixture owner layout is representable");
-    let map = [1];
     let geometry =
         crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryFixtures::new()
             .finish(
@@ -550,7 +551,7 @@ fn profile_measurement_accepts_exact_relation_limits_and_rejects_each_one_short(
                 names: Vec::new(),
             },
         );
-    let owners = ProfileOwnerCatalog::new(&map, &geometry, layout);
+    let owners = ProfileOwnerCatalog::new(&geometry, layout);
     let baseline = ProfileConstruction::measure(
         profile.batch(),
         owners,

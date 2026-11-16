@@ -102,8 +102,8 @@ impl AnimationRelationError {
         Self::new(clip, channel, AnimationRelationErrorKind::Invariant)
     }
 
-    /// Recover producer identities only on a failed construction. Canonical node order
-    /// need not match authoring order; no inverse mapping is guessed from stored indices.
+    /// Recover producer identities only on a failed construction. Stored node rows include
+    /// the synthetic offset; diagnostics retain the original authored target and channel.
     /// Broken private rows or a missing authoring coordinate remain invariants.
     pub(in crate::canonical_scene::store) fn into_authoring(
         self,

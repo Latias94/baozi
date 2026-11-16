@@ -30,8 +30,8 @@ pub(in crate::canonical_scene::store) enum GeometryRelationError {
 }
 
 impl GeometryRelationError {
-    /// Recover producer coordinates only on failure. Canonical node indices never
-    /// stand in for producer IDs; synthetic/private corruption remains an invariant.
+    /// Recover producer coordinates only on failure. Stored node rows include the synthetic
+    /// offset; synthetic targets and private corruption remain invariants.
     pub(in crate::canonical_scene::store) fn into_authoring<E>(
         self,
         input: GeometryAuthoringBatch<'_, E>,

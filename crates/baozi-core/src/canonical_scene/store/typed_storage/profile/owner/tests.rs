@@ -1,4 +1,5 @@
 use super::*;
+use crate::canonical_scene::store::production::NodeLocalId;
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     GeometryFixtureData, GeometryFixtures,
@@ -10,7 +11,7 @@ use crate::canonical_scene::store::typed_storage::{
 use crate::{AttributeDomain, TopologyKind};
 
 #[test]
-fn attribute_membership_uses_actual_primitive_fields_instead_of_scene_totals() {
+fn owner_membership_uses_direct_nodes_and_actual_primitive_fields() {
     let mut fixtures = GeometryFixtures::new();
     let attributes = [
         StoredAttributeSemantic::Position,
@@ -60,7 +61,7 @@ fn attribute_membership_uses_actual_primitive_fields_instead_of_scene_totals() {
         names: Vec::new(),
     });
     let layout = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
-        nodes: 0,
+        nodes: 3,
         cameras: 0,
         lights: 0,
         images: 0,
@@ -78,7 +79,39 @@ fn attribute_membership_uses_actual_primitive_fields_instead_of_scene_totals() {
         animation_channels: 0,
     })
     .unwrap();
-    let catalog = ProfileOwnerCatalog::new(&[], &geometry, layout);
+    let catalog = ProfileOwnerCatalog::new(&geometry, layout);
+    for (local, stored) in [(0, 1), (1, 2), (2, 3)] {
+        assert_eq!(
+            catalog
+                .normalize(ProfileOwner::Node(NodeLocalId::new(local)))
+                .unwrap(),
+            CanonicalProfileOwner::Node(stored),
+        );
+    }
+    for local in [3, u32::MAX] {
+        let owner = ProfileOwner::Node(NodeLocalId::new(local));
+        assert!(matches!(
+            catalog.normalize(owner),
+            Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner: actual }) if actual == owner
+        ));
+    }
+    let empty_nodes = ProfileOwnerCatalog::new(
+        &geometry,
+        ProfileOwnerLayout::try_new(ProfileOwnerCounts {
+            nodes: 0,
+            ..layout.counts
+        })
+        .unwrap(),
+    );
+    let owner = ProfileOwner::Node(NodeLocalId::new(0));
+    assert!(matches!(
+        empty_nodes.normalize(owner),
+        Err(ProfileAuthoringSemanticError::OwnerOutOfRange { owner: actual }) if actual == owner
+    ));
+    assert_eq!(
+        empty_nodes.normalize(ProfileOwner::SyntheticRoot).unwrap(),
+        CanonicalProfileOwner::SyntheticRoot,
+    );
     for (primitive, local) in [(0, 0), (0, 1), (1, 0)] {
         assert_eq!(
             catalog

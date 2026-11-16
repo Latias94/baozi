@@ -22,7 +22,7 @@ use super::{
 pub(in crate::canonical_scene::store) struct DeformationConstruction<'input, 'tables> {
     pub(super) input: DeformationAuthoringBatch<'input>,
     pub(super) geometry: &'tables GeometryStorage,
-    pub(super) canonical_index_by_local: &'tables [u32],
+    pub(super) authored_node_count: usize,
     pub(super) shape: DeformationStorageShape,
     semantic_cells: u64,
     relations: u64,
@@ -43,7 +43,7 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
     pub(in crate::canonical_scene::store) fn measure<C: CanonicalAuthoringControl>(
         input: DeformationAuthoringBatch<'input>,
         geometry: &'tables GeometryStorage,
-        canonical_index_by_local: &'tables [u32],
+        authored_node_count: usize,
         limits: SceneValidationLimits,
         control: &mut C,
     ) -> Result<Self, DeformationAuthoringFailure<C::Error>> {
@@ -201,7 +201,7 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
         Ok(Self {
             input,
             geometry,
-            canonical_index_by_local,
+            authored_node_count,
             shape,
             semantic_cells: facts.semantic_cells()?,
             relations: facts.relations()?,

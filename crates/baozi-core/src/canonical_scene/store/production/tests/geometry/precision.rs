@@ -312,7 +312,7 @@ fn native_fields_retain_all_four_widths_and_exact_sparse_defaults() {
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let retained = build_geometry(
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
-        &[],
+        0,
     );
     let storage = &retained;
     let StoredAttributePayload::DenseF32(values) = storage.primitives()[0]
@@ -483,7 +483,7 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
             .with_output_execution(|execution| {
                 let before = execution.consumed_work()?;
                 let storage =
-                    execution.with_output_storage(|storage| construction.retain(storage, &[]))?;
+                    execution.with_output_storage(|storage| construction.retain(storage, 0))?;
                 Ok::<
                     _,
                     StoreOutputStorageBuildError<

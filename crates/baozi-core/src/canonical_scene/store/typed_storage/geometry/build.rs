@@ -36,7 +36,7 @@ use super::super::{
     GeometryDirectory, GeometryStorage, StoredAttribute, StoredAttributePayload,
     StoredAttributeSemantic, StoredLogicalMesh, StoredLogicalMeshIndex, StoredMeshInstance,
     StoredNodeIndex, StoredPrimitive, StoredPrimitiveView, StoredTangentBasis,
-    StoredTangentConventions, StoredTangentEncoding, TableRange, TextRange,
+    StoredTangentConventions, StoredTangentEncoding, TableRange, TextRange, authoring_node_index,
 };
 use super::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
@@ -344,7 +344,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-        canonical_index_by_local: &[u32],
+        authored_node_count: usize,
     ) -> Result<GeometryStorage, StoreOutputStorageBuildError<GeometryConstructionRejection<E>, D>>
     where
         O: OperationOwner,
@@ -367,7 +367,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     [plans[PRIMITIVES]],
                     0,
                     0,
-                    |storage| match self.build(plans, canonical_index_by_local, storage) {
+                    |storage| match self.build(plans, authored_node_count, storage) {
                         Ok(built) => Ok(Ok(built)),
                         Err(GeometryConstructionError::Write(
                             GeometryStorageBuildError::Storage(cause),
@@ -410,7 +410,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     fn build<O, PP, U, D>(
         self,
         plans: [CapacityPlan; 5],
-        canonical_index_by_local: &[u32],
+        authored_node_count: usize,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> GeometryConstructionResult<BuiltGeometry, StoreRuntimeError<D>, E>
     where
@@ -628,13 +628,11 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             storage
                 .execution()
                 .run_unit(|| {
-                    let owner = canonical_index_by_local
-                        .get(instance.owner().index() as usize)
-                        .copied()
+                    let owner = authoring_node_index(instance.owner().index(), authored_node_count)
                         .ok_or(GeometryAuthoringSemanticError::InstanceOwnerOutOfRange {
                             instance: index,
                             owner: instance.owner().index(),
-                            node_count: canonical_index_by_local.len(),
+                            node_count: authored_node_count,
                         })?;
                     directory.mesh_instances.push(StoredMeshInstance {
                         owner_node: StoredNodeIndex(owner),

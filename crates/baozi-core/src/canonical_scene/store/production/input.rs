@@ -50,7 +50,7 @@ impl From<u32> for NodeLocalId {
 ///
 /// `child_ordinal` is the zero-based position in the parent's source child list.
 /// Coupling it to the parent identity keeps ordered-child semantics local instead
-/// of requiring a producer to choose Baozi's canonical traversal order.
+/// of requiring a producer to choose a traversal order. Final public indices retain local order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeParent {
     node: NodeLocalId,
@@ -74,7 +74,7 @@ impl NodeParent {
     }
 }
 
-/// One authored node before its local parent is compiled to canonical order.
+/// One authored node whose local index becomes its final public node index.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NodeAuthoringNode<'a> {
     name: Presence<&'a str>,

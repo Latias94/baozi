@@ -1,4 +1,4 @@
-//! Typed failures from authored forest compilation and actual node writes.
+//! Typed failures from authored forest validation and actual node writes.
 
 use std::error::Error;
 

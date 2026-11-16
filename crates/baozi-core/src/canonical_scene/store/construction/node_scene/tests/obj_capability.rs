@@ -34,19 +34,19 @@ use super::{
 const OBJ_POSITIONS: [[f32; 3]; 3] = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 const OBJ_TEXCOORDS: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.5, 0.5]];
 const OBJ_NORMALS: [[f32; 3]; 2] = [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
-// Independently hand-encoded fixed OBJ facts and revision-3 framing, using Python
+// Independently hand-encoded fixed OBJ facts and revision-4 framing, using Python
 // struct/hashlib without production capture. The complete 1,419-byte expectation
 // expands six Corner normal/UV rows, Face smoothing [7, 0], empty deformation
 // rows and an empty profile without generated origins or contributor graphs.
-// Only revision bytes 40..44 and the profile suffix replace the old vector;
+// The direct-node revision changes only the framing byte in this one-node vector;
 // sections below retain the unchanged geometry bits and reviewable boundaries.
 const KNOWN_OBJ_CAPABILITY_DIGEST: [u8; 32] = [
-    0x40, 0x3a, 0xf3, 0x8b, 0x0a, 0xa6, 0x28, 0x7b, 0xbe, 0x63, 0x47, 0x1f, 0x09, 0xa5, 0x80, 0x21,
-    0x22, 0xd8, 0x4c, 0x11, 0x9d, 0x7f, 0x4f, 0x6e, 0x96, 0x1a, 0xc0, 0x29, 0xfa, 0x8c, 0x50, 0x01,
+    0x8d, 0x5d, 0x8d, 0x8c, 0xe8, 0x7e, 0xee, 0x05, 0xf1, 0x1e, 0x89, 0x9f, 0x94, 0xa1, 0xce, 0xf7,
+    0xc0, 0xe3, 0xe0, 0xaf, 0x7d, 0xc5, 0x2d, 0xa3, 0x17, 0x0d, 0xda, 0x26, 0x33, 0x7b, 0x52, 0x7e,
 ];
 const KNOWN_OBJ_CAPABILITY_TRANSCRIPT_HEX: &str = concat!(
     // header: bytes 0..59.
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f74020300000003060000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f74020400000003060000",
     "0000000000736861323536",
     // spatial: bytes 59..100.
     "a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b0000000000000000",
@@ -838,7 +838,7 @@ fn normalized_obj_corner_fixture_closes_the_canonical_scene_path() {
     let (captured, transcript) =
         capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(8_192, 64), None)
             .expect("bounded complete OBJ transcript");
-    assert_eq!(captured.schema_revision, 3);
+    assert_eq!(captured.schema_revision, 4);
     assert_eq!(captured.digest, KNOWN_OBJ_CAPABILITY_DIGEST);
     assert!(transcript.complete);
     assert_eq!(transcript.bytes.len(), 1_419);

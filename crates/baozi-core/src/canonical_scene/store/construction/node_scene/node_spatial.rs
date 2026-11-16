@@ -7,16 +7,23 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
+use crate::SceneValidationLimits;
+use crate::canonical_scene::store::production::input::NodeAuthoringBatch;
+use crate::canonical_scene::store::production::{
+    NodeAuthoringFailure, ScopedAuthoringControl, SpatialAuthoringFailure,
+};
 use crate::canonical_scene::store::typed_storage::NodeStorage;
 use crate::canonical_scene::store::typed_storage::node::NodeAuthoringSemanticError;
-use crate::canonical_scene::store::typed_storage::node::build::NodeStorageBuildError;
-use crate::canonical_scene::store::typed_storage::node::construction::NodeConstruction;
+use crate::canonical_scene::store::typed_storage::node::build::{
+    NodeBuildShape, NodeStorageBuildError, build_nodes, measure_nodes,
+};
 use crate::canonical_scene::store::typed_storage::spatial::build::SpatialStorageBuildError;
 use crate::canonical_scene::store::typed_storage::spatial::construction::SpatialConstruction;
 use crate::canonical_scene::store::typed_storage::spatial::{
     SpatialAuthoringSemanticError, SpatialStorage,
 };
 
+use super::NodeSceneConstructionRejection;
 use super::geometry::map_build;
 
 /// Only producer semantic detail crosses this adapter; runtime failures retain their cause.
@@ -56,26 +63,36 @@ where
     )
 }
 
-pub(in crate::canonical_scene::store) fn retain_nodes<O, PP, U, R, D>(
+pub(in crate::canonical_scene::store) fn retain_nodes<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    construction: &NodeConstruction<'_, R>,
+    input: NodeAuthoringBatch<'_>,
     spatial: &SpatialStorage,
-) -> Result<NodeStorage, StoreOutputStorageBuildError<NodeSpatialSemanticError, D>>
+    limits: SceneValidationLimits,
+) -> Result<(NodeStorage, NodeBuildShape), NodeSceneConstructionRejection<StoreRuntimeError<D>>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let shape = construction.storage_shape();
-    storage.build_inline(
-        shape.capacities(),
-        shape.work().map_err(StoreRuntimeError::Plan)?,
-        u64::try_from(shape.name_bytes()).map_err(|_| StoreRuntimeError::AccountingOverflow)?,
-        |control| {
-            construction
-                .build(spatial, control)
-                .map_err(|error| match error {
+    let shape = measure_nodes(
+        input,
+        limits,
+        &mut ScopedAuthoringControl::new(storage.execution()),
+    )
+    .map_err(NodeSceneConstructionRejection::NodeAuthoring)?;
+    // Measurement has released graph scratch before the final factory borrows output storage.
+    let nodes = storage
+        .build_inline(
+            shape.storage_shape().capacities(),
+            shape.build_work(),
+            u64::try_from(shape.storage_shape().name_bytes()).map_err(|_| {
+                NodeSceneConstructionRejection::Materialization(
+                    StoreRuntimeError::AccountingOverflow,
+                )
+            })?,
+            |control| {
+                build_nodes(input, shape, spatial, control).map_err(|error| match error {
                     NodeStorageBuildError::Node(error) => StoreOutputStorageBuildError::Rejected(
                         NodeSpatialSemanticError::Node(error),
                     ),
@@ -88,6 +105,20 @@ where
                         StoreOutputStorageBuildError::Runtime(map_build(error))
                     }
                 })
-        },
-    )
+            },
+        )
+        .map_err(|cause| match cause {
+            StoreOutputStorageBuildError::Runtime(cause) => {
+                NodeSceneConstructionRejection::Materialization(cause)
+            }
+            StoreOutputStorageBuildError::Rejected(NodeSpatialSemanticError::Node(cause)) => {
+                NodeSceneConstructionRejection::NodeAuthoring(NodeAuthoringFailure::Semantic(cause))
+            }
+            StoreOutputStorageBuildError::Rejected(NodeSpatialSemanticError::Spatial(cause)) => {
+                NodeSceneConstructionRejection::SpatialAuthoring(SpatialAuthoringFailure::Semantic(
+                    cause,
+                ))
+            }
+        })?;
+    Ok((nodes, shape))
 }

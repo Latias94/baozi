@@ -117,7 +117,7 @@ impl<'input> SpatialConstruction<'input> {
         u64::from(self.camera_count()) + u64::from(self.light_count())
     }
 
-    /// Placements are counted exactly once by NodeConstruction descriptors.
+    /// Placements are counted exactly once by the direct node-domain descriptors.
     pub(in crate::canonical_scene::store) const fn edge_count(&self) -> u64 {
         0
     }

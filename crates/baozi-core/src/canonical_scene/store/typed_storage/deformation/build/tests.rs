@@ -111,7 +111,7 @@ impl TypedStorageBuildControl for Control {
 
 fn retain_geometry(
     input: GeometryAuthoringBatch<'_>,
-    canonical_index_by_local: &[u32],
+    authored_node_count: usize,
     limits: SceneValidationLimits,
 ) -> GeometryStorage {
     let mut operation = fixture_operation();
@@ -123,20 +123,18 @@ fn retain_geometry(
                 &mut ScopedAuthoringControl::new(execution),
             )
             .unwrap();
-            execution.with_output_storage(|storage| {
-                construction.retain(storage, canonical_index_by_local)
-            })
+            execution
+                .with_output_storage(|storage| construction.retain(storage, authored_node_count))
         })
         .unwrap();
     finish_output(operation, geometry)
 }
 
 fn with_fixture<T>(
-    action: impl FnOnce(&GeometryStorage, &[u32], DeformationAuthoringBatch<'_>) -> T,
+    action: impl FnOnce(&GeometryStorage, usize, DeformationAuthoringBatch<'_>) -> T,
 ) -> T {
     let limits = SceneValidationLimits::default();
-    // Exercise a nontrivial original node map; forest compilation has its own node tests.
-    let node_map = [3, 2, 1];
+    let authored_node_count = 3;
     let geometry = {
         let meshes = [
             GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2)),
@@ -183,7 +181,7 @@ fn with_fixture<T>(
                 &attributes,
                 &geometry_instances,
             ),
-            &node_map,
+            authored_node_count,
             limits,
         )
     };
@@ -311,17 +309,17 @@ fn with_fixture<T>(
         &primitives,
         &instances,
     );
-    action(&geometry, &node_map, input)
+    action(&geometry, authored_node_count, input)
 }
 
 #[test]
 fn build_owns_exact_source_bits_presence_order_and_seventeen_compact_buffers() {
-    let (mut storage, plan, control) = with_fixture(|geometry, node_map, input| {
+    let (mut storage, plan, control) = with_fixture(|geometry, authored_node_count, input| {
         let mut authoring = AuthoringControl::default();
         let construction = DeformationConstruction::measure(
             input,
             geometry,
-            node_map,
+            authored_node_count,
             SceneValidationLimits::default(),
             &mut authoring,
         )
@@ -352,8 +350,8 @@ fn build_owns_exact_source_bits_presence_order_and_seventeen_compact_buffers() {
     );
     assert_eq!(storage.skins[1].name.unwrap().get(&storage.names), Some(""));
     assert!(storage.skins[2].name.is_none());
-    assert_eq!(storage.skins[0].skeleton_root, Some(StoredNodeIndex(1)));
-    assert_eq!(storage.joints, [StoredNodeIndex(3), StoredNodeIndex(1)]);
+    assert_eq!(storage.skins[0].skeleton_root, Some(StoredNodeIndex(3)));
+    assert_eq!(storage.joints, [StoredNodeIndex(1), StoredNodeIndex(3)]);
     assert_eq!(storage.inverse_bind_matrices[1].cols[0][1].to_bits(), 1);
     assert_eq!(
         storage.inverse_bind_matrices[1].cols[2][3].to_bits(),
@@ -495,7 +493,7 @@ fn build_owns_exact_source_bits_presence_order_and_seventeen_compact_buffers() {
 
 #[test]
 fn actual_geometry_rows_define_deformation_table_cardinality() {
-    with_fixture(|geometry, node_map, input| {
+    with_fixture(|geometry, authored_node_count, input| {
         for (logical, primitives, instances, table, expected, actual) in [
             (
                 &input.logical_meshes()[..1],
@@ -531,7 +529,7 @@ fn actual_geometry_rows_define_deformation_table_cardinality() {
                     instances,
                 ),
                 geometry,
-                node_map,
+                authored_node_count,
                 SceneValidationLimits::default(),
                 &mut AuthoringControl::default(),
             );
@@ -551,12 +549,12 @@ fn actual_geometry_rows_define_deformation_table_cardinality() {
 
 #[test]
 fn every_materialization_action_releases_partial_buffers_on_control_failure_and_unwind() {
-    with_fixture(|geometry, node_map, input| {
+    with_fixture(|geometry, authored_node_count, input| {
         let measure = || {
             DeformationConstruction::measure(
                 input,
                 geometry,
-                node_map,
+                authored_node_count,
                 SceneValidationLimits::default(),
                 &mut AuthoringControl::default(),
             )
@@ -623,13 +621,13 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
     );
     let mut authoring = AuthoringControl::default();
     let limits = SceneValidationLimits::default();
-    let node_map = [2, 1];
-    let geometry = retain_geometry(GeometryAuthoringBatch::empty(), &node_map, limits);
+    let authored_node_count = 2;
+    let geometry = retain_geometry(GeometryAuthoringBatch::empty(), authored_node_count, limits);
     let skins = [skin];
     let construction = DeformationConstruction::measure(
         DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
         &geometry,
-        &node_map,
+        authored_node_count,
         limits,
         &mut authoring,
     )
@@ -641,7 +639,8 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
     assert_eq!(control.completed, 3);
     assert_eq!(control.string_completed, 0);
     assert_eq!(storage.skins[0].name.unwrap().get(&storage.names), Some(""));
-    assert_eq!(storage.skins[0].skeleton_root, Some(StoredNodeIndex(2)));
+    assert_eq!(storage.skins[0].skeleton_root, Some(StoredNodeIndex(1)));
+    assert_eq!(storage.joints, [StoredNodeIndex(2)]);
     for (actual, expected) in storage.inverse_bind_matrices[0]
         .cols
         .into_iter()
@@ -668,15 +667,15 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
 #[test]
 fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_header() {
     let limits = SceneValidationLimits::default();
-    let node_map = [];
-    let geometry = retain_geometry(GeometryAuthoringBatch::empty(), &node_map, limits);
-    fn check(geometry: &GeometryStorage, node_map: &[u32]) {
+    let authored_node_count = 0;
+    let geometry = retain_geometry(GeometryAuthoringBatch::empty(), authored_node_count, limits);
+    fn check(geometry: &GeometryStorage, authored_node_count: usize) {
         let limits = SceneValidationLimits::default();
         let mut authoring = AuthoringControl::default();
         let construction = DeformationConstruction::measure(
             DeformationAuthoringBatch::empty(),
             geometry,
-            node_map,
+            authored_node_count,
             limits,
             &mut authoring,
         )
@@ -703,8 +702,8 @@ fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_hea
             plan
         );
     }
-    check(&geometry, &node_map);
-    with_fixture(|geometry, node_map, _| check(geometry, node_map));
+    check(&geometry, authored_node_count);
+    with_fixture(|geometry, authored_node_count, _| check(geometry, authored_node_count));
 }
 
 #[test]
@@ -725,13 +724,13 @@ fn checked_shapes_reject_unrepresentable_rows_and_capacity_overflow() {
 
 fn write_input(
     geometry: &GeometryStorage,
-    node_map: &[u32],
+    authored_node_count: usize,
     input: DeformationAuthoringBatch<'_>,
 ) -> DeformationBuildResult<DeformationStorage, Interrupted> {
     DeformationConstruction::measure(
         input,
         geometry,
-        node_map,
+        authored_node_count,
         SceneValidationLimits::default(),
         &mut AuthoringControl::default(),
     )
@@ -742,10 +741,10 @@ fn write_input(
 
 fn writer_error(
     geometry: &GeometryStorage,
-    node_map: &[u32],
+    authored_node_count: usize,
     input: DeformationAuthoringBatch<'_>,
 ) -> Semantic {
-    match write_input(geometry, node_map, input) {
+    match write_input(geometry, authored_node_count, input) {
         Err(DeformationStorageBuildError::Semantic(error)) => error,
         Err(error) => panic!("expected typed authoring failure, got {error:?}"),
         Ok(_) => panic!("malformed local input was accepted by the writer"),
@@ -754,7 +753,7 @@ fn writer_error(
 
 #[test]
 fn aligned_tables_default_independently_without_erasing_explicit_presence() {
-    with_fixture(|geometry, node_map, input| {
+    with_fixture(|geometry, authored_node_count, input| {
         let logical = [LogicalMorphAuthoring::new(AuthoringRange::new(0, 0), &[]); 2];
         let primitives = [PrimitiveDeformationAuthoring::new(Presence::Absent, &[]); 3];
         let instances =
@@ -762,7 +761,7 @@ fn aligned_tables_default_independently_without_erasing_explicit_presence() {
         for mask in 0..8 {
             let storage = write_input(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(
                     input.skins(),
                     &[],
@@ -811,7 +810,7 @@ fn aligned_tables_default_independently_without_erasing_explicit_presence() {
         ];
         let storage = write_input(
             geometry,
-            node_map,
+            authored_node_count,
             DeformationAuthoringBatch::new(
                 &[],
                 &[],
@@ -838,7 +837,7 @@ fn aligned_tables_default_independently_without_erasing_explicit_presence() {
         ];
         let storage = write_input(
             geometry,
-            node_map,
+            authored_node_count,
             DeformationAuthoringBatch::new(&[], &[], &[], &[], &invalid_instances),
         )
         .unwrap();
@@ -851,11 +850,11 @@ fn aligned_tables_default_independently_without_erasing_explicit_presence() {
 
 #[test]
 fn omitted_logical_rows_still_reject_unowned_definitions() {
-    with_fixture(|geometry, node_map, input| {
+    with_fixture(|geometry, authored_node_count, input| {
         assert!(matches!(
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(
                     &[],
                     input.morph_target_definitions(),
@@ -871,13 +870,13 @@ fn omitted_logical_rows_still_reject_unowned_definitions() {
         ));
         let empty_geometry = retain_geometry(
             GeometryAuthoringBatch::empty(),
-            node_map,
+            authored_node_count,
             SceneValidationLimits::default(),
         );
         assert!(matches!(
             writer_error(
                 &empty_geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(
                     &[],
                     input.morph_target_definitions(),
@@ -896,10 +895,9 @@ fn omitted_logical_rows_still_reject_unowned_definitions() {
 
 #[test]
 fn skin_writes_reject_original_local_ids_bind_shape_and_numeric_values() {
-    with_fixture(|geometry, node_map, _| {
+    with_fixture(|geometry, authored_node_count, _| {
         let matrix = [Mat4::IDENTITY];
         let joint = [NodeLocalId::new(0)];
-        let invalid_joint = [NodeLocalId::new(3)];
         let error = |joints: &[NodeLocalId], binds: &[Mat4], root| {
             let skins = [SkinAuthoring::new(
                 Presence::Absent,
@@ -910,27 +908,30 @@ fn skin_writes_reject_original_local_ids_bind_shape_and_numeric_values() {
             )];
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
             )
         };
-        assert!(matches!(
-            error(&invalid_joint, &matrix, Presence::Absent),
-            Semantic::JointNodeOutOfRange {
-                skin: 0,
-                joint: 0,
-                node: 3,
-                node_count: 3
-            }
-        ));
-        assert!(matches!(
-            error(&joint, &matrix, Presence::Present(NodeLocalId::new(3))),
-            Semantic::SkeletonRootOutOfRange {
-                skin: 0,
-                node: 3,
-                node_count: 3
-            }
-        ));
+        for node in [3, u32::MAX] {
+            let invalid_joint = [NodeLocalId::new(node)];
+            assert!(matches!(
+                error(&invalid_joint, &matrix, Presence::Absent),
+                Semantic::JointNodeOutOfRange {
+                    skin: 0,
+                    joint: 0,
+                    node: actual,
+                    node_count: 3,
+                } if actual == node
+            ));
+            assert!(matches!(
+                error(&joint, &matrix, Presence::Present(NodeLocalId::new(node))),
+                Semantic::SkeletonRootOutOfRange {
+                    skin: 0,
+                    node: actual,
+                    node_count: 3,
+                } if actual == node
+            ));
+        }
         assert!(matches!(
             error(&joint, &[], Presence::Absent),
             Semantic::InverseBindCountMismatch {
@@ -956,7 +957,7 @@ fn skin_writes_reject_original_local_ids_bind_shape_and_numeric_values() {
 
 #[test]
 fn correction_write_checks_spaces_finiteness_and_exact_affinity() {
-    with_fixture(|geometry, node_map, _| {
+    with_fixture(|geometry, authored_node_count, _| {
         let error = |correction| {
             let skins = [SkinAuthoring::new(
                 Presence::Absent,
@@ -967,7 +968,7 @@ fn correction_write_checks_spaces_finiteness_and_exact_affinity() {
             )];
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
             )
         };
@@ -1012,7 +1013,7 @@ fn correction_write_checks_spaces_finiteness_and_exact_affinity() {
 
 #[test]
 fn names_fail_at_the_original_utf8_byte_and_owner_coordinates() {
-    with_fixture(|geometry, node_map, _| {
+    with_fixture(|geometry, authored_node_count, _| {
         let skins = [SkinAuthoring::new(
             Presence::Present("骨\u{85}"),
             &[],
@@ -1023,7 +1024,7 @@ fn names_fail_at_the_original_utf8_byte_and_owner_coordinates() {
         assert!(matches!(
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[],)
             ),
             Semantic::InvalidSkinName {
@@ -1042,7 +1043,7 @@ fn names_fail_at_the_original_utf8_byte_and_owner_coordinates() {
         assert!(matches!(
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(&[], &definitions, &logical, &[], &[],)
             ),
             Semantic::InvalidMorphTargetName {
@@ -1062,7 +1063,7 @@ fn names_fail_at_the_original_utf8_byte_and_owner_coordinates() {
         assert!(matches!(
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[],)
             ),
             Semantic::InvalidSkinName {
@@ -1078,11 +1079,11 @@ fn names_fail_at_the_original_utf8_byte_and_owner_coordinates() {
 
 #[test]
 fn logical_writes_close_ranges_ownership_width_and_every_default_weight() {
-    with_fixture(|geometry, node_map, input| {
+    with_fixture(|geometry, authored_node_count, input| {
         let error = |logical: &[LogicalMorphAuthoring<'_>]| {
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(
                     &[],
                     input.morph_target_definitions(),
@@ -1134,7 +1135,7 @@ fn logical_writes_close_ranges_ownership_width_and_every_default_weight() {
 
 #[test]
 fn csr_writes_check_boundaries_and_all_unskinned_influence_weights() {
-    with_fixture(|geometry, node_map, _| {
+    with_fixture(|geometry, authored_node_count, _| {
         let influences = [
             InfluenceAuthoring::new(0, 0.0, 0),
             InfluenceAuthoring::new(0, 1.0, 1),
@@ -1150,7 +1151,7 @@ fn csr_writes_check_boundaries_and_all_unskinned_influence_weights() {
             ];
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(&[], &[], &[], &primitives, &[]),
             )
         };
@@ -1208,7 +1209,7 @@ fn csr_writes_check_boundaries_and_all_unskinned_influence_weights() {
 
 #[test]
 fn morph_writes_check_sparse_shape_indices_semantic_order_and_unselected_values() {
-    with_fixture(|geometry, node_map, _| {
+    with_fixture(|geometry, authored_node_count, _| {
         let error = |deltas: &[MorphDeltaAuthoring<'_>]| {
             let targets = [
                 PrimitiveMorphTargetAuthoring::new(&[]),
@@ -1221,7 +1222,7 @@ fn morph_writes_check_sparse_shape_indices_semantic_order_and_unselected_values(
             ];
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(&[], &[], &[], &primitives, &[]),
             )
         };
@@ -1319,7 +1320,7 @@ fn morph_writes_check_sparse_shape_indices_semantic_order_and_unselected_values(
 
 #[test]
 fn unskinned_overrides_check_all_explicit_weights() {
-    with_fixture(|geometry, node_map, _| {
+    with_fixture(|geometry, authored_node_count, _| {
         let instances = [
             MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent),
             MeshInstanceDeformationAuthoring::new(Presence::Absent, Presence::Absent),
@@ -1332,7 +1333,7 @@ fn unskinned_overrides_check_all_explicit_weights() {
         assert!(matches!(
             writer_error(
                 geometry,
-                node_map,
+                authored_node_count,
                 DeformationAuthoringBatch::new(&[], &[], &[], &[], &instances,)
             ),
             Semantic::NonFiniteInstanceMorphWeight {
@@ -1345,7 +1346,7 @@ fn unskinned_overrides_check_all_explicit_weights() {
 
 #[test]
 fn semantic_name_rejection_consumes_its_completed_action_and_releases_partial_buffers() {
-    with_fixture(|geometry, node_map, _| {
+    with_fixture(|geometry, authored_node_count, _| {
         let skins = [SkinAuthoring::new(
             Presence::Present("骨\n"),
             &[],
@@ -1356,7 +1357,7 @@ fn semantic_name_rejection_consumes_its_completed_action_and_releases_partial_bu
         let construction = DeformationConstruction::measure(
             DeformationAuthoringBatch::new(&skins, &[], &[], &[], &[]),
             geometry,
-            node_map,
+            authored_node_count,
             SceneValidationLimits::default(),
             &mut AuthoringControl::default(),
         )

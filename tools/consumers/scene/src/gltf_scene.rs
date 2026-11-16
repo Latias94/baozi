@@ -393,8 +393,8 @@ fn assert_scene(scene: &ValidatedScene) {
             Some("Root"),
             Some("MeshB"),
             Some("JointRoot"),
-            Some("MeshA"),
-            Some("JointTip")
+            Some("JointTip"),
+            Some("MeshA")
         ]
     );
     let root = scene.roots().next().unwrap();

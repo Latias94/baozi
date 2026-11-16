@@ -25,7 +25,7 @@ use super::super::{
     node_metrics, profile_metrics, remaining_limits_after, spatial_metrics,
     validate_scene_input_envelope,
 };
-use super::{MetadataAuthoringBatch, TestControl, compile, profile_fixture, trs};
+use super::{MetadataAuthoringBatch, TestControl, measure_node_shape, profile_fixture, trs};
 use crate::LocalAxes;
 use crate::animation::AnimationTimeDomain;
 use crate::entity::{AuthoredTransform, CameraProjection, LightDefinition, LightKind};
@@ -397,8 +397,11 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
 
     let spatial_batch = SpatialConstruction::measure(spatial_input, defaults, &mut control)
         .expect("spatial definitions are measurable without node placement input");
-    let node_batch = compile(Presence::Present(&roots), &nodes, defaults, &mut control)
-        .expect("node descriptors and forest compile independently");
+    let node_batch = measure_node_shape(Presence::Present(&roots), &nodes, defaults, &mut control)
+        .expect("node descriptors and forest are measurable independently");
+    assert_eq!(node_batch.scratch_bytes(), 0);
+    assert_eq!(control.live.get(), 0);
+    assert_eq!(control.current_bytes.get(), 0);
     assert_eq!(spatial_batch.edge_count(), 0);
     assert_eq!(spatial_batch.reference_count(), 0);
     assert_eq!(spatial_batch.semantic_cell_count(), 8 + 9 + 9);
@@ -426,7 +429,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let geometry = geometry_operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| {
-                geometry_construction.retain(storage, node_batch.canonical_index_by_local())
+                geometry_construction.retain(storage, node_batch.authored_node_count())
             })
         })
         .expect("empty geometry storage builds independently");
@@ -435,11 +438,11 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let deformation_batch = DeformationConstruction::measure(
         deformation_input,
         geometry,
-        node_batch.canonical_index_by_local(),
+        node_batch.authored_node_count(),
         defaults,
         &mut control,
     )
-    .expect("deformation measurement binds actual geometry and the actual node map");
+    .expect("deformation measurement binds actual geometry and the authored node count");
     let deformation_metrics = deformation_metrics(&deformation_batch);
     let deformation_entities = deformation_batch.entity_count();
     let deformation_edges = deformation_batch.edge_count();
@@ -454,7 +457,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let animation_batch = AnimationConstruction::measure(animation_input, defaults, &mut control)
         .expect("animation construction metrics are representable");
     let profile_layout = ProfileOwnerLayout::try_new(ProfileOwnerCounts {
-        nodes: u32::try_from(node_batch.canonical_index_by_local().len()).unwrap(),
+        nodes: u32::try_from(node_batch.authored_node_count()).unwrap(),
         cameras: spatial_batch.camera_count(),
         lights: spatial_batch.light_count(),
         images: appearance_input.images().len() as u32,
@@ -473,11 +476,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         animation_channels: animation_batch.row_counts()[1] as u32,
     })
     .expect("profile owner layout is representable");
-    let profile_owners = ProfileOwnerCatalog::new(
-        node_batch.canonical_index_by_local(),
-        geometry,
-        profile_layout,
-    );
+    let profile_owners = ProfileOwnerCatalog::new(geometry, profile_layout);
     let profile_batch =
         ProfileConstruction::measure(profile.batch(), profile_owners, defaults, &mut control)
             .expect("profile descriptors are measurable independently");
@@ -545,6 +544,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         animation_batch.scratch_bytes(),
         profile_batch.scratch_bytes(),
     ]);
+    assert_eq!(scratch_bytes, 0);
     let exact = defaults
         .with_max_entities(entities)
         .with_max_edges(edges)
@@ -621,11 +621,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
             canonical_bytes,
             exact.with_max_canonical_bytes(canonical_bytes - 1),
         ),
-        (
-            SceneAuthoringAggregateLimit::ScratchBytes,
-            scratch_bytes,
-            exact.with_max_scratch_bytes(scratch_bytes - 1),
-        ),
     ] {
         let result = metrics
             .into_iter()
@@ -645,7 +640,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
 
     drop(deformation);
     drop(geometry_owner);
-    drop(node_batch);
     assert_eq!(control.live.get(), 0);
     assert_eq!(control.current_bytes.get(), 0);
 }

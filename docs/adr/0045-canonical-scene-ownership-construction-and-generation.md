@@ -188,12 +188,12 @@ a slice consumer of the same writer.
 
 The source error type specializes only the geometry step. Source-independent construction before
 and after it uses two fixed function pointers supplied by the operation's owning crate. Import
-defines concrete forwarding functions once; Core still owns domain order, actual node compiler
+defines concrete forwarding functions once; Core still owns domain order, direct final node construction
 and table state, Validate, relation failure recovery and candidate construction. These hidden
 head/tail calls run inside the same pending-root callback. Their intermediate values, including
 geometry directory and primitive captures, stay contained until the complete value returns.
-Node compilation keeps its separate scratch lease until the last map consumer finishes. Keeping
-these concrete forwards prevents format-local instantiation of unrelated node/deformation/profile
+Node graph scratch is released inside the node domain, before later domains use final addresses.
+Keeping these concrete forwards prevents format-local instantiation of unrelated node/deformation/profile
 algorithms.
 
 Submission and parser acceptance remain independent. Missing or repeated submission, a latched
@@ -699,8 +699,7 @@ these addresses by construction; selected geometry determines descriptor changes
 Attribute origins live in their actual descriptors, so their removal or shifted addresses do not
 rebuild profile state. Deleted or shifted entity metadata still requires a state rewrite.
 The fresh writer checks real source-to-resource links, supplied origin owner/source references
-and entity/source metadata owners against the complete actual destination-domain layout, while
-the node map still belongs to construction. Space leaves those three exact Profile owners in the
+and entity/source metadata owners against the complete actual destination-domain layout, using the actual final node count and checked synthetic-root offset. Space leaves those three exact Profile owners in the
 Scene and its private writers preserve their addresses. A final replay of those same checks and
 its source/origin/metadata work quote are removed. Selected closes actual rewritten metadata owners;
 its unchanged source/resource inventory and flat-origin domains introduce no new references. An
@@ -860,8 +859,9 @@ does not claim that either gate has passed.
 
 The last checked-construction domains replace the validated node/spatial/deformation wrappers,
 seven-domain batch bundle, independent materialization plans and inherited central schedule.
-Node construction retains only its real ordered-forest compiler arrays and reservation until the
-last map consumer, profile, finishes. Spatial definitions write before nodes; node names and
+The original implementation retained an ordered-forest compiler through the final map consumer.
+The subsequent direct-node migration below deletes that representation. Spatial definitions write
+before nodes; node names and
 camera/light targets qualify with original producer-local coordinates at their writes. Actual
 placement relations count every declaration, allowing multiple placements and rejecting orphans.
 Closed `AuthoredTransform` values remain closed in `StoredTransform`; reads do not reconstruct or
@@ -873,7 +873,7 @@ component totals belong to the independent u64 semantic-cell budget; no aggregat
 scalar sequence or u32 scalar-domain rejection exists. Inline transform bytes are included in
 the actual node-row capacity plan. Readers and snapshots consume the original per-node value.
 
-Deformation measurements bind original input, actual geometry and the original node map. Empty
+Deformation measurements bind original input, actual geometry and the final authored-node count. Empty
 logical/primitive/instance slices independently omit their tables. A globally empty batch retains
 implicit defaults as described above; a nonempty batch's writer emits aligned final defaults for
 its omitted collections. Nonempty wrong cardinalities reject. Import and OBJ allocate no temporary
@@ -904,3 +904,30 @@ mechanical range checks, public generation lookup or snapshot traversal/digest w
 finite-edit publication mechanism described at that checkpoint is superseded by the consuming direct
 edit route above. This amendment records implementation design, not final correctness or performance
 acceptance.
+
+
+### 2026-11-16: Retain producer-local node identities directly
+
+Fresh construction assigns each authored local node its final public index and stored row
+`local + 1`; row zero stays synthetic. Root and child order remain explicit graph semantics,
+independent of node enumeration. One bounded temporary VisitState vector checks arbitrary
+parent graphs, explicit roots, cycles and depth, then drops before final node construction.
+Final rows own child ranges, and the final adjacency vector receives roots and ordinal-addressed
+children directly. The retained BFS permutation, inverse map, child-range scratch and temporary
+ordered-child table are removed. Geometry, skin, animation and profile check the actual final
+node domain and use the same checked local-to-stored offset, with no identity-map replacement.
+The common construction head no longer holds graph scratch or owner/dimension type parameters.
+
+This deliberately changes node enumeration, numeric handles and diagnostic snapshot ordering.
+The node-scene diagnostic schema is revision 4. Generation qualification, source association,
+ordered hierarchy, actual placement/target relations and failure atomicity remain. Original
+producer coordinates remain in semantic errors; incidental rejection order may change.
+
+Base-pose derivation no longer relies on BFS storage. It admits both the output matrix vector
+and temporary node queue under its query byte limit, initializes final matrix slots, then
+traverses the retained forest and writes each computed matrix at its actual final index.
+The complete work bound is 2N actions and both actual capacities are checked before initialization.
+Returned allocated bytes still describe only retained output. This explicit query scratch/work
+trade replaces the previous one-allocation and N-action policy; no hidden import-time schedule
+or uncharged traversal buffer preserves the old optimization. Numerical composition stays F64
+and the Scene/generation stay unchanged on all query results.

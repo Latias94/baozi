@@ -221,11 +221,21 @@ pub(super) struct StoredNode {
     pub(super) light: Option<u32>,
 }
 
-/// Canonical row zero is the synthetic root; public node indices address rows one onward.
+/// Row zero is synthetic; authored local indices are final public node indices.
 pub(super) struct NodeStorage {
     pub(super) nodes: Vec<StoredNode>,
     pub(super) children: Vec<StoredNodeIndex>,
     pub(super) names: Vec<u8>,
+}
+
+/// Projects a producer-local node into the final stored row after checking its real domain.
+pub(in crate::canonical_scene::store) fn authoring_node_index(
+    local: u32,
+    authored_node_count: usize,
+) -> Option<u32> {
+    ((local as usize) < authored_node_count)
+        .then(|| local.checked_add(1))
+        .flatten()
 }
 
 impl NodeStorage {

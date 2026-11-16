@@ -24,7 +24,7 @@ use crate::canonical_scene::store::typed_storage::appearance::construction::Appe
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     Dimension, FixtureOperation, fixture_operation_with_control,
 };
-use crate::canonical_scene::store::typed_storage::node::construction::NodeConstruction;
+use crate::canonical_scene::store::typed_storage::node::build::measure_nodes;
 
 /// Request cancellation immediately after a designated successful real checkpoint.
 #[derive(Clone)]
@@ -164,28 +164,32 @@ fn descriptor_cancellation_uses_the_original_operation_prefix_without_scratch() 
 
 #[test]
 fn node_periodic_cancellation_releases_real_scratch_at_the_shared_prefix() {
-    let nodes: Vec<_> = (0..512)
+    let count = (MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS / 2) as u32;
+    let nodes: Vec<_> = (0..count)
         .map(|local| {
-            super::trs(if local == 511 {
+            super::trs(if local + 1 == count {
                 Presence::Absent
             } else {
                 super::parent(local + 1, 0)
             })
         })
         .collect();
-    let roots = [NodeLocalId::new(511)];
+    let roots = [NodeLocalId::new(count - 1)];
     let signal = CancelAfterPoll::new();
     let mut consumed = 0;
-    let expected = 1 + MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
+    // Root presence and N descriptors precede the scratch admission checkpoint.
+    let descriptor_work = 1 + u64::from(count);
+    let expected = descriptor_work + MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64;
     let allocations = allocation_counter::measure(|| {
         let mut operation = fixture_operation_with_control(
             OperationControl::default().with_cancellation(signal.clone()),
         );
         let rejection = operation
             .with_output_execution::<(), SceneConstructionRejection<Dimension>>(|execution| {
-                // Entry and scratch admission succeed; the scratch poll resets the shared debt.
+                // The scratch checkpoint requests cancellation after descriptors complete.
+                // Initialization and graph checks then use the same bounded action debt.
                 signal.arm_after_polls(2);
-                let result = NodeConstruction::compile(
+                let result = measure_nodes(
                     NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
                     SceneValidationLimits::default(),
                     &mut ScopedAuthoringControl::new(execution),
@@ -223,7 +227,7 @@ fn completed_node_semantic_error_precedes_unobserved_cancellation_but_not_a_due_
         let rejection = operation
             .with_output_execution::<(), SceneConstructionRejection<Dimension>>(|execution| {
                 signal.arm_after_polls(2);
-                let result = NodeConstruction::compile(
+                let result = measure_nodes(
                     NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
                     SceneValidationLimits::default(),
                     &mut ScopedAuthoringControl::new(execution),
@@ -253,7 +257,14 @@ fn completed_node_semantic_error_precedes_unobserved_cancellation_but_not_a_due_
         assert!(signal.is_requested());
         assert_eq!(rejection.control_cause().is_some(), count == 256);
         assert_eq!(rejection.scene_validation_error().is_some(), count < 256);
-        let expected = if count < 256 { count as u64 + 2 } else { 257 };
+        // Measurement reads root presence and every node descriptor before scratch admission.
+        // When admission succeeds, N VisitState initializations precede the invalid root read.
+        let descriptor_work = 1 + count as u64;
+        let expected = if count < 256 {
+            descriptor_work + count as u64 + 1
+        } else {
+            descriptor_work
+        };
         assert_eq!(consumed, expected);
         finish_cancelled(operation, rejection.stable_code(), expected);
     }

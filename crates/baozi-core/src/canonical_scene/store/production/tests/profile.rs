@@ -199,7 +199,7 @@ fn with_input<R>(body: impl FnOnce(ProfileAuthoringBatch<'_>, ProfileOwnerCatalo
         );
     body(
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::new(&entries)),
-        ProfileOwnerCatalog::new(&[], &geometry, ProfileOwnerLayout::try_new(COUNTS).unwrap()),
+        ProfileOwnerCatalog::new(&geometry, ProfileOwnerLayout::try_new(COUNTS).unwrap()),
     )
 }
 
@@ -508,7 +508,7 @@ fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
         result = Some(
             ProfileConstruction::measure(
                 ProfileAuthoringBatch::empty(),
-                ProfileOwnerCatalog::new(&[], &geometry, layout),
+                ProfileOwnerCatalog::new(&geometry, layout),
                 SceneValidationLimits::default().with_max_scratch_bytes(0),
                 &mut MeasureControl::default(),
             )

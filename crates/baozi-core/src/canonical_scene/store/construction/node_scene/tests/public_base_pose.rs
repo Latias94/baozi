@@ -139,13 +139,14 @@ fn shared_triangle_scene() -> ValidatedScene {
 
 #[test]
 fn precision_contract_public_world_transforms_retain_f64_residual() {
-    let translations = [1.0, 2.0_f32.powi(-30)];
+    let roots = [NodeLocalId::new(1)];
+    let translations = [2.0_f32.powi(-30), 1.0];
     let nodes: [_; 2] = std::array::from_fn(|index| {
         NodeAuthoringNode::new(
-            if index == 0 {
+            if index == 1 {
                 Presence::Absent
             } else {
-                parent(0, 0)
+                parent(1, 0)
             },
             AuthoredTransform::try_trs(
                 Vec3::new(translations[index], 0.0, 0.0),
@@ -156,15 +157,23 @@ fn precision_contract_public_world_transforms_retain_f64_residual() {
             Presence::Absent,
             Presence::Absent,
         )
+        .with_name(if index == 1 { "root" } else { "child" })
     });
     let scene = publish_static_scene(
-        NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         GeometryAuthoringBatch::empty(),
     );
     let before = snapshot_digest(&scene);
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
-    let child = scene.roots().next().unwrap().children().next().unwrap();
+    let root = scene.roots().next().unwrap();
+    let child = scene
+        .nodes()
+        .find(|node| node.name() == Some("child"))
+        .unwrap();
 
+    assert_eq!(root.id().index(), 1);
+    assert_eq!(child.id().index(), 0);
+    assert_eq!(root.children().next().unwrap().id(), child.id());
     assert_eq!(
         table.node_transform(child.id()).unwrap()[3][0],
         1.0 + 2.0_f64.powi(-30)
@@ -244,9 +253,8 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
         AuthoredTransform::try_trs(Vec3::new(x, y, z), Quat::IDENTITY, Vec3::new(1.0, 1.0, 1.0))
             .unwrap()
     };
-    // Source IDs deliberately differ from the breadth-first order [2, 1, 0, 4, 5, 3]. The two
-    // roots' children, including middle's sibling, must precede middle's leaf. Canonical
-    // publication remaps instance owners with the nodes.
+    // Public indices retain producer order, including middle before its root. Root and child
+    // order remain explicit and independent of node enumeration and placement owners.
     let roots = [NodeLocalId::new(2), NodeLocalId::new(1)];
     let nodes = [
         NodeAuthoringNode::new(
@@ -323,19 +331,64 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
     );
     let before = snapshot_digest(&scene);
+    let generation = scene.generation();
+    let named_node = |name: &str| {
+        scene
+            .nodes()
+            .find(|node| node.name() == Some(name))
+            .unwrap()
+    };
 
-    for maximum in [0, 5] {
+    assert_eq!(scene.node_count(), 6);
+    for (index, (node, name)) in scene
+        .nodes()
+        .zip([
+            "middle",
+            "other-root",
+            "root",
+            "leaf",
+            "sibling",
+            "other-leaf",
+        ])
+        .enumerate()
+    {
+        assert_eq!(node.id().index() as usize, index);
+        assert_eq!(node.name(), Some(name));
+    }
+    assert_eq!(
+        scene
+            .roots()
+            .map(|node| node.name().unwrap())
+            .collect::<Vec<_>>(),
+        ["root", "other-root"]
+    );
+    for (name, children) in [
+        ("root", &["middle", "sibling"][..]),
+        ("middle", &["leaf"][..]),
+        ("other-root", &["other-leaf"][..]),
+        ("leaf", &[][..]),
+        ("sibling", &[][..]),
+        ("other-leaf", &[][..]),
+    ] {
+        assert_eq!(
+            named_node(name)
+                .children()
+                .map(|node| node.name().unwrap())
+                .collect::<Vec<_>>(),
+            children
+        );
+    }
+
+    let query_bytes = 6 * (size_of::<[[f64; 4]; 4]>() + size_of::<usize>()) as u64;
+    for maximum in [0, 6, 11] {
         let allocations = allocation_counter::measure(|| {
             assert_eq!(
                 scene
-                    .base_pose_world_transforms(
-                        SpatialQueryLimits::new(maximum, 6 * size_of::<[[f64; 4]; 4]>() as u64),
-                        None,
-                    )
+                    .base_pose_world_transforms(SpatialQueryLimits::new(maximum, query_bytes), None)
                     .unwrap_err(),
                 SpatialQueryError::LimitExceeded {
                     limit: SpatialQueryLimit::Work,
-                    actual: 6,
+                    actual: 12,
                     maximum,
                 }
             );
@@ -344,10 +397,7 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
         assert_eq!(allocations.bytes_total, 0);
     }
     let table = scene
-        .base_pose_world_transforms(
-            SpatialQueryLimits::new(6, 6 * size_of::<[[f64; 4]; 4]>() as u64),
-            None,
-        )
+        .base_pose_world_transforms(SpatialQueryLimits::new(12, query_bytes), None)
         .unwrap();
     assert_eq!(table.generation(), scene.generation());
     assert_eq!(table.node_count(), 6);
@@ -359,10 +409,7 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
         ("leaf", [4.0, -2.0, 2.0, 1.0]),
         ("sibling", [13.0, -6.0, 7.0, 1.0]),
     ] {
-        let node = scene
-            .nodes()
-            .find(|node| node.name() == Some(name))
-            .unwrap();
+        let node = named_node(name);
         assert_eq!(
             table.node_transform(node.id()).unwrap(),
             [
@@ -377,10 +424,7 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
         ("other-root", [-10.0, 0.0, 0.0, 1.0]),
         ("other-leaf", [-6.0, 5.0, 6.0, 1.0]),
     ] {
-        let node = scene
-            .nodes()
-            .find(|node| node.name() == Some(name))
-            .unwrap();
+        let node = named_node(name);
         assert_eq!(
             table.node_transform(node.id()).unwrap(),
             [
@@ -395,6 +439,8 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
     let other = scene.mesh_instances().nth(1).unwrap();
     assert_eq!(leaf.node().name(), Some("leaf"));
     assert_eq!(other.node().name(), Some("other-root"));
+    assert_eq!(leaf.node().id().index(), 3);
+    assert_eq!(other.node().id().index(), 1);
     assert_eq!(leaf.mesh().id(), other.mesh().id());
     assert_eq!(
         table.instance_bounds(leaf, UNLIMITED, None).unwrap(),
@@ -417,6 +463,7 @@ fn world_transforms_follow_authored_hierarchy_and_bound_each_shared_placement() 
             max: [4.0, 1.0, 4.0],
         })
     );
+    assert_eq!(scene.generation(), generation);
     assert_eq!(snapshot_digest(&scene), before);
 
     drop(scene);
@@ -804,15 +851,16 @@ fn precision_contract_public_f64_dense_and_sparse_bounds_preserve_logical_values
 
 #[test]
 fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
+    let roots = [NodeLocalId::new(1)];
     let nodes: [_; 2] = std::array::from_fn(|index| {
         NodeAuthoringNode::new(
-            if index == 0 {
+            if index == 1 {
                 Presence::Absent
             } else {
-                parent(0, 0)
+                parent(1, 0)
             },
             AuthoredTransform::try_trs(
-                Vec3::new(if index == 0 { 1.0 } else { 2.0_f32.powi(-30) }, 0.0, 0.0),
+                Vec3::new(if index == 1 { 1.0 } else { 2.0_f32.powi(-30) }, 0.0, 0.0),
                 Quat::IDENTITY,
                 Vec3::new(1.0, 1.0, 1.0),
             )
@@ -820,6 +868,7 @@ fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
             Presence::Absent,
             Presence::Absent,
         )
+        .with_name(if index == 1 { "root" } else { "child" })
     });
     let positions = [
         0.0,
@@ -843,14 +892,21 @@ fn precision_contract_public_f64_positions_use_composed_f64_world_matrices() {
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let instances = [GeometryMeshInstanceAuthoring::new(
-        NodeLocalId::new(1),
+        NodeLocalId::new(0),
         LogicalMeshLocalId::new(0),
     )];
     let scene = publish_static_scene(
-        NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
         GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &instances),
     );
     let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
+    let instance = scene.mesh_instances().next().unwrap();
+    assert_eq!(instance.node().name(), Some("child"));
+    assert_eq!(instance.node().id().index(), 0);
+    assert_eq!(
+        table.node_transform(instance.node().id()).unwrap()[3][0],
+        1.0 + 2.0_f64.powi(-30)
+    );
     assert_eq!(
         table.scene_bounds(&scene, UNLIMITED, None).unwrap(),
         Some(Aabb {
@@ -987,9 +1043,17 @@ fn bounds_distinguish_empty_points_indices_and_uninstanced_meshes() {
         NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
         GeometryAuthoringBatch::empty(),
     );
-    let empty_table = empty
-        .base_pose_world_transforms(SpatialQueryLimits::new(0, 0), None)
-        .unwrap();
+    let mut empty_table = None;
+    let allocations = allocation_counter::measure(|| {
+        empty_table = Some(
+            empty
+                .base_pose_world_transforms(SpatialQueryLimits::new(0, 0), None)
+                .unwrap(),
+        );
+    });
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(allocations.bytes_total, 0);
+    let empty_table = empty_table.unwrap();
     assert_eq!(empty_table.node_count(), 0);
     assert_eq!(empty_table.allocated_bytes(), 0);
     assert_eq!(empty_table.generation(), empty.generation());
@@ -1157,43 +1221,61 @@ fn skinned_animated_scene_allows_base_transforms_but_rejects_static_bounds() {
 }
 
 #[test]
-fn spatial_limits_charge_exact_transform_bytes_and_complete_query_work() {
+fn spatial_limits_charge_combined_live_bytes_and_complete_query_work() {
     let scene = shared_triangle_scene();
     let before = snapshot_digest(&scene);
+    let generation = scene.generation();
 
-    let bytes = size_of::<[[f64; 4]; 4]>() as u64;
-    assert_eq!(
-        scene
-            .base_pose_world_transforms(SpatialQueryLimits::new(1, bytes - 1), None)
-            .unwrap_err(),
-        SpatialQueryError::LimitExceeded {
-            limit: SpatialQueryLimit::Bytes,
-            actual: bytes,
-            maximum: bytes - 1,
-        }
-    );
-    assert_eq!(
-        scene
-            .base_pose_world_transforms(SpatialQueryLimits::new(0, bytes), None)
-            .unwrap_err(),
-        SpatialQueryError::LimitExceeded {
-            limit: SpatialQueryLimit::Work,
-            actual: 1,
-            maximum: 0,
-        }
-    );
+    let matrix_bytes = size_of::<[[f64; 4]; 4]>() as u64;
+    let query_bytes = matrix_bytes + size_of::<usize>() as u64;
+    for maximum in [0, matrix_bytes, query_bytes - 1] {
+        let allocations = allocation_counter::measure(|| {
+            assert_eq!(
+                scene
+                    .base_pose_world_transforms(SpatialQueryLimits::new(2, maximum), None)
+                    .unwrap_err(),
+                SpatialQueryError::LimitExceeded {
+                    limit: SpatialQueryLimit::Bytes,
+                    actual: query_bytes,
+                    maximum,
+                }
+            );
+        });
+        assert_eq!(allocations.count_total, 0);
+        assert_eq!(allocations.bytes_total, 0);
+    }
+    for maximum in [0, 1] {
+        let allocations = allocation_counter::measure(|| {
+            assert_eq!(
+                scene
+                    .base_pose_world_transforms(SpatialQueryLimits::new(maximum, query_bytes), None)
+                    .unwrap_err(),
+                SpatialQueryError::LimitExceeded {
+                    limit: SpatialQueryLimit::Work,
+                    actual: 2,
+                    maximum,
+                }
+            );
+        });
+        assert_eq!(allocations.count_total, 0);
+        assert_eq!(allocations.bytes_total, 0);
+    }
     let mut table = None;
     let allocations = allocation_counter::measure(|| {
         table = Some(
             scene
-                .base_pose_world_transforms(SpatialQueryLimits::new(1, bytes), None)
+                .base_pose_world_transforms(SpatialQueryLimits::new(2, query_bytes), None)
                 .unwrap(),
         );
     });
-    assert_eq!(allocations.count_total, 1);
-    assert_eq!(allocations.bytes_total, bytes);
+    assert_eq!(allocations.count_total, 2);
+    assert_eq!(allocations.count_max, 2);
+    assert_eq!(allocations.bytes_total, query_bytes);
+    assert_eq!(allocations.bytes_max, query_bytes);
+    assert_eq!(allocations.count_current, 1);
+    assert_eq!(allocations.bytes_current, matrix_bytes as i64);
     let table = table.unwrap();
-    assert_eq!(table.allocated_bytes() as u64, bytes);
+    assert_eq!(table.allocated_bytes() as u64, matrix_bytes);
     let instance = scene.mesh_instances().next().unwrap();
     let expected = Some(Aabb {
         min: [0.0; 3],
@@ -1228,6 +1310,7 @@ fn spatial_limits_charge_exact_transform_bytes_and_complete_query_work() {
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
+    assert_eq!(scene.generation(), generation);
     assert_eq!(snapshot_digest(&scene), before);
 
     drop(scene);
@@ -1300,14 +1383,17 @@ fn precancelled_queries_return_no_result_without_allocation_or_scene_mutation() 
     for scene in [&scene, &empty] {
         let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
         let before = snapshot_digest(scene);
+        let generation = scene.generation();
 
         let allocations = allocation_counter::measure(|| {
-            assert_eq!(
-                scene
-                    .base_pose_world_transforms(SpatialQueryLimits::new(0, 0), Some(&cancellation))
-                    .unwrap_err(),
-                SpatialQueryError::Cancelled
-            );
+            for limits in [SpatialQueryLimits::new(0, 0), UNLIMITED] {
+                assert_eq!(
+                    scene
+                        .base_pose_world_transforms(limits, Some(&cancellation))
+                        .unwrap_err(),
+                    SpatialQueryError::Cancelled
+                );
+            }
             assert_eq!(
                 table.scene_bounds(scene, SpatialQueryLimits::new(0, 0), Some(&cancellation)),
                 Err(SpatialQueryError::Cancelled)
@@ -1325,7 +1411,20 @@ fn precancelled_queries_return_no_result_without_allocation_or_scene_mutation() 
         });
         assert_eq!(allocations.count_total, 0);
         assert_eq!(allocations.bytes_total, 0);
+        assert_eq!(scene.generation(), generation);
         assert_eq!(snapshot_digest(scene), before);
+        let uncancelled = CancellationToken::new();
+        let recovered = scene
+            .base_pose_world_transforms(UNLIMITED, Some(&uncancelled))
+            .unwrap();
+        assert_eq!(recovered.generation(), generation);
+        assert_eq!(recovered.node_count(), table.node_count());
+        for node in scene.nodes() {
+            assert_eq!(
+                recovered.node_transform(node.id()),
+                table.node_transform(node.id())
+            );
+        }
     }
     drop(empty);
     drop(scene);
@@ -1335,45 +1434,52 @@ fn precancelled_queries_return_no_result_without_allocation_or_scene_mutation() 
 fn derived_transforms_exceeding_f32_range_preserve_the_scene() {
     let almost_unit = Quat::from_xyzw(0.0, 1.00002, 0.0, 0.0);
     assert!(almost_unit.is_unit());
-    let roots = [NodeLocalId::new(0)];
     let root_overflow = [NodeAuthoringNode::new(
         Presence::Absent,
         AuthoredTransform::try_trs(Vec3::ZERO, almost_unit, Vec3::new(f32::MAX, 1.0, 1.0)).unwrap(),
         Presence::Absent,
         Presence::Absent,
-    )];
+    )
+    .with_name("root")];
     let chain_overflow = [
+        NodeAuthoringNode::new(
+            parent(1, 0),
+            AuthoredTransform::try_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(f32::MAX, 1.0, 1.0))
+                .unwrap(),
+            Presence::Absent,
+            Presence::Absent,
+        )
+        .with_name("child"),
         NodeAuthoringNode::new(
             Presence::Absent,
             AuthoredTransform::try_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(2.0, 1.0, 1.0))
                 .unwrap(),
             Presence::Absent,
             Presence::Absent,
-        ),
-        NodeAuthoringNode::new(
-            parent(0, 0),
-            AuthoredTransform::try_trs(Vec3::ZERO, Quat::IDENTITY, Vec3::new(f32::MAX, 1.0, 1.0))
-                .unwrap(),
-            Presence::Absent,
-            Presence::Absent,
-        ),
+        )
+        .with_name("root"),
     ];
     let y = f64::from(almost_unit.y);
-    for (nodes, inspected_node, expected) in [
+    for (nodes, root_index, inspected_name, expected) in [
         (
             &root_overflow[..],
             0,
+            "root",
             (1.0 - y * (y + y)) * f64::from(f32::MAX),
         ),
-        (&chain_overflow[..], 1, 2.0 * f64::from(f32::MAX)),
+        (&chain_overflow[..], 1, "child", 2.0 * f64::from(f32::MAX)),
     ] {
+        let roots = [NodeLocalId::new(root_index)];
         let scene = publish_static_scene(
             NodeAuthoringBatch::new(Presence::Present(&roots), nodes),
             GeometryAuthoringBatch::empty(),
         );
         let before = snapshot_digest(&scene);
         let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
-        let node = scene.nodes().nth(inspected_node).unwrap();
+        let node = scene
+            .nodes()
+            .find(|node| node.name() == Some(inspected_name))
+            .unwrap();
         assert_eq!(table.node_transform(node.id()).unwrap()[0][0], expected);
         assert_eq!(snapshot_digest(&scene), before);
         drop(scene);
@@ -1386,13 +1492,14 @@ fn numeric_transform_failures_identify_the_descendant_without_changing_scene() {
         (2.0_f32.powi(100), NumericConversionError::NonFiniteOutput),
         (2.0_f32.powi(-100), NumericConversionError::UnderflowToZero),
     ] {
+        let roots = [NodeLocalId::new(10)];
         let nodes: Vec<_> = (0..11)
             .map(|index| {
-                NodeAuthoringNode::new(
-                    if index == 0 {
+                let node = NodeAuthoringNode::new(
+                    if index == 10 {
                         Presence::Absent
                     } else {
-                        parent(index - 1, 0)
+                        parent(index + 1, 0)
                     },
                     AuthoredTransform::try_trs(
                         Vec3::ZERO,
@@ -1402,23 +1509,42 @@ fn numeric_transform_failures_identify_the_descendant_without_changing_scene() {
                     .unwrap(),
                     Presence::Absent,
                     Presence::Absent,
-                )
+                );
+                if index == 0 {
+                    node.with_name("failing-leaf")
+                } else {
+                    node
+                }
             })
             .collect();
         let scene = publish_static_scene(
-            NodeAuthoringBatch::new(Presence::Present(&SINGLE_TRS_ROOTS), &nodes),
+            NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
             GeometryAuthoringBatch::empty(),
         );
         let before = snapshot_digest(&scene);
-        assert_eq!(
-            scene
-                .base_pose_world_transforms(UNLIMITED, None)
-                .unwrap_err(),
-            SpatialQueryError::TransformNumeric {
-                node: scene.nodes().nth(10).unwrap().id(),
-                source,
-            }
-        );
+        let generation = scene.generation();
+        let leaf = scene
+            .nodes()
+            .find(|node| node.name() == Some("failing-leaf"))
+            .unwrap();
+        assert_eq!(leaf.id().index(), 0);
+        let allocations = allocation_counter::measure(|| {
+            assert_eq!(
+                scene
+                    .base_pose_world_transforms(UNLIMITED, None)
+                    .unwrap_err(),
+                SpatialQueryError::TransformNumeric {
+                    node: leaf.id(),
+                    source,
+                }
+            );
+        });
+        let query_bytes = 11 * (size_of::<[[f64; 4]; 4]>() + size_of::<usize>()) as u64;
+        assert_eq!(allocations.count_total, 2);
+        assert_eq!(allocations.bytes_max, query_bytes);
+        assert_eq!(allocations.count_current, 0);
+        assert_eq!(allocations.bytes_current, 0);
+        assert_eq!(scene.generation(), generation);
         assert_eq!(snapshot_digest(&scene), before);
         drop(scene);
     }

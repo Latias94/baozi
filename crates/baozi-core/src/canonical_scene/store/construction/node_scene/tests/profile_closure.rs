@@ -139,7 +139,7 @@ fn layout(nodes: usize) -> ProfileOwnerLayout {
 fn retain(
     operation: &mut Operation,
     input: ProfileAuthoringBatch<'_>,
-    map: &[u32],
+    authored_node_count: usize,
     limits: SceneValidationLimits,
 ) -> Result<StoreBuiltOutput<ProfileStorage>, Rejection> {
     let geometry =
@@ -156,7 +156,7 @@ fn retain(
         .with_output_execution(|execution| {
             let construction = match ProfileConstruction::measure(
                 input,
-                ProfileOwnerCatalog::new(map, &geometry, layout(map.len())),
+                ProfileOwnerCatalog::new(&geometry, layout(authored_node_count)),
                 limits,
                 &mut ScopedAuthoringControl::new(execution),
             ) {
@@ -204,23 +204,28 @@ fn finish_profile(
 
 fn with_retained<R>(
     input: ProfileAuthoringBatch<'_>,
-    map: &[u32],
+    authored_node_count: usize,
     body: impl FnOnce(&ProfileStorage) -> R,
 ) -> R {
     let mut operation = operation(OperationControl::default(), u64::MAX);
-    let storage = retain(&mut operation, input, map, SceneValidationLimits::default())
-        .expect("the real profile writer must accept the fixture");
+    let storage = retain(
+        &mut operation,
+        input,
+        authored_node_count,
+        SceneValidationLimits::default(),
+    )
+    .expect("the real profile writer must accept the fixture");
     let storage = finish_profile(operation, storage);
     body(&storage)
 }
 
 fn rejection(
     input: ProfileAuthoringBatch<'_>,
-    map: &[u32],
+    authored_node_count: usize,
     limits: SceneValidationLimits,
 ) -> ProfileAuthoringSemanticError {
     let mut operation = operation(OperationControl::default(), u64::MAX);
-    let error = match retain(&mut operation, input, map, limits) {
+    let error = match retain(&mut operation, input, authored_node_count, limits) {
         Err(Rejection::ProfileAuthoring(ProfileAuthoringFailure::Semantic(error))) => error,
         Err(error) => panic!("expected original profile semantic rejection: {error:?}"),
         Ok(storage) => {
@@ -248,7 +253,7 @@ fn stable_resource_authority_survives_the_actual_writer() {
         let lineage = input;
         let input =
             ProfileAuthoringBatch::new(&resources, lineage.source_identities(), input.metadata());
-        with_retained(input, &[1], |profile| {
+        with_retained(input, 1, |profile| {
             let lineage = &profile.sources;
             assert_eq!(
                 lineage.resources[0].identity.get_str(&lineage.text),
@@ -314,7 +319,7 @@ fn interleaved_entity_and_source_metadata_keep_independent_ordered_buckets_and_v
         ];
         with_retained(
             input.with_metadata(MetadataAuthoringBatch::new(&entries)),
-            &[1],
+            1,
             |profile| {
                 let state = &profile.state;
                 let payload = &profile.metadata;
@@ -404,7 +409,7 @@ fn interleaved_entity_and_source_metadata_keep_independent_ordered_buckets_and_v
             let entries = [entries[0], entries[2], entries[1], bad_entry];
             let error = rejection(
                 input.with_metadata(MetadataAuthoringBatch::new(&entries)),
-                &[1],
+                1,
                 SceneValidationLimits::default(),
             );
             match (expected, error) {
@@ -462,7 +467,7 @@ fn interleaved_entity_and_source_metadata_keep_independent_ordered_buckets_and_v
             ];
             let error = rejection(
                 input.with_metadata(MetadataAuthoringBatch::new(&entries)),
-                &[1],
+                1,
                 SceneValidationLimits::default(),
             );
             assert!(
@@ -474,7 +479,7 @@ fn interleaved_entity_and_source_metadata_keep_independent_ordered_buckets_and_v
         assert!(matches!(
             rejection(
                 input.with_metadata(MetadataAuthoringBatch::new(&duplicate)),
-                &[1],
+                1,
                 SceneValidationLimits::default()
             ),
             ProfileAuthoringSemanticError::DuplicateMetadataKey {
@@ -534,7 +539,7 @@ fn every_nonfinite_metadata_shape_reports_the_original_interleaved_entry() {
                 assert!(matches!(
                     rejection(
                         input.with_metadata(MetadataAuthoringBatch::new(&entries)),
-                        &[1],
+                        1,
                         SceneValidationLimits::default()
                     ),
                     ProfileAuthoringSemanticError::MetadataNonFinite { entry: 3 }
@@ -560,7 +565,7 @@ fn retained_profile_outlives_source_storage_and_releases_in_both_drop_orders() {
             retain(
                 &mut operation,
                 input.with_metadata(MetadataAuthoringBatch::new(&entries)),
-                &[1],
+                1,
                 SceneValidationLimits::default(),
             )
             .unwrap()
@@ -623,7 +628,6 @@ fn actual_normalization_initialization_is_cancellable_and_releases_partial_owner
             ExtensionValueRef::DenseArray(ExtensionArrayRef::F64(&values)),
         )];
         let input = input.with_metadata(MetadataAuthoringBatch::new(&entries));
-        let map: Vec<_> = (1..=NODES as u32).collect();
         let polls = Arc::new(AtomicUsize::new(0));
         let signal = CancelOnPoll {
             polls: Arc::clone(&polls),
@@ -634,7 +638,13 @@ fn actual_normalization_initialization_is_cancellable_and_releases_partial_owner
             u64::MAX,
         );
         let before_polls = polls.load(Ordering::SeqCst);
-        let profile = retain(&mut baseline, input, &map, SceneValidationLimits::default()).unwrap();
+        let profile = retain(
+            &mut baseline,
+            input,
+            NODES,
+            SceneValidationLimits::default(),
+        )
+        .unwrap();
         let total = polls.load(Ordering::SeqCst) - before_polls;
         assert!(
             total > 2,
@@ -661,7 +671,7 @@ fn actual_normalization_initialization_is_cancellable_and_releases_partial_owner
                     retain(
                         &mut cancelled,
                         input,
-                        &map,
+                        NODES,
                         SceneValidationLimits::default()
                     ),
                     Err(Rejection::ProfileAuthoring(
@@ -876,7 +886,7 @@ fn all_twenty_metadata_tags_empty_arrays_and_exact_numeric_bits_survive_interlea
             .collect();
         with_retained(
             input.with_metadata(MetadataAuthoringBatch::new(&entries)),
-            &[1],
+            1,
             |profile| {
                 let state = &profile.state;
                 assert_eq!(state.metadata_entries.len(), 2 * values.len());
@@ -920,7 +930,7 @@ fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_par
         };
         let mut baseline = operation(OperationControl::default(), u64::MAX);
         let before = counters(&mut baseline);
-        let profile = retain(&mut baseline, input, &[1], SceneValidationLimits::default()).unwrap();
+        let profile = retain(&mut baseline, input, 1, SceneValidationLimits::default()).unwrap();
         let after = counters(&mut baseline);
         let attempted = after.0 - before.0;
         let consumed = after.1 - before.1;
@@ -947,12 +957,7 @@ fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_par
                     )
                 })
                 .unwrap();
-            let result = retain(
-                &mut operation,
-                input,
-                &[1],
-                SceneValidationLimits::default(),
-            );
+            let result = retain(&mut operation, input, 1, SceneValidationLimits::default());
             if allowed == consumed {
                 let profile = result.expect("the exact real operation budget must be inclusive");
                 assert_eq!(counters(&mut operation).1 - before.1, consumed);
@@ -973,8 +978,8 @@ fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_par
 }
 
 #[test]
-fn missing_origins_are_valid_and_reordered_nodes_keep_their_actual_direct_sources() {
-    with_retained(ProfileAuthoringBatch::empty(), &[2, 1], |profile| {
+fn missing_origins_are_valid_and_local_nodes_keep_their_actual_direct_sources() {
+    with_retained(ProfileAuthoringBatch::empty(), 2, |profile| {
         assert!(profile.state.source_origins.is_empty());
         assert!(profile.state.metadata_entries.is_empty());
     });
@@ -990,7 +995,7 @@ fn missing_origins_are_valid_and_reordered_nodes_keep_their_actual_direct_source
                 SourceIdentityLocalId::new(1),
             ),
         ];
-        with_retained(input.with_source_origins(&origins), &[2, 1], |profile| {
+        with_retained(input.with_source_origins(&origins), 2, |profile| {
             use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
                 GeometryFixtureData, GeometryFixtures,
             };
@@ -1007,11 +1012,11 @@ fn missing_origins_are_valid_and_reordered_nodes_keep_their_actual_direct_source
             );
             assert_eq!(
                 tables.source_origin(CanonicalProfileOwner::Node(1)),
-                Some(1)
+                Some(2)
             );
             assert_eq!(
                 tables.source_origin(CanonicalProfileOwner::Node(2)),
-                Some(2)
+                Some(1)
             );
             assert_eq!(
                 tables
@@ -1046,7 +1051,7 @@ fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fal
         assert!(matches!(
             rejection(
                 input.with_source_origins(&retired_attribute),
-                &[1],
+                1,
                 SceneValidationLimits::default()
             ),
             ProfileAuthoringSemanticError::AttributeSourceOriginInProfile {
@@ -1059,7 +1064,7 @@ fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fal
         assert!(matches!(
             rejection(
                 input.with_source_origins(&duplicate),
-                &[1],
+                1,
                 SceneValidationLimits::default()
             ),
             ProfileAuthoringSemanticError::DuplicateSourceOrigin {
@@ -1071,7 +1076,7 @@ fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fal
             SourceIdentityLocalId::new(0),
         )];
         assert!(
-            matches!(rejection(input.with_source_origins(&bad_owner), &[2, 1], SceneValidationLimits::default()), ProfileAuthoringSemanticError::OwnerOutOfRange { owner: ProfileOwner::Node(local) } if local == NodeLocalId::new(2))
+            matches!(rejection(input.with_source_origins(&bad_owner), 2, SceneValidationLimits::default()), ProfileAuthoringSemanticError::OwnerOutOfRange { owner: ProfileOwner::Node(local) } if local == NodeLocalId::new(2))
         );
         let bad_source = [SourceOriginAuthoring::new(
             ProfileOwner::Scene,
@@ -1079,7 +1084,7 @@ fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fal
         )];
         let cause = rejection(
             input.with_source_origins(&bad_source),
-            &[1],
+            1,
             SceneValidationLimits::default(),
         );
         assert!(matches!(
@@ -1098,7 +1103,7 @@ fn invalid_supplied_origins_and_unused_source_resources_are_rejected_without_fal
         )];
         let batch = ProfileAuthoringBatch::new(input.resources(), &invalid, input.metadata());
         assert!(matches!(
-            rejection(batch, &[1], SceneValidationLimits::default()),
+            rejection(batch, 1, SceneValidationLimits::default()),
             ProfileAuthoringSemanticError::ResourceOutOfRange {
                 source_index: 0,
                 resource: 1,
