@@ -156,20 +156,19 @@ fn ascii_decoded_length_budget_is_exact_without_line_index_storage() {
 }
 
 #[test]
-fn ascii_text_qualification_requires_the_complete_source_work_budget() {
-    let document = ascii_triangle("decode-work-budget");
-    let input_bytes = document.len() as u64;
-    let limit = input_bytes - 1;
-
-    let mut below = ResourceLimits::default();
-    below.max_decode_work = limit;
-    let failure =
-        import_bytes_forced_with_limits("decode-work-over-limit.stl", document.as_bytes(), below)
-            .expect_err("the complete source must qualify before parsing its first record");
-    assert_ledger_limit(&failure, ImportDimension::DecodeWork, limit);
+fn ascii_text_qualification_checks_the_complete_source_before_records() {
+    let mut document = ascii_triangle("whole-source").into_bytes();
+    let invalid_offset = document.len() as u64;
+    document.push(u8::MAX);
+    let mut limits = ResourceLimits::default();
+    limits.max_records = 0;
+    let failure = import_bytes_forced_with_limits("whole-source.stl", &document, limits)
+        .expect_err("invalid UTF-8 in the suffix must win before the first record");
+    let envelope = common::expected_stl_failure(&failure);
+    assert_eq!(envelope.code(), "stl.invalid_utf8");
     assert_eq!(
-        limit_value(&failure, ImportDimension::DecodeWork),
-        input_bytes
+        common::stl_unsigned_detail(envelope, "byte_offset"),
+        Some(invalid_offset)
     );
 }
 

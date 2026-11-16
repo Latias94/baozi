@@ -278,7 +278,6 @@ fn data_uri_base64_scan_cancellation_is_bounded_by_scan_chunks() -> TestResult<(
     let decoded_bytes = base64::decoded_len_estimate(valid_encoded.len());
     let valid_uri = data_uri(&valid_encoded);
     let valid_document = triangle_gltf_with_buffer_uri(&valid_uri, decoded_bytes);
-    let _document_decode_work = valid_document.len() as u64;
 
     let mut early_encoded = valid_encoded.as_bytes().to_vec();
     early_encoded[0] = b' ';
@@ -433,32 +432,29 @@ fn data_uri_base64_decode_cancellation_is_bounded_by_decode_chunks() -> TestResu
 }
 
 #[test]
-fn data_uri_work_admission_precedes_decode_buffer_allocation() -> TestResult<()> {
+fn data_uri_size_admission_precedes_decode_buffer_allocation() -> TestResult<()> {
     let encoded = encoded_payload();
     let uri = data_uri(&encoded);
     let document = triangle_gltf_with_buffer_uri(&uri, DECODED_BYTES);
-    let decode_limit = document.len() as u64;
-
     let mut calibration_options = GltfTestOptions::memory();
-    calibration_options.limits.max_decode_work = decode_limit;
+    calibration_options.limits.max_data_uri_bytes = DECODED_BYTES as u64 - 1;
     let (calibration_result, calibration_diagnostics) = import_assets_result_with_control(
         "data-uri-admission.gltf",
         [("data-uri-admission.gltf", document.clone())],
-        calibration_options,
+        calibration_options.clone(),
         ImportOperationControl::default(),
     )?;
     let calibration_failure = expected_error(calibration_result)?;
     assert!(calibration_diagnostics.is_empty());
-    assert_ledger_limit(
+    assert_scope_limit(
         &calibration_failure,
-        ImportDimension::DecodeWork,
-        decode_limit,
+        "max_data_uri_bytes",
+        DECODED_BYTES as u64 - 1,
     );
     let pre_buffer_peak = calibration_failure.resource_usage().peak_live_bytes();
     assert!(pre_buffer_peak > 0);
 
-    let mut options = GltfTestOptions::memory();
-    options.limits.max_decode_work = decode_limit;
+    let mut options = calibration_options;
     options.limits.max_live_bytes = pre_buffer_peak;
     let (result, diagnostics) = import_assets_result_with_control(
         "data-uri-admission.gltf",
@@ -469,26 +465,20 @@ fn data_uri_work_admission_precedes_decode_buffer_allocation() -> TestResult<()>
     let failure = expected_error(result)?;
 
     assert!(diagnostics.is_empty());
-    assert_ledger_limit(&failure, ImportDimension::DecodeWork, decode_limit);
-    let first_chunk = encoded.len().min(SCAN_CHUNK_BYTES);
-    assert!(matches!(failure.cause(), ImportCause::Scope(abort)
-        if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-            dimension: ImportDimension::DecodeWork, value, limit, ..
-        }) if *value == decode_limit + first_chunk as u64 && *limit == decode_limit)));
+    assert_scope_limit(&failure, "max_data_uri_bytes", DECODED_BYTES as u64 - 1);
     assert_eq!(failure.resource_usage().peak_live_bytes(), pre_buffer_peak);
     Ok(())
 }
 
 #[test]
-fn external_buffer_snapshot_size_does_not_add_copy_decode_work() -> TestResult<()> {
+fn external_buffer_snapshots_retain_the_declared_source_sizes() -> TestResult<()> {
     const SMALL_BUFFER_BYTES: usize = 128 * 1024;
     const LARGE_BUFFER_BYTES: usize = 256 * 1024;
 
     let small_document = degenerate_triangle_document("payload.bin", SMALL_BUFFER_BYTES);
     let large_document = degenerate_triangle_document("payload.bin", LARGE_BUFFER_BYTES);
     assert_eq!(small_document.len(), large_document.len());
-    let mut options = sidecar_options();
-    options.limits.max_decode_work = small_document.len() as u64;
+    let options = sidecar_options();
 
     let (small_result, small_diagnostics) = import_assets_result_with_control(
         "external-borrowed-small.gltf",
@@ -543,7 +533,7 @@ fn external_buffer_snapshot_size_does_not_add_copy_decode_work() -> TestResult<(
 }
 
 #[test]
-fn glb_bin_tail_does_not_add_copy_decode_work() -> TestResult<()> {
+fn glb_bin_tail_preserves_geometry_and_the_primary_source_size() -> TestResult<()> {
     let import = |byte_length| -> TestResult<()> {
         let mut document: serde_json::Value =
             serde_json::from_slice(&triangle_gltf_with_buffer_uri("payload.bin", byte_length))?;
@@ -556,12 +546,10 @@ fn glb_bin_tail_does_not_add_copy_decode_work() -> TestResult<()> {
         let json = serde_json::to_vec(&document)?;
         let bytes = append_glb_chunk(glb_with_json(&json), b"BIN\0", &binary);
         let primary_bytes = bytes.len() as u64;
-        let mut options = GltfTestOptions::memory();
-        options.limits.max_decode_work = json.len().next_multiple_of(4) as u64;
         let (result, diagnostics) = import_assets_result_with_control(
             "borrowed-bin.glb",
             [("borrowed-bin.glb", bytes)],
-            options,
+            GltfTestOptions::memory(),
             ImportOperationControl::default(),
         )?;
         let report = result?;

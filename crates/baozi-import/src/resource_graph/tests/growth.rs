@@ -2,11 +2,52 @@ use super::*;
 use baozi_io::{AssetOpenError, AssetOpenErrorKind, AssetOpenStage};
 
 fn graph_work(exec: &ImportRootExecution<'_, '_>) -> u64 {
-    let state = exec
-        .dimension_state(ImportDimension::ResourceGraphWork)
-        .unwrap();
+    let state = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
     assert_eq!(state.attempted(), state.consumed());
     state.consumed()
+}
+
+#[test]
+fn graph_lookup_uses_the_detector_and_parser_work_allowance() {
+    for maximum in [5, 4] {
+        let limits = ResourceLimits {
+            max_work_units: maximum,
+            ..ResourceLimits::default()
+        };
+        with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+            let authority = AuthorityDomain::new();
+            let path = AssetPath::new("main.asset").unwrap();
+            let identity = dependency_identity(&authority, path.as_str());
+            let mut graph = ResourceGraph::new(&limits);
+            graph.bind_primary(exec, &path, 0).unwrap();
+            let terminal = std::cell::RefCell::new(None);
+            crate::DetectionScope::new(exec, &terminal)
+                .with_work(2, || Ok(()))
+                .unwrap();
+            exec.charge_attempted(ImportDimension::WorkUnits, 2)
+                .unwrap();
+            let result = graph.find_node(exec, &identity, (&authority, &path));
+            if maximum == 5 {
+                assert_eq!(result.unwrap(), Some(0));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(ResourceGraphError::Scope(ScopeAbortCause::Ledger(
+                        baozi_operation::LedgerCause::LimitExceeded {
+                            class: baozi_operation::CounterClass::Attempted,
+                            dimension: ImportDimension::WorkUnits,
+                            value: 5,
+                            limit: 4,
+                        }
+                    )))
+                ));
+            }
+            let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
+            assert_eq!(work.attempted(), 5);
+            assert_eq!(work.consumed(), if maximum == 5 { 3 } else { 2 });
+            assert_eq!((graph.nodes.len(), graph.relation_count), (1, 0));
+        });
+    }
 }
 
 #[test]
@@ -15,7 +56,7 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
         let limits = ResourceLimits {
             // Let regressions reach the finite per-phase assertions below instead of ending at
             // a shared session limit before their work can be compared.
-            max_resource_graph_work: 16_000_000,
+            max_work_units: 16_000_000,
             ..ResourceLimits::default()
         };
         let mut measurements = None;
@@ -539,7 +580,7 @@ fn acquisition_lookup_preserves_graph_work_denial_as_a_scope_ledger_failure() {
         let (_, snapshot) = cache_snapshot(&mut graph, exec, &identity, b"x");
         let before = graph_work(exec);
         exec.tighten_dimension_policy(
-            ImportDimension::ResourceGraphWork,
+            ImportDimension::WorkUnits,
             DimensionPolicy::counter(before, before),
         )
         .unwrap();
@@ -548,15 +589,13 @@ fn acquisition_lookup_preserves_graph_work_denial_as_a_scope_ledger_failure() {
             Err(ResourceGraphError::Scope(ScopeAbortCause::Ledger(
                 baozi_operation::LedgerCause::LimitExceeded {
                     class: baozi_operation::CounterClass::Attempted,
-                    dimension: ImportDimension::ResourceGraphWork,
+                    dimension: ImportDimension::WorkUnits,
                     value,
                     limit,
                 }
             ))) if value == before + 1 && limit == before
         ));
-        let work = exec
-            .dimension_state(ImportDimension::ResourceGraphWork)
-            .unwrap();
+        let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
         assert_eq!(work.attempted(), before + 1);
         assert_eq!(work.consumed(), before);
         assert_eq!(graph.nodes.len(), 0);

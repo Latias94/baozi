@@ -587,7 +587,6 @@ fn json_token_and_container_limits_bound_the_actual_reader() -> TestResult<()> {
 
     let mut token_options = GltfTestOptions::memory();
     token_options.limits.max_tokens = 8;
-    token_options.limits.max_decode_work = minimal.len() as u64;
     let (result, diagnostics) = import_assets_result(
         "token-limit.gltf",
         [("token-limit.gltf", minimal.clone())],
@@ -604,7 +603,6 @@ fn json_token_and_container_limits_bound_the_actual_reader() -> TestResult<()> {
 
     let mut container_options = GltfTestOptions::memory();
     container_options.limits.max_records = 1;
-    container_options.limits.max_decode_work = minimal.len() as u64;
     let (result, diagnostics) = import_assets_result(
         "object-limit.gltf",
         [("object-limit.gltf", minimal.clone())],

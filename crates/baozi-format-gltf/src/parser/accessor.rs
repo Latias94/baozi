@@ -716,7 +716,7 @@ pub(super) fn validate_sparse_indices(
             .ok_or_else(|| invalid("sparse index data is truncated"))?;
         let mut previous = None;
         for chunk in bytes.chunks(index_size * GEOMETRY_POLL_INTERVAL) {
-            ctx.charge(ImportWorkClass::DecodeWork, to_u64(chunk.len()))?;
+            ctx.charge(ImportWorkClass::WorkUnits, to_u64(chunk.len()))?;
             for value in chunk.chunks_exact(index_size) {
                 let index = match (indices.index_type(), value) {
                     (IndexType::U8, &[x]) => u32::from(x),

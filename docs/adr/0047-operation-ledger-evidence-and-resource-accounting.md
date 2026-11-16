@@ -182,9 +182,15 @@ in a second disposition enum. Execution state describes reachable running, known
 unwind-pending paths, without an unused incomplete-success state or dead completion branch.
 
 `charge` and `charge_batch` admit bounded parser work **before** the parser processes it. They
-increase attempted counters and enforce each configured dimension. They do not increase consumed
-counters: the host cannot observe the arbitrary parser body's completion. A failed admission
-precedes input-driven growth or work. Physical reads, hashing, canonical construction
+increase attempted counters and enforce each configured dimension. Explicit parser work,
+decoding bytes (including bounded LineBytes/TokenBytes) and source-graph traversal use WorkUnits.
+Detector callbacks and observed cache/resource traversal use that same original work row.
+The former DetectionWork, DecodeWork, GraphWork and ResourceGraphWork variants and independent
+limits are retired. One general allowance covers their combined real admissions; it is not the
+sum of all semantic quantity declarations or a CPU-instruction estimate. Independent entity,
+cell, input, dependency-count and live-storage policies remain in force. Parser declarations
+do not increase consumed counters: the host cannot observe the arbitrary parser body's completion. A failed admission
+precedes input-driven growth or work. Physical reads, canonical construction
 and other host-observed actions keep their attempted/completed accounting.
 A batch is bounded by actual source bytes or semantic elements, with a cancellation checkpoint
 before the next batch. A format must not request an unbounded batch to evade control latency.
@@ -377,7 +383,7 @@ discharge an active capability. Removed physical allocation-count quotas acquire
 Import's retained admission registers output attribution before allocating its evidence storage.
 The containing owners keep the same reservations through terminal preparation, so this path does
 not require a second unmetered walk over every diagnostic or resource request at finalization.
-Transient dependency/hash storage still uses ordinary reservations and is destroyed before the
+Transient dependency storage still uses ordinary reservations and is destroyed before the
 completion. Retained result storage may remain alive after private attribution is retired; there is
 no public terminal-live audit or global retained-memory counter.
 

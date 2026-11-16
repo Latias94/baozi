@@ -271,7 +271,6 @@ fn malformed_glb_containers_are_rejected_before_backend_or_text_storage() -> Tes
 
     for (source, document) in malformed {
         let mut options = GltfTestOptions::memory();
-        options.limits.max_decode_work = 0;
         options.limits.max_decoded_utf8_bytes = 0;
         options.limits.max_line_index_bytes = 0;
         let (result, diagnostics) = import_assets_result(source, [(source, document)], options)?;

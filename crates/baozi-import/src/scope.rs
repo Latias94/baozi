@@ -117,6 +117,8 @@ impl std::error::Error for ParseFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ImportWorkClass {
+    /// Admits actual parser work to the same allowance used by detector and host actions.
+    /// The parser's arbitrary body is not reported as observed completion.
     WorkUnits,
     DataUriBytes,
     LineBytes,
@@ -130,11 +132,9 @@ pub enum ImportWorkClass {
     GraphNodes,
     GraphEdges,
     GraphDepth,
-    GraphWork,
     Primitives,
     AttributeStreams,
     Solids,
-    DecodeWork,
     AttributeCells,
     TopologyCells,
     InfluenceCells,
@@ -150,11 +150,11 @@ impl ImportWorkClass {
             Self::WorkUnits => (ImportDimension::WorkUnits, None),
             Self::DataUriBytes => (ImportDimension::DataUriBytes, None),
             Self::LineBytes => (
-                ImportDimension::DecodeWork,
+                ImportDimension::WorkUnits,
                 Some(("line-bytes", count(limits.max_line_bytes))),
             ),
             Self::TokenBytes => (
-                ImportDimension::DecodeWork,
+                ImportDimension::WorkUnits,
                 Some(("token-bytes", count(limits.max_token_bytes))),
             ),
             Self::StringBytes => (
@@ -169,11 +169,9 @@ impl ImportWorkClass {
             Self::GraphNodes => (ImportDimension::GraphNodes, None),
             Self::GraphEdges => (ImportDimension::GraphEdges, None),
             Self::GraphDepth => (ImportDimension::GraphDepth, None),
-            Self::GraphWork => (ImportDimension::GraphWork, None),
             Self::Primitives => (ImportDimension::Primitives, None),
             Self::AttributeStreams => (ImportDimension::AttributeStreams, None),
             Self::Solids => (ImportDimension::Solids, None),
-            Self::DecodeWork => (ImportDimension::DecodeWork, None),
             Self::AttributeCells => (ImportDimension::AttributeCells, None),
             Self::TopologyCells => (ImportDimension::TopologyCells, None),
             Self::InfluenceCells => (ImportDimension::InfluenceCells, None),
@@ -4263,12 +4261,12 @@ mod tests {
                                     .unwrap();
                                 let graph_work = scope
                                     .store
-                                    .dimension_state(ImportDimension::ResourceGraphWork)
+                                    .dimension_state(ImportDimension::WorkUnits)
                                     .unwrap();
                                 scope
                                     .store
                                     .tighten_dimension_policy(
-                                        ImportDimension::ResourceGraphWork,
+                                        ImportDimension::WorkUnits,
                                         DimensionPolicy::counter(u64::MAX, graph_work.consumed()),
                                     )
                                     .unwrap();
@@ -4299,14 +4297,24 @@ mod tests {
                             } else {
                                 let before = scope
                                     .store
-                                    .dimension_state(ImportDimension::ResourceGraphWork)
+                                    .dimension_state(ImportDimension::WorkUnits)
                                     .unwrap();
-                                // Get and mark_resolving examine one slot each; the completion probe must fail.
-                                let limit = before.consumed() + 2;
+                                // Admit the two cache probes, real open bound and payload/EOF reads;
+                                // the next cache completion probe must still be refused.
+                                let open_work = io
+                                    .open_work_bound(authorized.identity().path())
+                                    .unwrap()
+                                    .get();
+                                let read_work = if available && !acquisition_denied {
+                                    2
+                                } else {
+                                    0
+                                };
+                                let limit = before.consumed() + 2 + open_work + read_work;
                                 scope
                                     .store
                                     .tighten_dimension_policy(
-                                        ImportDimension::ResourceGraphWork,
+                                        ImportDimension::WorkUnits,
                                         DimensionPolicy::counter(u64::MAX, limit),
                                     )
                                     .unwrap();
@@ -4329,7 +4337,7 @@ mod tests {
                                 } else {
                                     (
                                         failure,
-                                        ImportDimension::ResourceGraphWork,
+                                        ImportDimension::WorkUnits,
                                         CounterClass::Consumed,
                                         limit + 1,
                                         limit,

@@ -368,7 +368,7 @@ set `normalized`, while supported normalized UV/color/weight/animation values re
 
 After selected buffers are loaded, a single admitted scan of each selected sparse index stream
 rejects duplicates, decreasing order and indices outside the accessor count before decoding.
-This scan borrows source bytes, charges DecodeWork by sparse index count, and polls between
+This scan borrows source bytes, charges WorkUnits by the scanned index bytes, and polls between
 at-most-4096-index chunks. It creates no auxiliary index table. Source-width primitive restart
 checks and semantic value checks then operate on the final accessor values as for dense input.
 
@@ -500,7 +500,7 @@ without a global structural index or an extra GLB BIN copy.
   The JSON slice remains borrowed, so decoded-text admission creates no fictitious live allocation;
   the frame/key scratch, typed tables, nested collections and decoded escaped strings have their
   actual metered owners. GLB BIN bytes remain part of the admitted primary snapshot, with no
-  second full-buffer copy or copy DecodeWork. Selected accessor decoding and encoded-image
+  second full-buffer copy or copy work. Selected accessor decoding and encoded-image
   retention still account for their actual work and storage.
 - A leading UTF-8 BOM is forbidden on the JSON surface. Invalid UTF-8 and BOM evidence use raw
   container-relative offsets: zero-based within a plain `.gltf`, and based at the GLB JSON payload
@@ -521,7 +521,7 @@ without a global structural index or an extra GLB BIN copy.
   `TopologyCells` during decoding. All base attributes, custom U32 values and explicit indices use
   borrowed `GeometryValueSource` descriptors. The checked writer's original operation admits
   bounded source reads and final writes; the eliminated full F32/U32 transport pools and their
-  decode/copy admissions are absent. Sparse qualification retains `DecodeWork`, and influence
+  decode/copy admissions are absent. Sparse qualification retains `WorkUnits`, and influence
   decoding retains its `WorkUnits` and `InfluenceCells` admissions.
 - Source bindings retain immutable buffer spans, checked stored-bound declarations and copied
   interpretation. Fields referencing the same actual Accessor and role reuse that binding;

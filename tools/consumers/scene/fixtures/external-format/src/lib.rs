@@ -238,7 +238,7 @@ impl<'a> Cursor<'a> {
             len as u64,
             context.limits().max_token_bytes as u64,
         )?;
-        context.charge(ImportWorkClass::DecodeWork, len as u64)?;
+        context.charge(ImportWorkClass::WorkUnits, len as u64)?;
         let bytes = self.take(context, len)?;
         std::str::from_utf8(bytes).map_err(|_| {
             context.format_failure(Failure {

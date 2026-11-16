@@ -1874,7 +1874,7 @@ impl<'line> AsciiRow<'line> {
             ctx.charge_batch([
                 (ImportWorkClass::Tokens, self.token_count as u64),
                 (
-                    ImportWorkClass::DecodeWork,
+                    ImportWorkClass::WorkUnits,
                     usize_amount(ctx, token_bytes, "ply-token-bytes")?,
                 ),
             ])?;

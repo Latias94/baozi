@@ -3,7 +3,7 @@
 use super::*;
 
 fn work(exec: &ImportRootExecution<'_, '_>) -> u64 {
-    exec.dimension_state(ImportDimension::ResourceGraphWork)
+    exec.dimension_state(ImportDimension::WorkUnits)
         .unwrap()
         .consumed()
 }
@@ -181,7 +181,7 @@ fn interrupted_local_walk_releases_scratch_without_changing_committed_state() {
                 .live_bytes();
             let start = work(exec);
             exec.tighten_dimension_policy(
-                ImportDimension::ResourceGraphWork,
+                ImportDimension::WorkUnits,
                 DimensionPolicy::counter(start + allowed, start + allowed),
             )
             .unwrap();
@@ -223,7 +223,7 @@ fn late_depth_work_denial_commits_neither_relation_nor_depth_updates() {
         let before = committed(&graph);
         let start = work(exec);
         exec.tighten_dimension_policy(
-            ImportDimension::ResourceGraphWork,
+            ImportDimension::WorkUnits,
             DimensionPolicy::counter(start + 1, start + 1),
         )
         .unwrap();

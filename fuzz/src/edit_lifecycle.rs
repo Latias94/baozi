@@ -470,8 +470,6 @@ fn import_limits() -> ResourceLimits {
     limits.max_data_uri_bytes = 0;
     limits.max_live_bytes = 16 * 1024 * 1024;
     limits.max_work_units = 1_000_000;
-    limits.max_detection_work = 16_384;
-    limits.max_decode_work = 65_536;
     limits.max_decoded_utf8_bytes = MAX_ASSET_BYTES as u64;
     limits.max_line_index_bytes = 64 * 1024;
     limits.max_tokens = 8_192;
@@ -496,7 +494,6 @@ fn import_limits() -> ResourceLimits {
     limits.max_resource_graph_nodes = 4;
     limits.max_resource_graph_relations = 4;
     limits.max_resource_graph_depth = 4;
-    limits.max_resource_graph_work = 4_096;
     limits.max_diagnostics = 16;
     limits.max_attempted_diagnostics = 64;
     limits.max_diagnostic_bytes = 16 * 1024;

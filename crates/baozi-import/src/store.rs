@@ -503,7 +503,7 @@ mod tests {
     fn source_graph_limits_do_not_shrink_canonical_relation_envelopes() {
         let limits = ResourceLimits {
             max_graph_edges: 3,
-            max_graph_work: 7,
+            max_work_units: 7,
             max_graph_depth: 1,
             max_canonical_payload_bytes: 1_024,
             ..ResourceLimits::default()
@@ -1384,18 +1384,18 @@ mod tests {
                     .expect("startup scratch storage remains observable")
                     .live_bytes();
 
-                exec.charge_attempted(ImportDimension::DecodeWork, 2)
+                exec.charge_attempted(ImportDimension::WorkUnits, 2)
                     .expect("the parser admits its exact decode envelope");
                 let reservation = exec
                     .reserve(ImportDimension::ScratchBytes, 8)
                     .expect("metered storage uses the same operation between work charges");
-                exec.charge_consumed(ImportDimension::DecodeWork, 1)
+                exec.charge_consumed(ImportDimension::WorkUnits, 1)
                     .expect("the first completed decode prefix is retained");
-                exec.charge_consumed_batch(&[(ImportDimension::DecodeWork, 1)])
+                exec.charge_consumed_batch(&[(ImportDimension::WorkUnits, 1)])
                     .expect("the final completed prefix is retained");
 
                 let decode = exec
-                    .dimension_state(ImportDimension::DecodeWork)
+                    .dimension_state(ImportDimension::WorkUnits)
                     .expect("decode work remains observable");
                 assert_eq!(decode.attempted(), 2);
                 assert_eq!(decode.consumed(), 2);
@@ -1477,17 +1477,16 @@ mod tests {
         inspect_store_body(|owner| {
             with_root(owner, |exec| {
                 exec.tighten_dimension_policy(
-                    ImportDimension::DetectionWork,
+                    ImportDimension::WorkUnits,
                     DimensionPolicy::counter(3, 2),
                 )
                 .expect("the import execution must tighten its own qualified dimension");
 
                 let mut completed = false;
-                let result =
-                    exec.run_fallible_action([ImportDimension::DetectionWork], [3], || {
-                        completed = true;
-                        Ok::<_, ()>(())
-                    });
+                let result = exec.run_fallible_action([ImportDimension::WorkUnits], [3], || {
+                    completed = true;
+                    Ok::<_, ()>(())
+                });
                 assert!(
                     !completed,
                     "the tightened action budget rejects before execution"
@@ -1496,13 +1495,13 @@ mod tests {
                     result,
                     Err(ImportStoreHostError::Ledger(LedgerCause::LimitExceeded {
                         class: baozi_operation::CounterClass::Consumed,
-                        dimension: ImportDimension::DetectionWork,
+                        dimension: ImportDimension::WorkUnits,
                         value: 3,
                         limit: 2,
                     }))
                 ));
                 let state = exec
-                    .dimension_state(ImportDimension::DetectionWork)
+                    .dimension_state(ImportDimension::WorkUnits)
                     .expect("the tightened dimension must remain observable");
                 assert_eq!(state.attempted(), 3);
                 assert_eq!(state.consumed(), 0);
@@ -1517,13 +1516,13 @@ mod tests {
         inspect_store_body(|owner| {
             with_root(owner, |exec| {
                 exec.tighten_dimension_policy(
-                    ImportDimension::DetectionWork,
+                    ImportDimension::WorkUnits,
                     DimensionPolicy::counter(1, 1),
                 )
                 .expect("the detection policy must tighten before work");
 
                 let cause = exec
-                    .charge_attempted(ImportDimension::DetectionWork, 2)
+                    .charge_attempted(ImportDimension::WorkUnits, 2)
                     .expect_err("the attempted prefix crosses the tightened limit");
                 assert!(matches!(
                     &cause,
@@ -1532,14 +1531,14 @@ mod tests {
                         value,
                         limit,
                         ..
-                    }) if *dimension == ImportDimension::DetectionWork && *value == 2 && *limit == 1
+                    }) if *dimension == ImportDimension::WorkUnits && *value == 2 && *limit == 1
                 ));
 
                 let cause = cause.into_scope_abort_cause();
                 assert!(matches!(
                     cause,
                     ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                        dimension: ImportDimension::DetectionWork,
+                        dimension: ImportDimension::WorkUnits,
                         value: 2,
                         limit: 1,
                         ..

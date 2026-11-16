@@ -360,25 +360,6 @@ fn typed_line_and_token_limits_are_session_owned() {
 }
 
 #[test]
-fn decode_work_is_admitted_before_ascii_reclassification() {
-    let bytes = ascii_triangle("triangle");
-    let mut limits = ResourceLimits::default();
-    limits.max_decode_work = bytes.len() as u64 - 1;
-    let failure = import_bytes_with_limits("decode-limit.stl", bytes.as_bytes(), limits)
-        .expect_err("decode work limit must fail before parser scanning");
-
-    assert!(matches!(
-        failure.cause(),
-        ImportCause::Scope(abort) if matches!(
-            abort.cause(),
-            ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
-                dimension: ImportDimension::DecodeWork, value, limit, ..
-            }) if *value == bytes.len() as u64 && *limit == bytes.len() as u64 - 1
-        )
-    ));
-}
-
-#[test]
 fn face_limit_is_charged_before_geometry_growth() {
     let bytes = ascii_triangle("triangle");
     let mut limits = ResourceLimits::default();

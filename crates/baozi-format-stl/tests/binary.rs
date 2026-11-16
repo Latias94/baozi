@@ -229,22 +229,24 @@ fn materialise_facet_color_uses_materialise_channel_order() -> TestResult {
 }
 
 #[test]
-fn binary_decode_budget_is_exact_and_denies_the_next_batch_before_growth() {
+fn binary_facet_budget_is_exact_and_denies_the_batch_before_growth() {
+    const SOURCE: &str = "binary-envelope.stl";
     let bytes = binary_stl(b"binary", &[BinaryFacet::unit_triangle(); 2]);
     assert_eq!(bytes.len(), 184);
     let mut exact = ResourceLimits::default();
-    exact.max_decode_work = 184;
-    let report = import_bytes_with_limits("binary-exact-envelope.stl", &bytes, exact)
-        .expect("exact binary envelope");
+    exact.max_faces = 2;
+    let report = import_bytes_with_limits(SOURCE, &bytes, exact)
+        .expect("the exact facet budget must admit the complete binary import");
     assert_eq!(report.scene().mesh_count(), 1);
     let mut below = ResourceLimits::default();
-    below.max_decode_work = 183;
-    let failure = import_bytes_with_limits("binary-short-envelope.stl", &bytes, below)
-        .expect_err("one-short binary envelope");
+    below.max_faces = 1;
+    let failure = import_bytes_with_limits(SOURCE, &bytes, below)
+        .expect_err("one face below the batch must fail before growth");
     assert!(
         matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(),
         baozi_import::ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
-            class: baozi_operation::CounterClass::Attempted, dimension: ImportDimension::DecodeWork, value: 184, limit: 183,
+            class: baozi_operation::CounterClass::Attempted,
+            dimension: ImportDimension::Faces, value: 2, limit: 1,
         })))
     );
 }

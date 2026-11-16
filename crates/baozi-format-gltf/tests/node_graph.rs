@@ -127,33 +127,30 @@ fn large_node_and_scene_root_cancellation_preserves_the_original_scene() -> Test
 }
 
 #[test]
-fn graph_work_denial_preserves_first_cause_at_the_exact_live_capacity() -> TestResult<()> {
+fn graph_node_denial_preserves_first_cause_at_the_exact_live_capacity() -> TestResult<()> {
     let scene_count = GRAPH_POLL_INTERVAL;
     let scenes = (0..scene_count)
         .map(|_| r#"{ "nodes": [] }"#)
         .collect::<Vec<_>>()
         .join(", ");
-    let document = graph_document(&format!(r#""scene": 0, "scenes": [{scenes}],"#), "");
+    let document = graph_document(&format!(r#""scene": 0, "scenes": [{scenes}],"#), "{}");
 
     let mut calibration_options = GltfTestOptions::memory();
-    calibration_options.limits.max_graph_work = 0;
-    let (calibration, total_polls) = controlled_graph_result(&document, calibration_options, None)?;
+    calibration_options.limits.max_graph_nodes = 0;
+    let (calibration, total_polls) =
+        controlled_graph_result(&document, calibration_options.clone(), None)?;
     let calibration_failure = expected_error(calibration)?;
-    assert_resource_limit(&calibration_failure, "max_graph_work");
+    assert_resource_limit(&calibration_failure, "max_graph_nodes");
     assert!(total_polls > 1);
 
-    let pre_scene_root_peak = calibration_failure.resource_usage().peak_live_bytes();
+    let pre_graph_peak = calibration_failure.resource_usage().peak_live_bytes();
 
-    let mut options = GltfTestOptions::memory();
-    options.limits.max_graph_work = 0;
-    options.limits.max_live_bytes = pre_scene_root_peak;
+    let mut options = calibration_options;
+    options.limits.max_live_bytes = pre_graph_peak;
     let failure = expected_error(import_graph_result(document, options)?)?;
-    assert_resource_limit(&failure, "max_graph_work");
+    assert_resource_limit(&failure, "max_graph_nodes");
 
-    assert_eq!(
-        failure.resource_usage().peak_live_bytes(),
-        pre_scene_root_peak
-    );
+    assert_eq!(failure.resource_usage().peak_live_bytes(), pre_graph_peak);
     Ok(())
 }
 
@@ -436,7 +433,6 @@ fn accepts_exact_graph_limits_within_canonical_import_stack_budget() -> TestResu
             options.limits.max_graph_nodes = 4;
             options.limits.max_graph_edges = 3;
             options.limits.max_graph_depth = 4;
-            options.limits.max_graph_work = 7;
 
             let _report = import_graph_result(document, options)??;
             Ok(())
@@ -467,14 +463,6 @@ fn rejects_graph_depth_limit_excess() -> TestResult<()> {
     let mut options = GltfTestOptions::memory();
     options.limits.max_graph_depth = 1;
     assert_limit_failure(document, options, "max_graph_depth")
-}
-
-#[test]
-fn rejects_graph_work_limit_excess() -> TestResult<()> {
-    let document = graph_document("", r#"{}"#);
-    let mut options = GltfTestOptions::memory();
-    options.limits.max_graph_work = 0;
-    assert_limit_failure(document, options, "max_graph_work")
 }
 
 #[test]

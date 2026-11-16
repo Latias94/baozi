@@ -451,10 +451,11 @@ fn repeated_registration_reuses_one_resource_identity_and_snapshot() {
         [PRIMARY, MATERIAL, TEXTURE]
     );
     assert_eq!(repeated.scene().profile_resource_count(), 3);
+    assert_eq!(repeated.resources().acquired().len(), 3);
     assert_eq!(
-        repeated.resource_usage().consumed_work(),
-        once.resource_usage().consumed_work(),
-        "registration reuses the acquired snapshot without additional parser work"
+        repeated.resources().requests().len(),
+        once.resources().requests().len(),
+        "registration reuses the snapshot without another dependency request"
     );
 }
 

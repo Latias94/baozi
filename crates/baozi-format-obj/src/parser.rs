@@ -199,7 +199,7 @@ pub(crate) fn scan_token_ranges<'session, 'inv: 'session>(
     while index < line.len() {
         let chunk_end = str_chunk_end(line, index);
         context.charge(
-            ImportWorkClass::DecodeWork,
+            ImportWorkClass::WorkUnits,
             usize_amount(context, chunk_end - index, resource)?,
         )?;
         while index < chunk_end {

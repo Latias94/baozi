@@ -20,6 +20,16 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Current implementation — one Import work allowance, 2026-11-17:**
+The [breaking work-contract simplification](../reviews/2026-11-17-single-import-work-budget.md)
+moves original detector, decoder and graph work into the original WorkUnits,
+removes four independent policies and keeps real quantity/IO/storage bounds.
+It passes 2,911 workspace tests/six skips, 29 docs, strict/consumer/fuzz/fmt and
+512 sanitizer runs. Normal `66336865` has zero qualifying gains/regressions in
+two reversed original32 comparisons. This is a product-interface simplification,
+not the principal small-call repair. Its complete110/RSS/archive qualification
+is pending; the following older source remains the latest complete authority.
+
 **Latest complete source authority — confirmed-format routing, 2026-11-17:**
 Runtime `4491346b`, normal `0041225c`, owns the
 [current complete qualification](../reviews/2026-11-17-confirmed-detection-qualification.md).

@@ -525,7 +525,7 @@ fn append_token_batch<'session, 'input>(
     context.charge_batch([
         (ImportWorkClass::Tokens, tokens.len() as u64),
         (
-            ImportWorkClass::DecodeWork,
+            ImportWorkClass::WorkUnits,
             usize_amount(context, bytes, "obj-token-bytes")?,
         ),
     ])?;

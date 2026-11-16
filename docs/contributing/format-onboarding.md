@@ -82,8 +82,11 @@ the public parser interface.
   the context's fallible `reserve`, `push`, `extend`, `append` and `insert` services.
   The host owns allocation admission and actual capacity reconciliation.
 - Call `charge` or `charge_batch` before processing a bounded source/semantic batch; these are
-  attempted parser-work admissions, not a claim that an unobserved callback completed. Use
-  fixed byte/element chunks and `poll` at bounded frontiers. Actual host IO and canonical work
+  attempted parser-work admissions, not a claim that an unobserved callback completed.
+  Use `ImportWorkClass::WorkUnits` for actual decoding and traversal work; it shares the
+  application's allowance with detector callbacks, host cache/resource traversal and Core.
+  Semantic quantity declarations keep their separate limits and are not execution-work estimates.
+  Use fixed byte/element chunks and `poll` at bounded frontiers. Actual host IO and canonical work
   retain their own completed-work evidence. Parsers do not compose execution lanes, guards,
   parent/child roles, completion arrays or raw storage accounting.
 - Scratch containers and text/source cursors may retain session input, values and storage

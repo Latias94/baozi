@@ -943,40 +943,15 @@ fn sparse_logical_vertex_and_morph_budgets_are_admitted_before_dependency_io() -
 }
 
 #[test]
-fn sparse_index_scan_decode_work_is_admitted_once_for_a_shared_accessor() -> TestResult<()> {
+fn shared_sparse_accessor_preserves_geometry() -> TestResult<()> {
     let (mut document, buffers) = sparse_triangle(5125, false)?;
     let shared = document["meshes"][0]["primitives"][0].clone();
     document["meshes"][0]["primitives"]
         .as_array_mut()
         .unwrap()
         .push(shared);
-    let primary = serde_json::to_vec(&document)?;
-    // Two U32 sparse selectors admit eight bytes once; the sidecar prefix is not scanned.
-    let primary_decode = u64::try_from(primary.len())?;
-    let [base, indices, values] = buffers;
-    let execute = |max_decode_work| {
-        let mut options = sidecar_options();
-        options.limits.max_decode_work = max_decode_work;
-        import_assets_result(
-            SOURCE,
-            [
-                (SOURCE, primary.clone()),
-                (BASE, base.clone()),
-                (INDICES, indices.clone()),
-                (VALUES, values.clone()),
-            ],
-            options,
-        )
-    };
-
-    let (result, diagnostics) = execute(primary_decode + 8 - 1)?;
-    assert!(diagnostics.is_empty());
-    let failure = expected_error(result)?;
-    assert_resource_limit(&failure, "max_decode_work");
-
-    let (result, diagnostics) = execute(primary_decode + 8)?;
-    assert!(diagnostics.is_empty());
-    let actual = result?;
+    // Shared accessors retain the same geometry; independent decode ceilings are retired.
+    let actual = import_sparse(&document, buffers)?;
 
     let (mut dense, binary) = dense_triangle()?;
     let shared = dense["meshes"][0]["primitives"][0].clone();
@@ -1001,7 +976,6 @@ fn sparse_index_rejection_retains_the_validated_index_prefix() -> TestResult<()>
         let first = indices[8..8 + size].to_vec();
         indices[8 + size..8 + 2 * size].copy_from_slice(&first);
         let primary = serde_json::to_vec(&document)?;
-        let _primary_decode = primary.len() as u64;
         let (result, diagnostics) = import_assets_result(
             SOURCE,
             [

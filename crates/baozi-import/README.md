@@ -17,9 +17,14 @@ at most once, and a selected parser failure is terminal. Failure detection evide
 actual completed calls in invocation order; success retains the actual selected outcome.
 `ReadHint::from_source` borrows an `AssetPath` for the synchronous detector call.
 
-`max_work_units` bounds attempted and consumed general import work, including parser-declared
-actions, acquisition, hashing and delegated Core work. Parser `charge` and `charge_batch` admit
-attempted work only; host-owned IO and Core actions record completion at their own boundaries.
+`max_work_units` bounds combined attempted and host-observed work across detection,
+parser-declared decoding/traversal, dependency-cache and resource-graph traversal, acquisition
+and delegated Core work. These activities use one original work row; the former independent
+work-category limits and variants are removed. Semantic quantity limits, such as attribute cells
+or dependency acquisition counts, remain independent and are not summed as execution work.
+Parser `charge` and `charge_batch` admit attempted work only; host-owned IO and Core actions record
+completion at their own boundaries. Counts depend on actual admissions, including randomized cache
+probes; they are observations of an invocation rather than stable per-file costs.
 Scalar callback hosts do not expose an escaping work permit. `max_live_bytes` bounds simultaneously
 live import-owned input, scratch, Scene output and evidence during one invocation. Actual capacity
 is admitted before allocation and checked against that envelope. Unused reservations roll back
@@ -32,7 +37,7 @@ their immutable storage without retaining an operation, control observer or pers
 account. A plan has no retained-result count limit. Multiple completed results can together
 exceed any one invocation's storage budget; aggregate application retention is outside this
 contract. `resource_usage()` retains the invocation/scratch peaks, attempted and host-observed
-completed general work, and the original terminal cause. Parser admissions do not claim that an
+completed work, and the original terminal cause. Parser admissions do not claim that an
 arbitrary parser body completed. No full numerical report is allocated or retained; actual
 dimension/value/limit details remain in typed budget failures.
 

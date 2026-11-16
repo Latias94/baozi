@@ -1214,7 +1214,7 @@ fn charge_work_group(
     exec: &mut ImportRootExecution<'_, '_>,
     amount: u64,
 ) -> Result<(), ResourceGraphError> {
-    let group = [ImportDimension::ResourceGraphWork];
+    let group = [ImportDimension::WorkUnits];
     exec.charge_attempted_group(group, [amount])
         .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
     exec.complete_observed_group(group, [amount])

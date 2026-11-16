@@ -125,7 +125,7 @@ impl<'loan, 'op> DetectionScope<'loan, 'op> {
     /// The work capability is confined to this call: success records the complete chunk and polls
     /// control once more, while an error preserves attempted work without fabricating completion.
     /// The mutable loan prevents a callback from polling or admitting more work on this scope.
-    /// A panic resolves the host-owned numeric frame before reaching registry containment.
+    /// A panic preserves admitted attempts before reaching registry containment.
     pub fn with_work<T>(
         &mut self,
         amount: u64,
@@ -147,7 +147,7 @@ impl<'loan, 'op> DetectionScope<'loan, 'op> {
 
         let result = self
             .exec
-            .run_fallible_action([ImportDimension::DetectionWork], [amount], action)
+            .run_fallible_action([ImportDimension::WorkUnits], [amount], action)
             .map_err(|cause| self.abort_store(cause))?;
 
         match result {
@@ -241,6 +241,104 @@ mod tests {
     }
 
     #[test]
+    fn detector_parser_and_host_actions_share_one_work_allowance() {
+        for maximum in [9, 8] {
+            let limits = ResourceLimits {
+                max_work_units: maximum,
+                ..ResourceLimits::default()
+            };
+            let mut owner = ImportStoreSessionOwner::try_new(
+                ImportOperationControl::default(),
+                try_import_store_plan(&limits).unwrap(),
+            )
+            .unwrap();
+            let terminal = RefCell::new(None);
+            owner
+                .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
+                    let mut scope = DetectionScope::new(exec, &terminal);
+                    scope.with_work(3, || Ok(())).unwrap();
+                    Ok(())
+                })
+                .unwrap();
+            owner
+                .admit_service_work([(ImportDimension::WorkUnits, 4)])
+                .unwrap();
+            let called = Cell::new(false);
+            let result = owner.with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
+                let before = exec.dimension_state(ImportDimension::WorkUnits)?;
+                assert_eq!((before.attempted(), before.consumed()), (7, 3));
+                let result = exec.run_fallible_action([ImportDimension::WorkUnits], [2], || {
+                    called.set(true);
+                    Ok::<_, ()>(())
+                });
+                let after = exec.dimension_state(ImportDimension::WorkUnits)?;
+                assert_eq!(after.attempted(), 9);
+                assert_eq!(after.consumed(), if maximum == 9 { 5 } else { 3 });
+                result?.unwrap();
+                Ok(())
+            });
+            if maximum == 9 {
+                result.unwrap();
+                assert!(called.get());
+            } else {
+                assert!(!called.get());
+                assert!(matches!(
+                    result,
+                    Err(ImportStoreHostError::Ledger(
+                        baozi_operation::LedgerCause::LimitExceeded {
+                            class: baozi_operation::CounterClass::Attempted,
+                            dimension: ImportDimension::WorkUnits,
+                            value: 9,
+                            limit: 8,
+                        }
+                    ))
+                ));
+            }
+            assert!(owner.completed_scene_boundary().is_none());
+            drop(owner.into_finish(ImportParserOutcome::Rejected));
+        }
+    }
+
+    #[test]
+    fn repeated_parser_work_pairs_keep_the_actual_failing_prefix() {
+        let limits = ResourceLimits {
+            max_work_units: 8,
+            ..ResourceLimits::default()
+        };
+        let mut owner = ImportStoreSessionOwner::try_new(
+            ImportOperationControl::default(),
+            try_import_store_plan(&limits).unwrap(),
+        )
+        .unwrap();
+        let terminal = RefCell::new(None);
+        owner
+            .with_root_execution(|exec| -> Result<(), ImportStoreHostError> {
+                let mut scope = DetectionScope::new(exec, &terminal);
+                scope.with_work(2, || Ok(())).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let result = owner.admit_service_work([
+            (ImportDimension::WorkUnits, 3),
+            (ImportDimension::WorkUnits, 4),
+            (ImportDimension::WorkUnits, 1),
+        ]);
+        assert!(matches!(
+            result,
+            Err(ImportStoreHostError::Ledger(
+                baozi_operation::LedgerCause::LimitExceeded {
+                    class: baozi_operation::CounterClass::Attempted,
+                    dimension: ImportDimension::WorkUnits,
+                    value: 9,
+                    limit: 8,
+                }
+            ))
+        ));
+        assert!(owner.completed_scene_boundary().is_none());
+        drop(owner.into_finish(ImportParserOutcome::Rejected));
+    }
+
+    #[test]
     fn detector_callback_fills_admitted_storage_and_error_preserves_only_completed_chunks() {
         let finish = {
             let mut owner = store(ImportOperationControl::default());
@@ -262,7 +360,7 @@ mod tests {
                         })
                         .unwrap();
                     assert_eq!(&*bytes, b"detected");
-                    let state = scope.exec.dimension_state(ImportDimension::DetectionWork)?;
+                    let state = scope.exec.dimension_state(ImportDimension::WorkUnits)?;
                     assert_eq!(state.attempted(), 3);
                     assert_eq!(state.consumed(), 3);
                     scope.with_work(2, || Ok(())).unwrap();
@@ -285,7 +383,7 @@ mod tests {
                         }
                     ));
                     drop(bytes);
-                    let state = exec.dimension_state(ImportDimension::DetectionWork)?;
+                    let state = exec.dimension_state(ImportDimension::WorkUnits)?;
                     assert_eq!(state.attempted(), 10);
                     assert_eq!(state.consumed(), 5);
                     Ok(())
@@ -328,7 +426,7 @@ mod tests {
                             matches!(abort.cause(), ScopeAbortCause::DescriptorContract { code }
                                     if *code == expected)
                         );
-                        let state = exec.dimension_state(ImportDimension::DetectionWork)?;
+                        let state = exec.dimension_state(ImportDimension::WorkUnits)?;
                         assert_eq!(state.attempted(), 0);
                         assert_eq!(state.consumed(), 0);
                         Ok(())
@@ -359,7 +457,7 @@ mod tests {
                             })
                             .is_err()
                     );
-                    let state = scope.exec.dimension_state(ImportDimension::DetectionWork)?;
+                    let state = scope.exec.dimension_state(ImportDimension::WorkUnits)?;
                     assert_eq!(state.attempted(), 2);
                     assert_eq!(state.consumed(), 2);
                     assert!(matches!(
@@ -389,7 +487,7 @@ mod tests {
                         .is_err()
                     );
                     assert!(scope.poll().is_err());
-                    let state = scope.exec.dimension_state(ImportDimension::DetectionWork)?;
+                    let state = scope.exec.dimension_state(ImportDimension::WorkUnits)?;
                     assert_eq!(state.attempted(), 2);
                     assert_eq!(state.consumed(), 0);
                     assert!(scope.into_terminal_abort().is_some());

@@ -214,6 +214,11 @@ fn segmented_corner_projection_document(source_count: usize, segment_count: usiz
         document.push_str(&format!("vt {source} 0\n"));
         document.push_str(&format!("vn 0 0 {}\n", source + 1));
     }
+    // Keep segment text in the same UTF-8 scan windows for both source sizes.
+    const SEGMENT_START: usize = SCAN_CHUNK_BYTES;
+    assert!(document.len() < SEGMENT_START);
+    document.extend(std::iter::repeat_n(' ', SEGMENT_START - document.len() - 1));
+    document.push('\n');
     for segment in 0..segment_count {
         document.push_str(&format!("o segment-{segment}\n"));
         document.push_str("f 1/1/1 2/2/2 3/3/3\n");
@@ -375,7 +380,7 @@ fn primary_qualification_and_line_boundary_scans_poll_in_byte_chunks() -> TestRe
     let line_bytes = document.len();
     let expected_scan_polls =
         document.len().div_ceil(SCAN_CHUNK_BYTES) + line_bytes.div_ceil(SCAN_CHUNK_BYTES);
-    let minimum_decode_work = document
+    let minimum_scan_work = document
         .len()
         .checked_add(line_bytes)
         .expect("small fixture scan work fits usize") as u64;
@@ -398,27 +403,7 @@ fn primary_qualification_and_line_boundary_scans_poll_in_byte_chunks() -> TestRe
         polls.load(Ordering::SeqCst) >= expected_scan_polls,
         "qualification and boundary scanning must poll per {SCAN_CHUNK_BYTES}-byte chunk"
     );
-    let mut decode_limit = ResourceLimits::default();
-    decode_limit.max_records = 0;
-    decode_limit.max_decode_work = minimum_decode_work - 1;
-    let rejected = expected_failure(import_bytes_result(
-        "long-comment.obj",
-        document.as_bytes(),
-        decode_limit,
-    )?);
-    assert!(matches!(
-        rejected.cause(),
-        ImportCause::Scope(abort)
-            if matches!(
-                abort.cause(),
-                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                    dimension: ImportDimension::DecodeWork,
-                    value,
-                    limit,
-                    ..
-                }) if *value >= minimum_decode_work && *limit == minimum_decode_work - 1
-            )
-    ));
+    assert!(failure.resource_usage().attempted_work() >= minimum_scan_work);
     Ok(())
 }
 
@@ -478,7 +463,7 @@ fn primary_ascii_decode_adds_only_chunk_bounded_polls() -> TestResult<()> {
 }
 
 #[test]
-fn decode_admits_bounded_raw_ranges_before_records_cross_the_four_kib_frontier() -> TestResult<()> {
+fn cross_boundary_text_cancellation_precedes_record_admission() -> TestResult<()> {
     let mut prefix = String::from("#\u{e9}\u{1f642}");
     prefix.push_str(&"#".repeat(SCAN_CHUNK_BYTES - 1 - prefix.len()));
     assert_eq!(prefix.len(), SCAN_CHUNK_BYTES - 1);
@@ -505,40 +490,38 @@ fn decode_admits_bounded_raw_ranges_before_records_cross_the_four_kib_frontier()
             calibration_control,
         )?);
         assert_ledger_limit(&calibration, ImportDimension::Records);
-        let raw_bytes = u64::try_from(document.len())?;
         let total_polls = calibration_polls.load(Ordering::SeqCst);
         assert!(total_polls > 0);
 
-        for expected_prefix in [SCAN_CHUNK_BYTES as u64, raw_bytes] {
-            let mut sentinel_limits = limits.clone();
-            sentinel_limits.max_decode_work = expected_prefix - 1;
-            let cancel_on = first_limit_after_cancellation(
-                total_polls,
-                ImportDimension::DecodeWork,
-                expected_prefix,
-                expected_prefix - 1,
-                |cancel_on| {
-                    let (control, _) = controlled_import(Some(cancel_on));
-                    Ok(expected_failure(import_atomic_frontier_document(
-                        document.as_slice(),
-                        sentinel_limits.clone(),
-                        replace_invalid_utf8,
-                        control,
-                    )?))
-                },
-            )?;
-            let (control, polls) = controlled_import(Some(cancel_on));
-            let failure = expected_failure(import_atomic_frontier_document(
-                document.as_slice(),
-                limits.clone(),
-                replace_invalid_utf8,
-                control,
-            )?);
-            assert_cancelled(&failure);
-            assert_eq!(polls.load(Ordering::SeqCst), cancel_on, "{label}");
-            assert!(failure.diagnostics().is_empty(), "{label}");
-            assert!(failure.loss_evidence().is_empty(), "{label}");
-        }
+        // Keep the real UTF-8/CRLF/replacement boundary and cancellation before the first
+        // record. Independent per-decode byte ceilings are no longer an available policy.
+        let record_poll = first_limit_after_cancellation(
+            total_polls,
+            ImportDimension::Records,
+            1,
+            0,
+            |cancel_on| {
+                let (control, _) = controlled_import(Some(cancel_on));
+                Ok(expected_failure(import_atomic_frontier_document(
+                    document.as_slice(),
+                    limits.clone(),
+                    replace_invalid_utf8,
+                    control,
+                )?))
+            },
+        )?;
+        let cancel_on = record_poll - 1;
+        let (control, polls) = controlled_import(Some(cancel_on));
+        let failure = expected_failure(import_atomic_frontier_document(
+            document.as_slice(),
+            limits,
+            replace_invalid_utf8,
+            control,
+        )?);
+        assert_cancelled(&failure);
+        assert_eq!(polls.load(Ordering::SeqCst), cancel_on, "{label}");
+        assert!(failure.diagnostics().is_empty(), "{label}");
+        assert!(failure.loss_evidence().is_empty(), "{label}");
     }
     Ok(())
 }
@@ -601,23 +584,11 @@ fn mtl_qualification_and_line_boundary_scans_charge_byte_chunks() -> TestResult<
         long_polls.load(Ordering::SeqCst) - short_polls.load(Ordering::SeqCst)
             >= extra_scan_chunks * 2
     );
-    limits.max_decode_work = (long_mtl.len() * 2) as u64 - 1;
-    let rejected = expected_failure(import_assets_result(
-        "model.obj",
-        [
-            ("model.obj", obj.as_slice()),
-            ("materials.mtl", long_mtl.as_bytes()),
-        ],
-        limits,
-        true,
-    )?);
-    assert_ledger_limit(&rejected, ImportDimension::DecodeWork);
     Ok(())
 }
 
 #[test]
-fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes() -> TestResult<()>
-{
+fn reused_obj_scan_keeps_comment_cancellation_and_later_record_first_cause() -> TestResult<()> {
     let document = format!(
         "{}o held\nv 0 0 0\n{}#{}\ng skipped",
         " ".repeat(8_192),
@@ -625,27 +596,6 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
         "x".repeat(4_096),
     );
     assert_eq!(document.len(), 16_410);
-    // Qualification, window UTF-8 validation and boundary discovery each admit document bytes.
-    // The first and third records cross windows and retain an actual line-local conversion;
-    // the short second/fourth records borrow their windows. The first two grammar/token scans
-    // add 8_214 bytes before the comment's two 4 KiB grammar admissions.
-    let before_comment_continuation =
-        3 * document.len() as u64 + (8_198 + 8_193) + 8_214 + SCAN_CHUNK_BYTES as u64;
-    let comment_complete = before_comment_continuation + SCAN_CHUNK_BYTES as u64;
-    let mut limited = ResourceLimits::default();
-    limited.max_decode_work = comment_complete - 1;
-    let rejected = expected_failure(import_bytes_result(
-        "reused-comment.obj",
-        document.as_bytes(),
-        limited,
-    )?);
-    assert_ledger_limit_values(
-        &rejected,
-        ImportDimension::DecodeWork,
-        comment_complete,
-        comment_complete - 1,
-    );
-
     let mut limits = ResourceLimits::default();
     limits.max_records = 3;
     limits.max_tokens = 6;
@@ -661,13 +611,10 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
     assert_ledger_limit_values(&calibration, ImportDimension::Records, 4, 3);
     let total_polls = polls.load(Ordering::SeqCst);
     let mut sentinel_limits = limits.clone();
-    sentinel_limits.max_decode_work = before_comment_continuation - 1;
-    let boundary_poll = first_limit_after_cancellation(
-        total_polls,
-        ImportDimension::DecodeWork,
-        before_comment_continuation,
-        before_comment_continuation - 1,
-        |cancel_on| {
+    sentinel_limits.max_records = 2;
+    // The third record is the comment; its quantity cap anchors the next parser poll.
+    let boundary_poll =
+        first_limit_after_cancellation(total_polls, ImportDimension::Records, 3, 2, |cancel_on| {
             let (control, _) = controlled_import(Some(cancel_on));
             Ok(expected_failure(import_assets_result_with_control(
                 "reused-comment.obj",
@@ -676,8 +623,7 @@ fn reused_obj_scan_keeps_later_comment_chunk_admission_and_cancellation_prefixes
                 false,
                 control,
             )?))
-        },
-    )?;
+        })?;
     let (control, cancelled_polls) = controlled_import(Some(boundary_poll));
     let cancelled = expected_failure(import_assets_result_with_control(
         "reused-comment.obj",
@@ -1232,15 +1178,13 @@ fn corner_projection_work_does_not_revalidate_global_sources_per_segment() -> Te
     let few_large = measure(LARGE_SOURCE_COUNT, FEW_SEGMENTS)?;
     let many_small = measure(SMALL_SOURCE_COUNT, MANY_SEGMENTS)?;
     let many_large = measure(LARGE_SOURCE_COUNT, MANY_SEGMENTS)?;
-    let few_source_growth = few_large
-        .checked_sub(few_small)
-        .expect("more source rows must not reduce measured work");
-    let many_source_growth = many_large
-        .checked_sub(many_small)
-        .expect("more source rows must not reduce measured work");
+    // Source rows replace padding, so their total work delta may be negative. Its interaction
+    // with the number of segments still detects revalidating every source for each segment.
+    let few_source_growth = i128::from(few_large) - i128::from(few_small);
+    let many_source_growth = i128::from(many_large) - i128::from(many_small);
 
     assert!(
-        many_source_growth <= few_source_growth.saturating_add(1),
+        many_source_growth <= few_source_growth + 1,
         "global source growth was revalidated per segment: few={few_source_growth}, many={many_source_growth}"
     );
     Ok(())

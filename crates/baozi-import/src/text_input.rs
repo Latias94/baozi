@@ -315,7 +315,7 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
         let mut admitted_end = 0usize;
         if self.raw_offset == 0 {
             admitted_end = 3.min(bytes.len());
-            context.charge(ImportWorkClass::DecodeWork, admitted_end as u64)?;
+            context.charge(ImportWorkClass::WorkUnits, admitted_end as u64)?;
             if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
                 if self.facts.bom_policy == TextBomPolicy::Forbidden {
                     let raw_end = self.absolute_record_end(context, 3)?;
@@ -346,7 +346,7 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
                 admitted_end = offset
                     .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES)
                     .min(scan_end);
-                context.charge(ImportWorkClass::DecodeWork, (admitted_end - offset) as u64)?;
+                context.charge(ImportWorkClass::WorkUnits, (admitted_end - offset) as u64)?;
             }
             let chunk_end = admitted_end.min(scan_end);
             let chunk = &bytes[offset..chunk_end];
@@ -355,7 +355,7 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
                 let next = newline + 1;
                 let newline_len = if bytes[newline] == b'\r' && next < bytes.len() {
                     if next >= admitted_end {
-                        context.charge(ImportWorkClass::DecodeWork, 1)?;
+                        context.charge(ImportWorkClass::WorkUnits, 1)?;
                     }
                     1 + usize::from(bytes[next] == b'\n')
                 } else {
@@ -552,7 +552,7 @@ impl<'input, 'scope> TextInputLines<'input, 'scope> {
         {
             &self.utf8_text[start - self.utf8_start..content_end - self.utf8_start]
         } else {
-            context.charge(ImportWorkClass::DecodeWork, content.len() as u64)?;
+            context.charge(ImportWorkClass::WorkUnits, content.len() as u64)?;
             let text = std::str::from_utf8(content)
                 .map_err(|_| context.descriptor_contract_failure("text-input-line-utf8-invalid"))?;
             context.poll()?;
@@ -619,9 +619,9 @@ impl<'input, 'scope> TextInputLines<'input, 'scope> {
                 next -= 1;
             }
             if start >= self.utf8_start && next <= self.utf8_start + self.utf8_text.len() {
-                context.charge(ImportWorkClass::DecodeWork, (next - start) as u64)?;
+                context.charge(ImportWorkClass::WorkUnits, (next - start) as u64)?;
             } else {
-                context.charge(ImportWorkClass::DecodeWork, (2 * (next - start)) as u64)?;
+                context.charge(ImportWorkClass::WorkUnits, (2 * (next - start)) as u64)?;
                 let text = std::str::from_utf8(&self.text[start..next]).map_err(|_| {
                     context.descriptor_contract_failure("text-input-window-utf8-invalid")
                 })?;
@@ -1279,7 +1279,7 @@ fn qualify_text_input<'session>(
             .saturating_add(TEXT_INPUT_WORK_CHUNK_BYTES)
             .min(bytes.len());
         context.charge(
-            ImportWorkClass::DecodeWork,
+            ImportWorkClass::WorkUnits,
             (next_admitted_end - admitted_end) as u64,
         )?;
         admitted_end = next_admitted_end;
@@ -1344,7 +1344,7 @@ fn build_text_input<'session, 'source>(
                 |_| context.descriptor_contract_failure("text-input-copy-range-invalid"),
             )?;
             copy_valid_text(context, &mut text, bytes, offset, start)?;
-            context.charge(ImportWorkClass::DecodeWork, '\u{fffd}'.len_utf8() as u64)?;
+            context.charge(ImportWorkClass::WorkUnits, '\u{fffd}'.len_utf8() as u64)?;
             text.try_push_str_reserved("\u{fffd}")?;
             offset =
                 usize::try_from(replacement.raw_range.end() - options.raw_base).map_err(|_| {
@@ -1377,7 +1377,7 @@ fn copy_valid_text(
     let mut offset = 0;
     while offset < bytes.len() {
         let chunk_end = text_chunk_end(bytes, offset);
-        context.charge(ImportWorkClass::DecodeWork, (chunk_end - offset) as u64)?;
+        context.charge(ImportWorkClass::WorkUnits, (chunk_end - offset) as u64)?;
         let decoded = std::str::from_utf8(&bytes[offset..chunk_end])
             .map_err(|_| context.descriptor_contract_failure("text-input-copy-utf8-invalid"))?;
         text.try_push_str_reserved(decoded)?;
@@ -2282,12 +2282,21 @@ mod tests {
             limits,
             false,
         );
-        let failure = read_failure(&plan, b"\xef\xbb\xbfabcdefghijklmnopqrstuvwxyz");
-        assert!(
-            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
-                abort.cause(), ScopeAbortCause::ResourceLimit { resource: "test-line", limit: 4 }
-            ))
-        );
+        let mut work = Vec::new();
+        for suffix_len in [26, 32_768] {
+            let mut bytes = b"\xef\xbb\xbf".to_vec();
+            bytes.resize(3 + suffix_len, b'a');
+            let probe = ScanProbeGuard::install(ScanPass::Planning, CancellationToken::new());
+            let failure = read_failure(&plan, &bytes);
+            assert!(
+                matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
+                    abort.cause(), ScopeAbortCause::ResourceLimit { resource: "test-line", limit: 4 }
+                ))
+            );
+            assert!(probe.endpoints().is_empty());
+            work.push(failure.resource_usage().attempted_work());
+        }
+        assert_eq!(work[0], work[1]);
     }
 
     fn collect_lines<'input, 'session>(
@@ -2358,23 +2367,30 @@ mod tests {
 
     #[test]
     fn batch_work_admission_rejects_before_text_scanning() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static PARSER_ENTERED: AtomicBool = AtomicBool::new(false);
         let limits = ResourceLimits {
-            max_decode_work: TEXT_INPUT_WORK_CHUNK_BYTES as u64 - 1,
+            max_work_units: TEXT_INPUT_WORK_CHUNK_BYTES as u64 - 1,
             ..ResourceLimits::default()
         };
         let plan = request(
-            conform_and_discard,
+            |context| {
+                PARSER_ENTERED.store(true, Ordering::Relaxed);
+                conform_and_discard(context)
+            },
             profile(TextBomPolicy::Forbidden, TextLexicalMode::Utf8Document),
             limits,
             false,
         );
         let probe = ScanProbeGuard::install(ScanPass::Planning, CancellationToken::new());
         let failure = read_failure(&plan, &vec![b'a'; 2 * TEXT_INPUT_WORK_CHUNK_BYTES]);
+        assert!(PARSER_ENTERED.load(Ordering::Relaxed));
         assert!(
             matches!(failure.cause(), ImportCause::Scope(abort) if matches!(
                 abort.cause(),
                 ScopeAbortCause::Ledger(baozi_operation::LedgerCause::LimitExceeded {
-                    dimension: ImportDimension::DecodeWork,
+                    dimension: ImportDimension::WorkUnits,
                     class: baozi_operation::CounterClass::Attempted,
                     value,
                     limit,

@@ -132,7 +132,7 @@ pub(crate) fn parse<'input>(
         )));
     };
     context.charge(
-        ImportWorkClass::DecodeWork,
+        ImportWorkClass::WorkUnits,
         usize_amount(context, BINARY_PREAMBLE_BYTES, "stl-binary-preamble")?,
     )?;
     let object_color = materialise_default_color(header);
@@ -145,7 +145,7 @@ pub(crate) fn parse<'input>(
         let vertices = faces * 3;
         context.charge_batch([
             (
-                ImportWorkClass::DecodeWork,
+                ImportWorkClass::WorkUnits,
                 usize_amount(context, faces * FACET_BYTES, "stl-binary-decode")?,
             ),
             (

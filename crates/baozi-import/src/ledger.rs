@@ -141,7 +141,6 @@ pub enum ImportDimension {
     LossEvidenceBytes,
     SourceScopeRecordCount,
     SourceScopeItemCount,
-    DetectionWork,
     WorkUnits,
     Tokens,
     Records,
@@ -151,14 +150,11 @@ pub enum ImportDimension {
     GraphNodes,
     GraphEdges,
     GraphDepth,
-    GraphWork,
     ResourceGraphNodes,
     ResourceGraphRelations,
-    ResourceGraphWork,
     Primitives,
     AttributeStreams,
     Solids,
-    DecodeWork,
     ScratchBytes,
     AttributeCells,
     TopologyCells,
@@ -171,7 +167,7 @@ pub enum ImportDimension {
 }
 
 impl ImportDimension {
-    pub(crate) const ALL: [Self; 43] = [
+    pub(crate) const ALL: [Self; 39] = [
         Self::AssetOpen,
         Self::DependencyReference,
         Self::PrimaryBytes,
@@ -188,7 +184,6 @@ impl ImportDimension {
         Self::LossEvidenceBytes,
         Self::SourceScopeRecordCount,
         Self::SourceScopeItemCount,
-        Self::DetectionWork,
         Self::WorkUnits,
         Self::Tokens,
         Self::Records,
@@ -198,14 +193,11 @@ impl ImportDimension {
         Self::GraphNodes,
         Self::GraphEdges,
         Self::GraphDepth,
-        Self::GraphWork,
         Self::ResourceGraphNodes,
         Self::ResourceGraphRelations,
-        Self::ResourceGraphWork,
         Self::Primitives,
         Self::AttributeStreams,
         Self::Solids,
-        Self::DecodeWork,
         Self::ScratchBytes,
         Self::AttributeCells,
         Self::TopologyCells,
@@ -267,7 +259,6 @@ impl ImportDimension {
             Self::LossEvidenceBytes => bytes(limits.max_loss_evidence_bytes),
             Self::SourceScopeRecordCount => counter(limits.max_source_scope_records),
             Self::SourceScopeItemCount => counter(limits.max_source_scope_items),
-            Self::DetectionWork => counter(limits.max_detection_work),
             Self::WorkUnits => counter(limits.max_work_units),
             Self::Tokens => counter(limits.max_tokens),
             Self::Records => counter(count(limits.max_records)),
@@ -277,14 +268,11 @@ impl ImportDimension {
             Self::GraphNodes => counter(count(limits.max_graph_nodes)),
             Self::GraphEdges => counter(count(limits.max_graph_edges)),
             Self::GraphDepth => counter(count(limits.max_graph_depth)),
-            Self::GraphWork => counter(count(limits.max_graph_work)),
             Self::ResourceGraphNodes => counter(count(limits.max_resource_graph_nodes)),
             Self::ResourceGraphRelations => counter(count(limits.max_resource_graph_relations)),
-            Self::ResourceGraphWork => counter(limits.max_resource_graph_work),
             Self::Primitives => counter(count(limits.max_primitives)),
             Self::AttributeStreams => counter(count(limits.max_total_vertex_attribute_streams)),
             Self::Solids => counter(count(limits.max_solids)),
-            Self::DecodeWork => counter(limits.max_decode_work),
             Self::ScratchBytes => bytes(limits.max_live_bytes),
             Self::AttributeCells => counter(count(limits.max_total_vertex_attribute_cells)),
             Self::TopologyCells => counter(count(limits.max_total_topology_cells)),
@@ -308,6 +296,9 @@ const _: () = {
 
 pub type ImportOperationControl = OperationControl<ImportProgressPhase, ImportProgressUnit>;
 /// Resource observations from the completed import's original invocation.
+///
+/// Work combines detector, parser and host admissions. Actual cache probes can vary between
+/// invocations; these counters are not stable per-file costs or CPU instruction counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportResourceUsage {
     usage: StoreResourceUsage,

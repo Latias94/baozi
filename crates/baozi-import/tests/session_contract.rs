@@ -2329,18 +2329,17 @@ enum OptionalStructuralGraphLimitCase {
     Node,
     Relation,
     Depth,
-    Work,
 }
 
 impl OptionalStructuralGraphLimitCase {
-    const ALL: [Self; 4] = [Self::Node, Self::Relation, Self::Depth, Self::Work];
+    // Traversal work uses the shared operation allowance; these shape limits stay independent.
+    const ALL: [Self; 3] = [Self::Node, Self::Relation, Self::Depth];
 
     const fn source(self) -> &'static str {
         match self {
             Self::Node => "asset.optional-graph-node-limit",
             Self::Relation => "asset.optional-graph-relation-limit",
             Self::Depth => "asset.optional-graph-depth-limit",
-            Self::Work => "asset.optional-graph-work-limit",
         }
     }
 
@@ -2349,7 +2348,6 @@ impl OptionalStructuralGraphLimitCase {
             Self::Node => "dev.baozi.test.optional-graph-node-limit",
             Self::Relation => "dev.baozi.test.optional-graph-relation-limit",
             Self::Depth => "dev.baozi.test.optional-graph-depth-limit",
-            Self::Work => "dev.baozi.test.optional-graph-work-limit",
         }
     }
 
@@ -2358,7 +2356,6 @@ impl OptionalStructuralGraphLimitCase {
             Self::Node => "optional-graph-node-limit",
             Self::Relation => "optional-graph-relation-limit",
             Self::Depth => "optional-graph-depth-limit",
-            Self::Work => "optional-graph-work-limit",
         }
     }
 
@@ -2367,7 +2364,6 @@ impl OptionalStructuralGraphLimitCase {
             Self::Node => limits.max_resource_graph_nodes = 1,
             Self::Relation => limits.max_resource_graph_relations = 0,
             Self::Depth => limits.max_resource_graph_depth = 0,
-            Self::Work => limits.max_resource_graph_work = 0,
         }
     }
 
@@ -2393,15 +2389,6 @@ impl OptionalStructuralGraphLimitCase {
                     resource: "max_resource_graph_depth",
                     limit: 0,
                 }
-            )),
-            Self::Work => assert!(matches!(
-                cause,
-                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                    dimension: ImportDimension::ResourceGraphWork,
-                    value: 1,
-                    limit: 0,
-                    ..
-                })
             )),
         }
     }

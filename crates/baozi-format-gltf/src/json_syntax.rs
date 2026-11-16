@@ -1267,7 +1267,7 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
             .ok_or_else(|| ctx.allocation_failure("gltf-json-scan-offset"))?;
         while end > self.admitted_cursor {
             let len = (self.bytes.len() - self.admitted_cursor).min(SCAN_CHUNK_BYTES);
-            ctx.charge(ImportWorkClass::DecodeWork, to_u64(len))?;
+            ctx.charge(ImportWorkClass::WorkUnits, to_u64(len))?;
             self.admitted_cursor += len;
         }
         self.cursor = end;

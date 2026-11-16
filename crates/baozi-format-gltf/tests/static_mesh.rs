@@ -869,16 +869,41 @@ fn static_document_storage_respects_the_measured_live_memory_limit() -> TestResu
 }
 
 #[test]
-fn data_uri_decode_work_is_budgeted() -> TestResult<()> {
+fn data_uri_import_obeys_the_unified_work_budget() -> TestResult<()> {
     let document = data_uri_gltf();
+    let (report, diagnostics) = import_assets(
+        "scene.gltf",
+        [("scene.gltf", document.clone())],
+        GltfTestOptions::memory(),
+    )?;
+    assert!(diagnostics.is_empty());
+    let required = report.resource_usage().attempted_work();
+    assert!(required > 0);
     let mut options = GltfTestOptions::memory();
-    options.limits.max_decode_work = document.len() as u64;
+    options.limits.max_work_units = required;
+    let (exact, diagnostics) = import_assets(
+        "scene.gltf",
+        [("scene.gltf", document.clone())],
+        options.clone(),
+    )?;
+    assert!(diagnostics.is_empty());
+    assert_eq!(exact.resource_usage().attempted_work(), required);
+    assert_eq!(exact.scene().mesh_count(), report.scene().mesh_count());
+    options.limits.max_work_units = required - 1;
     let (result, diagnostics) =
         import_assets_result("scene.gltf", [("scene.gltf", document)], options)?;
     let error = expected_error(result)?;
 
     assert!(diagnostics.is_empty());
-    assert_resource_limit(&error, "max_decode_work");
+    if let ImportCause::OperationTerminal(terminal) = error.cause() {
+        assert_eq!(
+            terminal.class(),
+            baozi_import::ImportTerminalFailureClass::Ledger
+        );
+    } else {
+        assert_resource_limit(&error, "max_work_units");
+    }
+    assert!(error.resource_usage().attempted_work() >= required);
     Ok(())
 }
 

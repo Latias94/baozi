@@ -808,7 +808,7 @@ fn charge_cache_work(
 ) -> Result<(), ScopeAbortCause> {
     exec.poll()
         .map_err(|cause| cause.into_scope_abort_cause())?;
-    let group = [ImportDimension::ResourceGraphWork];
+    let group = [ImportDimension::WorkUnits];
     exec.charge_attempted_group(group, [amount])
         .map_err(|cause| cause.into_scope_abort_cause())?;
     exec.complete_observed_group(group, [amount])
@@ -1827,9 +1827,7 @@ mod tests {
                                     ),
                                 ))
                             });
-                            let before = exec
-                                .dimension_state(ImportDimension::ResourceGraphWork)
-                                .unwrap();
+                            let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
                             if cancel {
                                 cancel_at.store(
                                     calls.load(Ordering::Acquire) + completed as usize + 1,
@@ -1837,7 +1835,7 @@ mod tests {
                                 );
                             } else {
                                 exec.tighten_dimension_policy(
-                                    ImportDimension::ResourceGraphWork,
+                                    ImportDimension::WorkUnits,
                                     DimensionPolicy::counter(
                                         u64::MAX,
                                         before.consumed() + completed,
@@ -1883,16 +1881,14 @@ mod tests {
                             } else {
                                 assert!(
                                     matches!(result, Err(ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                            dimension: ImportDimension::ResourceGraphWork,
+                            dimension: ImportDimension::WorkUnits,
                             class: CounterClass::Consumed,
                             value,
                             limit,
                         })) if value == before.consumed() + completed + 1 && limit == before.consumed() + completed)
                                 );
                             }
-                            let work = exec
-                                .dimension_state(ImportDimension::ResourceGraphWork)
-                                .unwrap();
+                            let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
                             let charged = completed + u64::from(!cancel);
                             assert_eq!(
                                 work.attempted() - before.attempted(),
@@ -1963,18 +1959,16 @@ mod tests {
                         plan.temporary_envelope_bytes(DependencyCacheStorage::Index)
                             .unwrap(),
                     );
-                    let before = exec
-                        .dimension_state(ImportDimension::ResourceGraphWork)
-                        .unwrap();
+                    let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
                     exec.tighten_dimension_policy(
-                        ImportDimension::ResourceGraphWork,
+                        ImportDimension::WorkUnits,
                         DimensionPolicy::counter(u64::MAX, before.consumed() + quota),
                     )
                     .unwrap();
                     match cache.apply_capacity_plan(exec, plan) {
                         Err(DependencyCacheCapacityError::Work(ScopeAbortCause::Ledger(
                             LedgerCause::LimitExceeded {
-                                dimension: ImportDimension::ResourceGraphWork,
+                                dimension: ImportDimension::WorkUnits,
                                 class: CounterClass::Consumed,
                                 value,
                                 limit,
@@ -2124,17 +2118,15 @@ mod tests {
                 plan.temporary_envelope_bytes(DependencyCacheStorage::Index)
                     .unwrap(),
             );
-            let before = exec
-                .dimension_state(ImportDimension::ResourceGraphWork)
-                .unwrap();
+            let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
             exec.tighten_dimension_policy(
-                ImportDimension::ResourceGraphWork,
+                ImportDimension::WorkUnits,
                 DimensionPolicy::counter(u64::MAX, before.consumed() + 256),
             )
             .unwrap();
             assert!(
                 matches!(cache.apply_capacity_plan(exec, plan), Err(DependencyCacheCapacityError::Work(ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-            dimension: ImportDimension::ResourceGraphWork,
+            dimension: ImportDimension::WorkUnits,
             class: CounterClass::Consumed,
             value,
             limit,
@@ -2353,7 +2345,7 @@ mod tests {
         for completed in [0_u64, 1, 2] {
             with_store_body(ImportOperationControl::default(), |exec| {
                 exec.tighten_dimension_policy(
-                    ImportDimension::ResourceGraphWork,
+                    ImportDimension::WorkUnits,
                     baozi_operation::DimensionPolicy::counter(u64::MAX, completed),
                 )
                 .unwrap();
@@ -2367,25 +2359,23 @@ mod tests {
                         false
                     },
                     || {
-                        exec.charge_attempted(ImportDimension::ResourceGraphWork, 1)
+                        exec.charge_attempted(ImportDimension::WorkUnits, 1)
                             .map_err(|cause| cause.into_scope_abort_cause())?;
-                        exec.charge_consumed(ImportDimension::ResourceGraphWork, 1)
+                        exec.charge_consumed(ImportDimension::WorkUnits, 1)
                             .map_err(|cause| cause.into_scope_abort_cause())
                     },
                 );
                 assert!(matches!(
                     result,
                     Err(ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                        dimension: ImportDimension::ResourceGraphWork,
+                        dimension: ImportDimension::WorkUnits,
                         class: baozi_operation::CounterClass::Consumed,
                         value,
                         limit,
                     })) if value == completed + 1 && limit == completed
                 ));
                 assert_eq!(comparisons, completed);
-                let work = exec
-                    .dimension_state(ImportDimension::ResourceGraphWork)
-                    .unwrap();
+                let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
                 assert_eq!(work.attempted(), completed + 1);
                 // The ledger retains the failing consumed charge before reporting its limit;
                 // before_probe still rejects it before the next slot or candidate is read.

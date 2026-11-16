@@ -444,7 +444,7 @@ fn wide_escaped_keys_preserve_metadata_work_growth_and_cancel_inside_the_scan() 
     assert!(document.len() > 4096);
     assert!(total_polls > 1);
     let mut options = GltfTestOptions::memory();
-    options.limits.max_decode_work = 4096;
+    options.limits.max_decoded_utf8_bytes = 4096;
     let (result, _) = import_assets_result_with_control(
         "wide-keys.gltf",
         [("wide-keys.gltf", document.clone())],
@@ -454,9 +454,9 @@ fn wide_escaped_keys_preserve_metadata_work_growth_and_cancel_inside_the_scan() 
     let calibration = expected_error(result)?;
     assert!(
         matches!(calibration.cause(), ImportCause::Scope(abort)
-    if matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-        dimension: ImportDimension::DecodeWork, value, limit: 4096, ..
-    }) if *value == document.len() as u64)),
+        if matches!(abort.cause(), ScopeAbortCause::ResourceLimit {
+            resource: "gltf-decoded-utf8-bytes", limit: 4096,
+        })),
         "{calibration:?}"
     );
 

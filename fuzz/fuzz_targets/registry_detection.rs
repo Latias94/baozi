@@ -324,7 +324,6 @@ fn resource_limits() -> ResourceLimits {
     limits.max_dependency_references = 0;
     limits.max_live_bytes = 2 * 1024 * 1024;
     limits.max_work_units = 65_536;
-    limits.max_detection_work = 65_536;
     limits.max_canonical_payload_bytes = 1024 * 1024;
     limits
 }

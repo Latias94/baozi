@@ -782,7 +782,7 @@ fn decode_data_uri_payload<'scope, 'uri>(
             .min(expected_chunk);
         ctx.charge_batch([
             (ImportWorkClass::DataUriBytes, to_u64(retained_chunk)),
-            (ImportWorkClass::DecodeWork, to_u64(chunk.len())),
+            (ImportWorkClass::WorkUnits, to_u64(chunk.len())),
         ])?;
         if chunk_index == 0 {
             ctx.reserve(&mut decoded, stored_length)?;
@@ -945,7 +945,7 @@ fn copy_buffer_bytes<'scope>(
         for chunk in source.chunks(BYTE_POLL_INTERVAL) {
             ctx.poll()?;
             {
-                ctx.charge_batch([(ImportWorkClass::DecodeWork, to_u64(chunk.len()))])?;
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, to_u64(chunk.len()))])?;
                 copied.try_extend_from_slice_reserved(chunk)
             }?;
         }
@@ -1894,7 +1894,7 @@ fn collect_scene_roots<'session>(
     ctx.reserve(&mut roots, expected)?;
     for start in (0..expected).step_by(GEOMETRY_POLL_INTERVAL) {
         let count = (expected - start).min(GEOMETRY_POLL_INTERVAL);
-        ctx.charge(ImportWorkClass::GraphWork, to_u64(count))?;
+        ctx.charge(ImportWorkClass::WorkUnits, to_u64(count))?;
         for _ in 0..count {
             let value = values
                 .next()
@@ -3080,7 +3080,7 @@ fn preflight_node_graph<'document, 'scope>(
             {
                 ctx.charge_batch([
                     (ImportWorkClass::GraphNodes, 1),
-                    (ImportWorkClass::GraphWork, 1),
+                    (ImportWorkClass::WorkUnits, 1),
                 ])?;
                 nodes.next()
             };
@@ -3111,7 +3111,7 @@ fn preflight_node_graph<'document, 'scope>(
                 {
                     ctx.charge_batch([
                         (ImportWorkClass::GraphEdges, 1),
-                        (ImportWorkClass::GraphWork, 1),
+                        (ImportWorkClass::WorkUnits, 1),
                     ])?;
                     {
                         if child_indices.len() == child_count {
@@ -3289,7 +3289,7 @@ fn select_and_validate_scene_roots<'scope>(
             ctx.reserve(&mut scene_roots, 1)?;
             ctx.poll()?;
             let root_count = {
-                ctx.charge_batch([(ImportWorkClass::GraphWork, 1)])?;
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
                 scene.nodes().len()
             };
 
@@ -3385,7 +3385,7 @@ fn select_and_validate_scene_roots<'scope>(
                         continue;
                     }
                     {
-                        ctx.charge_batch([(ImportWorkClass::GraphWork, 1)])?;
+                        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
                         {
                             let node_index = base
                                 .checked_add(offset)
