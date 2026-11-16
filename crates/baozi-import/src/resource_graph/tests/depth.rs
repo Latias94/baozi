@@ -20,8 +20,12 @@ fn committed(graph: &ResourceGraph) -> (Vec<u64>, usize, u64) {
 fn already_deeper_target_needs_no_scratch_or_descendant_traversal() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
-        let (mut graph, _, target, _) = shared_depth_prefix(exec, 3);
-        let target = graph.find_node(exec, &target).unwrap().unwrap();
+        let (mut graph, (authority, primary_path), _, target, _) = shared_depth_prefix(exec, 3);
+        let primary_binding = (&authority, &primary_path);
+        let target = graph
+            .find_node(exec, &target, primary_binding)
+            .unwrap()
+            .unwrap();
         assert!(graph.nodes[target].outgoing_count > 0);
         let before = committed(&graph);
         let start = work(exec);
@@ -49,14 +53,11 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let role = DependencyRoleId::new("test.resource").unwrap();
+            let primary_path = AssetPath::new("main.bin").unwrap();
+            let primary_binding = (&authority, &primary_path);
             let mut graph = ResourceGraph::new(&limits);
             graph
-                .bind_primary(
-                    exec,
-                    &authority,
-                    &AssetPath::new("main.bin").unwrap(),
-                    b"primary".len(),
-                )
+                .bind_primary(exec, &primary_path, b"primary".len())
                 .unwrap();
             let target = dependency_identity(&authority, "target.bin");
             let a = dependency_identity(&authority, "a.bin");
@@ -64,23 +65,23 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
             let d = dependency_identity(&authority, "d.bin");
             let c = dependency_identity(&authority, "c.bin");
             let source = dependency_identity(&authority, "source.bin");
-            let t = add_available(&mut graph, exec, 0, &role, &target, b"t");
+            let t = add_available(&mut graph, exec, primary_binding, 0, &role, &target, b"t");
             let (left, right) = if reverse {
-                let right = add_available(&mut graph, exec, t, &role, &b, b"b");
-                let left = add_available(&mut graph, exec, t, &role, &a, b"a");
+                let right = add_available(&mut graph, exec, primary_binding, t, &role, &b, b"b");
+                let left = add_available(&mut graph, exec, primary_binding, t, &role, &a, b"a");
                 (left, right)
             } else {
-                let left = add_available(&mut graph, exec, t, &role, &a, b"a");
-                let right = add_available(&mut graph, exec, t, &role, &b, b"b");
+                let left = add_available(&mut graph, exec, primary_binding, t, &role, &a, b"a");
+                let right = add_available(&mut graph, exec, primary_binding, t, &role, &b, b"b");
                 (left, right)
             };
-            let tail = add_available(&mut graph, exec, left, &role, &c, b"c");
-            let middle = add_available(&mut graph, exec, right, &role, &d, b"d");
+            let tail = add_available(&mut graph, exec, primary_binding, left, &role, &c, b"c");
+            let middle = add_available(&mut graph, exec, primary_binding, right, &role, &d, b"d");
             assert_eq!(
-                add_available(&mut graph, exec, middle, &role, &c, b"c"),
+                add_available(&mut graph, exec, primary_binding, middle, &role, &c, b"c"),
                 tail
             );
-            let s = add_available(&mut graph, exec, 0, &role, &source, b"s");
+            let s = add_available(&mut graph, exec, primary_binding, 0, &role, &source, b"s");
             let before = committed(&graph);
             let plan = graph.plan_existing_target(exec, t, s, 2).unwrap();
             assert_eq!(
@@ -104,7 +105,10 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
                 );
             }
             drop(plan);
-            assert_eq!(add_available(&mut graph, exec, s, &role, &target, b"t"), t);
+            assert_eq!(
+                add_available(&mut graph, exec, primary_binding, s, &role, &target, b"t"),
+                t
+            );
             for (index, depth) in expected {
                 assert_eq!(graph.nodes[index].depth, depth);
             }
@@ -116,9 +120,17 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
             assert_eq!(committed(&graph), before);
             // A new epoch after rejection must ignore the incomplete visitation marks.
             let side = dependency_identity(&authority, "side.bin");
-            let side = add_available(&mut graph, exec, 0, &role, &side, b"side");
+            let side = add_available(&mut graph, exec, primary_binding, 0, &role, &side, b"side");
             let deeper = dependency_identity(&authority, "deeper.bin");
-            let deeper = add_available(&mut graph, exec, side, &role, &deeper, b"deeper");
+            let deeper = add_available(
+                &mut graph,
+                exec,
+                primary_binding,
+                side,
+                &role,
+                &deeper,
+                b"deeper",
+            );
             let retried = graph.plan_existing_target(exec, t, deeper, 3).unwrap();
             assert_eq!(retried.len(), 5);
             assert_eq!(
@@ -131,7 +143,15 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
             );
             drop(retried);
             assert_eq!(
-                add_available(&mut graph, exec, deeper, &role, &target, b"t"),
+                add_available(
+                    &mut graph,
+                    exec,
+                    primary_binding,
+                    deeper,
+                    &role,
+                    &target,
+                    b"t"
+                ),
                 t
             );
             assert_eq!(graph.nodes[tail].depth, 6);
@@ -147,8 +167,13 @@ fn interrupted_local_walk_releases_scratch_without_changing_committed_state() {
     for allowed in [1_u64, 3, 6] {
         let limits = ResourceLimits::default();
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
-            let (mut graph, _, identity, source) = shared_depth_prefix(exec, 3);
-            let target = graph.find_node(exec, &identity).unwrap().unwrap();
+            let (mut graph, (authority, primary_path), _, identity, source) =
+                shared_depth_prefix(exec, 3);
+            let primary_binding = (&authority, &primary_path);
+            let target = graph
+                .find_node(exec, &identity, primary_binding)
+                .unwrap()
+                .unwrap();
             let before = committed(&graph);
             let scratch = exec
                 .dimension_state(ImportDimension::ScratchBytes)
@@ -180,7 +205,9 @@ fn interrupted_local_walk_releases_scratch_without_changing_committed_state() {
 fn late_depth_work_denial_commits_neither_relation_nor_depth_updates() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
-        let (mut graph, role, target, source) = shared_depth_prefix(exec, 3);
+        let (mut graph, (authority, primary_path), role, target, source) =
+            shared_depth_prefix(exec, 3);
+        let primary_binding = (&authority, &primary_path);
         let mut pending = graph
             .begin_relation(
                 exec,
@@ -190,7 +217,9 @@ fn late_depth_work_denial_commits_neither_relation_nor_depth_updates() {
                 target.path().as_str(),
             )
             .unwrap();
-        graph.prepare_target(exec, &mut pending, &target).unwrap();
+        graph
+            .prepare_target(exec, &mut pending, &target, primary_binding)
+            .unwrap();
         let before = committed(&graph);
         let start = work(exec);
         exec.tighten_dimension_policy(
@@ -205,7 +234,8 @@ fn late_depth_work_denial_commits_neither_relation_nor_depth_updates() {
                 pending,
                 cache,
                 snapshot.bytes(),
-                AvailableResourceIdentity::new(&target, target.path(), None)
+                AvailableResourceIdentity::new(&target, target.path(), None),
+                primary_binding,
             ),
             Err(ResourceGraphError::Scope(_))
         ));
@@ -221,14 +251,11 @@ fn rejected_relation_completion_commits_no_new_node_cache_binding_or_links() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let role = DependencyRoleId::new("test.resource").unwrap();
+        let primary_path = AssetPath::new("main.bin").unwrap();
+        let primary_binding = (&authority, &primary_path);
         let mut graph = ResourceGraph::new(&limits);
         graph
-            .bind_primary(
-                exec,
-                &authority,
-                &AssetPath::new("main.bin").unwrap(),
-                b"primary".len(),
-            )
+            .bind_primary(exec, &primary_path, b"primary".len())
             .unwrap();
         let identity = dependency_identity(&authority, "new.bin");
         let mut pending = graph
@@ -240,7 +267,9 @@ fn rejected_relation_completion_commits_no_new_node_cache_binding_or_links() {
                 identity.path().as_str(),
             )
             .unwrap();
-        graph.prepare_target(exec, &mut pending, &identity).unwrap();
+        graph
+            .prepare_target(exec, &mut pending, &identity, primary_binding)
+            .unwrap();
         let (cache, snapshot) = cache_snapshot(&mut graph, exec, &identity, b"new");
         let before = committed(&graph);
         let relations = exec
@@ -257,7 +286,8 @@ fn rejected_relation_completion_commits_no_new_node_cache_binding_or_links() {
                 pending,
                 cache,
                 snapshot.bytes(),
-                AvailableResourceIdentity::new(&identity, identity.path(), None)
+                AvailableResourceIdentity::new(&identity, identity.path(), None),
+                primary_binding,
             ),
             Err(ResourceGraphError::Scope(_))
         ));
@@ -278,21 +308,18 @@ fn prepared_target_rejects_interleaved_commits_that_change_depth_or_create_a_bac
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let role = DependencyRoleId::new("test.resource").unwrap();
+            let primary_path = AssetPath::new("main.bin").unwrap();
+            let primary_binding = (&authority, &primary_path);
             let mut graph = ResourceGraph::new(&limits);
             graph
-                .bind_primary(
-                    exec,
-                    &authority,
-                    &AssetPath::new("main.bin").unwrap(),
-                    b"primary".len(),
-                )
+                .bind_primary(exec, &primary_path, b"primary".len())
                 .unwrap();
             let a = dependency_identity(&authority, "a.bin");
             let b = dependency_identity(&authority, "b.bin");
             let t = dependency_identity(&authority, "target.bin");
-            let source = add_available(&mut graph, exec, 0, &role, &a, b"a");
-            let other = add_available(&mut graph, exec, 0, &role, &b, b"b");
-            add_available(&mut graph, exec, 0, &role, &t, b"target");
+            let source = add_available(&mut graph, exec, primary_binding, 0, &role, &a, b"a");
+            let other = add_available(&mut graph, exec, primary_binding, 0, &role, &b, b"b");
+            add_available(&mut graph, exec, primary_binding, 0, &role, &t, b"target");
             let (identity, bytes) = if back_edge {
                 (&b, b"b".as_slice())
             } else {
@@ -307,9 +334,11 @@ fn prepared_target_rejects_interleaved_commits_that_change_depth_or_create_a_bac
                     identity.path().as_str(),
                 )
                 .unwrap();
-            graph.prepare_target(exec, &mut pending, identity).unwrap();
+            graph
+                .prepare_target(exec, &mut pending, identity, primary_binding)
+                .unwrap();
             let (cache, snapshot) = cache_snapshot(&mut graph, exec, identity, bytes);
-            add_available(&mut graph, exec, other, &role, &a, b"a");
+            add_available(&mut graph, exec, primary_binding, other, &role, &a, b"a");
             let before = committed(&graph);
             assert!(matches!(
                 graph.complete_available(
@@ -317,7 +346,8 @@ fn prepared_target_rejects_interleaved_commits_that_change_depth_or_create_a_bac
                     pending,
                     cache,
                     snapshot.bytes(),
-                    AvailableResourceIdentity::new(identity, identity.path(), None)
+                    AvailableResourceIdentity::new(identity, identity.path(), None),
+                    primary_binding,
                 ),
                 Err(ResourceGraphError::StaleRelation)
             ));
@@ -337,7 +367,9 @@ fn cancellation_after_cached_target_preparation_cannot_commit_the_edge_or_depths
             limits.clone(),
             ImportOperationControl::default().with_cancellation(cancellation.clone()),
             |exec| {
-                let (mut graph, role, target, source) = shared_depth_prefix(exec, 3);
+                let (mut graph, (authority, primary_path), role, target, source) =
+                    shared_depth_prefix(exec, 3);
+                let primary_binding = (&authority, &primary_path);
                 let source = if changes_depth { source } else { 0 };
                 let mut pending = graph
                     .begin_relation(
@@ -348,7 +380,9 @@ fn cancellation_after_cached_target_preparation_cannot_commit_the_edge_or_depths
                         target.path().as_str(),
                     )
                     .unwrap();
-                graph.prepare_target(exec, &mut pending, &target).unwrap();
+                graph
+                    .prepare_target(exec, &mut pending, &target, primary_binding)
+                    .unwrap();
                 let Some(TargetAdmission::Existing { depth_updates, .. }) = &pending.target else {
                     panic!("cached graph target must already exist");
                 };
@@ -362,7 +396,8 @@ fn cancellation_after_cached_target_preparation_cannot_commit_the_edge_or_depths
                         pending,
                         cache,
                         snapshot.bytes(),
-                        AvailableResourceIdentity::new(&target, target.path(), None)
+                        AvailableResourceIdentity::new(&target, target.path(), None),
+                        primary_binding,
                     ),
                     Err(ResourceGraphError::Scope(ScopeAbortCause::Control(_)))
                 ));
@@ -399,8 +434,13 @@ fn cancellation_during_local_depth_walk_releases_its_scratch() {
             at: at.clone(),
         }),
         |exec| {
-            let (mut graph, _, target, source) = shared_depth_prefix(exec, 3);
-            let target = graph.find_node(exec, &target).unwrap().unwrap();
+            let (mut graph, (authority, primary_path), _, target, source) =
+                shared_depth_prefix(exec, 3);
+            let primary_binding = (&authority, &primary_path);
+            let target = graph
+                .find_node(exec, &target, primary_binding)
+                .unwrap()
+                .unwrap();
             let before = committed(&graph);
             let scratch = exec
                 .dimension_state(ImportDimension::ScratchBytes)

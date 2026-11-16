@@ -31,6 +31,18 @@ source. The existing current STL native capture is mapped to all 46 actual code-
 no second capture or runtime change is made for qualification. U9 and the parent goal remain
 active and unachieved.
 
+**Subsequent shared ownership cut, 2026-11-16:** The
+[resource-owner consolidation](../reviews/2026-11-16-primary-resource-owners.md) removes graph
+exact-key/path copies in favor of the original session primary pair and immutable acquisition
+cache bindings, and removes the successful evidence's duplicate source field. Real authority,
+snapshot, byte length, stale/depth/cycle and failure-source duties remain. Workspace 2,884/six
+skips, 29 docs, strict workspace checks and independent consumers pass. Two reversed 32-path
+comparisons record one qualifying gain, OBJ16384 Import, and one qualifying regression, GLB32
+Extract (+1.2500/+1.0830 us). A valid native extraction pair has identical main instructions
+and zero code faults in both; ordinary regression remains unattributed and is retained explicitly
+with the ownership change. No speedup or principal latency repair is claimed. Full qualification
+above still belongs to `66e680f3` until refreshed for the new accepted source.
+
 **Previous complete source authority, 2026-11-16:** The
 [renewed root-cause review](../reviews/2026-11-16-root-reassessment.md) qualifies runtime
 `1beb6119`, ordinary SHA-256 `c09423e7…`, with both complete 110-path rounds, five RSS cases,

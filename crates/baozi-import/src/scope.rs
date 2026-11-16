@@ -1591,6 +1591,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                             normalized.path(),
                             snapshot.stable_identity_schema(),
                         ),
+                        (self.views.primary_authority, self.views.source),
                     )
                     .map_err(|cause| self.abort(cause.into_scope_cause()))?;
                 Ok(DependencyOutcome::available(snapshot))
@@ -1973,7 +1974,12 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
 
         let prepared = match resource_graph.try_borrow_mut() {
             Ok(mut graph) => graph
-                .prepare_target(&mut self.store, &mut pending, authorized.identity())
+                .prepare_target(
+                    &mut self.store,
+                    &mut pending,
+                    authorized.identity(),
+                    (self.views.primary_authority, self.views.source),
+                )
                 .map_err(|cause| cause.into_scope_cause()),
             Err(_) => Err(ScopeAbortCause::DescriptorContract {
                 code: "parse-capability-reentered",
@@ -4139,7 +4145,7 @@ mod tests {
                         .with_root_execution(|host| {
                             graph
                                 .borrow_mut()
-                                .bind_primary(host, &authority, &source, b"primary".len())
+                                .bind_primary(host, &source, b"primary".len())
                                 .unwrap();
                             Ok::<_, ImportStoreHostError>(())
                         })

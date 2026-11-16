@@ -22,10 +22,11 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let primary_path = AssetPath::new("main.bin").unwrap();
+            let primary_binding = (&authority, &primary_path);
             let role = DependencyRoleId::new("test.resource").unwrap();
             let mut graph = ResourceGraph::new(&limits);
             graph
-                .bind_primary(exec, &authority, &primary_path, b"primary".len())
+                .bind_primary(exec, &primary_path, b"primary".len())
                 .unwrap();
             let primary = graph.source_for_primary().unwrap();
             let count = u64::try_from(leaf_count).unwrap();
@@ -87,7 +88,10 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
 
             let before_find = graph_work(exec);
             for identity in &identities {
-                assert_eq!(graph.find_node(exec, identity).unwrap(), None);
+                assert_eq!(
+                    graph.find_node(exec, identity, primary_binding).unwrap(),
+                    None
+                );
             }
             assert_eq!(
                 graph_work(exec) - before_find,
@@ -97,7 +101,15 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
 
             let before_unique = graph_work(exec);
             for identity in &identities {
-                add_available(&mut graph, exec, primary, &role, identity, b"x");
+                add_available(
+                    &mut graph,
+                    exec,
+                    primary_binding,
+                    primary,
+                    &role,
+                    identity,
+                    b"x",
+                );
             }
             let unique_work = graph_work(exec) - before_unique;
             // A nine-byte reference, one relation action, one primary comparison, and one cache
@@ -117,13 +129,24 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
             let last = identities.last().unwrap();
             let last_probes = *probes.last().unwrap();
             let before_lookup = graph_work(exec);
-            let last_node = graph.find_node(exec, last).unwrap().unwrap();
+            let last_node = graph
+                .find_node(exec, last, primary_binding)
+                .unwrap()
+                .unwrap();
             let lookup_work = graph_work(exec) - before_lookup;
             assert_eq!(lookup_work, 1 + last_probes);
             let before_reuse = graph_work(exec);
             for _ in 0..leaf_count {
                 assert_eq!(
-                    add_available(&mut graph, exec, primary, &role, last, b"x"),
+                    add_available(
+                        &mut graph,
+                        exec,
+                        primary_binding,
+                        primary,
+                        &role,
+                        last,
+                        b"x"
+                    ),
                     last_node,
                 );
             }
@@ -197,33 +220,70 @@ fn indexed_node_lookup_requires_an_available_bound_exact_identity() {
         let authority = AuthorityDomain::new();
         let other_authority = AuthorityDomain::new();
         let primary_path = AssetPath::new("main.bin").unwrap();
+        let primary_binding = (&authority, &primary_path);
         let role = DependencyRoleId::new("test.resource").unwrap();
         let mut graph = ResourceGraph::new(&limits);
         graph
-            .bind_primary(exec, &authority, &primary_path, b"primary".len())
+            .bind_primary(exec, &primary_path, b"primary".len())
             .unwrap();
         let primary = graph.source_for_primary().unwrap();
         let primary_identity = dependency_identity(&authority, primary_path.as_str());
         assert_eq!(
-            graph.find_node(exec, &primary_identity).unwrap(),
+            graph
+                .find_node(exec, &primary_identity, primary_binding)
+                .unwrap(),
             Some(primary)
         );
         let other_primary = dependency_identity(&other_authority, primary_path.as_str());
-        assert_eq!(graph.find_node(exec, &other_primary).unwrap(), None);
-        let other_node = add_available(&mut graph, exec, primary, &role, &other_primary, b"x");
+        assert_eq!(
+            graph
+                .find_node(exec, &other_primary, primary_binding)
+                .unwrap(),
+            None
+        );
+        let other_node = add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            primary,
+            &role,
+            &other_primary,
+            b"x",
+        );
         assert_ne!(other_node, primary);
         assert_eq!(
-            graph.find_node(exec, &other_primary).unwrap(),
+            graph
+                .find_node(exec, &other_primary, primary_binding)
+                .unwrap(),
             Some(other_node)
         );
 
         let identity = dependency_identity(&authority, "leaf.bin");
         let (_, snapshot) = cache_snapshot(&mut graph, exec, &identity, b"x");
-        assert_eq!(graph.find_node(exec, &identity).unwrap(), None);
-        let node = add_available(&mut graph, exec, primary, &role, &identity, b"x");
-        assert_eq!(graph.find_node(exec, &identity).unwrap(), Some(node));
+        assert_eq!(
+            graph.find_node(exec, &identity, primary_binding).unwrap(),
+            None
+        );
+        let node = add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            primary,
+            &role,
+            &identity,
+            b"x",
+        );
+        assert_eq!(
+            graph.find_node(exec, &identity, primary_binding).unwrap(),
+            Some(node)
+        );
         let foreign_identity = dependency_identity(&other_authority, identity.path().as_str());
-        assert_eq!(graph.find_node(exec, &foreign_identity).unwrap(), None);
+        assert_eq!(
+            graph
+                .find_node(exec, &foreign_identity, primary_binding)
+                .unwrap(),
+            None
+        );
 
         let resolving = dependency_identity(&authority, "resolving.bin");
         graph.reserve_acquisition_capacity(exec).unwrap();
@@ -234,7 +294,10 @@ fn indexed_node_lookup_requires_an_available_bound_exact_identity() {
                 .begin_acquisition(exec, resolving.try_clone().unwrap(), identity_reservation,)
                 .unwrap()
         );
-        assert_eq!(graph.find_node(exec, &resolving).unwrap(), None);
+        assert_eq!(
+            graph.find_node(exec, &resolving, primary_binding).unwrap(),
+            None
+        );
         assert!(matches!(
             graph.acquisition_state(exec, &resolving).unwrap(),
             Some(ResourceAcquisitionState::Resolving)
@@ -250,7 +313,10 @@ fn indexed_node_lookup_requires_an_available_bound_exact_identity() {
                 None,
             )
             .unwrap();
-        assert_eq!(graph.find_node(exec, &resolving).unwrap(), None);
+        assert_eq!(
+            graph.find_node(exec, &resolving, primary_binding).unwrap(),
+            None
+        );
         assert!(matches!(
             graph.acquisition_state(exec, &resolving).unwrap(),
             Some(ResourceAcquisitionState::Failed { .. })
@@ -266,15 +332,24 @@ fn abandoned_cache_slot_reuse_binds_only_the_new_available_identity() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let primary_path = AssetPath::new("main.bin").unwrap();
+        let primary_binding = (&authority, &primary_path);
         let role = DependencyRoleId::new("test.resource").unwrap();
         let mut graph = ResourceGraph::new(&limits);
         graph
-            .bind_primary(exec, &authority, &primary_path, b"primary".len())
+            .bind_primary(exec, &primary_path, b"primary".len())
             .unwrap();
         let primary = graph.source_for_primary().unwrap();
         let anchor = dependency_identity(&authority, "anchor.bin");
         let (anchor_cache, snapshot) = cache_snapshot(&mut graph, exec, &anchor, b"x");
-        let anchor_node = add_available(&mut graph, exec, primary, &role, &anchor, b"x");
+        let anchor_node = add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            primary,
+            &role,
+            &anchor,
+            b"x",
+        );
         let abandoned = dependency_identity(&authority, "abandoned.bin");
         graph.reserve_acquisition_capacity(exec).unwrap();
         let identity_reservation =
@@ -290,10 +365,16 @@ fn abandoned_cache_slot_reuse_binds_only_the_new_available_identity() {
             .unwrap()
             .unwrap();
         assert_ne!(abandoned_slot, anchor_cache);
-        assert_eq!(graph.find_node(exec, &abandoned).unwrap(), None);
+        assert_eq!(
+            graph.find_node(exec, &abandoned, primary_binding).unwrap(),
+            None
+        );
         graph.abandon_acquisition(exec, &abandoned).unwrap();
         assert!(graph.acquisition_state(exec, &abandoned).unwrap().is_none());
-        assert_eq!(graph.find_node(exec, &abandoned).unwrap(), None);
+        assert_eq!(
+            graph.find_node(exec, &abandoned, primary_binding).unwrap(),
+            None
+        );
         assert!(graph.source_for_cache(abandoned_slot).is_err());
 
         let replacement = dependency_identity(&authority, "replacement.bin");
@@ -310,22 +391,43 @@ fn abandoned_cache_slot_reuse_binds_only_the_new_available_identity() {
             .unwrap();
         assert_eq!(replacement_slot, abandoned_slot);
         assert_eq!(graph.origin_identity(replacement_slot), Some(&replacement));
-        assert_eq!(graph.find_node(exec, &replacement).unwrap(), None);
+        assert_eq!(
+            graph
+                .find_node(exec, &replacement, primary_binding)
+                .unwrap(),
+            None
+        );
         assert!(graph.source_for_cache(replacement_slot).is_err());
-        let replacement_node = add_available(&mut graph, exec, primary, &role, &replacement, b"x");
+        let replacement_node = add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            primary,
+            &role,
+            &replacement,
+            b"x",
+        );
         assert_ne!(replacement_node, anchor_node);
         assert_eq!(
             graph.source_for_cache(replacement_slot).unwrap(),
             replacement_node
         );
         assert_eq!(
-            graph.find_node(exec, &replacement).unwrap(),
+            graph
+                .find_node(exec, &replacement, primary_binding)
+                .unwrap(),
             Some(replacement_node)
         );
-        assert_eq!(graph.find_node(exec, &abandoned).unwrap(), None);
+        assert_eq!(
+            graph.find_node(exec, &abandoned, primary_binding).unwrap(),
+            None
+        );
         assert!(graph.acquisition_state(exec, &abandoned).unwrap().is_none());
         assert_eq!(graph.source_for_cache(anchor_cache).unwrap(), anchor_node);
-        assert_eq!(graph.find_node(exec, &anchor).unwrap(), Some(anchor_node));
+        assert_eq!(
+            graph.find_node(exec, &anchor, primary_binding).unwrap(),
+            Some(anchor_node)
+        );
         graph.seal(exec).unwrap();
         let observations = graph.take_resources().unwrap();
         assert_eq!(observations.acquired().len(), 3);
@@ -362,12 +464,7 @@ fn acquisition_operations_observe_cancellation_before_the_next_probe() {
             let authority = AuthorityDomain::new();
             let mut graph = ResourceGraph::new(&limits);
             graph
-                .bind_primary(
-                    exec,
-                    &authority,
-                    &AssetPath::new("main.bin").unwrap(),
-                    b"primary".len(),
-                )
+                .bind_primary(exec, &AssetPath::new("main.bin").unwrap(), b"primary".len())
                 .unwrap();
             let anchor = dependency_identity(&authority, "anchor.bin");
             let (_, snapshot) = cache_snapshot(&mut graph, exec, &anchor, b"x");

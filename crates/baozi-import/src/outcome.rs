@@ -222,7 +222,6 @@ pub struct ImportReport {
 #[must_use = "import evidence retains the successful publication and resource observations"]
 pub struct ImportEvidence {
     scene_generation: SceneGenerationId,
-    source: AssetPath,
     format: Arc<FormatDescriptor>,
     selected_detection: DetectionEvidence,
     diagnostics: RetainedDiagnostics,
@@ -237,7 +236,6 @@ pub struct ImportEvidence {
 
 pub(crate) struct ImportReportParts {
     pub scene: ValidatedScene,
-    pub source: AssetPath,
     pub format: Arc<FormatDescriptor>,
     pub detection: AccountedVec<DetectionEvidence>,
     pub diagnostics: RetainedDiagnostics,
@@ -262,7 +260,6 @@ impl ImportReport {
             scene: parts.scene,
             evidence: ImportEvidence {
                 scene_generation,
-                source: parts.source,
                 format: parts.format,
                 selected_detection,
                 diagnostics: parts.diagnostics,
@@ -291,7 +288,7 @@ impl ImportReport {
         (self.scene, self.evidence)
     }
 
-    pub const fn source(&self) -> &AssetPath {
+    pub fn source(&self) -> &AssetPath {
         self.evidence.source()
     }
 
@@ -348,9 +345,13 @@ impl ImportEvidence {
         self.scene_generation == scene.generation()
     }
 
-    /// Returns the primary source identity retained by the import session.
-    pub const fn source(&self) -> &AssetPath {
-        &self.source
+    /// Returns the primary source identity retained by this evidence's resource observations.
+    pub fn source(&self) -> &AssetPath {
+        self.resources
+            .resource(self.resources.primary())
+            .expect("successful observations retain their primary acquisition")
+            .identity()
+            .value()
     }
 
     /// Returns the selected format descriptor.
@@ -418,7 +419,7 @@ impl fmt::Debug for ImportEvidence {
         formatter
             .debug_struct("ImportEvidence")
             .field("scene_generation", &self.scene_generation)
-            .field("source", &self.source)
+            .field("source", &self.source())
             .field("format", &self.format.id())
             .field("selected_detection", &self.selected_detection)
             .field("diagnostics", &self.diagnostics)

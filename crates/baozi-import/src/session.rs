@@ -399,7 +399,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                     .as_mut()
                     .expect("session is active")
                     .get_mut()
-                    .bind_primary(exec, &expected_domain, &self.data.source, snapshot.len())
+                    .bind_primary(exec, &self.data.source, snapshot.len())
                     .map_err(|cause| cause.into_scope_cause())
             })
             .map_err(Self::scope_cause)?;
@@ -451,7 +451,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                     .as_mut()
                     .expect("session is active")
                     .get_mut()
-                    .bind_primary(exec, &primary_authority, &self.data.source, bytes.len())
+                    .bind_primary(exec, &self.data.source, bytes.len())
                     .map_err(|cause| cause.into_scope_cause())
             })
             .map_err(Self::scope_cause)?;
@@ -1029,9 +1029,9 @@ impl ImportSessionData<'_> {
                     loss_evidence,
                     source_scope_record,
                 } = staging;
+                drop(source);
                 Ok(ImportReport::from_parts(ImportReportParts {
                     scene,
-                    source,
                     format,
                     detection,
                     diagnostics,

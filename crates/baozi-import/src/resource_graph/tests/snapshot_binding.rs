@@ -18,15 +18,12 @@ impl CancellationSignal for CancelOnPoll {
 fn primary_binding_records_length_without_scanning_payload() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
-        let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
         let bytes = vec![23; 2 * (16 * 1024) + 17];
         let mut graph = ResourceGraph::new(&limits);
 
         let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
-        graph
-            .bind_primary(exec, &authority, &path, bytes.len())
-            .unwrap();
+        graph.bind_primary(exec, &path, bytes.len()).unwrap();
         let before_sealing = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
         // Binding records the actual byte length without inspecting the immutable payload.
         assert_eq!(before_sealing.attempted() - before.attempted(), 0);
@@ -47,7 +44,6 @@ fn cancelled_primary_binding_does_not_publish_a_partial_node() {
         cancel_at: Arc::clone(&cancel_at),
     });
     with_store_body(limits.clone(), control, |exec| {
-        let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
         let bytes = vec![29; 2 * (16 * 1024) + 17];
         let mut graph = ResourceGraph::new(&limits);
@@ -62,7 +58,7 @@ fn cancelled_primary_binding_does_not_publish_a_partial_node() {
         cancel_at.store(polls_before + 2, Ordering::Release);
 
         assert!(matches!(
-            graph.bind_primary(exec, &authority, &path, bytes.len()),
+            graph.bind_primary(exec, &path, bytes.len()),
             Err(ResourceGraphError::Scope(ScopeAbortCause::Control(
                 ControlCause::Cancelled { .. }
             )))
@@ -95,11 +91,12 @@ fn cancellation_before_first_dependency_publication_keeps_node_relation_and_cach
         with_store_body(limits.clone(), control, |exec| {
             let authority = AuthorityDomain::new();
             let path = AssetPath::new("primary.bin").unwrap();
+            let primary_binding = (&authority, &path);
             let identity = dependency_identity(&authority, "dependency.bin");
             let role = DependencyRoleId::new("test.resource").unwrap();
             let bytes = vec![41; 32 * 1024 + 17];
             let mut graph = ResourceGraph::new(&limits);
-            graph.bind_primary(exec, &authority, &path, 0).unwrap();
+            graph.bind_primary(exec, &path, 0).unwrap();
             let primary = graph.source_for_primary().unwrap();
             let (cache_index, snapshot) = cache_snapshot(&mut graph, exec, &identity, &bytes);
             let mut pending = graph
@@ -111,7 +108,9 @@ fn cancellation_before_first_dependency_publication_keeps_node_relation_and_cach
                     "dependency.bin",
                 )
                 .unwrap();
-            graph.prepare_target(exec, &mut pending, &identity).unwrap();
+            graph
+                .prepare_target(exec, &mut pending, &identity, primary_binding)
+                .unwrap();
             assert!(matches!(pending.target, Some(TargetAdmission::New { .. })));
             let before = calls.load(Ordering::Acquire);
             if let Some(offset) = cancel_after {
@@ -123,6 +122,7 @@ fn cancellation_before_first_dependency_publication_keeps_node_relation_and_cach
                 cache_index,
                 snapshot.bytes(),
                 AvailableResourceIdentity::new(&identity, identity.path(), None),
+                primary_binding,
             );
             completion_polls = calls.load(Ordering::Acquire) - before;
             if cancel_after.is_some() {
@@ -160,13 +160,12 @@ fn repeated_available_references_reuse_one_immutable_snapshot() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
+        let primary_binding = (&authority, &path);
         let identity = dependency_identity(&authority, "shared.bin");
         let role = DependencyRoleId::new("test.resource").unwrap();
         let bytes = vec![31; 2 * (16 * 1024) + 17];
         let mut graph = ResourceGraph::new(&limits);
-        graph
-            .bind_primary(exec, &authority, &path, b"primary".len())
-            .unwrap();
+        graph.bind_primary(exec, &path, b"primary".len()).unwrap();
         let primary = graph.source_for_primary().unwrap();
         let (cache_index, snapshot) = cache_snapshot(&mut graph, exec, &identity, &bytes);
         let before_reuse = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
@@ -181,7 +180,15 @@ fn repeated_available_references_reuse_one_immutable_snapshot() {
         )
         .unwrap();
 
-        let node = add_available(&mut graph, exec, primary, &role, &identity, &bytes);
+        let node = add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            primary,
+            &role,
+            &identity,
+            &bytes,
+        );
         for _ in 1..128 {
             let Some(ResourceAcquisitionState::Available {
                 cache_index: reused_index,
@@ -194,7 +201,15 @@ fn repeated_available_references_reuse_one_immutable_snapshot() {
             assert_eq!(reused_index, cache_index);
             assert!(Arc::ptr_eq(&snapshot, &reused));
             assert_eq!(
-                add_available(&mut graph, exec, primary, &role, &identity, reused.bytes()),
+                add_available(
+                    &mut graph,
+                    exec,
+                    primary_binding,
+                    primary,
+                    &role,
+                    &identity,
+                    reused.bytes()
+                ),
                 node
             );
         }
@@ -228,14 +243,13 @@ fn shared_snapshot_keeps_distinct_authority_qualified_cache_entries() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
+        let primary_binding = (&authority, &path);
         let identity = dependency_identity(&authority, "first.bin");
         let alias = dependency_identity(&authority, "alias.bin");
         let role = DependencyRoleId::new("test.resource").unwrap();
         let bytes = vec![37; (16 * 1024) + 17];
         let mut graph = ResourceGraph::new(&limits);
-        graph
-            .bind_primary(exec, &authority, &path, b"".len())
-            .unwrap();
+        graph.bind_primary(exec, &path, b"".len()).unwrap();
         let primary = graph.source_for_primary().unwrap();
         let (_, snapshot) = cache_snapshot(&mut graph, exec, &identity, &bytes);
         let before_reuse = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
@@ -250,7 +264,15 @@ fn shared_snapshot_keeps_distinct_authority_qualified_cache_entries() {
         )
         .unwrap();
         // Distinct cache identities may refer to the same immutable payload owner.
-        let first = add_available(&mut graph, exec, primary, &role, &identity, &bytes);
+        let first = add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            primary,
+            &role,
+            &identity,
+            &bytes,
+        );
         graph.reserve_acquisition_capacity(exec).unwrap();
         let identity_reservation =
             reserve_graph_storage(exec, alias.path().as_str().len() as u64).unwrap();
@@ -262,7 +284,15 @@ fn shared_snapshot_keeps_distinct_authority_qualified_cache_entries() {
         graph
             .complete_acquisition(exec, &alias, Arc::clone(&snapshot), None)
             .unwrap();
-        let second = add_available(&mut graph, exec, primary, &role, &alias, &bytes);
+        let second = add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            primary,
+            &role,
+            &alias,
+            &bytes,
+        );
 
         assert_ne!(first, second);
         assert_eq!(
@@ -278,23 +308,45 @@ fn shared_snapshot_keeps_distinct_authority_qualified_cache_entries() {
 }
 
 #[test]
-fn available_reference_rejects_cache_index_and_byte_owner_mismatches() {
-    for mismatch in ["index", "owner", "slice"] {
+fn available_reference_rejects_cache_snapshot_and_existing_target_mismatches() {
+    for mismatch in ["index", "owner", "slice", "target", "length", "primary"] {
         let limits = ResourceLimits::default();
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let path = AssetPath::new("primary.bin").unwrap();
+            let primary_binding = (&authority, &path);
             let identity = dependency_identity(&authority, "dependency.bin");
             let other_identity = dependency_identity(&authority, "other.bin");
             let role = DependencyRoleId::new("test.resource").unwrap();
             let mut graph = ResourceGraph::new(&limits);
-            graph
-                .bind_primary(exec, &authority, &path, b"".len())
-                .unwrap();
+            graph.bind_primary(exec, &path, b"same".len()).unwrap();
             let primary = graph.source_for_primary().unwrap();
             let (cache_index, snapshot) = cache_snapshot(&mut graph, exec, &identity, b"same");
             let (other_index, other_snapshot) =
                 cache_snapshot(&mut graph, exec, &other_identity, b"same");
+            let existing = if matches!(mismatch, "target" | "length") {
+                let target = add_available(
+                    &mut graph,
+                    exec,
+                    primary_binding,
+                    primary,
+                    &role,
+                    &identity,
+                    b"same",
+                );
+                let other = add_available(
+                    &mut graph,
+                    exec,
+                    primary_binding,
+                    primary,
+                    &role,
+                    &other_identity,
+                    b"same",
+                );
+                Some((target, other))
+            } else {
+                None
+            };
             let mut pending = graph
                 .begin_relation(
                     exec,
@@ -304,14 +356,38 @@ fn available_reference_rejects_cache_index_and_byte_owner_mismatches() {
                     "dependency.bin",
                 )
                 .unwrap();
-            graph.prepare_target(exec, &mut pending, &identity).unwrap();
+            graph
+                .prepare_target(exec, &mut pending, &identity, primary_binding)
+                .unwrap();
+            match mismatch {
+                "target" => {
+                    let Some(TargetAdmission::Existing { index, .. }) = &mut pending.target else {
+                        panic!("the cached dependency must bind an existing target");
+                    };
+                    *index = existing.unwrap().1;
+                }
+                "length" => {
+                    graph.nodes[existing.unwrap().0].observation.byte_length += 1;
+                }
+                "primary" => {
+                    pending.target = Some(TargetAdmission::Existing {
+                        index: primary,
+                        depth_updates: AccountedVec::new(),
+                    });
+                }
+                _ => {}
+            }
             let (index, bytes) = match mismatch {
                 "index" => (other_index, snapshot.bytes()),
                 "owner" => (cache_index, other_snapshot.bytes()),
                 "slice" => (cache_index, &snapshot.bytes()[..3]),
+                "target" | "length" | "primary" => (cache_index, snapshot.bytes()),
                 _ => unreachable!(),
             };
 
+            let node_count = graph.nodes.len();
+            let relation_count = graph.relation_count;
+            let cache_binding = graph.source_for_cache(cache_index).ok();
             let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
             assert!(
                 matches!(
@@ -321,13 +397,15 @@ fn available_reference_rejects_cache_index_and_byte_owner_mismatches() {
                         index,
                         bytes,
                         AvailableResourceIdentity::new(&identity, identity.path(), None),
+                        primary_binding,
                     ),
                     Err(ResourceGraphError::IdentityMismatch)
                 ),
                 "{mismatch}"
             );
-            assert_eq!(graph.nodes.len(), 1);
-            assert_eq!(graph.relation_count, 0);
+            assert_eq!(graph.nodes.len(), node_count);
+            assert_eq!(graph.relation_count, relation_count);
+            assert_eq!(graph.source_for_cache(cache_index).ok(), cache_binding);
             let work = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
             assert_eq!(work.attempted() - before.attempted(), 0);
             assert_eq!(work.consumed() - before.consumed(), 0);
@@ -341,17 +419,24 @@ fn cached_snapshot_reuse_preserves_content_and_cycle_guards() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
+        let primary_binding = (&authority, &path);
         let primary_identity =
             DependencyIdentity::new(authority.clone(), path.try_clone().unwrap());
         let identity = dependency_identity(&authority, "dependency.bin");
         let role = DependencyRoleId::new("test.resource").unwrap();
         let bytes = vec![47; (16 * 1024) + 17];
         let mut graph = ResourceGraph::new(&limits);
-        graph
-            .bind_primary(exec, &authority, &path, b"".len())
-            .unwrap();
+        graph.bind_primary(exec, &path, b"".len()).unwrap();
         let primary = graph.source_for_primary().unwrap();
-        let dependency = add_available(&mut graph, exec, primary, &role, &identity, &bytes);
+        let dependency = add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            primary,
+            &role,
+            &identity,
+            &bytes,
+        );
         let mut cycle = graph
             .begin_relation(
                 exec,
@@ -362,7 +447,7 @@ fn cached_snapshot_reuse_preserves_content_and_cycle_guards() {
             )
             .unwrap();
         assert!(matches!(
-            graph.prepare_target(exec, &mut cycle, &primary_identity),
+            graph.prepare_target(exec, &mut cycle, &primary_identity, primary_binding),
             Err(ResourceGraphError::Cycle)
         ));
 
@@ -375,7 +460,9 @@ fn cached_snapshot_reuse_preserves_content_and_cycle_guards() {
                 "dependency.bin",
             )
             .unwrap();
-        graph.prepare_target(exec, &mut pending, &identity).unwrap();
+        graph
+            .prepare_target(exec, &mut pending, &identity, primary_binding)
+            .unwrap();
         let (cache_index, snapshot) = cache_snapshot(&mut graph, exec, &identity, &bytes);
         let before = exec.dimension_state(ImportDimension::WorkUnits).unwrap();
         // Completing the cached relationship needs only bounded metadata work.
@@ -395,6 +482,7 @@ fn cached_snapshot_reuse_preserves_content_and_cycle_guards() {
                 cache_index,
                 snapshot.bytes(),
                 AvailableResourceIdentity::new(&identity, identity.path(), None),
+                primary_binding,
             )
             .unwrap();
         assert_eq!(graph.nodes.len(), 2);

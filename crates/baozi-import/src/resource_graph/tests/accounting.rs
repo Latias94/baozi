@@ -14,13 +14,22 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
         ))
         .unwrap();
         let authority = AuthorityDomain::new();
+        let primary_binding = (&authority, &source);
         let mut graph = ResourceGraph::new(&limits);
         graph
-            .bind_primary(exec, &authority, &source, b"immutable-primary".len())
+            .bind_primary(exec, &source, b"immutable-primary".len())
             .unwrap();
         let role = DependencyRoleId::new("test.resource").unwrap();
         let dependency = dependency_identity(&authority, "models/dependency.bin");
-        add_available(&mut graph, exec, 0, &role, &dependency, b"dependency");
+        add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            0,
+            &role,
+            &dependency,
+            b"dependency",
+        );
         let unavailable = dependency_identity(&authority, "models/missing.bin");
         let mut pending = graph
             .begin_relation(
@@ -149,18 +158,23 @@ fn denied_output_capacity_does_not_consume_observation_payloads() {
         let limits = ResourceLimits::default();
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
+            let primary_path = AssetPath::new("primary.bin").unwrap();
+            let primary_binding = (&authority, &primary_path);
             let mut graph = ResourceGraph::new(&limits);
             graph
-                .bind_primary(
-                    exec,
-                    &authority,
-                    &AssetPath::new("primary.bin").unwrap(),
-                    b"primary".len(),
-                )
+                .bind_primary(exec, &primary_path, b"primary".len())
                 .unwrap();
             let role = DependencyRoleId::new("test.resource").unwrap();
             let identity = dependency_identity(&authority, "dependency.bin");
-            add_available(&mut graph, exec, 0, &role, &identity, b"dependency");
+            add_available(
+                &mut graph,
+                exec,
+                primary_binding,
+                0,
+                &role,
+                &identity,
+                b"dependency",
+            );
             let primary_backing = graph.nodes[0]
                 .observation
                 .identity
@@ -248,18 +262,23 @@ fn incomplete_request_does_not_consume_observation_payloads() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
+        let primary_path = AssetPath::new("primary.bin").unwrap();
+        let primary_binding = (&authority, &primary_path);
         let mut graph = ResourceGraph::new(&limits);
         graph
-            .bind_primary(
-                exec,
-                &authority,
-                &AssetPath::new("primary.bin").unwrap(),
-                b"primary".len(),
-            )
+            .bind_primary(exec, &primary_path, b"primary".len())
             .unwrap();
         let role = DependencyRoleId::new("test.resource").unwrap();
         let identity = dependency_identity(&authority, "dependency.bin");
-        add_available(&mut graph, exec, 0, &role, &identity, b"dependency");
+        add_available(
+            &mut graph,
+            exec,
+            primary_binding,
+            0,
+            &role,
+            &identity,
+            b"dependency",
+        );
         let pending = graph
             .begin_relation(
                 exec,
@@ -369,34 +388,28 @@ fn long_observations_identity_is_admitted_before_its_path_is_cloned() {
 }
 
 #[test]
-fn graph_path_capacity_stays_charged_until_its_owner_drops() {
+fn public_identity_capacity_stays_charged_until_its_owner_drops() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let baseline = exec
             .dimension_state(ImportDimension::ScratchBytes)
             .unwrap()
             .live_bytes();
-        let authority = AuthorityDomain::new();
         let path = AssetPath::new("models/primary.asset").unwrap();
         let mut graph = ResourceGraph::new(&limits);
-        graph
-            .bind_primary(exec, &authority, &path, b"primary".len())
-            .unwrap();
+        graph.bind_primary(exec, &path, b"primary".len()).unwrap();
         let node = &graph.nodes[0];
-        assert_eq!(node.exact_identity.path(), &path);
         assert_eq!(node.observation.identity.value(), &path);
-        let path_bytes =
-            node._exact_path_storage.bytes() + node.observation._identity_storage.bytes();
+        let path_bytes = node.observation._identity_storage.bytes();
         assert_eq!(
             path_bytes,
-            (node.exact_identity.path().capacity_bytes()
-                + node.observation.identity.value().capacity_bytes()) as u64
+            node.observation.identity.value().capacity_bytes() as u64
         );
-        assert!(
+        assert_eq!(
             exec.dimension_state(ImportDimension::ScratchBytes)
                 .unwrap()
-                .live_bytes()
-                >= baseline + path_bytes
+                .live_bytes(),
+            baseline + graph.nodes.capacity_bytes() + path_bytes
         );
         drop(graph);
         assert_eq!(
@@ -409,7 +422,7 @@ fn graph_path_capacity_stays_charged_until_its_owner_drops() {
 }
 
 #[test]
-fn graph_path_budget_rejects_before_a_copy_can_escape() {
+fn public_identity_budget_rejects_before_a_copy_can_escape() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let baseline = exec
@@ -427,7 +440,12 @@ fn graph_path_budget_rejects_before_a_copy_can_escape() {
             .envelope_delta_bytes()
             .unwrap();
         assert!(matches!(
-            clone_graph_path(exec, &path, "test-graph-path"),
+            resource_identity(
+                exec,
+                &path,
+                ResourceSessionOpaqueReason::UnregisteredCallerIdentity,
+                "test-public-identity",
+            ),
             Err(ResourceGraphError::Scope(ScopeAbortCause::Ledger(
                 baozi_operation::LedgerCause::LimitExceeded {
                     class: baozi_operation::CounterClass::Live,
@@ -450,7 +468,9 @@ fn pending_depth_updates_retain_only_their_own_scratch_capacity() {
             .dimension_state(ImportDimension::ScratchBytes)
             .unwrap()
             .live_bytes();
-        let (mut graph, role, target, source) = shared_depth_prefix(exec, 3);
+        let (mut graph, (authority, primary_path), role, target, source) =
+            shared_depth_prefix(exec, 3);
+        let primary_binding = (&authority, &primary_path);
         let mut pending = graph
             .begin_relation(
                 exec,
@@ -464,7 +484,9 @@ fn pending_depth_updates_retain_only_their_own_scratch_capacity() {
             .dimension_state(ImportDimension::ScratchBytes)
             .unwrap()
             .live_bytes();
-        graph.prepare_target(exec, &mut pending, &target).unwrap();
+        graph
+            .prepare_target(exec, &mut pending, &target, primary_binding)
+            .unwrap();
         let Some(TargetAdmission::Existing { depth_updates, .. }) = &pending.target else {
             panic!("an existing shared target must retain its planned depth updates")
         };
@@ -496,11 +518,9 @@ fn rejected_reference_retains_only_honest_original_length() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let mut graph = ResourceGraph::new(&limits);
-        let authority = AuthorityDomain::new();
         graph
             .bind_primary(
                 exec,
-                &authority,
                 &AssetPath::new("primary.bin").unwrap(),
                 b"primary".len(),
             )

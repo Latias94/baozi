@@ -285,6 +285,15 @@ scope, loss evidence, and completed `ImportResources` observations. Failures own
 was safely finalized. Actual container and path storage moves into these outcomes with its
 allocation-bound attribution. Moving to a terminal draft cannot release a live token while retaining
 an unowned allocation. `ImportEvidence` remains independent when a caller moves out or drops the Scene.
+Successful `source()` borrows the primary identity already owned by that evidence's
+`ImportResources`; there is no second successful source-path field or handoff transport.
+The active session retains its original source for relative resolution and every failure,
+including terminal rejection after staged success. Only final success discards that session path.
+The private resource graph owns no second exact authority/path key. Primary comparisons borrow
+the original session pair; dependency comparisons use the acquisition cache's immutable Available
+identity and existing cache-to-node binding. Snapshot identity, actual slice, declared length and
+relation revision still qualify completion. Public safe observations remain separately owned;
+requested references and redirected acquired targets retain their distinct meanings.
 Structured and minimal failures retain the same safely captured evidence, including bounded
 required-dependency context and format failure detail. Replacing a failure cause destroys its old
 payload before releasing its matching attribution. Handoff allocates and copies no output storage.

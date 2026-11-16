@@ -236,6 +236,9 @@ fn authorized_recovery_is_published_with_ordered_diagnostic_and_loss_evidence() 
         report.diagnostics()[0].byte_range(),
         Some(DiagnosticByteRange::new(1, 4).unwrap())
     );
+    let (scene, evidence) = report.into_parts();
+    drop(scene);
+    assert_eq!(evidence.source().as_str(), SOURCE);
 }
 
 #[test]
@@ -268,6 +271,7 @@ fn final_observer_cancellation_rolls_back_output_and_retains_recovery_evidence()
     .expect_err("final observer cancellation must roll back publication");
 
     assert_eq!(final_events.load(Ordering::Acquire), 1);
+    assert_eq!(failure.source_identity().as_str(), SOURCE);
     assert_recovery_evidence(failure.loss_evidence(), ImportLossDisposition::Applied);
     assert_eq!(failure.diagnostics().len(), 1);
     assert_eq!(failure.diagnostics()[0].code().as_str(), RECOVERY_CODE);
