@@ -261,14 +261,23 @@ fn tightening_another_dimension_does_not_charge_it_for_the_local_pending_action(
 }
 
 #[test]
-fn progress_checkpoint_preserves_the_local_pending_action_and_its_captured_cost() {
+fn progress_storage_and_policy_changes_preserve_the_pending_action_and_its_captured_cost() {
     let (_, failure, counters, _) = with_actual_host(|host, key, _polls| {
         host.begin_action(118).unwrap();
         host.complete_action().unwrap();
         host.begin_action(35).unwrap();
+        host.checkpoint().unwrap();
+        let mut reservation = host
+            .reserve_retained(TestDimension::ScratchBytes as usize, 16)
+            .unwrap();
+        host.resize(&mut reservation, 8).unwrap();
+        host.tighten_dimension_policy(key, DimensionPolicy::counter(2, 2))
+            .unwrap();
+        assert_eq!(host.work_counters(key).unwrap(), (2, 1));
         host.context
             .report_progress(TestProgress::Build, TestUnit::Items, 1, Some(2))
             .unwrap();
+        reservation.release_storage(());
         assert_eq!(host.work_counters(key).unwrap(), (2, 1));
         assert_eq!(host.action_pending, Some(35));
         assert_eq!(host.context.parts.ordinary.debt.get(), 0);

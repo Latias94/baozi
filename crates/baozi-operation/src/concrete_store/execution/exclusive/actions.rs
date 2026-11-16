@@ -73,7 +73,7 @@ impl<
                 .parts
                 .work
                 .work
-                .complete_observed([self.work_position], [1]),
+                .complete_admitted_one(self.work_position),
         );
         self.action_pending = None;
         completed?;

@@ -122,6 +122,20 @@ impl<D: Copy> WorkView<'_, D> {
         Ok(())
     }
 
+    /// Completes the event host's pending unit on its original exclusively held row.
+    /// Admission already established representability and attempted headroom. The host can
+    /// only change policy meanwhile; failed tightening still requires a post-write limit check.
+    pub(crate) fn complete_admitted_one(&mut self, position: usize) -> Result<(), LedgerCause<D>> {
+        let row = &mut self.rows[position];
+        row.state.consumed += 1;
+        check_limit(
+            CounterClass::Consumed,
+            || row.dimension,
+            row.state.consumed,
+            row.policy.consumed_limit,
+        )
+    }
+
     /// Retains prior pairs and the failing pair's representable physical evidence.
     pub(crate) fn charge_observed<const N: usize>(
         &mut self,
