@@ -145,7 +145,7 @@ fn spatial_measurement_preserves_the_full_later_node_graph_scratch_allowance() {
     let cameras = [camera()];
     let defaults = SceneValidationLimits::default();
     let mut baseline_control = TestControl::default();
-    let baseline = measure_node_shape(
+    measure_node_shape(
         Presence::Present(&roots),
         &nodes,
         defaults,
@@ -154,7 +154,6 @@ fn spatial_measurement_preserves_the_full_later_node_graph_scratch_allowance() {
     .expect("the real graph scratch peak must be measurable");
     let node_peak = baseline_control.peak_bytes();
     assert!(node_peak > 0);
-    assert_eq!(baseline.scratch_bytes(), 0);
     assert_eq!(baseline_control.live.get(), 0);
     assert_eq!(baseline_control.current_bytes.get(), 0);
 
@@ -165,7 +164,6 @@ fn spatial_measurement_preserves_the_full_later_node_graph_scratch_allowance() {
         &mut control,
     )
     .expect("spatial descriptors need no placement scratch or zero-byte reservation");
-    assert_eq!(spatial.scratch_bytes(), 0);
     assert_eq!(control.reserves, 0);
     assert_eq!(control.resizes, 0);
     assert_eq!(control.live.get(), 0);
@@ -183,7 +181,6 @@ fn spatial_measurement_preserves_the_full_later_node_graph_scratch_allowance() {
     let construction =
         measure_node_shape(Presence::Present(&roots), &nodes, node_limits, &mut control)
             .expect("the full original scratch allowance must remain available to the graph");
-    assert_eq!(construction.scratch_bytes(), 0);
     assert_eq!(control.peak_bytes(), node_peak);
     assert_eq!(control.live.get(), 0);
     assert_eq!(control.current_bytes.get(), 0);

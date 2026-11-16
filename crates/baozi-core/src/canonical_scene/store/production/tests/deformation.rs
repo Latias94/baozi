@@ -223,7 +223,6 @@ fn empty_deformation_has_no_backing_or_measurement_scratch() {
     )
     .unwrap();
     assert_eq!(construction.semantic_cell_count(), 0);
-    assert_eq!(construction.scratch_bytes(), 0);
     assert_eq!(control.reserves, 0);
     assert_eq!(control.resizes, 0);
     let (storage, backing_bytes) = construction.build(&mut WriteControl::default()).unwrap();
@@ -269,7 +268,6 @@ fn skin_writes_preserve_matrix_bits_corrections_and_actual_backing() {
             construction.semantic_cell_count(),
             16 + if spaces.correction().is_some() { 16 } else { 0 } + 1 + name.len() as u64,
         );
-        assert_eq!(construction.scratch_bytes(), 0);
         let writer_work = construction.work().unwrap();
         let mut writer = WriteControl::default();
         let (storage, backing_bytes) = construction.build(&mut writer).unwrap();
@@ -336,7 +334,6 @@ fn zero_measurement_scratch_does_not_qualify_matrix_scalars() {
         &mut control,
     )
     .expect("measurement only needs descriptor lengths and optional-field presence");
-    assert_eq!(construction.scratch_bytes(), 0);
     assert_eq!(control.reserves, 0);
     assert_eq!(control.resizes, 0);
     assert!(matches!(
@@ -615,7 +612,6 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
         DeformationConstruction::measure(input, &geometry, 1, limits, &mut baseline).unwrap();
     assert_eq!(construction.entity_count(), 15);
     assert_eq!(construction.semantic_cell_count(), 3);
-    assert_eq!(construction.scratch_bytes(), 0);
     assert_eq!(baseline.reserves, 0);
     assert_eq!(baseline.resizes, 0);
     let writer_work = construction.work().unwrap();

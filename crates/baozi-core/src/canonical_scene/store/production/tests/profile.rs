@@ -243,7 +243,6 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
         let edges = baseline.edge_count();
         let references = baseline.reference_count();
         let cells = baseline.payload_cell_count();
-        let scratch = baseline.scratch_bytes();
         assert!(
             [entities, edges, references, cells]
                 .into_iter()
@@ -254,7 +253,7 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
             .with_max_edges(edges)
             .with_max_references(references)
             .with_max_payload_cells(cells)
-            .with_max_scratch_bytes(scratch);
+            .with_max_scratch_bytes(0);
         ProfileConstruction::measure(input, owners, exact, &mut MeasureControl::default())
             .expect("every exact descriptor limit is inclusive");
         for (limits, expected, count) in [
@@ -469,7 +468,6 @@ fn sparse_profile_does_not_allocate_for_unannotated_owner_domains() {
     });
     assert_eq!(allocation.count_total, 0);
     let plan = result.unwrap();
-    assert_eq!(plan.scratch_bytes(), 0);
     assert_eq!(plan.entity_count(), 0);
     assert!(
         plan.state_plan()

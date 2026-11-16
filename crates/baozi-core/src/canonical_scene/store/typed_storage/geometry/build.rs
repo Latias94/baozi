@@ -274,9 +274,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.semantic_cells
     }
-    pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
-        0
-    }
 
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,

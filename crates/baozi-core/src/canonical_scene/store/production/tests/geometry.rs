@@ -521,7 +521,6 @@ fn empty_geometry_allocates_no_backing_and_has_no_measurement_scratch() {
         &mut control,
     )
     .unwrap();
-    assert_eq!(construction.scratch_bytes(), 0);
     let mut operation = fixture_operation();
 
     let mut storage = None;

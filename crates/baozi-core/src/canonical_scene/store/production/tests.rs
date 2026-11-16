@@ -311,7 +311,6 @@ fn single_trs_measurement_releases_scratch_before_controlled_node_writes() {
     .expect("single TRS node must be measurable");
 
     assert!(control.work > 0);
-    assert_eq!(shape.scratch_bytes(), 0);
     assert_eq!(control.live.get(), 0);
     assert_eq!(control.current_bytes.get(), 0);
     let spatial = empty_spatial(&mut control);
@@ -361,7 +360,6 @@ fn valid_forest_keeps_local_node_order_and_declared_root_order() {
     assert_eq!(batch.canonical_node_count(), 6);
     assert_eq!(batch.reference_count(), 5);
     assert_eq!(batch.semantic_cell_count(), 32 + 30 + 2 * 5);
-    assert_eq!(batch.scratch_bytes(), 0);
     assert_eq!(control.live.get(), 0);
     assert!(control.work > 0);
 
@@ -537,7 +535,6 @@ fn invalid_node_names_are_checked_by_the_writer_with_original_local_indices() {
         &mut control,
     )
     .expect("node measurement counts names without scanning their contents");
-    assert_eq!(shape.scratch_bytes(), 0);
     let spatial = empty_spatial(&mut control);
     let allocations = allocation_counter::measure(|| {
         assert!(matches!(
@@ -655,7 +652,6 @@ fn present_empty_is_valid_and_absent_is_not() {
     assert_eq!(batch.semantic_cell_count(), 0);
     assert_eq!(batch.authored_node_count(), 0);
     assert_eq!(batch.source_root_count(), 0);
-    assert_eq!(batch.scratch_bytes(), 0);
     assert_eq!(control.reserves, 0);
     assert_eq!(control.live.get(), 0);
 
@@ -994,7 +990,7 @@ fn graph_scratch_peak_is_admitted_and_released_before_measurement_returns() {
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent)];
     let mut baseline_control = TestControl::default();
-    let baseline = measure_node_shape(
+    measure_node_shape(
         Presence::Present(&roots),
         &nodes,
         SceneValidationLimits::default(),
@@ -1003,20 +999,18 @@ fn graph_scratch_peak_is_admitted_and_released_before_measurement_returns() {
     .expect("baseline forest must be measurable");
     let peak = baseline_control.peak_bytes();
     assert!(peak > 0);
-    assert_eq!(baseline.scratch_bytes(), 0);
     assert_eq!(baseline_control.live.get(), 0);
     assert_eq!(baseline_control.current_bytes.get(), 0);
 
     let mut control = TestControl::default();
     let allocations = allocation_counter::measure(|| {
-        let construction = measure_node_shape(
+        measure_node_shape(
             Presence::Present(&roots),
             &nodes,
             SceneValidationLimits::default().with_max_scratch_bytes(peak),
             &mut control,
         )
         .expect("the actual graph peak must fit an inclusive scratch limit");
-        assert_eq!(construction.scratch_bytes(), 0);
         assert_eq!(control.current_bytes.get(), 0);
         assert_eq!(control.live.get(), 0);
     });

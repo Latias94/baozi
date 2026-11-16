@@ -371,7 +371,6 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
         assert_eq!(plan.rows_work().unwrap(), 17);
         assert_eq!(plan.payload_work().unwrap(), 66);
         assert_eq!(plan.work().unwrap(), 83);
-        assert_eq!(batch.scratch_bytes(), 0);
         assert_eq!(
             plan.rows_capacities()
                 .unwrap()
@@ -731,7 +730,6 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
     assert_eq!(plan.rows_work().unwrap(), 0);
     assert_eq!(plan.payload_work().unwrap(), 0);
     assert_eq!(plan.work().unwrap(), 0);
-    assert_eq!(batch.scratch_bytes(), 0);
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         let storage = BuiltAppearance {

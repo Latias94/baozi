@@ -140,7 +140,6 @@ fn measured_definitions_have_no_placement_input_or_scratch_and_keep_exact_work()
     assert_eq!(construction.reference_count(), 0);
     // Space 8, cameras 7 + 9, lights 9 + 10 + 11; node attachment cells live elsewhere.
     assert_eq!(construction.semantic_cell_count(), 54);
-    assert_eq!(construction.scratch_bytes(), 0);
     assert_eq!(construction.measurement_work(), 5);
     assert_eq!(measurement.work, 5);
     assert_eq!(construction.build_work(), 6);

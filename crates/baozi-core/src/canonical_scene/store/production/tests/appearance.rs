@@ -407,7 +407,6 @@ fn measurement_is_allocation_free_and_writers_report_actual_backing() {
         // Y + X + 6B + present factor cells + authored Mask cutoff.
         assert_eq!(construction.semantic_cell_count(), 6 + 24 + 18 + 9 + 1);
         assert_eq!(control.work, 8);
-        assert_eq!(construction.scratch_bytes(), 0);
         assert_eq!(control.reserves, 0);
         assert_eq!(control.resizes, 0);
         assert_eq!(control.current_bytes.get(), 0);
@@ -676,7 +675,6 @@ fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
         .unwrap();
         assert_eq!(construction.semantic_cell_count(), 0);
         assert_eq!(construction.storage_plan().work().unwrap(), 0);
-        assert_eq!(construction.scratch_bytes(), 0);
         let (rows, _) = construction
             .build_rows(&mut WriteControl::default())
             .unwrap();

@@ -20,6 +20,14 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent zero-scratch interface cleanup, 2026-11-17:** The
+[bounded cleanup](../reviews/2026-11-17-zero-domain-scratch-metrics.md) removes
+all seven private constant-zero scratch getters and their cumulative metric/
+subtraction. Actual node and central-relation scratch limits, admission and
+refusal details remain. The logical remainder fixture preserves a nonzero
+scratch allowance unchanged. No performance or new full-source qualification
+is claimed; the following complete authority retains its actual runtime.
+
 **Latest complete source authority — initialized-byte policy retirement, 2026-11-17:**
 Runtime `dbf8a27f`, ordinary `f93af958`, owns the
 [current full qualification](../reviews/2026-11-17-layout-byte-quota-qualification.md).

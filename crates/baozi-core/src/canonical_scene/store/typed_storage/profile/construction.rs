@@ -186,9 +186,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
     pub(in crate::canonical_scene::store) const fn payload_cell_count(&self) -> u64 {
         self.cells
     }
-    pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
-        0
-    }
 
     pub(in crate::canonical_scene::store) const fn source_plan(&self) -> SourceStoragePlan {
         self.sources

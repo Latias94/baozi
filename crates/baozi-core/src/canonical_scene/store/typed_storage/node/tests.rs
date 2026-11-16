@@ -246,7 +246,6 @@ fn final_local_rows_keep_declared_root_and_child_order_after_graph_scratch_drops
     assert_eq!(shape.reference_count(), 6);
     assert_eq!(shape.edge_count(), 6);
     assert_eq!(shape.semantic_cell_count(), 32 + 40 + 12);
-    assert_eq!(shape.scratch_bytes(), 0);
     assert_eq!(control.bytes.get(), 0);
     assert_eq!(control.live.get(), 0);
     let mut writer = Control {
@@ -836,7 +835,6 @@ fn final_owner_and_numeric_shape_outlive_the_original_batch() {
     );
     assert_eq!(actual.roots().unwrap(), [StoredNodeIndex(1)]);
     assert_eq!(shape.authored_node_count(), 1);
-    assert_eq!(shape.scratch_bytes(), 0);
 }
 
 #[test]
@@ -1020,7 +1018,7 @@ fn graph_scratch_limits_precede_growth() {
         })
         .collect();
     let mut measured = Control::default();
-    let shape = measure(
+    measure(
         Presence::Present(&roots),
         &nodes,
         SceneValidationLimits::default(),
@@ -1029,7 +1027,6 @@ fn graph_scratch_limits_precede_growth() {
     .unwrap();
     let peak = measured.peak_bytes;
     assert!(peak > 0);
-    assert_eq!(shape.scratch_bytes(), 0);
     measure(
         Presence::Present(&roots),
         &nodes,

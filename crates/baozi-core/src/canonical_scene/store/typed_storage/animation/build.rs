@@ -158,10 +158,6 @@ impl<'input> AnimationConstruction<'input> {
         self.semantic_cells
     }
 
-    pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
-        0
-    }
-
     pub(in crate::canonical_scene::store) fn build<C: TypedStorageBuildControl>(
         self,
         authored_node_count: usize,

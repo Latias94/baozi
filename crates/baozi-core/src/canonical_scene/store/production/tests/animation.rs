@@ -47,7 +47,6 @@ fn descriptor_measurement_borrows_lengths_without_semantic_prepass_or_scratch() 
         );
         assert_eq!(construction.name_bytes(), 4);
         assert_eq!(construction.semantic_cell_count(), 5);
-        assert_eq!(construction.scratch_bytes(), 0);
         assert_eq!(construction.work().unwrap(), 11);
     });
     assert_eq!(allocations.count_total, 0);

@@ -193,6 +193,10 @@ and table state, Validate, relation failure recovery and candidate construction.
 head/tail calls run inside the same pending-root callback. Their intermediate values, including
 geometry directory and primitive captures, stay contained until the complete value returns.
 Node graph scratch is released inside the node domain, before later domains use final addresses.
+Its real capacity is checked against the original scratch allowance at that use, as is central
+relation scratch. Domain output metrics have no cumulative scratch-byte contribution: all seven
+former getters returned zero after their local scratch ended. Aggregate entity, edge, reference
+and payload-cell limits therefore leave the scratch allowance unchanged.
 Keeping these concrete forwards prevents format-local instantiation of unrelated node/deformation/profile
 algorithms.
 

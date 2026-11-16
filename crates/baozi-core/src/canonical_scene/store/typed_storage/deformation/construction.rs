@@ -223,10 +223,6 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
         self.semantic_cells
     }
 
-    pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
-        0
-    }
-
     pub(in crate::canonical_scene::store) fn capacities(
         &self,
     ) -> Result<[CapacityPlan; 17], StorePlanError> {

@@ -137,10 +137,6 @@ impl<'input> SpatialConstruction<'input> {
             .work()
             .expect("spatial measurement checks writer work arithmetic")
     }
-
-    pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
-        0
-    }
 }
 
 fn collection_count(

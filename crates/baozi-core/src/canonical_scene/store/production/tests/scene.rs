@@ -396,7 +396,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         .expect("spatial definitions are measurable without node placement input");
     let node_batch = measure_node_shape(Presence::Present(&roots), &nodes, defaults, &mut control)
         .expect("node descriptors and forest are measurable independently");
-    assert_eq!(node_batch.scratch_bytes(), 0);
     assert_eq!(control.live.get(), 0);
     assert_eq!(control.current_bytes.get(), 0);
     assert_eq!(spatial_batch.edge_count(), 0);
@@ -420,7 +419,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let geometry_edges = geometry_construction.edge_count();
     let geometry_references = geometry_construction.reference_count();
     let geometry_semantic_cells = geometry_construction.semantic_cell_count();
-    let geometry_scratch_bytes = geometry_construction.scratch_bytes();
     let mut geometry_operation = fixture_operation();
     let geometry = geometry_operation
         .with_output_execution(|execution| {
@@ -444,7 +442,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let deformation_edges = deformation_batch.edge_count();
     let deformation_references = deformation_batch.reference_count();
     let deformation_semantic_cells = deformation_batch.semantic_cell_count();
-    let deformation_scratch_bytes = deformation_batch.scratch_bytes();
     let deformation = deformation_batch
         .build(&mut control)
         .expect("omitted deformation writes its final defaults directly")
@@ -520,23 +517,13 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         animation_batch.semantic_cell_count(),
         profile_batch.payload_cell_count(),
     ]);
-    let scratch_bytes = checked_total([
-        spatial_batch.scratch_bytes(),
-        node_batch.scratch_bytes(),
-        appearance_batch.scratch_bytes(),
-        geometry_scratch_bytes,
-        deformation_scratch_bytes,
-        animation_batch.scratch_bytes(),
-        profile_batch.scratch_bytes(),
-    ]);
-    assert_eq!(scratch_bytes, 0);
     let exact = defaults
         .with_max_entities(entities)
         .with_max_edges(edges)
         .with_max_references(references)
         .with_max_payload_cells(semantic_cells)
         .with_max_work(1)
-        .with_max_scratch_bytes(scratch_bytes);
+        .with_max_scratch_bytes(37);
 
     let profile_limits = metrics[..6]
         .iter()
@@ -558,7 +545,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     assert_eq!(profile_limits.max_work(), exact.max_work());
     assert_eq!(
         profile_limits.max_scratch_bytes(),
-        profile_batch.scratch_bytes()
+        exact.max_scratch_bytes()
     );
 
     let exhausted = metrics
@@ -572,7 +559,7 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     assert_eq!(exhausted.max_references(), 0);
     assert_eq!(exhausted.max_payload_cells(), 0);
     assert_eq!(exhausted.max_work(), exact.max_work());
-    assert_eq!(exhausted.max_scratch_bytes(), 0);
+    assert_eq!(exhausted.max_scratch_bytes(), exact.max_scratch_bytes());
 
     for (limit, actual, one_short) in [
         (

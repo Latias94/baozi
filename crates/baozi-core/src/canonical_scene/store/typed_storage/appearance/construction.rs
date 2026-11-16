@@ -131,10 +131,6 @@ impl<'input> AppearanceConstruction<'input> {
         self.semantic_cells
     }
 
-    pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
-        0
-    }
-
     /// Capacity facts are observable, but only this bound construction can write.
     pub(in crate::canonical_scene::store) const fn storage_plan(&self) -> AppearanceStoragePlan {
         self.shape
