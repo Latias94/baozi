@@ -135,6 +135,8 @@ assertion, and all ten pass. Both command receipts remain in the verification re
 Machine-local artifacts use `bounded-scene-text-copy-20261116` for the first candidate and
 `bounded-scene-text-copy-narrow-20261116` for the refinement. They include frozen contracts,
 owned source hashes, build manifests, full ordinary reports, verification receipts, initial
-source before refinement, static ranges and the valid native trace/exports. No new final
-110-path, RSS or archive qualification is claimed here; earlier complete evidence still
-belongs to runtime `1beb6119`. The parent U1–U9 goal remains active.
+source before refinement, static ranges and the valid native trace/exports. At implementation
+closure, complete 110-path/RSS/archive authority still belongs to runtime `1beb6119`.
+The subsequent [current-source qualification](2026-11-16-bounded-text-qualification.md) completes
+those observations for committed runtime `66e680f3`; it retains the remaining timing failures.
+The parent U1–U9 goal remains active.

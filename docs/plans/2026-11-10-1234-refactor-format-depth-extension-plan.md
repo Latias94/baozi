@@ -21,6 +21,17 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
 **Current source authority, 2026-11-16:** The
+[bounded-text qualification](../reviews/2026-11-16-bounded-text-qualification.md) covers runtime
+`66e680f3`, ordinary SHA-256 `aaa88eff…`, with two complete 110-path rounds, five RSS cases and
+ten actual archives/441 exact Rust members. All original oracles pass. Timing still has three
+repeated >3x identities: OBJ1 Prepare file/memory and STL1 memory Import. Each round has four
+>3x paths; STL1 Pipeline and Extract are additional single-round failures. All five RSS ratios
+pass, while GLB32 and STL1024 remain above 1.2x. All 937 qualification inputs match committed
+source. The existing current STL native capture is mapped to all 46 actual code-fault PCs;
+no second capture or runtime change is made for qualification. U9 and the parent goal remain
+active and unachieved.
+
+**Previous complete source authority, 2026-11-16:** The
 [renewed root-cause review](../reviews/2026-11-16-root-reassessment.md) qualifies runtime
 `1beb6119`, ordinary SHA-256 `c09423e7…`, with both complete 110-path rounds, five RSS cases,
 and ten actual archives/441 exact Rust members. All original oracles pass. Timing still has
@@ -68,8 +79,9 @@ ordinary STL1 Import is 86.3125/79.5835 us versus reference 71.1665/73.5630 and 
 Assimp 15.6250/14.8330. A valid native call reduces user instructions 113,167→107,855 but records
 46 code faults versus 45. This responsibility reduction is retained without a latency claim.
 The initial overbroad callback generalization and its full negative measurements remain documented;
-ordinary single-unit callbacks again use their existing shared helpers. Current full 110-path/RSS/archive
-authority remains `1beb6119` until a new final-source qualification. U9 and the original goal stay open.
+ordinary single-unit callbacks again use their existing shared helpers. The subsequent complete
+qualification at the top of this plan replaces `1beb6119` as the current authority. U9 and the
+original goal stay open.
 
 **Active-goal acceptance, 2026-11-14:** The continued goal explicitly retains the
 complete U1–U9 scope and the original measured 3x timing/RSS requirement. The 1.2x
