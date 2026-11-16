@@ -112,6 +112,16 @@ eight-path patch is withdrawn;606 runtime and937 qualification inputs match the 
 again. Do not reopen neighboring lock variants. The instruction/fault evidence remains a
 locating result; the next implementation still needs a larger complete responsibility boundary.
 
+**Executed footprint follow-up:** The
+[UUID/function-start/fault-PC map](../reviews/2026-11-16-executed-code-pages.md) identifies every
+recorded main-code fault and distinguishes actual PCs from adjacent emitted functions. A complete
+[exact factory leaf trial](../reviews/2026-11-16-exact-factory-leaf.md) then passes affected
+1,776 tests/six skips, targeted failure ordering, strict lint/fmt and its linked-code screen
+(58,620 fewer `__text` bytes). It has zero qualifying ordinary gains or regressions in the two
+32-path campaigns. A valid candidate native capture still has 45 code faults and near-identical
+user instructions. All 19 source paths are restored, matching 606/937 accepted inputs. Close
+this runtime-family leaf experiment; static duplicate code is not a sufficient next root cause.
+
 ### U3. Select one falsifiable responsibility or representation change
 
 Use the successful current-source attribution, if available, to name a concrete producer,

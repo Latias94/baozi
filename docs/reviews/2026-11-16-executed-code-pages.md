@@ -82,3 +82,11 @@ maps, the combined summary, map log and CSV. The retained trace directory is rec
 `processor-trace-temporary-20261116-receipt.json`. Original XML and copied executables stay
 unchanged. The mapper is a one-use diagnostic projection of observed tool output, not a new
 production verifier or release requirement.
+
+The subsequent [exact-leaf implementation](2026-11-16-exact-factory-leaf.md) reduces linked
+`__text` by 58,620 bytes but fails its declared two-campaign ordinary retention filter. Its
+valid candidate STL capture still records 45 code faults, versus 45 in the accepted capture.
+The complete 19-path patch is withdrawn exactly. This narrows the conclusion: removing this
+runtime-family dependency reduces whole-image code, but does not establish a smaller executed
+endpoint footprint or a stable ordinary gain. Do not promote a wider erasure from the static
+range sum alone.

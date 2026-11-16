@@ -50,6 +50,14 @@ The [implemented settlement trial](../reviews/2026-11-16-factory-settlement.md) 
 predeclared ordinary retention gate and is withdrawn exactly. No repeated qualifying gain or
 regression appears in its two32-path comparisons; the accepted runtime remains unchanged.
 
+The [actual code-page mapping](../reviews/2026-11-16-executed-code-pages.md) closes all recorded
+fault PCs. A subsequent [exact-factory leaf trial](../reviews/2026-11-16-exact-factory-leaf.md)
+removes runtime-family dependencies from the already-admitted write control and reduces linked
+code by 58,620 bytes, but fails its declared ordinary retention filter. A valid native candidate
+call still records 45 code faults, versus 45 in the accepted call. Its complete 19-path patch is
+withdrawn, and all accepted source hashes match again. Neither that static size reduction nor
+the finite product acceptance completes the remaining original timing requirement.
+
 **Active-goal acceptance, 2026-11-14:** The continued goal explicitly retains the
 complete U1–U9 scope and the original measured 3x timing/RSS requirement. The 1.2x
 aspiration remains a diagnostic ambition. Product acceptance, a green scoped test
