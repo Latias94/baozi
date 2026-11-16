@@ -94,6 +94,17 @@ capture, custom page tracer, or inferred instruction-count result is needed.
 **Artifacts:** A dated capability receipt and interpretation linked from the current review.
 Raw trace files remain machine-local and never qualify ordinary latency.
 
+**Executed update:** The user enables the host setting. One unchanged current STL1 worker
+completes the original oracle and exports its actual public Import interval. The
+[native receipt](../reviews/2026-11-16-processor-trace-stl.md) records instruction/cycle counts,
+the main-image UUID match, actual VM faults, the decoding-option control and subsequent launch
+failures. The host prerequisite is resolved. A TCC-informed temporary-artifact control then
+provides a valid STL instruction pair and Baozi OBJ Prepare trace, preserving binary/input
+bytes; it supplies no ordinary timing claim. A fourth recorder stalls during finalization and
+is explicitly stopped. The source audit selects one local same-owner resize/classification
+settlement cut with unknown benefit, while finding no cross-factory lock replacement. Do not
+infer ordinary savings from heavily perturbed fault durations or retry failed launches unchanged.
+
 ### U3. Select one falsifiable responsibility or representation change
 
 Use the successful current-source attribution, if available, to name a concrete producer,

@@ -1,4 +1,13 @@
-# Existing Processor Trace tool: host configuration gate
+# Existing Processor Trace tool: initial host configuration gate
+
+**Later on 2026-11-16:** the user enables Processor Trace. The
+[first successful STL capture](2026-11-16-processor-trace-stl.md) completes the original model
+oracle and exports the actual public Import instruction region. The prerequisite below is
+resolved. Initial Assimp and OBJ launches fail before valid model output; an owned temporary
+artifact control subsequently provides a successful STL instruction pair and Baozi OBJ Prepare
+trace. Its fourth recorder is explicitly stopped after target output and stalled finalization.
+Those results and the supported decoding-option control are recorded in that report. The
+original attempts below remain historical evidence, not the current host status.
 
 Xcode's standard Processor Trace instrument is installed on the current M4 Pro host, but an
 actual recording attempt rejects the device configuration. No instruction trace, worker result

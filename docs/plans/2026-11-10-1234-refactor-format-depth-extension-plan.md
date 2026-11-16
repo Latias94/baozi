@@ -38,6 +38,15 @@ byte-identical copies at one fixed alias path. All 928 original diagnostic worke
 runtime and ordinary qualification are unchanged. The physical page/cache/scheduling mechanism
 and the remaining source responsibility are still unresolved.
 
+The [successful Processor Trace follow-up](../reviews/2026-11-16-processor-trace-stl.md) resolves
+the host setting prerequisite and identifies actual current STL Import and OBJ Prepare regions.
+An unchanged-byte temporary-artifact control obtains a STL instruction ratio of 1.326x, alongside
+47/4 Page Cache Hits for Baozi/Assimp. These single instrumented calls do not replace ordinary
+timing or price a removable cost. A bounded source audit selects only the retained factory's
+adjacent same-owner resize/output-classification settlement for one-guard consolidation; its
+benefit remains unknown. Cross-factory admissions and physical lifetimes retain their actual
+owners. U9 and the original timing requirement remain open; the five current RSS ratios pass.
+
 **Active-goal acceptance, 2026-11-14:** The continued goal explicitly retains the
 complete U1–U9 scope and the original measured 3x timing/RSS requirement. The 1.2x
 aspiration remains a diagnostic ambition. Product acceptance, a green scoped test
