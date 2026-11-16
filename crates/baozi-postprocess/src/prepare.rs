@@ -484,8 +484,7 @@ fn execute_prepared(
                         selection,
                         limits: baozi_core::SceneValidationLimits::default()
                             .with_max_work(options.budgets.max_work_actions)
-                            .with_max_scratch_bytes(options.budgets.storage_bytes)
-                            .with_max_canonical_bytes(options.budgets.storage_bytes),
+                            .with_max_scratch_bytes(options.budgets.storage_bytes),
                     },
                 ))
             }

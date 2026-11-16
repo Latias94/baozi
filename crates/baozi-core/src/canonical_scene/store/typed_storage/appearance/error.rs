@@ -12,7 +12,6 @@ pub(in crate::canonical_scene::store) enum AppearanceAuthoringLimit {
     Edges,
     References,
     SemanticCells,
-    CanonicalBytes,
 }
 
 #[derive(Debug, Error, Clone, Copy)]

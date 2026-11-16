@@ -526,8 +526,10 @@ checkpoints and clones the actual immutable owner without a new capacity charge.
 ordinary aliases determine physical lifetime. There is no reference-clone/typed-handle plan or
 post-clone numeric failure. An accepted import yields one actual Scene; a changed edit updates the
 actual borrowed Scene and yields typed evidence. A read-only operation yields no Scene output. Domain readers expose
-actual report/remap facts without a resource member-count mirror. Logical
-initialized bytes, live allocation envelopes and process RSS remain distinct measurements.
+actual report/remap facts without a resource member-count mirror. Logical cardinality, live
+allocation envelopes and process RSS remain distinct measurements. The additional Core quota
+based on initialized private header/row sizes is removed; it is not converted into another
+physical counter or proof. Import's actual output/live limits and edit storage budgets remain.
 
 Direct geometry sources use the same retained field factory as borrowed slices. Each 32-scalar
 source chunk adds one bounded returned read action to the original checked write actions; an

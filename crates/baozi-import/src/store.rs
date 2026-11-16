@@ -292,7 +292,6 @@ pub(crate) fn scene_validation_limits(limits: &ResourceLimits) -> SceneValidatio
         .with_max_metadata_bytes(count(limits.max_canonical_string_bytes))
         .with_max_metadata_key_bytes(limits.max_string_bytes)
         .with_max_metadata_string_bytes(limits.max_canonical_string_bytes)
-        .with_max_canonical_bytes(limits.max_canonical_payload_bytes)
         .with_max_scratch_bytes(limits.max_live_bytes)
 }
 

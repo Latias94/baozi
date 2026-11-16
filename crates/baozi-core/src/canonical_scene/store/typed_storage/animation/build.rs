@@ -55,7 +55,6 @@ impl<E> From<AnimationAuthoringSemanticError> for AnimationStorageBuildError<E> 
 pub(in crate::canonical_scene::store) struct AnimationConstruction<'input> {
     input: AnimationAuthoringBatch<'input>,
     lengths: [u64; 7],
-    canonical_bytes: u64,
     semantic_cells: u64,
 }
 
@@ -114,13 +113,12 @@ impl<'input> AnimationConstruction<'input> {
                 *output = checked_add(*output, count, "animation scalar count")?;
             }
         }
-        let (canonical_bytes, semantic_cells) = check_limits(lengths, limits)?;
+        let semantic_cells = check_limits(lengths, limits)?;
         animation_capacities(lengths).map_err(|_| overflow("typed animation capacity shape"))?;
         control.poll().map_err(AnimationAuthoringFailure::Control)?;
         Ok(Self {
             input,
             lengths,
-            canonical_bytes,
             semantic_cells,
         })
     }
@@ -158,10 +156,6 @@ impl<'input> AnimationConstruction<'input> {
 
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.semantic_cells
-    }
-
-    pub(in crate::canonical_scene::store) const fn canonical_bytes(&self) -> u64 {
-        self.canonical_bytes
     }
 
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
@@ -393,37 +387,10 @@ pub(in crate::canonical_scene::store) fn animation_work(
     })
 }
 
-/// Initialized target-ABI header, rows, and pools; physical spare capacity is reconciled separately.
-pub(in crate::canonical_scene::store) fn animation_canonical_bytes(
-    lengths: [u64; 7],
-) -> Result<u64, StorePlanError> {
-    let widths = [
-        std::mem::size_of::<StoredAnimationClip>(),
-        std::mem::size_of::<StoredAnimationChannel>(),
-        std::mem::size_of::<f64>(),
-        std::mem::size_of::<f32>(),
-        std::mem::size_of::<f32>(),
-        std::mem::size_of::<f32>(),
-        std::mem::size_of::<u8>(),
-    ];
-    let header = u64::try_from(std::mem::size_of::<AnimationStorage>())
-        .map_err(|_| StorePlanError::SizeOverflow)?;
-    lengths
-        .into_iter()
-        .zip(widths)
-        .try_fold(header, |sum, (count, width)| {
-            let width = u64::try_from(width).map_err(|_| StorePlanError::SizeOverflow)?;
-            count
-                .checked_mul(width)
-                .and_then(|bytes| sum.checked_add(bytes))
-                .ok_or(StorePlanError::SizeOverflow)
-        })
-}
-
 fn check_limits(
     lengths: [u64; 7],
     limits: SceneValidationLimits,
-) -> Result<(u64, u64), AnimationAuthoringSemanticError> {
+) -> Result<u64, AnimationAuthoringSemanticError> {
     let entities = checked_add(lengths[CLIPS], lengths[CHANNELS], "animation entities")?;
     let relations = lengths[CHANNELS]
         .checked_mul(2)
@@ -431,8 +398,6 @@ fn check_limits(
     let cells = lengths[TIMES..NAMES].iter().try_fold(0, |sum, &count| {
         checked_add(sum, count, "animation semantic cells")
     })?;
-    let bytes = animation_canonical_bytes(lengths)
-        .map_err(|_| overflow("typed animation initialized footprint"))?;
     for (limit, actual, maximum) in [
         (
             AnimationAuthoringLimit::Entities,
@@ -454,11 +419,6 @@ fn check_limits(
             cells,
             limits.max_payload_cells(),
         ),
-        (
-            AnimationAuthoringLimit::CanonicalBytes,
-            bytes,
-            limits.max_canonical_bytes(),
-        ),
     ] {
         if actual > maximum {
             return Err(AnimationAuthoringSemanticError::LimitExceeded {
@@ -468,7 +428,7 @@ fn check_limits(
             });
         }
     }
-    Ok((bytes, cells))
+    Ok(cells)
 }
 
 fn validate_clip_header(

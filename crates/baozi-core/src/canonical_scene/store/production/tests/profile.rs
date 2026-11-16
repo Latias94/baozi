@@ -243,10 +243,9 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
         let edges = baseline.edge_count();
         let references = baseline.reference_count();
         let cells = baseline.payload_cell_count();
-        let bytes = baseline.canonical_bytes();
         let scratch = baseline.scratch_bytes();
         assert!(
-            [entities, edges, references, cells, bytes]
+            [entities, edges, references, cells]
                 .into_iter()
                 .all(|n| n > 0)
         );
@@ -255,7 +254,6 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
             .with_max_edges(edges)
             .with_max_references(references)
             .with_max_payload_cells(cells)
-            .with_max_canonical_bytes(bytes)
             .with_max_scratch_bytes(scratch);
         ProfileConstruction::measure(input, owners, exact, &mut MeasureControl::default())
             .expect("every exact descriptor limit is inclusive");
@@ -279,11 +277,6 @@ fn profile_measurement_accepts_exact_limits_and_rejects_each_one_short_without_r
                 exact.with_max_payload_cells(cells - 1),
                 ProfileAuthoringLimit::PayloadCells,
                 cells,
-            ),
-            (
-                exact.with_max_canonical_bytes(bytes - 1),
-                ProfileAuthoringLimit::CanonicalBytes,
-                bytes,
             ),
         ] {
             assert!(matches!(
@@ -340,49 +333,9 @@ fn measurement_is_allocation_free_and_payload_cardinality_does_not_walk_values()
             large.payload_cell_count() - small.payload_cell_count(),
             1023 * 3
         );
-        assert_eq!(
-            large.canonical_bytes() - small.canonical_bytes(),
-            1023 * 3 * 4
-        );
         assert!(
             large.metadata_plan().work().unwrap() > small.metadata_plan().work().unwrap(),
             "the consuming writer must still admit the actual dense copy and finite checks"
-        );
-    });
-}
-
-#[test]
-fn inline_digests_and_wide_locator_values_are_charged_once() {
-    with_input(|input, owners| {
-        let source = input.source_identities()[0];
-        let without_digest = [SourceIdentityAuthoring::new(
-            source.resource(),
-            &vocabulary().format,
-            &vocabulary().locator,
-        )];
-        let source_profile = input;
-        let without = ProfileConstruction::measure(
-            ProfileAuthoringBatch::new(
-                source_profile.resources(),
-                &without_digest,
-                input.metadata(),
-            ),
-            owners,
-            SceneValidationLimits::default(),
-            &mut MeasureControl::default(),
-        )
-        .unwrap();
-        let with = ProfileConstruction::measure(
-            input,
-            owners,
-            SceneValidationLimits::default(),
-            &mut MeasureControl::default(),
-        )
-        .unwrap();
-        assert_eq!(
-            with.canonical_bytes(),
-            without.canonical_bytes(),
-            "an inline optional digest has no second payload allocation"
         );
     });
 }

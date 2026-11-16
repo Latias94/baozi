@@ -473,10 +473,6 @@ fn sparse_f64_storage_depends_on_explicit_values_and_one_default_not_logical_cou
         )];
         let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
         let construction = measure(input);
-        assert_eq!(
-            construction.canonical_bytes(),
-            expected_geometry_bytes([1, 1, 1, 0], [0, 3, 0, 0], 0, 0, 0)
-        );
         assert_eq!(construction.semantic_cell_count(), 3);
         let mut operation = fixture_operation();
         let (retained, completed) = operation

@@ -130,48 +130,6 @@ fn reject_nonfinite_geometry(input: GeometryAuthoringBatch<'_>) -> (usize, usize
     }
 }
 
-fn expected_geometry_bytes(
-    rows: [usize; 4],
-    scalars: [usize; 4],
-    name_bytes: usize,
-    topology_owners: usize,
-    name_owners: usize,
-) -> u64 {
-    use crate::canonical_scene::store::typed_storage::indices::StoredTopologyPayload;
-    use crate::canonical_scene::store::typed_storage::{
-        GeometryDirectory, StoredAttribute, StoredLogicalMesh, StoredMeshInstance, StoredPrimitive,
-    };
-    use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
-    let field_headers = rows[2] * std::mem::size_of::<StoredAttributePayload>();
-    let primitive_headers = rows[1] * std::mem::size_of::<StoredPrimitive>();
-    let topology_headers = topology_owners * std::mem::size_of::<StoredTopologyPayload>();
-    let rows = rows
-        .into_iter()
-        .zip([
-            std::mem::size_of::<StoredLogicalMesh>(),
-            std::mem::size_of::<SharedOutputStorage<StoredPrimitive>>(),
-            std::mem::size_of::<StoredAttribute>(),
-            std::mem::size_of::<StoredMeshInstance>(),
-        ])
-        .map(|(count, width)| count * width)
-        .sum::<usize>();
-    let scalars = scalars
-        .into_iter()
-        .zip([4, 8, 4, 4])
-        .map(|(count, width)| count * width)
-        .sum::<usize>();
-    (std::mem::size_of::<GeometryDirectory>()
-        + std::mem::size_of::<Vec<SharedOutputStorage<StoredPrimitive>>>()
-        + 9 * std::mem::size_of::<usize>()
-        + primitive_headers
-        + field_headers
-        + topology_headers
-        + name_owners * std::mem::size_of::<Vec<u8>>()
-        + rows
-        + scalars
-        + name_bytes) as u64
-}
-
 #[test]
 fn f64_custom_attributes_reject_nonfinite_at_checked_writes_in_every_primitive_domain() {
     let positions = [0.0_f32; 9];
@@ -555,18 +513,14 @@ fn sparse_shape_order_and_defaults_are_rejected_before_publication() {
 }
 
 #[test]
-fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
-    let bytes = expected_geometry_bytes([0; 4], [0; 4], 0, 0, 0);
+fn empty_geometry_allocates_no_backing_and_has_no_measurement_scratch() {
     let mut control = MeasureControl::default();
     let construction = GeometryConstruction::measure(
         GeometryAuthoringBatch::empty(),
-        SceneValidationLimits::default()
-            .with_max_canonical_bytes(bytes)
-            .with_max_scratch_bytes(0),
+        SceneValidationLimits::default().with_max_scratch_bytes(0),
         &mut control,
     )
     .unwrap();
-    assert_eq!(construction.canonical_bytes(), bytes);
     assert_eq!(construction.scratch_bytes(), 0);
     let mut operation = fixture_operation();
 
@@ -592,16 +546,6 @@ fn empty_geometry_uses_its_actual_header_and_no_measurement_scratch() {
     assert_eq!(allocations.count_total, 0);
     let storage = finish_output(operation, storage);
     drop(storage);
-    assert!(matches!(
-        GeometryConstruction::measure(
-            GeometryAuthoringBatch::empty(),
-            SceneValidationLimits::default().with_max_canonical_bytes(bytes - 1),
-            &mut MeasureControl::default(),
-        ),
-        Err(GeometryAuthoringFailure::Semantic(GeometryAuthoringSemanticError::LimitExceeded {
-            limit: GeometryAuthoringLimit::CanonicalBytes, actual, maximum,
-        })) if actual == bytes && maximum + 1 == bytes
-    ));
 }
 
 #[test]
@@ -624,8 +568,8 @@ fn measure_counts_only_descriptor_lengths_and_write_checks_original_float_values
     let construction =
         GeometryConstruction::measure(input, SceneValidationLimits::default(), &mut measured)
             .unwrap();
-    // Shape, mesh name, primitive lengths, attribute declaration and its owning block range.
-    assert_eq!(measured.completed, 5);
+    // Shape, mesh name, primitive lengths, and the attribute declaration.
+    assert_eq!(measured.completed, 4);
     let mut operation = fixture_operation();
     assert!(matches!(
         operation
@@ -861,10 +805,6 @@ fn present_empty_projection_qualifies_every_source_scalar_and_retains_no_scalars
     let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let construction = measure(input);
     assert_eq!(construction.semantic_cell_count(), 0);
-    assert_eq!(
-        construction.canonical_bytes(),
-        expected_geometry_bytes([1, 1, 1, 0], [0; 4], 0, 0, 0)
-    );
     let mut operation = fixture_operation();
     let (storage, completed) = operation
         .with_output_execution(|execution| {
@@ -926,8 +866,6 @@ fn capacity_limits_cover_names_and_complete_projection() {
     ];
     let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
     let construction = measure(input);
-    let bytes = expected_geometry_bytes([1, 1, 2, 0], [18, 0, 3, 0], "模型".len(), 1, 0);
-    assert_eq!(construction.canonical_bytes(), bytes);
     assert_eq!(construction.entity_count(), 4);
     assert_eq!(
         (construction.edge_count(), construction.reference_count()),
@@ -939,7 +877,6 @@ fn capacity_limits_cover_names_and_complete_projection() {
         .with_max_edges(3)
         .with_max_references(3)
         .with_max_payload_cells(cells)
-        .with_max_canonical_bytes(bytes)
         .with_max_scratch_bytes(0);
     let mut measured = MeasureControl::default();
     let construction = GeometryConstruction::measure(input, limits, &mut measured).unwrap();
@@ -964,10 +901,6 @@ fn capacity_limits_cover_names_and_complete_projection() {
         (
             limits.with_max_payload_cells(cells - 1),
             GeometryAuthoringLimit::SemanticCells,
-        ),
-        (
-            limits.with_max_canonical_bytes(bytes - 1),
-            GeometryAuthoringLimit::CanonicalBytes,
         ),
     ] {
         assert!(

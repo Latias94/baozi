@@ -350,8 +350,7 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
         .with_max_nodes(2)
         .with_max_edges(3)
         .with_max_references(3)
-        .with_max_payload_cells(14)
-        .with_max_canonical_bytes(shape.canonical_bytes());
+        .with_max_payload_cells(14);
     measure(
         Presence::Present(&roots),
         &nodes,
@@ -366,10 +365,6 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
         (
             exact.with_max_payload_cells(13),
             NodeAuthoringLimit::SemanticCells,
-        ),
-        (
-            exact.with_max_canonical_bytes(shape.canonical_bytes() - 1),
-            NodeAuthoringLimit::CanonicalBytes,
         ),
     ] {
         assert!(

@@ -2,7 +2,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
 use crate::animation::{AnimationExtrapolation, AnimationTimeDomain};
-use crate::canonical_scene::store::typed_storage::animation::build::animation_canonical_bytes;
 use crate::canonical_scene::store::typed_storage::animation::{
     StoredAnimationClip, StoredMeshInstanceIndex,
 };
@@ -695,16 +694,6 @@ fn preflight_allocates_nothing_and_shape_queries_are_fixed_size() {
         assert_eq!(
             plan.capacities().unwrap().map(|p| p.desired_capacity()),
             [5, 7, 12, 40, 24, 24, 6]
-        );
-        let initialized_bytes = std::mem::size_of::<AnimationStorage>()
-            + 5 * std::mem::size_of::<StoredAnimationClip>()
-            + 7 * std::mem::size_of::<StoredAnimationChannel>()
-            + 12 * 8
-            + (40 + 24 + 24) * 4
-            + 6;
-        assert_eq!(
-            animation_canonical_bytes([5, 7, 12, 40, 24, 24, 6]).unwrap(),
-            initialized_bytes as u64,
         );
     });
     assert_eq!(allocations.count_total, 0);

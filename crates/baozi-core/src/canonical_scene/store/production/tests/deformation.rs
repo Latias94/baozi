@@ -20,13 +20,11 @@ use crate::canonical_scene::store::typed_storage::build::{
 };
 use crate::canonical_scene::store::typed_storage::deformation::construction::DeformationConstruction;
 use crate::canonical_scene::store::typed_storage::deformation::error::{
-    DeformationAuthoringFailure, DeformationAuthoringLimit, DeformationAuthoringSemanticError,
-    DeformationStorageBuildError,
+    DeformationAuthoringFailure, DeformationAuthoringSemanticError, DeformationStorageBuildError,
 };
 use crate::canonical_scene::store::typed_storage::deformation::relations::DeformationRelationScratch;
 use crate::canonical_scene::store::typed_storage::deformation::{
-    DeformationStorage, StoredLogicalMorph, StoredMorphDefinition, StoredMorphDelta,
-    StoredMorphDeltaPayload, StoredMorphTarget, StoredPrimitiveDeformation, StoredSkin,
+    DeformationStorage, StoredMorphDeltaPayload, StoredSkin,
 };
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
@@ -212,10 +210,9 @@ fn relation_error(
 }
 
 #[test]
-fn empty_deformation_charges_its_real_header_without_measurement_scratch() {
+fn empty_deformation_has_no_backing_or_measurement_scratch() {
     let geometry = geometry(GeometryAuthoringBatch::empty());
-    let expected = std::mem::size_of::<DeformationStorage>() as u64;
-    let limits = SceneValidationLimits::default().with_max_canonical_bytes(expected);
+    let limits = SceneValidationLimits::default();
     let mut control = TestControl::default();
     let construction = DeformationConstruction::measure(
         DeformationAuthoringBatch::empty(),
@@ -225,7 +222,6 @@ fn empty_deformation_charges_its_real_header_without_measurement_scratch() {
         &mut control,
     )
     .unwrap();
-    assert_eq!(construction.canonical_bytes(), expected);
     assert_eq!(construction.semantic_cell_count(), 0);
     assert_eq!(construction.scratch_bytes(), 0);
     assert_eq!(control.reserves, 0);
@@ -234,26 +230,10 @@ fn empty_deformation_charges_its_real_header_without_measurement_scratch() {
     assert!(storage.skins.is_empty());
     assert_eq!(backing_bytes, 0);
     assert_eq!(control.live.get(), 0);
-
-    let mut control = TestControl::default();
-    assert!(matches!(
-        DeformationConstruction::measure(
-            DeformationAuthoringBatch::empty(), &geometry, 1,
-            limits.with_max_canonical_bytes(expected - 1), &mut control,
-        ),
-        Err(DeformationAuthoringFailure::Semantic(
-            DeformationAuthoringSemanticError::LimitExceeded {
-                limit: DeformationAuthoringLimit::CanonicalBytes, actual, maximum,
-            }
-        )) if actual == expected && maximum == expected - 1
-    ));
-    assert_eq!(control.reserves, 0);
-    assert_eq!(control.work, 0);
-    assert_eq!(control.live.get(), 0);
 }
 
 #[test]
-fn skin_footprint_counts_used_matrices_and_inline_correction_exactly_once() {
+fn skin_writes_preserve_matrix_bits_corrections_and_actual_backing() {
     let geometry = geometry(GeometryAuthoringBatch::empty());
     let joints = [NodeLocalId::new(0)];
     let mut matrix = Mat4::IDENTITY;
@@ -269,12 +249,7 @@ fn skin_footprint_counts_used_matrices_and_inline_correction_exactly_once() {
     )
     .unwrap();
     let name = "骨架";
-    let expected = (std::mem::size_of::<DeformationStorage>()
-        + std::mem::size_of::<StoredSkin>()
-        + std::mem::size_of::<StoredNodeIndex>()
-        + std::mem::size_of::<Mat4>()
-        + name.len()) as u64;
-    let limits = SceneValidationLimits::default().with_max_canonical_bytes(expected);
+    let limits = SceneValidationLimits::default();
     for spaces in [
         SkinMatrixSpaces::canonical(),
         SkinMatrixSpaces::canonical().with_correction(correction),
@@ -290,7 +265,6 @@ fn skin_footprint_counts_used_matrices_and_inline_correction_exactly_once() {
         let mut control = TestControl::default();
         let construction =
             DeformationConstruction::measure(input, &geometry, 1, limits, &mut control).unwrap();
-        assert_eq!(construction.canonical_bytes(), expected);
         assert_eq!(
             construction.semantic_cell_count(),
             16 + if spaces.correction().is_some() { 16 } else { 0 } + 1 + name.len() as u64,
@@ -325,21 +299,17 @@ fn skin_footprint_counts_used_matrices_and_inline_correction_exactly_once() {
                     .map(|column| column.map(f32::to_bits)),
             );
         }
-        assert!(backing_bytes >= expected - std::mem::size_of::<DeformationStorage>() as u64);
+        assert_eq!(
+            backing_bytes,
+            (storage.skins.capacity() * std::mem::size_of::<StoredSkin>()
+                + storage.joints.capacity() * std::mem::size_of::<StoredNodeIndex>()
+                + storage.inverse_bind_matrices.capacity() * std::mem::size_of::<Mat4>()
+                + storage.names.capacity()) as u64
+        );
 
         drop(storage);
         assert_eq!(control.live.get(), 0);
         assert_eq!(control.current_bytes.get(), 0);
-        assert!(matches!(
-            DeformationConstruction::measure(
-                input, &geometry, 1, limits.with_max_canonical_bytes(expected - 1), &mut control,
-            ),
-            Err(DeformationAuthoringFailure::Semantic(
-                DeformationAuthoringSemanticError::LimitExceeded {
-                    limit: DeformationAuthoringLimit::CanonicalBytes, actual, maximum,
-                }
-            )) if actual == expected && maximum == expected - 1
-        ));
     }
 }
 
@@ -639,18 +609,10 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
         &targets,
     )];
     let input = DeformationAuthoringBatch::new(&[], &definitions, &logical, &deformation, &[]);
-    let expected = (std::mem::size_of::<DeformationStorage>()
-        + std::mem::size_of::<StoredLogicalMorph>()
-        + 3 * std::mem::size_of::<StoredMorphDefinition>()
-        + std::mem::size_of::<StoredPrimitiveDeformation>()
-        + 3 * std::mem::size_of::<StoredMorphTarget>()
-        + 9 * std::mem::size_of::<StoredMorphDelta>()
-        + 3 * std::mem::size_of::<f32>()) as u64;
-    let limits = SceneValidationLimits::default().with_max_canonical_bytes(expected);
+    let limits = SceneValidationLimits::default();
     let mut baseline = TestControl::default();
     let construction =
         DeformationConstruction::measure(input, &geometry, 1, limits, &mut baseline).unwrap();
-    assert_eq!(construction.canonical_bytes(), expected);
     assert_eq!(construction.entity_count(), 15);
     assert_eq!(construction.semantic_cell_count(), 3);
     assert_eq!(construction.scratch_bytes(), 0);
@@ -779,17 +741,6 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
         assert!(!completed);
         assert_eq!(control.completed, prefix);
     }
-    assert!(matches!(
-        DeformationConstruction::measure(
-            input, &geometry, 1, limits.with_max_canonical_bytes(expected - 1),
-            &mut TestControl::default(),
-        ),
-        Err(DeformationAuthoringFailure::Semantic(
-            DeformationAuthoringSemanticError::LimitExceeded {
-                limit: DeformationAuthoringLimit::CanonicalBytes, actual, maximum,
-            }
-        )) if actual == expected && maximum == expected - 1
-    ));
 }
 
 #[test]

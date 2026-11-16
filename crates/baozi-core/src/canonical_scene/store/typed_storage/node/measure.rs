@@ -176,15 +176,7 @@ pub(in crate::canonical_scene::store) fn measure_nodes<C: CanonicalAuthoringCont
     }
     context.add_relations(u64::from(source_root_count))?;
     let storage = NodeStorageShape::for_shape(canonical_nodes, authored_nodes, name_bytes)
-        .map_err(|_| overflow("initialized typed node footprint"))?;
-    let canonical_bytes = storage
-        .canonical_bytes()
-        .map_err(|_| overflow("initialized typed node footprint"))?;
-    check_limit(
-        NodeAuthoringLimit::CanonicalBytes,
-        canonical_bytes,
-        limits.max_canonical_bytes(),
-    )?;
+        .map_err(|_| overflow("typed node capacity shape"))?;
     // Rows and prefixes each visit N + 1 entries. Sentinel initialization, child counting,
     // and child placement each visit N entries; declared roots have R placement actions.
     let build_work = canonical_nodes
@@ -209,7 +201,6 @@ pub(in crate::canonical_scene::store) fn measure_nodes<C: CanonicalAuthoringCont
         source_root_count,
         reference_count: context.references,
         semantic_cells: context.semantic_cells,
-        canonical_bytes,
         build_work,
     })
 }

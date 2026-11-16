@@ -38,7 +38,6 @@ pub enum SceneValidationLimit {
     Depth,
     SemanticCells,
     References,
-    CanonicalBytes,
     ScratchBytes,
     MetadataEntries,
     MetadataBytes,

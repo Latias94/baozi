@@ -405,37 +405,19 @@ the pending root reservation and fallible shared allocation. A core builder runs
 central admission. It verifies the observed Vec capacities before returning its complete value.
 Core must not create an independent allocator, quota or ledger protocol.
 
-Canonical-byte admission for migrated domains counts their initialized typed storage header, rows,
-and used scalar/name elements under the target ABI. Matrix and TRS variants occupy the same node
-row width; sparse payloads count their retained indices, explicit values, and defaults. Inline
-extension names and digests are included once. There is no Scene record directory or serialized
-count mirror to add to these contributions. Retired record/reference/transform leaf formulas and an
-empty-geometry-directory placeholder have no role in typed domain limits.
-Unused backing capacity and actual shared-header infrastructure remain in the creating operation's
-live-byte admission. Each domain counts its data headers once; candidate attribution and shared
-allocation bookkeeping are infrastructure rather than additional data headers. Handles stored inside actual rows
-retain their full target-ABI row width.
-These canonical-byte counters do not describe allocator overhead or process RSS.
+Actual `CapacityPlan` envelopes and shared-header admission govern storage under the original
+invocation. Logical entity, reference, projected-scalar, metadata and source limits govern data
+scale independently of that capacity. The former additional initialized-representation quota,
+computed from private target-ABI header sizes and used lengths, is removed together with its
+domain formulas, cached byte totals, cumulative remainder and errors. It was a different policy
+from physical capacity; its retirement deliberately withdraws that extra constraint.
 
-The current appearance planner uses this checked target-ABI expression for its canonical-byte limit:
-
-```text
-size_of::<AppearanceRows>()
-+ size_of::<AppearancePayloads>()
-+ image_count * size_of::<StoredImage>()
-+ sampler_count * size_of::<StoredSampler>()
-+ texture_count * size_of::<StoredTexture>()
-+ binding_count * size_of::<StoredBinding>()
-+ material_count * size_of::<StoredMaterial>()
-+ used_image_bytes + used_text_bytes
-```
-
-`AppearanceStorage` contains those inline data headers; adding its size again would count the same
-data twice. Profile likewise counts its actual `SourcePayloads`, `ProfileState` and `MetadataPayloads`
-headers once, without adding the containing `ProfileStorage`. Used image/text pools remain part of
-the destination's logical data even when an
-edit leaves their owner in place. Canonical-byte limits and invocation live-byte admission remain
-distinct and enforced; neither counter describes a process footprint.
+An empty inline domain does not incur a synthetic header-only byte refusal. Existing shared fields
+keep their actual owners and add no new allocation charge. Geometry qualifies original source
+values and projected cardinalities as before; each actual field envelope and its work are admitted
+before that field's first callback. A known complete-Geometry initialized-byte refusal before any
+field callback is no longer promised. A later field can refuse physical capacity after earlier
+admitted fields have run; rejection still releases the complete pending root without publication.
 
 Invocation storage admission adds both inline values' actual Vec backing capacities to the candidate's
 root reservation. Their data headers stay inside the Scene or staged candidate. Any necessary

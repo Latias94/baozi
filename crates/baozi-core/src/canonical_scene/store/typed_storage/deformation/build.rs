@@ -150,69 +150,6 @@ impl DeformationStorageShape {
                 sum.checked_add(count).ok_or(StorePlanError::SizeOverflow)
             })
     }
-
-    pub(in crate::canonical_scene::store) fn canonical_bytes(self) -> Result<u64, StorePlanError> {
-        Self::canonical_bytes_for_shape(self.row_counts(), self.payload_counts())
-    }
-
-    /// The real typed owner header and used rows/payload elements for this target ABI.
-    /// Inline corrections are already part of StoredSkin. Owner infrastructure and unused
-    /// allocator capacity belong to retained admission rather than canonical bytes.
-    pub(in crate::canonical_scene::store) fn canonical_bytes_for_shape(
-        rows: [u64; 7],
-        payloads: [u64; 10],
-    ) -> Result<u64, StorePlanError> {
-        let counts = [
-            rows[0],
-            rows[1],
-            rows[2],
-            rows[3],
-            rows[4],
-            rows[5],
-            rows[6],
-            payloads[0],
-            payloads[1],
-            payloads[2],
-            payloads[3],
-            payloads[4],
-            payloads[5],
-            payloads[6],
-            payloads[7],
-            payloads[8],
-            payloads[9],
-        ];
-        let widths = [
-            std::mem::size_of::<StoredSkin>(),
-            std::mem::size_of::<StoredLogicalMorph>(),
-            std::mem::size_of::<StoredMorphDefinition>(),
-            std::mem::size_of::<StoredPrimitiveDeformation>(),
-            std::mem::size_of::<StoredMorphTarget>(),
-            std::mem::size_of::<StoredMorphDelta>(),
-            std::mem::size_of::<StoredMeshInstanceDeformation>(),
-            std::mem::size_of::<StoredNodeIndex>(),
-            std::mem::size_of::<Mat4>(),
-            std::mem::size_of::<u8>(),
-            std::mem::size_of::<u32>(),
-            std::mem::size_of::<u32>(),
-            std::mem::size_of::<f32>(),
-            std::mem::size_of::<u32>(),
-            std::mem::size_of::<f32>(),
-            std::mem::size_of::<f32>(),
-            std::mem::size_of::<u32>(),
-        ];
-        let header = u64::try_from(std::mem::size_of::<DeformationStorage>())
-            .map_err(|_| StorePlanError::SizeOverflow)?;
-        counts
-            .into_iter()
-            .zip(widths)
-            .try_fold(header, |sum, (count, width)| {
-                let width = u64::try_from(width).map_err(|_| StorePlanError::SizeOverflow)?;
-                count
-                    .checked_mul(width)
-                    .and_then(|bytes| sum.checked_add(bytes))
-                    .ok_or(StorePlanError::SizeOverflow)
-            })
-    }
 }
 
 impl DeformationConstruction<'_, '_> {

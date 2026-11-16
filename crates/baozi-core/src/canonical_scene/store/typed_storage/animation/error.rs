@@ -12,7 +12,6 @@ pub(in crate::canonical_scene::store) enum AnimationAuthoringLimit {
     Edges,
     References,
     SemanticCells,
-    CanonicalBytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

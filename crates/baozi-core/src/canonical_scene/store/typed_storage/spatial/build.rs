@@ -63,32 +63,6 @@ impl SpatialStorageShape {
             .checked_add(1)
             .ok_or(StorePlanError::SizeOverflow)
     }
-
-    /// Initialized storage header plus typed rows.
-    /// Allocator spare capacity and retained-owner infrastructure are admitted separately.
-    pub(in crate::canonical_scene::store) fn canonical_bytes(self) -> Result<u64, StorePlanError> {
-        [
-            (
-                self.cameras.desired_capacity(),
-                std::mem::size_of::<CameraProjection>(),
-            ),
-            (
-                self.lights.desired_capacity(),
-                std::mem::size_of::<LightDefinition>(),
-            ),
-        ]
-        .into_iter()
-        .try_fold(
-            std::mem::size_of::<SpatialStorage>() as u64,
-            |sum, (count, size)| {
-                let bytes = u64::try_from(count)
-                    .ok()
-                    .and_then(|count| count.checked_mul(size as u64))
-                    .ok_or(StorePlanError::SizeOverflow)?;
-                sum.checked_add(bytes).ok_or(StorePlanError::SizeOverflow)
-            },
-        )
-    }
 }
 
 impl SpatialConstruction<'_> {

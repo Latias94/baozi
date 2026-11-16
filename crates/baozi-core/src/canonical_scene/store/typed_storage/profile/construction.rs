@@ -1,8 +1,6 @@
 //! Source-bound descriptor measurement for the three actual retained profile owners.
 
-use std::mem::size_of;
-
-use baozi_operation::{CapacityPlan, StorePlanError};
+use baozi_operation::StorePlanError;
 
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::{
@@ -24,7 +22,6 @@ pub(in crate::canonical_scene::store) struct ProfileConstruction<'input, 'nodes>
     entities: u64,
     relations: u64,
     cells: u64,
-    bytes: u64,
 }
 
 impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
@@ -144,14 +141,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         let source_plan = SourceStoragePlan::new(rows).map_err(plan_error)?;
         let metadata_plan = MetadataStoragePlan::new(pools, entries).map_err(plan_error)?;
         let state = ProfileStatePlan::for_output(origins, entries).map_err(plan_error)?;
-        let bytes = sum([
-            length(size_of::<ProfileState>())?,
-            length(size_of::<SourcePayloads>())?,
-            length(size_of::<MetadataPayloads>())?,
-            storage_bytes(source_plan.capacities())?,
-            storage_bytes(metadata_plan.capacities())?,
-            storage_bytes(state.capacities())?,
-        ])?;
         for (limit, actual, maximum) in [
             (
                 ProfileAuthoringLimit::Entities,
@@ -169,11 +158,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
                 cells,
                 limits.max_payload_cells(),
             ),
-            (
-                ProfileAuthoringLimit::CanonicalBytes,
-                bytes,
-                limits.max_canonical_bytes(),
-            ),
         ] {
             require_limit(limit, actual, maximum)?;
         }
@@ -187,7 +171,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
             entities,
             relations,
             cells,
-            bytes,
         })
     }
 
@@ -202,9 +185,6 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
     }
     pub(in crate::canonical_scene::store) const fn payload_cell_count(&self) -> u64 {
         self.cells
-    }
-    pub(in crate::canonical_scene::store) const fn canonical_bytes(&self) -> u64 {
-        self.bytes
     }
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
         0
@@ -273,18 +253,6 @@ fn lane_bytes(lanes: [u64; 7]) -> Result<u64, ProfileAuthoringSemanticError> {
         .into_iter()
         .zip([1, 1, 1, 8, 8, 8, 4])
         .try_fold(0, |total, (count, width)| add(total, mul(count, width)?))
-}
-
-fn storage_bytes<const N: usize>(
-    plans: [CapacityPlan; N],
-) -> Result<u64, ProfileAuthoringSemanticError> {
-    plans.into_iter().try_fold(0, |bytes, plan| {
-        add(
-            bytes,
-            plan.finish(0, plan.desired_capacity())
-                .map_err(|_| overflow())?,
-        )
-    })
 }
 
 pub(super) fn require_limit(

@@ -223,12 +223,6 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
         self.semantic_cells
     }
 
-    pub(in crate::canonical_scene::store) fn canonical_bytes(&self) -> u64 {
-        self.shape
-            .canonical_bytes()
-            .expect("measurement checks the initialized deformation footprint")
-    }
-
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
         0
     }
@@ -305,11 +299,6 @@ impl Measurement {
                 Limit::SemanticCells,
                 self.semantic_cells()?,
                 limits.max_payload_cells(),
-            ),
-            (
-                Limit::CanonicalBytes,
-                shape.canonical_bytes().map_err(|_| overflow())?,
-                limits.max_canonical_bytes(),
             ),
         ] {
             require_limit(limit, actual, maximum)?;

@@ -15,7 +15,6 @@ pub(in crate::canonical_scene::store) enum DeformationAuthoringLimit {
     Edges,
     References,
     SemanticCells,
-    CanonicalBytes,
 }
 
 #[derive(Debug, Error, Clone, Copy)]

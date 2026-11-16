@@ -244,8 +244,9 @@ or displacement value rebuilds only `AppearanceRows`; it shares the exact `Appea
 owner, preserving image and text addresses. The appearance replacement allocates no payload pools,
 copies no image/text bytes, and contributes zero rebuilt name bytes. Correspondence requires
 payload-owner pointer identity as well as the complete expected row values; equal bytes in a new
-owner are insufficient. ADR 0045 distinguishes the initialized canonical footprint, which still
-includes both pools, from the separately admitted physical retention of those shared allocations.
+owner are insufficient. ADR 0045 defines actual physical admission: leaving the existing image/text
+pools in the Scene adds no new backing charge. The independent initialized-representation quota is
+retired; actual logical and metadata limits remain.
 
 Closed material and binding behavior values are owned by their semantic values; only names and
 descriptive source keys borrow producer text. This keeps authoring lifetimes tied to actual text

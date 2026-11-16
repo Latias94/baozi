@@ -773,6 +773,19 @@ fn primitive_order_rejection_releases_the_root_and_previous_primitive_fields() {
 
 #[test]
 fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() {
+    use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
+    use baozi_operation::{
+        CounterClass, DimensionPolicy, FinalProgress, LedgerCause, LedgerLimits, OperationControl,
+        StorePreparationFailureClass, StoreTerminalCause,
+    };
+
+    use crate::canonical_scene::store::construction::{
+        SceneConstructionPhase, SceneConstructionUnit,
+    };
+    use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+        Dimension, FixtureOperation,
+    };
+
     let reads = std::cell::Cell::new(0);
     let source = |_: usize, destination: &mut [f32]| {
         reads.set(reads.get() + 1);
@@ -800,8 +813,150 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
     assert!(matches!(
         result,
         Err(StoreOutputStorageBuildError::Runtime(
-            StoreRuntimeError::Ledger(_)
+            StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                class: CounterClass::Attempted,
+                dimension: Dimension::Work,
+                value: 6,
+                limit: 5,
+            })
         ))
     ));
     assert_eq!(reads.get(), 0);
+    let finished = operation
+        .finish_without_output(
+            None,
+            FinalProgress::new(
+                SceneConstructionPhase::Publication,
+                SceneConstructionUnit::Scene,
+                1,
+            ),
+        )
+        .expect("work denial must release its pending storage");
+    assert!(finished.output.is_none());
+    assert!(finished.control_cause.is_none());
+    assert_eq!(finished.resources.consumed_work(), 0);
+    let required_retained = finished.resources.peak_live_bytes();
+    assert!(required_retained > 0);
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::Ledger
+    ));
+
+    let allocations = allocation_counter::measure(|| {
+        let mut operation = fixture_operation();
+        operation
+            .with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|execution| {
+                execution.tighten_dimension_policy(
+                    Dimension::Retained as usize,
+                    DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, required_retained),
+                )
+            })
+            .unwrap();
+        let retained = operation
+            .with_output_execution(|execution| {
+                let retained = execution.with_output_storage(|storage| {
+                    retain_payload(payload, 0, shape, storage).map_err(map_geometry_build)
+                })?;
+                assert_eq!(execution.consumed_work()?, 6);
+                Ok::<
+                    _,
+                    StoreOutputStorageBuildError<
+                        GeometryConstructionRejection<Infallible>,
+                        Dimension,
+                    >,
+                >(retained)
+            })
+            .unwrap();
+        let actual_retained = operation
+            .with_exclusive_execution::<_, StoreRuntimeError<Dimension>>(|execution| {
+                Ok(execution
+                    .dimension_state(Dimension::Retained as usize)?
+                    .live_bytes())
+            })
+            .unwrap();
+        assert!(actual_retained > 0);
+        assert!(actual_retained <= required_retained);
+        assert_eq!(reads.get(), 3);
+        drop(finish_output(operation, retained));
+    });
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
+    let retained_limit = required_retained
+        .checked_sub(1)
+        .expect("the real source payload must own physical backing");
+    reads.set(0);
+
+    let limits = LedgerLimits::new(
+        u64::MAX,
+        [
+            (
+                Dimension::Work,
+                DimensionPolicy::counter(u64::MAX, u64::MAX),
+            ),
+            (
+                Dimension::Scratch,
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, u64::MAX),
+            ),
+            (
+                Dimension::Retained,
+                DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, retained_limit),
+            ),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let mut operation = FixtureOperation::try_new(
+        OperationControl::default(),
+        limits,
+        StoreExecutionPolicy {
+            work_dimension: Dimension::Work as usize,
+            scratch_dimension: Dimension::Scratch as usize,
+            retained_dimension: Dimension::Retained as usize,
+            semantic_bytes_dimension: None,
+        },
+    )
+    .unwrap();
+    let allocations = allocation_counter::measure(|| {
+        let result = operation.with_output_execution(|execution| {
+            execution.with_output_storage(|storage| {
+                retain_payload(payload, 0, shape, storage).map_err(map_geometry_build)
+            })
+        });
+        assert!(matches!(
+            result,
+            Err(StoreOutputStorageBuildError::Runtime(StoreRuntimeError::Ledger(
+                LedgerCause::LimitExceeded {
+                    class: CounterClass::Live,
+                    dimension: Dimension::Retained,
+                    value,
+                    limit,
+                }
+            ))) if value == required_retained && limit == retained_limit
+        ));
+    });
+    assert_eq!(reads.get(), 0);
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
+    let finished = operation
+        .finish_without_output(
+            None,
+            FinalProgress::new(
+                SceneConstructionPhase::Publication,
+                SceneConstructionUnit::Scene,
+                1,
+            ),
+        )
+        .expect("physical denial must release every pending reservation");
+    assert!(finished.output.is_none());
+    assert!(finished.control_cause.is_none());
+    assert_eq!(finished.resources.attempted_work(), 0);
+    assert_eq!(finished.resources.consumed_work(), 0);
+    assert_eq!(finished.resources.peak_live_bytes(), 0);
+    assert!(matches!(
+        finished.terminal_cause,
+        StoreTerminalCause::Failure(cause)
+            if cause.class() == StorePreparationFailureClass::Ledger
+    ));
 }

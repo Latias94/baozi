@@ -1,8 +1,5 @@
 use crate::animation::{AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain};
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
-use crate::canonical_scene::store::typed_storage::animation::{
-    AnimationStorage, StoredAnimationChannel, StoredAnimationClip,
-};
 
 use super::super::{
     AnimationAuthoringBatch, AnimationAuthoringFailure, AnimationAuthoringLimit,
@@ -10,15 +7,6 @@ use super::super::{
     AnimationTargetAuthoring, AuthoringRange, NodeLocalId, Presence,
 };
 use super::{SceneValidationLimits, TestControl, TestControlError};
-
-fn expected_bytes(rows: [usize; 2], payloads: [usize; 5]) -> u64 {
-    (std::mem::size_of::<AnimationStorage>()
-        + rows[0] * std::mem::size_of::<StoredAnimationClip>()
-        + rows[1] * std::mem::size_of::<StoredAnimationChannel>()
-        + payloads[0] * std::mem::size_of::<f64>()
-        + (payloads[1] + payloads[2] + payloads[3]) * std::mem::size_of::<f32>()
-        + payloads[4]) as u64
-}
 
 #[test]
 fn descriptor_measurement_borrows_lengths_without_semantic_prepass_or_scratch() {
@@ -70,32 +58,6 @@ fn descriptor_measurement_borrows_lengths_without_semantic_prepass_or_scratch() 
 }
 
 #[test]
-fn empty_owner_header_obeys_canonical_limit_before_any_descriptor_action() {
-    let expected = expected_bytes([0; 2], [0; 5]);
-    let limits = SceneValidationLimits::default()
-        .with_max_canonical_bytes(expected)
-        .with_max_work(0)
-        .with_max_scratch_bytes(0);
-    let mut control = TestControl::default();
-    let construction =
-        AnimationConstruction::measure(AnimationAuthoringBatch::empty(), limits, &mut control)
-            .unwrap();
-    assert_eq!(construction.canonical_bytes(), expected);
-    assert_eq!(construction.entity_count(), 0);
-    assert_eq!(construction.semantic_cell_count(), 0);
-    assert_eq!(construction.work().unwrap(), 0);
-    assert_eq!(construction.scratch_bytes(), 0);
-    assert!(matches!(
-        AnimationConstruction::measure(AnimationAuthoringBatch::empty(), limits.with_max_canonical_bytes(expected - 1), &mut control),
-        Err(AnimationAuthoringFailure::Semantic(AnimationAuthoringSemanticError::LimitExceeded {
-            limit: AnimationAuthoringLimit::CanonicalBytes, actual, maximum,
-        })) if actual == expected && maximum == expected - 1
-    ));
-    assert_eq!(control.work, 0);
-    assert_eq!(control.reserves, 0);
-}
-
-#[test]
 fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
     let times = [-3.5, -0.0, f64::from_bits(1.0_f64.to_bits() + 1)];
     let values = [0.0_f32, -0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
@@ -118,13 +80,11 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
     )
     .with_name("步行")];
     let input = AnimationAuthoringBatch::new(&clips, &channels);
-    let bytes = expected_bytes([1, 1], [3, 9, 9, 9, 6]);
     let limits = SceneValidationLimits::default()
         .with_max_entities(2)
         .with_max_edges(2)
         .with_max_references(2)
         .with_max_payload_cells(30)
-        .with_max_canonical_bytes(bytes)
         .with_max_scratch_bytes(0);
     let mut control = TestControl::default();
     let construction = AnimationConstruction::measure(input, limits, &mut control).unwrap();
@@ -134,7 +94,6 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
     assert_eq!(construction.edge_count(), 2);
     assert_eq!(construction.reference_count(), 2);
     assert_eq!(construction.semantic_cell_count(), 30);
-    assert_eq!(construction.canonical_bytes(), bytes);
     assert_eq!(control.work, 2);
     assert_eq!(construction.work().unwrap(), 38);
     assert_eq!(
@@ -161,11 +120,6 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
             AnimationAuthoringLimit::SemanticCells,
             30,
         ),
-        (
-            limits.with_max_canonical_bytes(bytes - 1),
-            AnimationAuthoringLimit::CanonicalBytes,
-            bytes,
-        ),
     ] {
         let mut control = TestControl::default();
         assert!(
@@ -180,7 +134,7 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
 }
 
 #[test]
-fn inline_rates_and_optional_names_only_change_their_actual_bytes() {
+fn inline_rates_and_optional_names_preserve_name_lengths_and_work() {
     for domain in [
         AnimationTimeDomain::Seconds,
         AnimationTimeDomain::Frames { rate: 23.976 },
@@ -203,10 +157,6 @@ fn inline_rates_and_optional_names_only_change_their_actual_bytes() {
             let bytes = name.map_or(0, str::len);
             assert_eq!(construction.row_counts(), [1, 0]);
             assert_eq!(construction.name_bytes(), bytes);
-            assert_eq!(
-                construction.canonical_bytes(),
-                expected_bytes([1, 0], [0, 0, 0, 0, bytes])
-            );
             assert_eq!(construction.semantic_cell_count(), 0);
             assert_eq!(construction.work().unwrap(), 1 + bytes as u64);
             assert_eq!(control.work, 1);

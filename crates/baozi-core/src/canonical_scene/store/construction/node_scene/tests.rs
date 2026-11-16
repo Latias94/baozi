@@ -15,7 +15,7 @@ use crate::canonical_scene::store::production::{
     GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
     GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMorphAuthoring,
     MetadataAuthoringBatch, MetadataAuthoringEntry, NodeAuthoringBatch, NodeAuthoringFailure,
-    NodeAuthoringLimit, NodeAuthoringNode, NodeAuthoringSemanticError, NodeLocalId, NodeParent,
+    NodeAuthoringNode, NodeAuthoringSemanticError, NodeLocalId, NodeParent,
     ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
     ProfileOwner, ResourceIdentityLocalId, SceneAuthoringBatch, SessionOpaqueReason,
     SourceIdentityAuthoring, SourceIdentityLocalId, SourceOriginAuthoring, SpatialAuthoringBatch,
@@ -30,9 +30,9 @@ use crate::scene_space::SceneSpace;
 
 use super::materialization::test_scene_authoring_batch;
 use super::{
-    NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE, NODE_SCENE_NODE_AUTHORING_REJECTION_CODE,
-    NodeSceneBuildFaults, NodeSceneConstructionRejection, NodeSceneConstructionTerminal,
-    NodeSceneDraftBuild, NodeSceneTestTransaction, PendingNodeSceneDraft, SceneDirectCompletion,
+    NODE_SCENE_GEOMETRY_AUTHORING_REJECTION_CODE, NodeSceneBuildFaults,
+    NodeSceneConstructionRejection, NodeSceneConstructionTerminal, NodeSceneDraftBuild,
+    NodeSceneTestTransaction, PendingNodeSceneDraft, SceneDirectCompletion,
 };
 
 mod direct_completion;
@@ -944,56 +944,6 @@ fn present_empty_scene_publishes_all_domains() {
     assert!(parts.scene.semantic_authored_transform_at(0).is_err());
 
     drop(parts);
-}
-
-#[test]
-fn typed_canonical_byte_limit_rejection_preserves_the_node_domain_error() {
-    use crate::canonical_scene::store::typed_storage::{NodeStorage, StoredNode, StoredNodeIndex};
-    let node_bytes = (std::mem::size_of::<NodeStorage>()
-        + 2 * std::mem::size_of::<StoredNode>()
-        + std::mem::size_of::<StoredNodeIndex>()) as u64;
-    let failure = {
-        let build = finish_node_batch(
-            test_limits(),
-            single_trs_batch(),
-            SceneValidationLimits::default().with_max_canonical_bytes(
-                node_bytes
-                    + std::mem::size_of::<
-                        crate::canonical_scene::store::typed_storage::spatial::SpatialStorage,
-                    >() as u64
-                    - 1,
-            ),
-        );
-        let NodeSceneDraftBuild::Failure {
-            authoring_rejection: Some(rejection),
-            completed,
-        } = build
-        else {
-            panic!("one byte below the canonical requirement must reject authoring")
-        };
-        assert!(
-            matches!(
-                &rejection,
-                NodeSceneConstructionRejection::NodeAuthoring(NodeAuthoringFailure::Semantic(
-                    NodeAuthoringSemanticError::LimitExceeded {
-                        limit: NodeAuthoringLimit::CanonicalBytes,
-                        actual,
-                        maximum,
-                    }
-                ))
-                    if *actual == node_bytes && *maximum == node_bytes - 1
-            ),
-            "unexpected canonical-byte rejection: {rejection:#?}"
-        );
-        let failure = rejected_scene(NodeSceneConstructionTerminal::from_completion(completed));
-        assert_eq!(
-            terminal_failure_code(failure.terminal_cause),
-            NODE_SCENE_NODE_AUTHORING_REJECTION_CODE
-        );
-        assert!(failure.scene.is_none());
-        failure
-    };
-    assert_released(failure);
 }
 
 #[test]

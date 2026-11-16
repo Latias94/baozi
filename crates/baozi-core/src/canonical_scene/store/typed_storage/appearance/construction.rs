@@ -131,12 +131,6 @@ impl<'input> AppearanceConstruction<'input> {
         self.semantic_cells
     }
 
-    pub(in crate::canonical_scene::store) fn canonical_bytes(&self) -> u64 {
-        self.shape
-            .canonical_bytes()
-            .expect("appearance measurement checks initialized footprint arithmetic")
-    }
-
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
         0
     }
@@ -194,13 +188,7 @@ fn check_shape(
     ] {
         require_limit(limit, actual, maximum)?;
     }
-    let shape = AppearanceStoragePlan::for_shape(rows, payloads).map_err(plan_error)?;
-    require_limit(
-        AppearanceAuthoringLimit::CanonicalBytes,
-        shape.canonical_bytes().map_err(plan_error)?,
-        limits.max_canonical_bytes(),
-    )?;
-    Ok(shape)
+    AppearanceStoragePlan::for_shape(rows, payloads).map_err(plan_error)
 }
 
 fn validate_resource_snapshot_table(

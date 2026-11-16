@@ -232,7 +232,6 @@ fn scene_envelope_does_not_inspect_invalid_nested_appearance() {
     let limits = SceneValidationLimits::default()
         .with_max_payload_cells(0)
         .with_max_work(0)
-        .with_max_canonical_bytes(0)
         .with_max_scratch_bytes(0);
     // The binding targets an absent texture. Controlled semantic validation owns that error;
     // the input envelope reads only top-level collection lengths.
@@ -320,7 +319,6 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
         .with_max_entities(entities)
         .with_max_payload_cells(0)
         .with_max_work(0)
-        .with_max_canonical_bytes(0)
         .with_max_scratch_bytes(0);
     let allocations = allocation_counter::measure(|| {
         validate_scene_input_envelope(input, limits).unwrap();
@@ -422,7 +420,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let geometry_edges = geometry_construction.edge_count();
     let geometry_references = geometry_construction.reference_count();
     let geometry_semantic_cells = geometry_construction.semantic_cell_count();
-    let geometry_canonical_bytes = geometry_construction.canonical_bytes();
     let geometry_scratch_bytes = geometry_construction.scratch_bytes();
     let mut geometry_operation = fixture_operation();
     let geometry = geometry_operation
@@ -447,7 +444,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     let deformation_edges = deformation_batch.edge_count();
     let deformation_references = deformation_batch.reference_count();
     let deformation_semantic_cells = deformation_batch.semantic_cell_count();
-    let deformation_canonical_bytes = deformation_batch.canonical_bytes();
     let deformation_scratch_bytes = deformation_batch.scratch_bytes();
     let deformation = deformation_batch
         .build(&mut control)
@@ -524,15 +520,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         animation_batch.semantic_cell_count(),
         profile_batch.payload_cell_count(),
     ]);
-    let canonical_bytes = checked_total([
-        spatial_batch.canonical_bytes(),
-        node_batch.canonical_bytes(),
-        appearance_batch.canonical_bytes(),
-        geometry_canonical_bytes,
-        deformation_canonical_bytes,
-        animation_batch.canonical_bytes(),
-        profile_batch.canonical_bytes(),
-    ]);
     let scratch_bytes = checked_total([
         spatial_batch.scratch_bytes(),
         node_batch.scratch_bytes(),
@@ -549,7 +536,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
         .with_max_references(references)
         .with_max_payload_cells(semantic_cells)
         .with_max_work(1)
-        .with_max_canonical_bytes(canonical_bytes)
         .with_max_scratch_bytes(scratch_bytes);
 
     let profile_limits = metrics[..6]
@@ -571,10 +557,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     );
     assert_eq!(profile_limits.max_work(), exact.max_work());
     assert_eq!(
-        profile_limits.max_canonical_bytes(),
-        profile_batch.canonical_bytes()
-    );
-    assert_eq!(
         profile_limits.max_scratch_bytes(),
         profile_batch.scratch_bytes()
     );
@@ -590,7 +572,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     assert_eq!(exhausted.max_references(), 0);
     assert_eq!(exhausted.max_payload_cells(), 0);
     assert_eq!(exhausted.max_work(), exact.max_work());
-    assert_eq!(exhausted.max_canonical_bytes(), 0);
     assert_eq!(exhausted.max_scratch_bytes(), 0);
 
     for (limit, actual, one_short) in [
@@ -613,11 +594,6 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
             SceneAuthoringAggregateLimit::SemanticCells,
             semantic_cells,
             exact.with_max_payload_cells(semantic_cells - 1),
-        ),
-        (
-            SceneAuthoringAggregateLimit::CanonicalBytes,
-            canonical_bytes,
-            exact.with_max_canonical_bytes(canonical_bytes - 1),
         ),
     ] {
         let result = metrics

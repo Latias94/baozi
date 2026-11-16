@@ -41,7 +41,7 @@ use super::super::{
 use super::error::{
     GeometryAuthoringFailure, GeometryAuthoringLimit, GeometryAuthoringSemanticError,
 };
-use super::{PrimitiveTable, PrimitiveTableBuilder, PrimitiveTableStats};
+use super::{PrimitiveTable, PrimitiveTableBuilder};
 
 const MESHES: usize = 0;
 const PRIMITIVES: usize = 1;
@@ -111,12 +111,6 @@ pub(in crate::canonical_scene::store) enum GeometryConstructionRejection<E> {
 
 type GeometryConstructionResult<T, C, E> = Result<T, GeometryConstructionError<C, E>>;
 
-#[derive(Clone, Copy, Default)]
-struct AttributeOwnerCounts {
-    secondary_blocks: u64,
-    names: u64,
-}
-
 #[derive(Default)]
 struct AttributeWriteState<'input> {
     previous_key: Option<(&'input AttributeSemantic, AttributeDomain)>,
@@ -132,7 +126,6 @@ pub(in crate::canonical_scene::store) struct GeometryConstruction<'input, E = In
     lengths: [u64; 9],
     directory_name_bytes: u64,
     relations: u64,
-    canonical_bytes: u64,
     semantic_cells: u64,
 }
 
@@ -181,9 +174,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             ],
             "geometry relations",
         )?;
-        let mut topology_count = 0;
-        let mut attribute_owners = AttributeOwnerCounts::default();
-        check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
+        check_limits(lengths, relations, limits)?;
         for mesh in input.logical_meshes() {
             let bytes = control
                 .run_copy_unit(|| {
@@ -197,11 +188,11 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
             lengths[NAMES] = checked_add(lengths[NAMES], bytes, "geometry name bytes")?;
-            check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
+            check_limits(lengths, relations, limits)?;
         }
         let directory_name_bytes = lengths[NAMES];
         for primitive in input.primitives() {
-            let (indices, boundaries, material, topology_present) = control
+            let (indices, boundaries, material) = control
                 .run_copy_unit(|| {
                     Ok::<_, GeometryAuthoringSemanticError>((
                         match primitive.indices() {
@@ -217,78 +208,33 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                             _ => 0,
                         },
                         u64::from(primitive.material_assignment().effective().is_some()),
-                        u64::from(
-                            matches!(primitive.indices(), Presence::Present(_))
-                                || matches!(
-                                    primitive.topology(),
-                                    GeometryTopologyAuthoring::Polygons(_)
-                                ),
-                        ),
                     ))
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
-            topology_count =
-                checked_add(topology_count, topology_present, "geometry topology owners")?;
             lengths[U32] =
                 checked_sum([lengths[U32], indices, boundaries], "geometry u32 scalars")?;
             relations = checked_add(relations, material, "geometry relations")?;
-            check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
+            check_limits(lengths, relations, limits)?;
         }
-        let mut block_owners = input.primitives().iter();
-        let mut block_owner_range = None;
-        let mut secondary_started = false;
-        let mut owner_has_names = false;
         for (index, attribute) in input.attributes().iter().enumerate() {
-            let (shape, name_bytes, source_origin, primary) = control
+            let (shape, name_bytes, source_origin) = control
                 .run_copy_unit(|| {
                     Ok::<_, GeometryAuthoringSemanticError>((
                         attribute_shape(index, attribute.payload())?,
                         attribute_name_bytes(attribute)?,
                         u64::from(attribute.source_origin().is_some()),
-                        is_primary_semantic(attribute.semantic()),
                     ))
                 })
                 .map_err(GeometryAuthoringFailure::Control)??;
-            while block_owner_range.is_none_or(|(_, end)| index as u64 >= end) {
-                let Some(primitive) = block_owners.next() else {
-                    break;
-                };
-                let range = control
-                    .run_copy_unit(|| primitive.attributes())
-                    .map_err(GeometryAuthoringFailure::Control)?;
-                let start = u64::from(range.offset());
-                block_owner_range = Some((start, start + u64::from(range.count())));
-                secondary_started = false;
-                owner_has_names = false;
-            }
-            if block_owner_range
-                .is_some_and(|(start, end)| start <= index as u64 && (index as u64) < end)
-            {
-                if !secondary_started && !primary {
-                    attribute_owners.secondary_blocks = checked_add(
-                        attribute_owners.secondary_blocks,
-                        1,
-                        "geometry secondary attribute owners",
-                    )?;
-                    secondary_started = true;
-                    owner_has_names = false;
-                }
-                if name_bytes != 0 && !owner_has_names {
-                    attribute_owners.names =
-                        checked_add(attribute_owners.names, 1, "geometry name owners")?;
-                    owner_has_names = true;
-                }
-            }
             for (length, count) in lengths[F32..].iter_mut().zip(shape.scalars) {
                 *length = checked_add(*length, count, "geometry scalar pool")?;
             }
             lengths[NAMES] = checked_add(lengths[NAMES], name_bytes, "geometry name bytes")?;
             relations = checked_add(relations, source_origin, "geometry relations")?;
-            check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
+            check_limits(lengths, relations, limits)?;
         }
         geometry_capacities(lengths).map_err(|_| overflow("typed geometry capacity shape"))?;
-        let (canonical_bytes, semantic_cells) =
-            check_limits(lengths, topology_count, attribute_owners, relations, limits)?;
+        let semantic_cells = check_limits(lengths, relations, limits)?;
         control.poll().map_err(GeometryAuthoringFailure::Control)?;
         Ok(Self {
             input,
@@ -296,7 +242,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             lengths,
             directory_name_bytes,
             relations,
-            canonical_bytes,
             semantic_cells,
         })
     }
@@ -328,9 +273,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
     }
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.semantic_cells
-    }
-    pub(in crate::canonical_scene::store) const fn canonical_bytes(&self) -> u64 {
-        self.canonical_bytes
     }
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
         0
@@ -1416,11 +1358,9 @@ fn geometry_capacities(lengths: [u64; 9]) -> Result<[CapacityPlan; 5], StorePlan
 
 fn check_limits(
     lengths: [u64; 9],
-    topology_count: u64,
-    attribute_owners: AttributeOwnerCounts,
     relations: u64,
     limits: SceneValidationLimits,
-) -> Result<(u64, u64), GeometryAuthoringSemanticError> {
+) -> Result<u64, GeometryAuthoringSemanticError> {
     let entities = checked_sum(
         [
             lengths[MESHES],
@@ -1440,79 +1380,6 @@ fn check_limits(
         ],
         "geometry semantic cells",
     )?;
-    let widths = [
-        std::mem::size_of::<StoredLogicalMesh>(),
-        std::mem::size_of::<SharedOutputStorage<StoredPrimitive>>(),
-        std::mem::size_of::<StoredAttribute>(),
-        std::mem::size_of::<StoredMeshInstance>(),
-        1,
-        std::mem::size_of::<f32>(),
-        std::mem::size_of::<f64>(),
-        std::mem::size_of::<u32>(),
-        std::mem::size_of::<i32>(),
-    ];
-    let bytes = lengths.into_iter().zip(widths).try_fold(
-        checked_sum(
-            [
-                usize_count(
-                    std::mem::size_of::<GeometryDirectory>()
-                        + std::mem::size_of::<Vec<SharedOutputStorage<StoredPrimitive>>>()
-                        + std::mem::size_of::<PrimitiveTableStats>(),
-                    "typed geometry header",
-                )?,
-                checked_mul(
-                    lengths[PRIMITIVES],
-                    usize_count(
-                        std::mem::size_of::<StoredPrimitive>(),
-                        "primitive owner header",
-                    )?,
-                    "geometry primitive owner headers",
-                )?,
-                checked_mul(
-                    lengths[ATTRIBUTES],
-                    usize_count(
-                        std::mem::size_of::<StoredAttributePayload>(),
-                        "attribute payload header",
-                    )?,
-                    "geometry attribute payload headers",
-                )?,
-                checked_mul(
-                    attribute_owners.secondary_blocks,
-                    usize_count(
-                        std::mem::size_of::<StoredAttributeBlock>(),
-                        "secondary attribute block header",
-                    )?,
-                    "geometry secondary attribute block headers",
-                )?,
-                // Count the name payload's Vec data header, not shared allocation bookkeeping.
-                checked_mul(
-                    attribute_owners.names,
-                    usize_count(std::mem::size_of::<Vec<u8>>(), "name payload header")?,
-                    "geometry name payload headers",
-                )?,
-                checked_mul(
-                    topology_count,
-                    usize_count(
-                        std::mem::size_of::<StoredTopologyPayload>(),
-                        "topology payload header",
-                    )?,
-                    "geometry topology payload headers",
-                )?,
-            ],
-            "geometry initialized headers",
-        )?,
-        |sum, (count, width)| {
-            checked_add(
-                sum,
-                checked_mul(
-                    count,
-                    usize_count(width, "geometry scalar width")?,
-                    "geometry initialized bytes",
-                )?,
-                "geometry initialized bytes",
-            )
-        },
-    )?;
     for (limit, actual, maximum) in [
         (
             GeometryAuthoringLimit::Entities,
@@ -1530,15 +1397,10 @@ fn check_limits(
             cells,
             limits.max_payload_cells(),
         ),
-        (
-            GeometryAuthoringLimit::CanonicalBytes,
-            bytes,
-            limits.max_canonical_bytes(),
-        ),
     ] {
         enforce_limit(limit, actual, maximum)?;
     }
-    Ok((bytes, cells))
+    Ok(cells)
 }
 
 fn overflow(dimension: &'static str) -> GeometryAuthoringSemanticError {

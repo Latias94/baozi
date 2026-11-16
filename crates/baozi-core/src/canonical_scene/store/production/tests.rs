@@ -27,14 +27,6 @@ mod relation_limits;
 mod scene;
 mod spatial;
 
-fn expected_node_bytes(authored_nodes: usize, name_bytes: usize) -> u64 {
-    use crate::canonical_scene::store::typed_storage::{NodeStorage, StoredNode, StoredNodeIndex};
-    (std::mem::size_of::<NodeStorage>()
-        + (authored_nodes + 1) * std::mem::size_of::<StoredNode>()
-        + authored_nodes * std::mem::size_of::<StoredNodeIndex>()
-        + name_bytes) as u64
-}
-
 struct ProfileFixtureVocabulary {
     resource: ResourceIdentity,
     format: FormatId,
@@ -369,7 +361,6 @@ fn valid_forest_keeps_local_node_order_and_declared_root_order() {
     assert_eq!(batch.canonical_node_count(), 6);
     assert_eq!(batch.reference_count(), 5);
     assert_eq!(batch.semantic_cell_count(), 32 + 30 + 2 * 5);
-    assert_eq!(batch.canonical_bytes(), expected_node_bytes(5, 0));
     assert_eq!(batch.scratch_bytes(), 0);
     assert_eq!(control.live.get(), 0);
     assert!(control.work > 0);
@@ -546,7 +537,6 @@ fn invalid_node_names_are_checked_by_the_writer_with_original_local_indices() {
         &mut control,
     )
     .expect("node measurement counts names without scanning their contents");
-    assert_eq!(shape.canonical_bytes(), expected_node_bytes(3, 8));
     assert_eq!(shape.scratch_bytes(), 0);
     let spatial = empty_spatial(&mut control);
     let allocations = allocation_counter::measure(|| {
@@ -627,12 +617,11 @@ fn invalid_child_ordinals_are_rejected_by_the_final_adjacency_writer() {
 }
 
 #[test]
-fn matrix_and_trs_variants_use_the_same_initialized_node_footprint() {
+fn matrix_and_trs_variants_keep_their_semantic_cell_counts() {
     let roots = [NodeLocalId::new(0)];
     let trs_nodes = [trs(Presence::Absent)];
     let matrix_nodes = [matrix(Presence::Absent)];
-    let expected = expected_node_bytes(1, 0);
-    let limits = SceneValidationLimits::default().with_max_canonical_bytes(expected);
+    let limits = SceneValidationLimits::default();
     let mut control = TestControl::default();
     let trs_batch =
         measure_node_shape(Presence::Present(&roots), &trs_nodes, limits, &mut control).unwrap();
@@ -643,22 +632,8 @@ fn matrix_and_trs_variants_use_the_same_initialized_node_footprint() {
         &mut control,
     )
     .unwrap();
-    assert_eq!(trs_batch.canonical_bytes(), expected);
-    assert_eq!(matrix_batch.canonical_bytes(), expected);
     assert_eq!(trs_batch.semantic_cell_count(), 10 + 2);
     assert_eq!(matrix_batch.semantic_cell_count(), 16 + 2);
-    assert_eq!(control.live.get(), 0);
-    assert!(matches!(
-        expect_semantic(measure_node_shape(
-            Presence::Present(&roots),
-            &matrix_nodes,
-            limits.with_max_canonical_bytes(expected - 1),
-            &mut control,
-        )),
-        NodeAuthoringSemanticError::LimitExceeded {
-            limit: NodeAuthoringLimit::CanonicalBytes, actual, maximum,
-        } if actual == expected && maximum + 1 == expected
-    ));
     assert_eq!(control.live.get(), 0);
 }
 
@@ -671,14 +646,13 @@ fn present_empty_is_valid_and_absent_is_not() {
     let batch = measure_node_shape(
         Presence::Present(&roots),
         &nodes,
-        SceneValidationLimits::default().with_max_canonical_bytes(expected_node_bytes(0, 0)),
+        SceneValidationLimits::default(),
         &mut control,
     )
     .expect("present empty forest");
     assert_eq!(batch.canonical_node_count(), 1);
     assert_eq!(batch.reference_count(), 0);
     assert_eq!(batch.semantic_cell_count(), 0);
-    assert_eq!(batch.canonical_bytes(), expected_node_bytes(0, 0));
     assert_eq!(batch.authored_node_count(), 0);
     assert_eq!(batch.source_root_count(), 0);
     assert_eq!(batch.scratch_bytes(), 0);
@@ -904,13 +878,6 @@ fn node_edge_semantic_reference_and_scratch_limits_are_typed() {
             nodes.as_slice(),
             SceneValidationLimits::default().with_max_references(0),
             NodeAuthoringLimit::References,
-        ),
-        (
-            Presence::Present(roots.as_slice()),
-            nodes.as_slice(),
-            SceneValidationLimits::default()
-                .with_max_canonical_bytes(expected_node_bytes(1, 0) - 1),
-            NodeAuthoringLimit::CanonicalBytes,
         ),
         (
             Presence::Present(roots.as_slice()),

@@ -319,7 +319,7 @@ fn measure(input: AnimationAuthoringBatch<'_>) -> AnimationConstruction<'_> {
 
 #[test]
 fn build_owns_bits_names_domains_direct_targets_and_key_major_payloads() {
-    let (mut storage, canonical_bytes, control) =
+    let (storage, backing_bytes, control) =
         with_fixture(|input, authored_node_count, geometry, deformation| {
             let construction = measure(input);
             assert_eq!(construction.row_counts(), [5, 6]);
@@ -331,13 +331,11 @@ fn build_owns_bits_names_domains_direct_targets_and_key_major_payloads() {
                 [5, 6, 11, 36, 14, 14, 8]
             );
             assert_eq!(construction.work().unwrap(), 94);
-            let canonical_bytes = construction.canonical_bytes();
             let mut control = Control::default();
-            let storage = construction
+            let (storage, backing_bytes) = construction
                 .build(authored_node_count, geometry, deformation, &mut control)
-                .unwrap()
-                .0;
-            (storage, canonical_bytes, control)
+                .unwrap();
+            (storage, backing_bytes, control)
         });
     // All authored buffers, cross-domain fixture owners, and dynamic names left scope.
     // These reads borrow only the new owner.
@@ -592,27 +590,16 @@ fn build_owns_bits_names_domains_direct_targets_and_key_major_payloads() {
         ]
         .map(f32::to_bits),
     );
-    let expected = (std::mem::size_of::<AnimationStorage>()
-        + 5 * std::mem::size_of::<StoredAnimationClip>()
-        + 6 * std::mem::size_of::<StoredAnimationChannel>()
-        + 11 * std::mem::size_of::<f64>()
-        + (36 + 14 + 14) * std::mem::size_of::<f32>()
-        + 8) as u64;
-    assert_eq!(canonical_bytes, expected);
-    storage.clips.reserve(20);
-    storage.values.reserve(100);
     assert_eq!(
-        animation_canonical_bytes([
-            storage.clips.len() as u64,
-            storage.channels.len() as u64,
-            storage.times.len() as u64,
-            storage.values.len() as u64,
-            storage.in_tangents.len() as u64,
-            storage.out_tangents.len() as u64,
-            storage.names.len() as u64
-        ],)
-        .unwrap(),
-        expected
+        backing_bytes,
+        (storage.clips.capacity() * std::mem::size_of::<StoredAnimationClip>()
+            + storage.channels.capacity() * std::mem::size_of::<StoredAnimationChannel>()
+            + storage.times.capacity() * std::mem::size_of::<f64>()
+            + (storage.values.capacity()
+                + storage.in_tangents.capacity()
+                + storage.out_tangents.capacity())
+                * std::mem::size_of::<f32>()
+            + storage.names.capacity()) as u64
     );
 }
 
@@ -686,10 +673,6 @@ fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
         assert_eq!(construction.row_counts(), [0; 2]);
         assert_eq!(construction.name_bytes(), 0);
         assert_eq!(construction.work().unwrap(), 0);
-        assert_eq!(
-            construction.canonical_bytes(),
-            std::mem::size_of::<AnimationStorage>() as u64
-        );
         let mut control = Control::default();
         let allocations = allocation_counter::measure(|| {
             let (storage, bytes) = construction
@@ -710,7 +693,7 @@ fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
 }
 
 #[test]
-fn actual_length_helpers_reject_domain_capacity_and_byte_overflow() {
+fn actual_length_helpers_reject_domain_capacity_and_work_overflow() {
     assert!(matches!(
         animation_capacities([u64::from(u32::MAX) + 1, 0, 0, 0, 0, 0, 0]),
         Err(StorePlanError::SizeOverflow)
@@ -723,10 +706,6 @@ fn actual_length_helpers_reject_domain_capacity_and_byte_overflow() {
     assert!(animation_capacities([0, 0, 0, 0, 0, 0, u64::MAX]).is_err());
     assert!(matches!(
         animation_work([u64::MAX; 7]),
-        Err(StorePlanError::SizeOverflow)
-    ));
-    assert!(matches!(
-        animation_canonical_bytes([u64::MAX; 7]),
         Err(StorePlanError::SizeOverflow)
     ));
 }

@@ -50,6 +50,10 @@ completion; the public evidence then owns ordinary remap buffers without an inac
 
 A completed Scene or report carries no persistent quota account or strong invocation ledger.
 Several retained results can collectively exceed any one invocation's storage limit.
+Logical cardinality and source-projection limits remain separate from actual storage admission.
+The former additional initialized-byte quota based on private target-ABI headers is removed.
+Each field's actual capacity and work still pass admission before its first source callback;
+a later field can reject capacity after earlier admitted fields have completed.
 The internal `SceneEditTransaction` attaches the exact mutable source after immutable preparation
 on the original operation and owns both through consuming completion. Changed output receives a new generation, while
 unchanged and failed edits preserve the caller's source. Shared immutable fields keep their

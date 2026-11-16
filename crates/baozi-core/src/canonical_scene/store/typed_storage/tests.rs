@@ -586,10 +586,6 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
         [3, 2, 0]
     );
     assert_eq!(
-        shape.canonical_bytes().unwrap(),
-        construction.canonical_bytes()
-    );
-    assert_eq!(
         bytes,
         (storage.nodes.capacity() * std::mem::size_of::<StoredNode>()
             + storage.children.capacity() * std::mem::size_of::<StoredNodeIndex>()) as u64

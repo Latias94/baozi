@@ -12,7 +12,6 @@ pub struct SceneValidationLimits {
     max_metadata_bytes: u64,
     max_metadata_key_bytes: usize,
     max_metadata_string_bytes: usize,
-    max_canonical_bytes: u64,
     max_scratch_bytes: u64,
     max_diagnostic_issues: u64,
     max_diagnostic_bytes: u64,
@@ -77,14 +76,6 @@ impl SceneValidationLimits {
         self
     }
 
-    /// Bounds the initialized canonical representation, including typed headers, rows, and used
-    /// scalar/name storage under the target ABI. Inline values are counted once. This excludes
-    /// allocator spare capacity and retained-owner infrastructure, which have separate admission.
-    pub const fn with_max_canonical_bytes(mut self, value: u64) -> Self {
-        self.max_canonical_bytes = value;
-        self
-    }
-
     pub const fn with_max_scratch_bytes(mut self, value: u64) -> Self {
         self.max_scratch_bytes = value;
         self
@@ -144,10 +135,6 @@ impl SceneValidationLimits {
         self.max_metadata_string_bytes
     }
 
-    pub const fn max_canonical_bytes(self) -> u64 {
-        self.max_canonical_bytes
-    }
-
     pub const fn max_scratch_bytes(self) -> u64 {
         self.max_scratch_bytes
     }
@@ -175,7 +162,6 @@ impl Default for SceneValidationLimits {
             max_metadata_bytes: 64 * 1024 * 1024,
             max_metadata_key_bytes: 256,
             max_metadata_string_bytes: 1024 * 1024,
-            max_canonical_bytes: 4 * 1024 * 1024 * 1024,
             max_scratch_bytes: 512 * 1024 * 1024,
             max_diagnostic_issues: 4_096,
             max_diagnostic_bytes: 4 * 1024 * 1024,

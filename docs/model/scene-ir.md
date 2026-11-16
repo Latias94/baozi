@@ -276,18 +276,15 @@ the row replacement copies no payload bytes and contributes zero rebuilt name by
 addresses remain stable across the conversion. Central validation still checks actual row/range
 and text semantics; explicit snapshot capture separately meters the bytes it hashes.
 
-The initialized canonical footprint counts the inline `AppearanceRows` and `AppearancePayloads`
-headers once, then the five initialized row tables and used image/text bytes. Their containing
-`AppearanceStorage` adds no separate ownership header. Empty appearance retains those inline data
-headers. The complete checked formula is in
-[ADR 0045](../adr/0045-canonical-scene-ownership-construction-and-generation.md#private-typed-storage).
-
 Physical admission counts the actual Vec capacity envelopes before allocation and reconciles their
 qualified backing sizes in the pending output's original reservation. Appearance has no independently
 allocated shared or accounting headers. Space edits admit only replacement rows and leave image/text
 buffers in the source Scene, preserving their addresses without copying or charging them again.
-Spare capacity belongs to physical admission rather than initialized canonical bytes. Neither
-accounting measure is process RSS or allocator-private overhead.
+Spare capacity belongs to that physical admission. Logical entity, metadata and payload-cell limits
+remain independent. The additional quota based on private initialized header/row sizes is removed;
+inline data headers do not introduce a separate byte-limit product. Physical capacity is not process
+RSS or allocator-private overhead. See
+[ADR 0045](../adr/0045-canonical-scene-ownership-construction-and-generation.md#private-typed-storage).
 
 ## Skinning, Morphing, and Animation
 

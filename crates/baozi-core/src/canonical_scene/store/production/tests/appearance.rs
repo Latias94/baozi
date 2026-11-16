@@ -383,7 +383,7 @@ fn with_input<T>(
 }
 
 #[test]
-fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
+fn measurement_is_allocation_free_and_writers_report_actual_backing() {
     with_input(|input, snapshots| {
         let mut control = TestControl::default();
         let mut result = None;
@@ -411,19 +411,6 @@ fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
         assert_eq!(control.reserves, 0);
         assert_eq!(control.resizes, 0);
         assert_eq!(control.current_bytes.get(), 0);
-        let expected = (std::mem::size_of::<AppearanceRows>()
-            + std::mem::size_of::<AppearancePayloads>()
-            + 2 * std::mem::size_of::<StoredImage>()
-            + std::mem::size_of::<
-                crate::canonical_scene::store::typed_storage::appearance::StoredSampler,
-            >()
-            + 2 * std::mem::size_of::<StoredTexture>()
-            + 3 * std::mem::size_of::<StoredBinding>()
-            + 3 * std::mem::size_of::<StoredMaterial>()
-            + 6
-            + 24) as u64;
-        assert_eq!(construction.canonical_bytes(), expected);
-
         let mut rows_control = WriteControl::default();
         let mut payload_control = WriteControl::default();
         let mut written = None;
@@ -446,7 +433,6 @@ fn measurement_is_allocation_free_and_admits_the_actual_two_owner_footprint() {
         let plan = AppearanceStoragePlan::for_storage(&rows, &payloads).unwrap();
         assert_eq!(plan.row_counts(), [2, 1, 2, 3, 3]);
         assert_eq!(plan.payload_counts(), [6, 24]);
-        assert_eq!(plan.canonical_bytes().unwrap(), expected);
         assert_eq!(plan.rows_capacities().unwrap().len(), 5);
         assert_eq!(plan.payload_capacities().unwrap().len(), 2);
         let mut relations = RelationControl::default();
@@ -536,20 +522,11 @@ fn actual_writers_own_original_bytes_and_preserve_source_order_after_source_drop
 #[test]
 fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
     with_input(|input, snapshots| {
-        let baseline = AppearanceConstruction::measure(
-            input,
-            snapshots,
-            SceneValidationLimits::default(),
-            &mut TestControl::default(),
-        )
-        .unwrap();
-        let bytes = baseline.canonical_bytes();
         let exact = SceneValidationLimits::default()
             .with_max_entities(11)
             .with_max_edges(10)
             .with_max_references(10)
             .with_max_payload_cells(58)
-            .with_max_canonical_bytes(bytes)
             .with_max_scratch_bytes(0);
         let construction =
             AppearanceConstruction::measure(input, snapshots, exact, &mut TestControl::default())
@@ -568,10 +545,6 @@ fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
             (
                 AppearanceAuthoringLimit::SemanticCells,
                 exact.with_max_payload_cells(57),
-            ),
-            (
-                AppearanceAuthoringLimit::CanonicalBytes,
-                exact.with_max_canonical_bytes(bytes - 1),
             ),
         ] {
             let mut control = TestControl::default();
@@ -622,9 +595,6 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
         .with_transmission(Some(transmission))
         .with_thickness(Some(thickness))
         .with_sheen(Some(sheen));
-    let expected_bytes = (std::mem::size_of::<AppearanceRows>()
-        + std::mem::size_of::<AppearancePayloads>()
-        + std::mem::size_of::<StoredMaterial>()) as u64;
     for (factors, cells) in [
         (empty, 3),
         (empty.with_emission(emission), 4),
@@ -654,7 +624,6 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
             )
             .unwrap();
             assert_eq!(construction.semantic_cell_count(), cells);
-            assert_eq!(construction.canonical_bytes(), expected_bytes);
             let (rows, _) = construction
                 .build_rows(&mut WriteControl::default())
                 .unwrap();
@@ -689,10 +658,7 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
 
 #[test]
 fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
-    let bytes =
-        (std::mem::size_of::<AppearanceRows>() + std::mem::size_of::<AppearancePayloads>()) as u64;
     let limits = SceneValidationLimits::default()
-        .with_max_canonical_bytes(bytes)
         .with_max_scratch_bytes(0)
         .with_max_entities(0)
         .with_max_payload_cells(0)
@@ -708,7 +674,6 @@ fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
             &mut control,
         )
         .unwrap();
-        assert_eq!(construction.canonical_bytes(), bytes);
         assert_eq!(construction.semantic_cell_count(), 0);
         assert_eq!(construction.storage_plan().work().unwrap(), 0);
         assert_eq!(construction.scratch_bytes(), 0);
@@ -732,20 +697,6 @@ fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
     assert_eq!(control.work, 0);
     assert_eq!(control.polls, 2);
     assert_eq!(control.reserves, 0);
-    assert!(matches!(
-        AppearanceConstruction::measure(
-            AppearanceAuthoringBatch::empty(),
-            ResourceSnapshotAuthoringTable::empty(),
-            limits.with_max_canonical_bytes(bytes - 1),
-            &mut control,
-        ),
-        Err(AppearanceAuthoringFailure::Semantic(
-            AppearanceAuthoringSemanticError::LimitExceeded {
-                limit: AppearanceAuthoringLimit::CanonicalBytes,
-                ..
-            }
-        ))
-    ));
 }
 
 #[test]

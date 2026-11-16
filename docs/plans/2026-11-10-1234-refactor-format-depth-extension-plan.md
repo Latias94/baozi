@@ -20,6 +20,21 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent initialized-byte policy retirement, 2026-11-17:** The
+[complete seven-domain cut](../reviews/2026-11-17-retire-layout-byte-quota.md)
+removes the additional private-ABI initialized-byte quota, its formulas and
+errors, and Geometry's byte-only owner traversal. Actual physical output/live
+admission and logical/source limits remain; the extra whole-Geometry byte
+refusal before every callback is deliberately withdrawn. All 2,904 workspace
+tests/six skips, 29 docs, strict/consumer/fuzz/fmt checks pass. Exact rebuilt
+`20305d6c` control and ordinary candidate `f93af958` pass two reversed original
+32-memory comparisons with zero qualifying gains or regressions. Keep the
+complete policy deletion for its declared product simplification, without a
+speedup or main-cause claim. The independent empty-domain read finds no new
+dynamic owner to remove. Full current-source qualification follows; the
+following complete authority remains attached to its actual historical
+runtime. R10/U9 and the original goal remain active.
+
 **Subsequent profile count cleanup, 2026-11-17:** The
 [count cleanup](../reviews/2026-11-17-profile-owner-counts.md) deletes the
 private, always-Ok `ProfileOwnerLayout` wrapper and its fictitious failure

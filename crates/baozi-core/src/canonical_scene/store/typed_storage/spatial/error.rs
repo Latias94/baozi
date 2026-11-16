@@ -10,7 +10,6 @@ use crate::scene_space::SceneSpaceValidationError;
 pub(in crate::canonical_scene::store) enum SpatialAuthoringLimit {
     Entities,
     SemanticCells,
-    CanonicalBytes,
 }
 
 #[derive(Debug, Error, Clone, Copy)]

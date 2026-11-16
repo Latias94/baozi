@@ -478,16 +478,11 @@ fn build_owns_exact_source_bits_presence_order_and_seventeen_compact_buffers() {
         plan
     );
 
-    // Increasing allocator capacity cannot increase the initialized canonical footprint.
-    let canonical_bytes = plan.canonical_bytes().unwrap();
     storage.skins.reserve(20);
     storage.morph_values.reserve(100);
     assert_eq!(
-        DeformationStorageShape::for_storage(&storage)
-            .unwrap()
-            .canonical_bytes()
-            .unwrap(),
-        canonical_bytes
+        DeformationStorageShape::for_storage(&storage).unwrap(),
+        plan
     );
 }
 
@@ -665,7 +660,7 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
 }
 
 #[test]
-fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_header() {
+fn empty_deformation_has_seventeen_empty_capacities_and_no_backing() {
     let limits = SceneValidationLimits::default();
     let authored_node_count = 0;
     let geometry = retain_geometry(GeometryAuthoringBatch::empty(), authored_node_count, limits);
@@ -688,10 +683,6 @@ fn empty_deformation_has_seventeen_empty_capacities_and_only_its_initialized_hea
             [0; 17]
         );
         assert_eq!(plan.work().unwrap(), 0);
-        assert_eq!(
-            plan.canonical_bytes().unwrap(),
-            std::mem::size_of::<DeformationStorage>() as u64
-        );
         let mut control = Control::default();
         let (storage, backing) = construction.build(&mut control).unwrap();
         assert!(storage.is_implicit_default());
@@ -716,10 +707,6 @@ fn checked_shapes_reject_unrepresentable_rows_and_capacity_overflow() {
             .is_err()
     );
     assert!(DeformationStorageShape::for_shape([0; 7], [u64::MAX; 10]).is_err());
-    assert!(matches!(
-        DeformationStorageShape::canonical_bytes_for_shape([u64::MAX; 7], [u64::MAX; 10]),
-        Err(StorePlanError::SizeOverflow)
-    ));
 }
 
 fn write_input(

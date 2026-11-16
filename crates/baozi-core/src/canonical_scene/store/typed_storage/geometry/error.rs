@@ -13,7 +13,6 @@ pub(in crate::canonical_scene::store) enum GeometryAuthoringLimit {
     Edges,
     References,
     SemanticCells,
-    CanonicalBytes,
 }
 
 #[derive(Debug, Clone, Copy, Error)]

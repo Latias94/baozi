@@ -149,12 +149,6 @@ fn measured_definitions_have_no_placement_input_or_scratch_and_keep_exact_work()
         shape.capacities().map(|plan| plan.desired_capacity()),
         [2, 3]
     );
-    assert_eq!(
-        construction.canonical_bytes(),
-        (std::mem::size_of::<SpatialStorage>()
-            + 2 * std::mem::size_of::<CameraProjection>()
-            + 3 * std::mem::size_of::<LightDefinition>()) as u64
-    );
     let mut build = Control::default();
     let (actual, bytes) = construction.build(&mut build).unwrap();
     assert_eq!(build.work, 6);
@@ -302,7 +296,6 @@ fn fixed_metrics_enforce_exact_and_one_short_limits_before_build() {
     let exact = SceneValidationLimits::default()
         .with_max_entities(construction.entity_count())
         .with_max_payload_cells(construction.semantic_cell_count())
-        .with_max_canonical_bytes(construction.canonical_bytes())
         .with_max_scratch_bytes(0);
     SpatialConstruction::measure(input(&source), exact, &mut Control::default()).unwrap();
     for (limits, expected) in [
@@ -310,10 +303,6 @@ fn fixed_metrics_enforce_exact_and_one_short_limits_before_build() {
         (
             exact.with_max_payload_cells(53),
             SpatialAuthoringLimit::SemanticCells,
-        ),
-        (
-            exact.with_max_canonical_bytes(construction.canonical_bytes() - 1),
-            SpatialAuthoringLimit::CanonicalBytes,
         ),
     ] {
         assert!(

@@ -66,9 +66,6 @@ fn aggregate_validation_error(
                 SceneAuthoringAggregateLimit::Edges => SceneValidationLimit::Edges,
                 SceneAuthoringAggregateLimit::References => SceneValidationLimit::References,
                 SceneAuthoringAggregateLimit::SemanticCells => SceneValidationLimit::SemanticCells,
-                SceneAuthoringAggregateLimit::CanonicalBytes => {
-                    SceneValidationLimit::CanonicalBytes
-                }
                 SceneAuthoringAggregateLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
@@ -237,7 +234,6 @@ pub(super) fn node_validation_error(
                 NodeAuthoringLimit::Depth => SceneValidationLimit::Depth,
                 NodeAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
                 NodeAuthoringLimit::References => SceneValidationLimit::References,
-                NodeAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
                 NodeAuthoringLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
@@ -535,7 +531,6 @@ pub(super) fn geometry_validation_error(
                 GeometryAuthoringLimit::Edges => SceneValidationLimit::Edges,
                 GeometryAuthoringLimit::References => SceneValidationLimit::References,
                 GeometryAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
-                GeometryAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
             },
             actual: *actual,
             maximum: *maximum,
@@ -671,7 +666,6 @@ pub(super) fn appearance_validation_error(
                 AppearanceAuthoringLimit::Edges => SceneValidationLimit::Edges,
                 AppearanceAuthoringLimit::References => SceneValidationLimit::References,
                 AppearanceAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
-                AppearanceAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
             },
             actual: *actual,
             maximum: *maximum,
@@ -1089,7 +1083,6 @@ pub(super) fn deformation_validation_error(
                 DeformationAuthoringLimit::Edges => SceneValidationLimit::Edges,
                 DeformationAuthoringLimit::References => SceneValidationLimit::References,
                 DeformationAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
-                DeformationAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
             },
             actual: *actual,
             maximum: *maximum,
@@ -1304,7 +1297,6 @@ pub(super) fn animation_validation_error(
                 AnimationAuthoringLimit::Edges => SceneValidationLimit::Edges,
                 AnimationAuthoringLimit::References => SceneValidationLimit::References,
                 AnimationAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
-                AnimationAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
             },
             actual: *actual,
             maximum: *maximum,
@@ -1354,7 +1346,6 @@ pub(super) fn spatial_validation_error(
             limit: match limit {
                 SpatialAuthoringLimit::Entities => SceneValidationLimit::Entities,
                 SpatialAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
-                SpatialAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
             },
             actual: *actual,
             maximum: *maximum,
@@ -1448,7 +1439,6 @@ pub(super) fn profile_validation_error(
                 ProfileAuthoringLimit::MetadataStringBytes => {
                     SceneValidationLimit::MetadataStringBytes
                 }
-                ProfileAuthoringLimit::CanonicalBytes => SceneValidationLimit::CanonicalBytes,
             },
             actual: *actual,
             maximum: *maximum,

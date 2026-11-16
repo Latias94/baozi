@@ -39,11 +39,6 @@ impl<'input> SpatialConstruction<'input> {
             u64::from(camera_count) + u64::from(light_count),
             limits.max_entities(),
         )?;
-        require_limit(
-            SpatialAuthoringLimit::CanonicalBytes,
-            storage.canonical_bytes().map_err(plan_error)?,
-            limits.max_canonical_bytes(),
-        )?;
         // SceneSpace and camera/light optional fields affect logical cell cardinalities.
         // Actual public-space validity belongs to the receiving writer.
         let mut semantic_cells = 7 + u64::from(input.scene_space().unit_scale_to_meters.is_some());
@@ -128,13 +123,6 @@ impl<'input> SpatialConstruction<'input> {
 
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.shape.semantic_cells
-    }
-
-    pub(in crate::canonical_scene::store) fn canonical_bytes(&self) -> u64 {
-        self.shape
-            .storage
-            .canonical_bytes()
-            .expect("spatial measurement checks footprint arithmetic")
     }
 
     #[cfg(test)]

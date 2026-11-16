@@ -36,7 +36,6 @@ pub(in crate::canonical_scene::store) struct NodeBuildShape {
     pub(super) source_root_count: u32,
     pub(super) reference_count: u64,
     pub(super) semantic_cells: u64,
-    pub(super) canonical_bytes: u64,
     pub(super) build_work: u64,
 }
 
@@ -65,10 +64,6 @@ impl NodeBuildShape {
     /// Transform scalars plus the spatial attachment contribution 2N + A.
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.semantic_cells
-    }
-
-    pub(in crate::canonical_scene::store) const fn canonical_bytes(&self) -> u64 {
-        self.canonical_bytes
     }
 
     pub(in crate::canonical_scene::store) const fn scratch_bytes(&self) -> u64 {
@@ -130,25 +125,6 @@ impl NodeStorageShape {
     /// Synthetic row, authored rows, child indices, and actual name-byte copies.
     pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
         count_work(self.capacities())
-    }
-
-    pub(in crate::canonical_scene::store) fn canonical_bytes(self) -> Result<u64, StorePlanError> {
-        [
-            (self.nodes, std::mem::size_of::<StoredNode>()),
-            (self.children, std::mem::size_of::<StoredNodeIndex>()),
-            (self.names, std::mem::size_of::<u8>()),
-        ]
-        .into_iter()
-        .try_fold(
-            std::mem::size_of::<NodeStorage>() as u64,
-            |sum, (plan, width)| {
-                u64::try_from(plan.desired_capacity())
-                    .ok()
-                    .and_then(|count| count.checked_mul(width as u64))
-                    .and_then(|bytes| sum.checked_add(bytes))
-                    .ok_or(StorePlanError::SizeOverflow)
-            },
-        )
     }
 }
 

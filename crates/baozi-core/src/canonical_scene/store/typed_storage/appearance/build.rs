@@ -47,8 +47,8 @@ impl<E> From<AppearanceAuthoringSemanticError> for AppearanceStorageBuildError<E
 pub(in crate::canonical_scene::store) type AppearanceBuildResult<T, E> =
     Result<T, AppearanceStorageBuildError<E>>;
 
-/// Only initialized row/pool counts persist. Capacity envelopes, work, and typed
-/// footprint are rebuilt on demand rather than carried as redundant Scene facts.
+/// Only initialized row/pool counts persist. Capacity envelopes and work are
+/// rebuilt on demand rather than carried as redundant Scene facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct AppearanceStoragePlan {
     rows: [u32; 5],
@@ -159,43 +159,6 @@ impl AppearanceStoragePlan {
         self.rows_work()?
             .checked_add(self.payload_work()?)
             .ok_or(StorePlanError::SizeOverflow)
-    }
-
-    pub(in crate::canonical_scene::store) fn canonical_bytes(self) -> Result<u64, StorePlanError> {
-        Self::canonical_bytes_for_shape(self.row_counts(), self.payload_counts())
-    }
-
-    /// Actual target-ABI data headers, initialized rows and pools, each counted once.
-    /// The containing retained owners and spare capacity are excluded.
-    pub(in crate::canonical_scene::store) fn canonical_bytes_for_shape(
-        rows: [u64; 5],
-        payloads: [u64; 2],
-    ) -> Result<u64, StorePlanError> {
-        let parts = [
-            (rows[0], std::mem::size_of::<StoredImage>()),
-            (rows[1], std::mem::size_of::<StoredSampler>()),
-            (rows[2], std::mem::size_of::<StoredTexture>()),
-            (rows[3], std::mem::size_of::<StoredBinding>()),
-            (rows[4], std::mem::size_of::<StoredMaterial>()),
-            (payloads[0], std::mem::size_of::<u8>()),
-            (payloads[1], std::mem::size_of::<u8>()),
-        ];
-        let header = [
-            std::mem::size_of::<AppearanceRows>(),
-            std::mem::size_of::<AppearancePayloads>(),
-        ]
-        .into_iter()
-        .try_fold(0_u64, |sum, size| {
-            sum.checked_add(u64::try_from(size).map_err(|_| StorePlanError::SizeOverflow)?)
-                .ok_or(StorePlanError::SizeOverflow)
-        })?;
-        parts.into_iter().try_fold(header, |sum, (count, width)| {
-            let width = u64::try_from(width).map_err(|_| StorePlanError::SizeOverflow)?;
-            count
-                .checked_mul(width)
-                .and_then(|bytes| sum.checked_add(bytes))
-                .ok_or(StorePlanError::SizeOverflow)
-        })
     }
 }
 

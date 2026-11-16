@@ -684,19 +684,9 @@ fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_
 }
 
 #[test]
-fn initialized_footprint_counts_inline_fields_once_and_excludes_spare_capacity() {
+fn row_and_payload_shapes_preserve_lengths_with_spare_capacity() {
     with_fixture(|batch| {
         let plan = batch.storage_plan();
-        let expected = (std::mem::size_of::<AppearanceRows>()
-            + std::mem::size_of::<AppearancePayloads>()
-            + 3 * std::mem::size_of::<StoredImage>()
-            + 2 * std::mem::size_of::<StoredSampler>()
-            + 3 * std::mem::size_of::<StoredTexture>()
-            + 4 * std::mem::size_of::<StoredBinding>()
-            + 5 * std::mem::size_of::<StoredMaterial>()
-            + 9
-            + 45) as u64;
-        assert_eq!(plan.canonical_bytes().unwrap(), expected);
         let mut storage = BuiltAppearance {
             rows: batch.build_rows(Control::default()).unwrap().0,
             payloads: batch.build_payloads(Control::default()).unwrap().0,
@@ -708,13 +698,6 @@ fn initialized_footprint_counts_inline_fields_once_and_excludes_spare_capacity()
         assert_eq!(
             AppearanceStoragePlan::for_storage(&storage.rows, &storage.payloads).unwrap(),
             plan
-        );
-        assert_eq!(
-            AppearanceStoragePlan::for_storage(&storage.rows, &storage.payloads)
-                .unwrap()
-                .canonical_bytes()
-                .unwrap(),
-            expected,
         );
     });
 }
@@ -749,10 +732,6 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
     assert_eq!(plan.payload_work().unwrap(), 0);
     assert_eq!(plan.work().unwrap(), 0);
     assert_eq!(batch.scratch_bytes(), 0);
-    assert_eq!(
-        plan.canonical_bytes().unwrap(),
-        (std::mem::size_of::<AppearanceRows>() + std::mem::size_of::<AppearancePayloads>()) as u64
-    );
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         let storage = BuiltAppearance {
@@ -846,8 +825,4 @@ fn checked_shape_describes_capacity_without_an_independent_build_entry() {
         Err(StorePlanError::SizeOverflow)
     ));
     assert!(AppearanceStoragePlan::for_shape([0; 5], [u64::MAX; 2]).is_err());
-    assert!(matches!(
-        AppearanceStoragePlan::canonical_bytes_for_shape([u64::MAX; 5], [u64::MAX; 2]),
-        Err(StorePlanError::SizeOverflow)
-    ));
 }

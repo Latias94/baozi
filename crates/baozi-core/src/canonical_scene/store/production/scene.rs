@@ -205,7 +205,6 @@ pub(in crate::canonical_scene::store) enum SceneAuthoringAggregateLimit {
     Edges,
     References,
     SemanticCells,
-    CanonicalBytes,
     ScratchBytes,
 }
 
@@ -227,7 +226,6 @@ pub(in crate::canonical_scene::store) struct SceneDomainMetrics {
     edges: u64,
     references: u64,
     semantic_cells: u64,
-    canonical_bytes: u64,
     scratch_bytes: u64,
 }
 
@@ -239,7 +237,6 @@ pub(in crate::canonical_scene::store) fn spatial_metrics(
         edges: spatial.edge_count(),
         references: spatial.reference_count(),
         semantic_cells: spatial.semantic_cell_count(),
-        canonical_bytes: spatial.canonical_bytes(),
         scratch_bytes: spatial.scratch_bytes(),
     }
 }
@@ -252,7 +249,6 @@ pub(in crate::canonical_scene::store) fn node_metrics(
         edges: nodes.edge_count(),
         references: nodes.reference_count(),
         semantic_cells: nodes.semantic_cell_count(),
-        canonical_bytes: nodes.canonical_bytes(),
         scratch_bytes: nodes.scratch_bytes(),
     }
 }
@@ -265,7 +261,6 @@ pub(in crate::canonical_scene::store) fn appearance_metrics(
         edges: appearance.edge_count(),
         references: appearance.reference_count(),
         semantic_cells: appearance.semantic_cell_count(),
-        canonical_bytes: appearance.canonical_bytes(),
         scratch_bytes: appearance.scratch_bytes(),
     }
 }
@@ -278,7 +273,6 @@ pub(in crate::canonical_scene::store) fn geometry_metrics<E: Copy>(
         edges: geometry.edge_count(),
         references: geometry.reference_count(),
         semantic_cells: geometry.semantic_cell_count(),
-        canonical_bytes: geometry.canonical_bytes(),
         scratch_bytes: geometry.scratch_bytes(),
     }
 }
@@ -291,7 +285,6 @@ pub(in crate::canonical_scene::store) fn deformation_metrics(
         edges: deformation.edge_count(),
         references: deformation.reference_count(),
         semantic_cells: deformation.semantic_cell_count(),
-        canonical_bytes: deformation.canonical_bytes(),
         scratch_bytes: deformation.scratch_bytes(),
     }
 }
@@ -304,7 +297,6 @@ pub(in crate::canonical_scene::store) fn animation_metrics(
         edges: animation.edge_count(),
         references: animation.reference_count(),
         semantic_cells: animation.semantic_cell_count(),
-        canonical_bytes: animation.canonical_bytes(),
         scratch_bytes: animation.scratch_bytes(),
     }
 }
@@ -317,7 +309,6 @@ pub(in crate::canonical_scene::store) fn profile_metrics(
         edges: profile.edge_count(),
         references: profile.reference_count(),
         semantic_cells: profile.payload_cell_count(),
-        canonical_bytes: profile.canonical_bytes(),
         scratch_bytes: profile.scratch_bytes(),
     }
 }
@@ -346,11 +337,6 @@ pub(in crate::canonical_scene::store) fn remaining_limits_after(
             SceneAuthoringAggregateLimit::SemanticCells,
             limits.max_payload_cells(),
             consumed.semantic_cells,
-        )?)
-        .with_max_canonical_bytes(remaining(
-            SceneAuthoringAggregateLimit::CanonicalBytes,
-            limits.max_canonical_bytes(),
-            consumed.canonical_bytes,
         )?)
         .with_max_scratch_bytes(remaining(
             SceneAuthoringAggregateLimit::ScratchBytes,
