@@ -156,6 +156,16 @@ samples. An IQR describes sample dispersion; it is not a confidence interval for
 or evidence of equivalence. Declare a practical effect and uncertainty criterion before a new
 source-treatment experiment, and preserve its campaign replication and predecessor-image history.
 
+Darwin allocator grouping can also depend on executable identity. A
+[signature-only control](../reviews/2026-11-16-allocator-code-identity.md) keeps every byte outside
+the embedded signature identical across four workers at one launch path, yet retains a 2.562 us
+GLB32 Extract median range in both reversed rounds. The installed xzone allocator mixes callsite
+type hashes with process-identity keys; official source relates those keys to boot session and
+executable CDHash. Within-image IQRs do not measure this cross-identity uncertainty. Preserve
+ordinary signed artifacts and attribute a small unrelated-path change before calling it a source
+effect. Re-signing, choosing a favorable identity, allocator flags or warmups are diagnostics,
+not replacements for the maintained full-lane acceptance results.
+
 Linux `/usr/bin/time -f %M` supplies each child's whole-lifetime peak RSS in KiB, converted to bytes.
 On Darwin, ordinary timing launches probes directly. Run a separate collection with
 `--darwin-memory --stage pipeline --io-mode memory --warmups 0 --repetitions 3`
