@@ -159,6 +159,12 @@ Construction must work on the caller's normal platform stack in debug and releas
 large preparation buffers use fallible, metered storage. Concrete sessions borrow those buffers
 through their actual work and release storage before its reservation. No publication transition
 allocates a replacement plan or copies it through generic activation wrappers.
+Selected geometry stores each borrowed replacement descriptor alongside its actual local
+mapping in one admitted scratch table. The original prepared numerical and origin owners
+outlive construction and detached evidence copying. Each descriptor is captured once before
+dependency checks and remains fixed through planning, final writes and evidence; no callback
+purity precondition or second transport table supplies that stability. The table and prepared
+owners are destroyed before consuming completion.
 
 ### Submission and Pending Owner Separation
 
@@ -564,7 +570,7 @@ their historical counts. Fresh geometry, appearance and animation final relation
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
 charges its actual writes and new profile relation closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v34` contract describes the concrete
+`typed-scene-preparation-actions/v35` contract describes the concrete
 construction, relation and typed evidence actions; retained handle cloning has no separate work units.
 Primitive-local descriptors have a bounded Position/Normal/Tangent block and an independently
 shared remaining block, in the same checked canonical order. Each block resolves text against its

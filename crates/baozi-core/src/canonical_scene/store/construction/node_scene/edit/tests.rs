@@ -250,12 +250,11 @@ pub(super) fn try_publish_selected_edit(
             SceneGeometryPlanStorage::try_new(
                 execution,
                 policy.scratch_dimension,
-                replacements.len(),
+                replacements.iter().copied(),
             )
         })
         .unwrap();
     let result = operation.build_geometry(
-        replacements,
         mappings.scratch(),
         SceneValidationLimits::default(),
         evidence_dimension,

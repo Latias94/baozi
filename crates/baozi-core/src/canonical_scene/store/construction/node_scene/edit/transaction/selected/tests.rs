@@ -151,6 +151,152 @@ fn source(directions: bool, tangent_morph: bool) -> NodeSceneSuccessParts {
 }
 
 struct FailAfter(u64);
+
+#[test]
+fn captured_selection_keeps_one_request_through_planning_and_evidence() {
+    use std::cell::Cell;
+
+    let source = source(false, false);
+    let mut input = ValidatedScene::from_node_scene(source.scene);
+    let targets: Vec<_> = input
+        .meshes()
+        .flat_map(|mesh| mesh.primitives().map(|primitive| primitive.id()))
+        .take(2)
+        .collect();
+    let calls = Cell::new(0);
+    let smooth = Cell::new(false);
+    let (mut operation, policy, evidence_dimension) =
+        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let mut selection = operation
+        .with_action_execution(|_, execution| {
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.scratch_dimension,
+                targets.iter().copied().map(|target| {
+                    calls.set(calls.get() + 1);
+                    SceneGeometryReplacement {
+                        smooth: smooth.get(),
+                        ..SceneGeometryReplacement::new(target)
+                    }
+                }),
+            )
+        })
+        .unwrap();
+    assert_eq!(calls.get(), 2);
+    smooth.set(true);
+    for _ in 0..2 {
+        assert!(
+            selection
+                .scratch()
+                .replacements()
+                .all(|replacement| !replacement.smooth)
+        );
+    }
+    let candidate = operation
+        .build_geometry(
+            selection.scratch(),
+            SceneValidationLimits::default(),
+            evidence_dimension,
+        )
+        .unwrap();
+    assert_eq!(calls.get(), 2);
+    drop(selection);
+    let scratch_bytes = operation
+        .operation
+        .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
+            execution
+                .dimension_state(policy.scratch_dimension)
+                .map(|state| state.live_bytes())
+        })
+        .unwrap();
+    assert_eq!(scratch_bytes, 0);
+    let completed = operation
+        .complete_geometry(candidate, final_progress())
+        .unwrap();
+    let evidence = completed.evidence.unwrap();
+    assert_eq!(evidence.len(), 2);
+    for (index, target) in targets.into_iter().enumerate() {
+        assert_eq!(evidence.target(index).unwrap().input_target(), target);
+    }
+    assert_eq!(calls.get(), 2);
+}
+
+#[test]
+fn inconsistent_selection_length_releases_storage_and_keeps_returned_prefix() {
+    use std::cell::Cell;
+
+    struct Miscounted<'a, I> {
+        inner: I,
+        declared: usize,
+        calls: &'a Cell<usize>,
+    }
+    impl<I: Iterator> Iterator for Miscounted<'_, I> {
+        type Item = I::Item;
+
+        fn next(&mut self) -> Option<Self::Item> {
+            self.calls.set(self.calls.get() + 1);
+            self.inner.next()
+        }
+
+        fn size_hint(&self) -> (usize, Option<usize>) {
+            (self.declared, Some(self.declared))
+        }
+    }
+    impl<I: Iterator> ExactSizeIterator for Miscounted<'_, I> {}
+
+    for (declared, actual) in [(3, 2), (2, 3)] {
+        let source = source(false, false);
+        let mut input = ValidatedScene::from_node_scene(source.scene);
+        let generation = input.generation();
+        let target = input
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        let calls = Cell::new(0);
+        let (mut operation, policy, _) =
+            direct_scene_edit_operation(&mut input, OperationControl::default());
+        let rejected = operation.with_action_execution(|_, execution| {
+            let result = SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.scratch_dimension,
+                Miscounted {
+                    inner: std::iter::repeat_n(SceneGeometryReplacement::new(target), actual),
+                    declared,
+                    calls: &calls,
+                },
+            );
+            assert!(matches!(
+                result,
+                Err(StoreRuntimeError::ConstructionInvariantUnverified)
+            ));
+            assert_eq!(
+                execution.work_counters(policy.work_dimension)?,
+                (declared as u64, declared as u64)
+            );
+            let reservation = execution.reserve_retained(policy.scratch_dimension, 8 << 20)?;
+            reservation.release_storage(());
+            result
+        });
+        assert!(matches!(
+            rejected,
+            Err(StoreRuntimeError::ConstructionInvariantUnverified)
+        ));
+        drop(rejected);
+        assert_eq!(calls.get(), 3);
+        let completed = operation
+            .finish_without_output(Some(0x5343_1201), final_progress())
+            .unwrap();
+        assert!(completed.evidence.is_none());
+        assert_eq!(completed.resources.attempted_work(), declared as u64);
+        assert_eq!(completed.resources.consumed_work(), declared as u64);
+        assert_eq!(input.generation(), generation);
+    }
+}
+
 impl TypedStorageBuildControl for FailAfter {
     type Error = StoreRuntimeError<TestDimension>;
     fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
@@ -187,7 +333,11 @@ fn run(
         direct_scene_edit_operation(scene, OperationControl::default());
     let mut mappings = operation
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.scratch_dimension,
+                edits.iter().copied(),
+            )
         })
         .unwrap();
     let mut secondary = operation
@@ -195,7 +345,7 @@ fn run(
             SceneGeometryPlanStorage::try_new(
                 execution,
                 policy.scratch_dimension,
-                usize::from(replan),
+                edits.iter().copied().skip(1).take(usize::from(replan)),
             )
         })
         .unwrap();
@@ -204,12 +354,11 @@ fn run(
             SceneGeometryPlanStorage::try_new(
                 execution,
                 policy.scratch_dimension,
-                usize::from(replan),
+                edits.iter().copied().skip(1).take(usize::from(replan)),
             )
         })
         .unwrap();
     let candidate = match operation.build_geometry(
-        edits,
         mappings.scratch(),
         SceneValidationLimits::default(),
         evidence_dimension,
@@ -247,7 +396,6 @@ fn run(
             .with_output_execution(|execution| {
                 let b = GeometrySelectionPlan::try_new(
                     source.as_node_scene().read_geometry(),
-                    &edits[1..2],
                     secondary.scratch(),
                     execution,
                 )
@@ -258,7 +406,6 @@ fn run(
                 assert!(
                     GeometrySelectionPlan::try_new(
                         source.as_node_scene().read_geometry(),
-                        &edits[1..2],
                         rejected.scratch(),
                         &mut FailAfter(5)
                     )
@@ -339,7 +486,11 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
         );
         let mut mappings = operation
             .with_action_execution(|_, execution| {
-                SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
+                SceneGeometryPlanStorage::try_new(
+                    execution,
+                    policy.scratch_dimension,
+                    edits.iter().copied(),
+                )
             })
             .unwrap();
         let source_input = &*operation.input;
@@ -348,9 +499,7 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
             .with_output_execution(|execution| {
                 materialize_request(
                     source_input,
-                    EditRequest::Selection {
-                        replacements: &edits,
-                    },
+                    EditRequest::Selection,
                     Some(mappings.scratch()),
                     execution,
                 )
@@ -885,7 +1034,11 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
             .unwrap();
         let mut mappings = operation
             .with_action_execution(|_, execution| {
-                SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
+                SceneGeometryPlanStorage::try_new(
+                    execution,
+                    policy.scratch_dimension,
+                    edits.iter().copied(),
+                )
             })
             .unwrap();
         let before = operation
@@ -899,7 +1052,6 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
         assert!(before > 0);
         let result = operation
             .build_geometry(
-                &edits,
                 mappings.scratch(),
                 SceneValidationLimits::default().with_max_work(maximum),
                 evidence_dimension,
@@ -987,11 +1139,14 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
                 evidence_dimension,
                 DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0),
             )?;
-            SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.scratch_dimension,
+                edits.iter().copied(),
+            )
         })
         .unwrap();
     let result = operation.build_geometry(
-        &edits,
         mappings.scratch(),
         SceneValidationLimits::default(),
         evidence_dimension,
@@ -1030,12 +1185,15 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         direct_scene_edit_operation(&mut input, OperationControl::default());
     let mut mappings = sibling
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.scratch_dimension,
+                edits.iter().copied(),
+            )
         })
         .unwrap();
     let candidate = sibling
         .build_geometry(
-            &edits,
             mappings.scratch(),
             SceneValidationLimits::default(),
             evidence_dimension,
@@ -1114,12 +1272,15 @@ fn final_cancellation_releases_retained_remaps_and_preserves_the_source() {
         );
         let mut mappings = operation
             .with_action_execution(|_, execution| {
-                SceneGeometryPlanStorage::try_new(execution, policy.scratch_dimension, edits.len())
+                SceneGeometryPlanStorage::try_new(
+                    execution,
+                    policy.scratch_dimension,
+                    edits.iter().copied(),
+                )
             })
             .unwrap();
         let candidate = operation
             .build_geometry(
-                &edits,
                 mappings.scratch(),
                 SceneValidationLimits::default(),
                 evidence_dimension,

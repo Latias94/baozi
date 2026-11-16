@@ -1,8 +1,8 @@
-//! Unique metered storage for one selection's immutable mapping rows.
+//! Unique metered storage for one selection's captured replacements and mappings.
 
 use std::fmt::Debug;
 
-use super::{EditResult, LocalMapping, TypedStorageBuildControl, TypedStorageBuildError};
+use super::{LocalMapping, SceneGeometryReplacement, SelectionRow};
 use baozi_operation::__retained_store_integration::authority::{
     RetainedStoreReservation, StoreActionExecution,
 };
@@ -11,133 +11,97 @@ use baozi_operation::{
 };
 
 /// One invocation owns this scratch through construction and central validation of edit evidence.
-/// Destroy it before terminal preparation. Staged replacements never contain plan state.
-pub struct SceneGeometryPlanStorage<O: OperationOwner, D: Copy> {
-    mappings: Option<Vec<LocalMapping>>,
-    reservation: Option<RetainedStoreReservation<O, D>>,
+/// Rows drop before their reservation; destroy the owner before terminal preparation.
+pub struct SceneGeometryPlanStorage<'input, O: OperationOwner, D: Copy> {
+    rows: Vec<SelectionRow<'input>>,
+    reservation: RetainedStoreReservation<O, D>,
 }
 
 /// Exclusive initialization capability. A sealed plan borrows this owner's rows immutably,
 /// preventing their reuse while any plan, profile selector, or postflight view remains live.
-pub struct SceneGeometryPlanScratch<'a> {
-    rows: MappingRows<'a>,
+pub struct SceneGeometryPlanScratch<'borrow, 'input> {
+    rows: &'borrow mut [SelectionRow<'input>],
 }
 
-enum MappingRows<'a> {
-    Reserved(&'a mut Vec<LocalMapping>),
-    #[cfg(test)]
-    Single(&'a mut [LocalMapping; 1]),
-}
+impl<'borrow, 'input> SceneGeometryPlanScratch<'borrow, 'input> {
+    pub(in crate::canonical_scene::store) fn len(&self) -> usize {
+        self.rows.len()
+    }
 
-impl<'a> SceneGeometryPlanScratch<'a> {
-    pub(super) fn initialize<C: TypedStorageBuildControl>(
-        self,
-        count: usize,
-        control: &mut C,
-    ) -> EditResult<&'a mut [LocalMapping], C::Error> {
-        match self.rows {
-            MappingRows::Reserved(rows) => {
-                if rows.capacity() < count {
-                    return Err(TypedStorageBuildError::Invariant);
-                }
-                rows.clear();
-                for _ in 0..count {
-                    control
-                        .run_unit(|| rows.push(LocalMapping::EMPTY))
-                        .map_err(TypedStorageBuildError::Control)?;
-                }
-                Ok(rows.as_mut_slice())
-            }
-            #[cfg(test)]
-            MappingRows::Single(rows) if count == 1 => {
-                control
-                    .run_unit(|| rows[0] = LocalMapping::EMPTY)
-                    .map_err(TypedStorageBuildError::Control)?;
-                Ok(rows.as_mut_slice())
-            }
-            #[cfg(test)]
-            _ => Err(TypedStorageBuildError::Invariant),
-        }
+    pub(in crate::canonical_scene::store) fn replacements(
+        &self,
+    ) -> impl ExactSizeIterator<Item = &SceneGeometryReplacement<'input>> {
+        self.rows.iter().map(|row| &row.replacement)
+    }
+
+    pub(super) fn into_rows(self) -> &'borrow mut [SelectionRow<'input>] {
+        self.rows
     }
 }
 
-impl<O: OperationOwner, D: Copy> SceneGeometryPlanStorage<O, D> {
+impl<'input, O: OperationOwner, D: Copy> SceneGeometryPlanStorage<'input, O, D> {
     #[allow(
         clippy::result_large_err,
         reason = "rejection retains the existing inline operation failure"
     )]
     /// Uses the ordinary action region's entry, reservation and successful-exit checkpoints.
-    /// Cancellation can reject even an empty mapping before allocation or a competing plan error.
+    /// Captures each descriptor once, before any selected-request preflight or planning.
     pub fn try_new<PP: ProgressPhase, U: ProgressUnit>(
         operation: &mut StoreActionExecution<'_, O, PP, U, D>,
         scratch_dimension: usize,
-        count: usize,
+        mut replacements: impl ExactSizeIterator<Item = SceneGeometryReplacement<'input>>,
     ) -> Result<Self, StoreRuntimeError<D>>
     where
         D: Debug + Send + Sync + 'static,
     {
-        let plan = CapacityPlan::for_type::<LocalMapping>(0, 0, count)
+        let count = replacements.len();
+        let plan = CapacityPlan::for_type::<SelectionRow<'input>>(0, 0, count)
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         let bytes = plan
             .envelope_delta_bytes()
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
-        let mut reservation = operation.reserve_retained(scratch_dimension, bytes)?;
-        let mut mappings = Vec::new();
-        if mappings
-            .try_reserve_exact(plan.allocator_additional())
-            .is_err()
-        {
-            reservation.release_storage(mappings);
+        let reservation = operation.reserve_retained(scratch_dimension, bytes)?;
+        let mut storage = Self {
+            rows: Vec::new(),
+            reservation,
+        };
+        let rows = &mut storage.rows;
+        if rows.try_reserve_exact(plan.allocator_additional()).is_err() {
             return Err(StoreRuntimeError::AllocationFailed);
         }
-        let actual = match plan.finish(0, mappings.capacity()) {
-            Ok(actual) => actual,
-            Err(cause) => {
-                reservation.release_storage(mappings);
-                return Err(StoreRuntimeError::Plan(cause.into()));
-            }
-        };
-        if let Err(cause) = operation.resize(&mut reservation, actual) {
-            reservation.release_storage(mappings);
-            return Err(cause);
+        let actual = plan
+            .finish(0, rows.capacity())
+            .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
+        operation.resize(&mut storage.reservation, actual)?;
+        for _ in 0..count {
+            operation.begin_action(1)?;
+            let captured = replacements.next().map(|replacement| {
+                rows.push(SelectionRow {
+                    replacement,
+                    mapping: LocalMapping::EMPTY,
+                });
+            });
+            operation.complete_action()?;
+            captured.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
         }
-        Ok(Self {
-            mappings: Some(mappings),
-            reservation: Some(reservation),
-        })
+        if replacements.next().is_some() {
+            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+        }
+        Ok(storage)
     }
 
-    pub fn scratch(&mut self) -> SceneGeometryPlanScratch<'_> {
+    pub fn scratch(&mut self) -> SceneGeometryPlanScratch<'_, 'input> {
         SceneGeometryPlanScratch {
-            rows: MappingRows::Reserved(
-                self.mappings
-                    .as_mut()
-                    .expect("live selection mapping owner"),
-            ),
-        }
-    }
-}
-
-impl<O: OperationOwner, D: Copy> Drop for SceneGeometryPlanStorage<O, D> {
-    fn drop(&mut self) {
-        if let Some(reservation) = self.reservation.take() {
-            reservation.release_storage(self.mappings.take());
+            rows: self.rows.as_mut_slice(),
         }
     }
 }
 
 #[cfg(test)]
-impl<'a> SceneGeometryPlanScratch<'a> {
-    pub(in crate::canonical_scene::store) fn for_test(mappings: &'a mut Vec<LocalMapping>) -> Self {
-        Self {
-            rows: MappingRows::Reserved(mappings),
-        }
-    }
-    pub(in crate::canonical_scene::store) fn single_for_test(
-        mapping: &'a mut [LocalMapping; 1],
+impl<'borrow, 'input> SceneGeometryPlanScratch<'borrow, 'input> {
+    pub(in crate::canonical_scene::store) fn for_test(
+        rows: &'borrow mut [SelectionRow<'input>],
     ) -> Self {
-        Self {
-            rows: MappingRows::Single(mapping),
-        }
+        Self { rows }
     }
 }

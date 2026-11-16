@@ -55,7 +55,7 @@ use super::super::transaction::{
 use super::NodeSceneEditProfilePlan;
 use crate::ValidatedScene;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
-    GeometrySelectionPlan, LocalMapping,
+    GeometrySelectionPlan, SelectionRow,
 };
 
 const GENERATED_NORMALS: [[f32; 3]; 6] = [[0.0, 0.0, 1.0]; 6];
@@ -298,15 +298,16 @@ fn source_scene_with_reservation(
     )
 }
 
-fn selected_profile_plan<'a>(
-    input: &'a SceneStorage,
-    edits: &'a [SceneGeometryReplacement<'a>],
-    mappings: &'a mut Vec<LocalMapping>,
+fn selected_profile_plan<'input>(
+    input: &SceneStorage,
+    edits: &[SceneGeometryReplacement<'input>],
+    rows: &mut Vec<SelectionRow<'input>>,
 ) -> ProfileValidationFacts {
+    rows.clear();
+    rows.extend(edits.iter().copied().map(SelectionRow::for_test));
     let geometry = GeometrySelectionPlan::try_new(
         input.read_geometry(),
-        edits,
-        SceneGeometryPlanScratch::for_test(mappings),
+        SceneGeometryPlanScratch::for_test(rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -676,11 +677,10 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
     replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
     replacement.remove_tangents = true;
     let edits = [replacement];
-    let mut mappings = Vec::with_capacity(1);
+    let mut rows = [SelectionRow::for_test(edits[0])];
     let geometry = GeometrySelectionPlan::try_new(
         input.as_node_scene().read_geometry(),
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -767,8 +767,8 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     replacement.remove_tangents = true;
     replacement.smooth = true;
     let edits = [replacement];
-    let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
+    let mut rows = Vec::with_capacity(1);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut rows);
 
     assert!(plan.rewrites_payloads);
     let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
@@ -865,8 +865,8 @@ fn adding_smooth_normals_keeps_other_primitive_owners_and_metadata_payloads() {
     replacement.remove_tangents = false;
     replacement.smooth = true;
     let edits = [replacement];
-    let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
+    let mut rows = Vec::with_capacity(1);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut rows);
 
     assert!(!plan.rewrites_payloads);
     let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
@@ -967,8 +967,8 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     replacement.remove_tangents = false;
     replacement.smooth = false;
     let edits = [replacement];
-    let mut mappings = Vec::with_capacity(1);
-    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut mappings);
+    let mut rows = Vec::with_capacity(1);
+    let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut rows);
 
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
     let output = publish_selected_edit(&mut input, &edits);

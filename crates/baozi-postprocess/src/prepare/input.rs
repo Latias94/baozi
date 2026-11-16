@@ -8,6 +8,9 @@ use super::{
 };
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 use crate::{ExistingNormals, ExistingTangents, NormalCause, NormalMode, TangentCause};
+use baozi_core::__scene_integration::integration::{
+    SceneGeometryReplacement, SceneTriangleOrigins,
+};
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, FrontFaceWinding,
     PrimitiveId, PrimitiveRef, TopologyKind, ValidatedScene,
@@ -154,6 +157,23 @@ pub(super) enum PreparedSelection {
 }
 
 impl PreparedPrimitive {
+    pub(super) fn replacement(&self) -> SceneGeometryReplacement<'_> {
+        SceneGeometryReplacement {
+            target: self.target,
+            origins: self.origins.as_ref().map(|origins| SceneTriangleOrigins {
+                triangles: origins.triangles.values(),
+                face_offsets: origins.face_offsets.values(),
+            }),
+            normals: self.normals.as_ref().map(|normals| normals.values()),
+            tangents: self.tangents.as_ref().map(|tangents| tangents.values()),
+            remove_tangents: self.remove_tangents,
+            smooth: self.smooth,
+            normal_domain: self.normal_domain,
+            uv_set: self.uv_set,
+            uv_domain: self.uv_domain,
+        }
+    }
+
     fn unchanged(target: PrimitiveId) -> Self {
         Self {
             target,
@@ -438,7 +458,7 @@ pub(super) fn prepare(
                 positions,
                 source_normal,
                 uvs,
-                origins.as_ref().map(|o| super::SceneTriangleOrigins {
+                origins.as_ref().map(|o| SceneTriangleOrigins {
                     triangles: o.triangles.values(),
                     face_offsets: o.face_offsets.values(),
                 }),

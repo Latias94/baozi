@@ -15,7 +15,7 @@ pub use options::{
 };
 pub use report::{GeometryPreparationReport, PreparedPrimitiveReport};
 
-use crate::operation::runtime::{REJECTION_CODE, ScratchVec};
+use crate::operation::runtime::REJECTION_CODE;
 use crate::scene_edit::{
     EditCause, EditFailure, EditTerminal, PreparedEdit, build_changed, finish_changed,
     reject_operation,
@@ -24,9 +24,7 @@ use crate::{
     PostProcessControl, PostProcessDimension, PostProcessReport, PostProcessResourceEvidence,
     PostProcessRunError,
 };
-use baozi_core::__scene_integration::integration::{
-    SceneGeometryReplacement, SceneGeometrySelectionEvidence, SceneTriangleOrigins,
-};
+use baozi_core::__scene_integration::integration::SceneGeometrySelectionEvidence;
 use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
 
 /// Prepare a generation-qualified selection atomically with explicit policies and limits.
@@ -430,72 +428,42 @@ fn execute_selected(
             return crate::scene_edit::finish_read_only(transaction, requested, invocation_error);
         }
     };
-    let mut replacements = match transaction
-        .with_action_execution(|_, runtime| ScratchVec::new(runtime, prepared.values().len()))
-    {
-        Ok(replacements) => replacements,
-        Err(cause) => {
-            drop(prepared);
-            *body_cause = Some(cause.into());
-            return reject_operation(transaction, invocation_error);
+    let candidate = {
+        let selection = transaction.with_action_execution(|_, runtime| {
+            baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
+                runtime,
+                PostProcessDimension::ScratchBytes as usize,
+                prepared
+                    .values()
+                    .iter()
+                    .map(input::PreparedPrimitive::replacement),
+            )
+        });
+        match selection {
+            Ok(selection) => {
+                #[cfg(test)]
+                cleanup_tests::selection_ready(&prepared);
+                Some(build_changed(
+                    &mut transaction,
+                    PreparedEdit {
+                        selection,
+                        limits: baozi_core::SceneValidationLimits::default()
+                            .with_max_work(options.budgets.max_work_actions)
+                            .with_max_scratch_bytes(options.budgets.storage_bytes)
+                            .with_max_canonical_bytes(options.budgets.storage_bytes),
+                    },
+                ))
+            }
+            Err(cause) => {
+                *body_cause = Some(cause.into());
+                None
+            }
         }
     };
-    let append_result = transaction.with_action_execution(|_, runtime| {
-        for p in prepared.values() {
-            let mut edit = SceneGeometryReplacement::new(p.target);
-            edit.origins = p.origins.as_ref().map(|o| SceneTriangleOrigins {
-                triangles: o.triangles.values(),
-                face_offsets: o.face_offsets.values(),
-            });
-            edit.normals = p.normals.as_ref().map(|n| n.values());
-            edit.tangents = p.tangents.as_ref().map(|t| t.values());
-            edit.remove_tangents = p.remove_tangents;
-            edit.smooth = p.smooth;
-            edit.normal_domain = p.normal_domain;
-            edit.uv_set = p.uv_set;
-            edit.uv_domain = p.uv_domain;
-            crate::operation::runtime::run_unit(runtime, || {
-                replacements.values_mut().push(edit);
-            })?;
-        }
-        Ok::<_, baozi_operation::StoreRuntimeError<PostProcessDimension>>(())
-    });
-    if let Err(cause) = append_result {
-        drop(replacements);
-        drop(prepared);
-        *body_cause = Some(cause.into());
-        return reject_operation(transaction, invocation_error);
-    }
-    let mappings = match transaction.with_action_execution(|_, runtime| {
-        baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
-            runtime,
-            PostProcessDimension::ScratchBytes as usize,
-            replacements.values().len(),
-        )
-    }) {
-        Ok(mappings) => mappings,
-        Err(cause) => {
-            drop(replacements);
-            drop(prepared);
-            *body_cause = Some(cause.into());
-            return reject_operation(transaction, invocation_error);
-        }
-    };
-    #[cfg(test)]
-    cleanup_tests::selection_ready(&prepared, replacements.values());
-    let candidate = build_changed(
-        &mut transaction,
-        PreparedEdit {
-            replacements: replacements.values(),
-            mappings,
-            limits: baozi_core::SceneValidationLimits::default()
-                .with_max_work(options.budgets.max_work_actions)
-                .with_max_scratch_bytes(options.budgets.storage_bytes)
-                .with_max_canonical_bytes(options.budgets.storage_bytes),
-        },
-    );
-    drop(replacements);
     drop(prepared);
+    let Some(candidate) = candidate else {
+        return reject_operation(transaction, invocation_error);
+    };
     finish_changed(
         candidate,
         transaction,

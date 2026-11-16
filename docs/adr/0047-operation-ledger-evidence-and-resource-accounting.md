@@ -541,15 +541,20 @@ without creating a terminal dimension vector, reserving its backing or binding a
 snapshot. Real work row shape, live/reservation cleanup, administrative coverage, final control and
 generation checks remain. Removing report-only storage does not fabricate its former budget failure
 or retain a dummy reservation; real output/evidence/scratch capacities remain admitted.
-The preparation action contract is `typed-scene-preparation-actions/v34`. Its field-owned geometry
+The preparation action contract is `typed-scene-preparation-actions/v35`. Its field-owned geometry
 removes unchanged payload-copy actions and charges actual directory writes, new field/topology
 construction. Cloning a storage handle introduces no numerical micro-actions.
-Version34 shares the independent nonspatial descriptor block on Normal/Tangent edits without
+The independent nonspatial descriptor block is shared on Normal/Tangent edits without
 topology origins. Spatial dependency discovery and planning inspect only the bounded spatial
 prefix and exact requested UV; deleted custom-field traversal, descriptor writes and payload-handle
 visits add no compensating work. Real topology projection and metadata remapping retain their
 actual actions. Both descriptor blocks and their independent text owners require physical
 admission before fresh allocation; empty secondary blocks allocate no owner.
+Version35 combines prepared replacement views and their computed mappings in one real
+selection allocation. Capturing the immutable requests consumes actual bounded push actions;
+computing their mappings retains its real actions. The deleted replacement allocation,
+separate append region and mapping-only initialization have no synthetic work or polls.
+Surviving allocation admission, completed prefixes, cleanup and first-failure rules remain.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
 topology summary and consume no discovery actions; the deleted per-primitive scan is not charged.
 Eligible indexed Smooth normals publish one row per fully covered vertex instead of repeating

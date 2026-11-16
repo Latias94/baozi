@@ -14,20 +14,19 @@ pub use crate::canonical_scene::store::typed_storage::edit::selected::{
     SceneTriangleOrigins,
 };
 
-pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
+pub(super) fn plan<'a, 'input: 'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
     input: &'a ValidatedScene,
-    replacements: &'a [SceneGeometryReplacement<'a>],
-    scratch: SceneGeometryPlanScratch<'a>,
+    scratch: SceneGeometryPlanScratch<'a, 'input>,
     control: &mut C,
 ) -> Result<(EditStoragePlan<'a>, BoundPendingNodeSceneEdit<'a>), SceneEditRejection<D>> {
-    if replacements.is_empty() {
+    if scratch.len() == 0 {
         return Err(SceneEditCompileError::InvalidTarget.into());
     }
-    let (corners, faces) = checked_counts(replacements, control)?;
+    let (corners, faces) = checked_counts(&scratch, control)?;
     u32::try_from(corners).map_err(|_| SceneEditCompileError::SizeOverflow)?;
     u32::try_from(faces).map_err(|_| SceneEditCompileError::SizeOverflow)?;
     let source = input.as_node_scene();
-    for replacement in replacements {
+    for replacement in scratch.replacements() {
         control
             .run_unit(|| input.primitive(replacement.target))?
             .map_err(|_| SceneEditCompileError::InvalidTarget)?;
@@ -153,9 +152,8 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
             }
         }
     }
-    let geometry =
-        GeometrySelectionPlan::try_new(source.read_geometry(), replacements, scratch, control)
-            .map_err(map_build)?;
+    let geometry = GeometrySelectionPlan::try_new(source.read_geometry(), scratch, control)
+        .map_err(map_build)?;
     let pending = BoundPendingNodeSceneEdit::try_selected_geometry(source, geometry, &mut || {
         control
             .run_unit(|| ())
@@ -166,11 +164,11 @@ pub(super) fn plan<'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<
 }
 
 fn checked_counts<D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
-    replacements: &[SceneGeometryReplacement<'_>],
+    scratch: &SceneGeometryPlanScratch<'_, '_>,
     control: &mut C,
 ) -> Result<(usize, usize), SceneEditRejection<D>> {
     let mut counts = (0_usize, 0_usize);
-    for replacement in replacements {
+    for replacement in scratch.replacements() {
         counts = control
             .run_unit(|| match replacement.origins {
                 Some(origins) => Some((
@@ -188,9 +186,9 @@ fn checked_counts<D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
 
 /// The immutable mapping carries the prefix totals without rescanning the selection.
 pub(super) fn evidence_counts(plan: GeometrySelectionPlan<'_>) -> Option<(usize, usize)> {
-    let last = plan.edits().len().checked_sub(1)?;
+    let last = plan.len().checked_sub(1)?;
     let mapping = plan.mapping(last);
-    let origins = plan.edits()[last].origins;
+    let origins = plan.replacement(last)?.origins;
     let corner_tail = origins.map_or(Some(0), |origins| origins.triangles.len().checked_mul(3))?;
     let face_tail = origins.map_or(0, |origins| origins.face_offsets.len());
     Some((
@@ -222,7 +220,7 @@ pub(super) fn target_row(
     plan: GeometrySelectionPlan<'_>,
     index: usize,
 ) -> Option<SceneGeometryTargetRow> {
-    let edit = plan.edits().get(index)?;
+    let edit = plan.replacement(index)?;
     let mapping = plan.mapping(index);
     let primitive = plan.source_geometry().primitives().get(mapping.row)?;
     let (output_corner_count, output_face_count, corner_range, face_range) =

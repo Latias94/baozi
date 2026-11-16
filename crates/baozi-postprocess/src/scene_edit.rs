@@ -17,9 +17,8 @@ use baozi_operation::{
 };
 
 pub(crate) struct PreparedEdit<'a> {
-    pub(crate) replacements:
-        &'a [baozi_core::__scene_integration::integration::SceneGeometryReplacement<'a>],
-    pub(crate) mappings: baozi_core::__scene_integration::integration::SceneGeometryPlanStorage<
+    pub(crate) selection: baozi_core::__scene_integration::integration::SceneGeometryPlanStorage<
+        'a,
         PostProcessOwner,
         PostProcessDimension,
     >,
@@ -146,12 +145,7 @@ pub(crate) fn build_changed(
     #[cfg(test)]
     cleanup_tests::record(Event::BuildStarted);
     let dimension = PostProcessDimension::OutcomeEvidence as usize;
-    let candidate = transaction.build_geometry(
-        data.replacements,
-        data.mappings.scratch(),
-        data.limits,
-        dimension,
-    );
+    let candidate = transaction.build_geometry(data.selection.scratch(), data.limits, dimension);
     drop(data);
     #[cfg(test)]
     cleanup_tests::record(Event::PreparedEditDropped);
@@ -537,7 +531,11 @@ mod error_tests {
                 crate::PostProcessControl::default().into_runtime(),
             )
             .unwrap();
-        let mappings = transaction
+        let replacements = [SceneGeometryReplacement {
+            normals: Some(SceneVectorValues::F64(&[[0.0, 0.0, 1.0]; 3])),
+            ..SceneGeometryReplacement::new(target)
+        }];
+        let selection = transaction
             .with_action_execution(|_, runtime| {
                 runtime.tighten_dimension_policy(
                     PostProcessDimension::OutcomeEvidence as usize,
@@ -546,19 +544,14 @@ mod error_tests {
                 SceneGeometryPlanStorage::try_new(
                     runtime,
                     PostProcessDimension::ScratchBytes as usize,
-                    1,
+                    replacements.into_iter(),
                 )
             })
             .unwrap();
-        let replacements = [SceneGeometryReplacement {
-            normals: Some(SceneVectorValues::F64(&[[0.0, 0.0, 1.0]; 3])),
-            ..SceneGeometryReplacement::new(target)
-        }];
         let candidate = build_changed(
             &mut transaction,
             PreparedEdit {
-                replacements: &replacements,
-                mappings,
+                selection,
                 limits: SceneValidationLimits::default(),
             },
         );

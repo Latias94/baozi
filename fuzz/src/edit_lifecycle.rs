@@ -259,7 +259,7 @@ fn finish_edit(
             assert!(report.matches_scene(scene));
             assert_eq!(
                 report.resources().work_action_contract(),
-                "typed-scene-preparation-actions/v34"
+                "typed-scene-preparation-actions/v35"
             );
             match report.outcome() {
                 PostProcessOutcome::Geometry(_) | PostProcessOutcome::SpaceConversion(_) => {

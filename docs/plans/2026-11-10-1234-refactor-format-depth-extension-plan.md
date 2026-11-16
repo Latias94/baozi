@@ -20,7 +20,23 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current source authority, 2026-11-16:** The
+**Latest source authority — selection-row integration, 2026-11-16:**
+
+The [combined selection-row integration](../reviews/2026-11-16-selection-row-integrated.md)
+removes the second descriptor allocation and mapping-only initialization, with
+one stable captured request throughout dependency checks, writes and evidence.
+The earlier withdrawal remains documented; the explicit reintegration follows
+[same-code executable-identity evidence](../reviews/2026-11-16-allocator-code-identity.md)
+and a prespecified balanced source cohort, not a selected fast signature or
+an asserted speedup. The original normal `c1d30395` executable owns the new
+2x110/five-RSS/actual-archive qualification. Timings retain 4/3 over-3x identities,
+three repeating (OBJ1 Prepare file/memory and STL1 memory Import), and 41/34 above
+1.2x with 32 repeating. All five RSS are below 3x. Ten actual archives/440 Rust
+members, twelve feature consumers, independent format and direct glTF pass.
+Exact source and behavior scopes are recorded in the integration report. R10/U9
+and the parent goal remain active; no original threshold is relaxed.
+
+**Historical resource-owner qualification, 2026-11-16:** The
 [resource-owner qualification](../reviews/2026-11-16-primary-resource-qualification.md) covers
 runtime `c95d8e7d`, ordinary SHA-256 `5b9ebbfc…`, with two original 110-path rounds, five RSS
 cases and ten actual archives/441 exact Rust members. Every original oracle passes. Four

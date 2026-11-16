@@ -50,9 +50,7 @@ use thiserror::Error;
 
 #[derive(Clone, Copy)]
 enum EditRequest<'a> {
-    Selection {
-        replacements: &'a [SceneGeometryReplacement<'a>],
-    },
+    Selection,
     ConvertSpace(ResolvedSceneSpaceConversion<'a>),
 }
 
@@ -83,7 +81,7 @@ impl EditStoragePlan<'_> {
         output: &SceneTableChanges,
     ) -> Option<evidence::SceneEditFacts> {
         match (self, replacement) {
-            (Self::Selection(plan), EditRequest::Selection { .. }) => Some(
+            (Self::Selection(plan), EditRequest::Selection) => Some(
                 evidence::SceneEditFacts::Selection(evidence::SelectionFacts {
                     reconstruction_work_items: plan.work(),
                     reconstructed_primitive_count: u32::try_from(
@@ -364,10 +362,9 @@ where
     }
 
     /// Builds owned tables and evidence from a short borrow of the prepared selection.
-    pub fn build_geometry<'build>(
+    pub fn build_geometry<'build, 'input: 'build>(
         &'build mut self,
-        replacements: &'build [SceneGeometryReplacement<'build>],
-        scratch: SceneGeometryPlanScratch<'build>,
+        scratch: SceneGeometryPlanScratch<'build, 'input>,
         limits: SceneValidationLimits,
         evidence_dimension: usize,
     ) -> Result<SceneGeometryEditCandidate, SceneEditRejection<D>>
@@ -377,12 +374,7 @@ where
         let input: &'build ValidatedScene = self.input;
         let built = self.operation.with_output_execution(|semantic| {
             semantic.tighten_remaining_work(limits.max_work())?;
-            materialize_request(
-                input,
-                EditRequest::Selection { replacements },
-                Some(scratch),
-                semantic,
-            )
+            materialize_request(input, EditRequest::Selection, Some(scratch), semantic)
         })?;
         let (EditStoragePlan::Selection(plan), evidence::SceneEditFacts::Selection(facts)) =
             (built.storage, built.facts)
@@ -444,10 +436,10 @@ where
     }
 }
 
-fn materialize_request<'build, O, PP, U, D>(
+fn materialize_request<'build, 'input: 'build, O, PP, U, D>(
     input: &'build ValidatedScene,
     replacement: EditRequest<'build>,
-    mut selection_scratch: Option<SceneGeometryPlanScratch<'build>>,
+    mut selection_scratch: Option<SceneGeometryPlanScratch<'build, 'input>>,
     semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
 ) -> Result<BuiltSceneEdit<'build>, SceneEditRejection<D>>
 where
@@ -457,9 +449,8 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let (plan, pending) = match replacement {
-        EditRequest::Selection { replacements } => selected::plan(
+        EditRequest::Selection => selected::plan(
             input,
-            replacements,
             selection_scratch
                 .take()
                 .ok_or(SceneEditCompileError::InvalidSource)?,

@@ -148,3 +148,14 @@ all three source freezes and verification scopes, ordinary manifests/reports,
 linked sizes, decision and restoration receipt. `selection-row-extract-cause-20261116-*`
 retains actual trace/UUID/oracle/target-exit receipts, schema exports, endpoint and
 per-function counts, caller range hashes and the allocator-image attribution.
+
+
+## Subsequent decision with new identity evidence
+
+The withdrawal above remains the historical decision under its recorded single-build
+screen. The later [same-code control](2026-11-16-allocator-code-identity.md) and
+[prespecified balanced source cohorts](2026-11-16-selection-row-identity-cohort.md)
+add new evidence about executable-identity confounding. The explicit integration
+plan reconsiders retention for the actual responsibility reduction, with no latency
+or equivalence claim. It uses the original normal executable and preserves full
+acceptance thresholds; it does not substitute a fast signed diagnostic worker.

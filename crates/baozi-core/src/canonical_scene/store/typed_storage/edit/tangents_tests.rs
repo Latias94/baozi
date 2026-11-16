@@ -4,7 +4,7 @@ use crate::canonical_scene::store::typed_storage::build::{
 };
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
-    GeometrySelectionPlan, LocalMapping, SceneGeometryPlanScratch, SceneGeometryReplacement,
+    GeometrySelectionPlan, SceneGeometryPlanScratch, SceneGeometryReplacement, SelectionRow,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
@@ -331,15 +331,13 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let mut plan = None;
         let allocation = allocation_counter::measure(|| {
             plan = Some(
                 GeometrySelectionPlan::try_new(
                     &source,
-                    &edits,
-                    SceneGeometryPlanScratch::single_for_test(&mut mappings),
+                    SceneGeometryPlanScratch::for_test(&mut rows),
                     &mut Control::default(),
                 )
                 .unwrap(),
@@ -613,12 +611,10 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -693,12 +689,10 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -724,12 +718,10 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
     edit.normal_domain = AttributeDomain::Vertex;
     edit.uv_set = 7;
     edit.uv_domain = AttributeDomain::Corner;
-    let edits = [edit];
-    let mut mappings = [LocalMapping::EMPTY];
+    let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::single_for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -781,12 +773,10 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -873,13 +863,11 @@ fn selection_rejects_duplicate_source_tangents() {
     edit.normal_domain = AttributeDomain::Vertex;
     edit.uv_set = 7;
     edit.uv_domain = AttributeDomain::Corner;
-    let edits = [edit];
-    let mut mappings = [LocalMapping::EMPTY];
+    let mut rows = [SelectionRow::for_test(edit)];
     assert!(matches!(
         GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default()
         ),
         Err(TypedStorageBuildError::Invariant)
@@ -905,12 +893,10 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -931,13 +917,11 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
     edit.normal_domain = AttributeDomain::Vertex;
     edit.uv_set = 7;
     edit.uv_domain = AttributeDomain::Corner;
-    let edits = [edit];
-    let mut mappings = [LocalMapping::EMPTY];
+    let mut rows = [SelectionRow::for_test(edit)];
     assert!(matches!(
         GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default()
         ),
         Err(TypedStorageBuildError::Invariant)

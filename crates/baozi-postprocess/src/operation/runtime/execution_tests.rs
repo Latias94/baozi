@@ -345,7 +345,7 @@ fn idle_success_and_known_errors_keep_completed_work_after_owner_exit() {
             assert_eq!(resources.terminal_control_cause(), None);
             assert_eq!(
                 resources.work_action_contract(),
-                "typed-scene-preparation-actions/v34"
+                "typed-scene-preparation-actions/v35"
             );
             assert_eq!(scene.generation(), generation);
             resources
@@ -801,12 +801,22 @@ fn weighted_next_action_polls_before_reading_and_idle_error_cleanup_adds_no_poll
 }
 
 #[test]
-fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_ownership() {
-    use baozi_core::__scene_integration::integration::SceneGeometryPlanStorage;
+fn selection_scratch_observes_entry_reservation_and_exit_control_before_returning_ownership() {
+    use baozi_core::__scene_integration::integration::{
+        SceneGeometryPlanStorage, SceneGeometryReplacement,
+    };
 
     // The ordinary allocation boundary intentionally checks entry, reservation and exit.
     for (count, cancel_poll) in [(0, usize::MAX), (0, 1), (usize::MAX, 1), (0, 2), (1, 3)] {
         let mut scene = test_fixtures::canonical_triangle_scene();
+        let target = scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
         let plan = plan_selected_runtime(crate::PostProcessBudgets::default()).unwrap();
         let polls = Arc::new(AtomicUsize::new(0));
         let cancel_at = Arc::new(AtomicUsize::new(usize::MAX));
@@ -823,7 +833,7 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
             SceneGeometryPlanStorage::try_new(
                 runtime,
                 PostProcessDimension::ScratchBytes as usize,
-                count,
+                std::iter::repeat_n(SceneGeometryReplacement::new(target), count),
             )
         });
         match result {
@@ -836,7 +846,7 @@ fn mapping_scratch_observes_entry_reservation_and_exit_control_before_returning_
                 assert!(entered.get());
                 drop(owner);
             }
-            _ => panic!("the actual mapping boundary must retain control precedence"),
+            _ => panic!("the actual selection boundary must retain control precedence"),
         }
         assert_eq!(polls.load(Ordering::Relaxed), cancel_poll.min(3));
         let finished = operation

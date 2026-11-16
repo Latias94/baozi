@@ -44,6 +44,7 @@ pub struct SceneTriangleOrigins<'a> {
 }
 
 /// Primitive-local provisional output. Only the common transaction can resolve its source rows.
+#[derive(Clone, Copy)]
 pub struct SceneGeometryReplacement<'a> {
     pub target: PrimitiveId,
     pub origins: Option<SceneTriangleOrigins<'a>>,
@@ -107,39 +108,63 @@ impl LocalMapping {
     };
 }
 
+pub(in crate::canonical_scene::store) struct SelectionRow<'input> {
+    replacement: SceneGeometryReplacement<'input>,
+    mapping: LocalMapping,
+}
+
+#[cfg(test)]
+impl<'input> SelectionRow<'input> {
+    pub(in crate::canonical_scene::store) fn for_test(
+        replacement: SceneGeometryReplacement<'input>,
+    ) -> Self {
+        Self {
+            replacement,
+            mapping: LocalMapping::EMPTY,
+        }
+    }
+}
+
 /// No per-target GeometryStorage, whole-Scene intermediate, or per-target full-source plan exists.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     source: &'a GeometryStorage,
-    edits: &'a [SceneGeometryReplacement<'a>],
-    mappings: &'a [LocalMapping],
+    rows: &'a [SelectionRow<'a>],
     row_capacity: Option<CapacityPlan>,
     reconstructed_primitive_count: usize,
     work: u64,
 }
 
 impl<'a> GeometrySelectionPlan<'a> {
-    pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
+    pub(in crate::canonical_scene::store) fn try_new<'input: 'a, C: TypedStorageBuildControl>(
         source: &'a GeometryStorage,
-        edits: &'a [SceneGeometryReplacement<'a>],
-        scratch: SceneGeometryPlanScratch<'a>,
+        scratch: SceneGeometryPlanScratch<'a, 'input>,
         control: &mut C,
     ) -> EditResult<Self, C::Error> {
-        let mappings = scratch.initialize(edits.len(), control)?;
+        let rows = scratch.into_rows();
         let mut previous = None;
         let mut corner_offset = 0_usize;
         let mut face_offset = 0_usize;
         let mut output_attribute_count = source.attribute_count();
         let mut reconstructed_primitive_count = 0_usize;
         let mut work = 0_u64;
-        for (index, edit) in edits.iter().enumerate() {
+        for selection in rows.iter_mut() {
+            let edit = &selection.replacement;
+            let mapping = &mut selection.mapping;
             let row = control
                 .run_unit(|| {
                     let mesh = source
                         .logical_meshes()
                         .get(edit.target.logical_mesh().index() as usize)?;
-                    ((edit.target.local() as usize) < mesh.primitives.len())
-                        .then(|| mesh.primitives.start() + edit.target.local() as usize)
+                    let row = ((edit.target.local() as usize) < mesh.primitives.len())
+                        .then(|| mesh.primitives.start() + edit.target.local() as usize)?;
+                    *mapping = LocalMapping {
+                        row,
+                        corner_offset,
+                        face_offset,
+                        ..LocalMapping::EMPTY
+                    };
+                    Some(row)
                 })
                 .map_err(TypedStorageBuildError::Control)?
                 .ok_or(TypedStorageBuildError::Invariant)?;
@@ -147,20 +172,14 @@ impl<'a> GeometrySelectionPlan<'a> {
                 return Err(TypedStorageBuildError::Invariant);
             }
             previous = Some(row);
-            let mut mapping = LocalMapping {
-                row,
-                corner_offset,
-                face_offset,
-                ..LocalMapping::EMPTY
-            };
             validate_local(source, edit, row, control)?;
             let primitive = &source.primitives()[row];
-            let local_work = plan_local(primitive, edit, &mut mapping, control)?;
+            let local_work = plan_local(primitive, edit, mapping, control)?;
             output_attribute_count = output_attribute_count
                 .checked_sub(mapping.source_count)
                 .and_then(|count| count.checked_add(mapping.output_count))
                 .ok_or_else(overflow)?;
-            if mapping_changed(edit, mapping) {
+            if mapping_changed(edit, *mapping) {
                 reconstructed_primitive_count = reconstructed_primitive_count
                     .checked_add(1)
                     .ok_or_else(overflow)?;
@@ -173,9 +192,6 @@ impl<'a> GeometrySelectionPlan<'a> {
                     capacity::<StoredAttribute, C::Error>(secondary.as_ref().attributes().len())?;
                 }
             }
-            control
-                .run_unit(|| mappings[index] = mapping)
-                .map_err(TypedStorageBuildError::Control)?;
             if let Some(o) = edit.origins {
                 corner_offset = corner_offset
                     .checked_add(o.triangles.len().checked_mul(3).ok_or_else(overflow)?)
@@ -200,8 +216,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         }
         Ok(Self {
             source,
-            edits,
-            mappings,
+            rows,
             row_capacity,
             reconstructed_primitive_count,
             work,
@@ -218,16 +233,21 @@ impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) const fn source_geometry(self) -> &'a GeometryStorage {
         self.source
     }
-    pub(in crate::canonical_scene::store) const fn edits(
+    pub(in crate::canonical_scene::store) const fn len(self) -> usize {
+        self.rows.len()
+    }
+    pub(in crate::canonical_scene::store) fn replacement(
         self,
-    ) -> &'a [SceneGeometryReplacement<'a>] {
-        self.edits
+        index: usize,
+    ) -> Option<&'a SceneGeometryReplacement<'a>> {
+        self.rows.get(index).map(|row| &row.replacement)
     }
     pub(in crate::canonical_scene::store) fn mapping(self, index: usize) -> LocalMapping {
-        self.mappings[index]
+        self.rows[index].mapping
     }
     pub(in crate::canonical_scene::store) fn changed(self, index: usize) -> bool {
-        mapping_changed(&self.edits[index], self.mappings[index])
+        let row = &self.rows[index];
+        mapping_changed(&row.replacement, row.mapping)
     }
 
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
@@ -244,10 +264,10 @@ impl<'a> GeometrySelectionPlan<'a> {
             return Ok(GeometryChanges::Unchanged);
         }
         if self.reconstructed_primitive_count == 1 {
-            let index = (0..self.edits.len())
+            let index = (0..self.len())
                 .find(|&index| self.changed(index))
                 .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            let row = self.mappings[index].row;
+            let row = self.mapping(index).row;
             let primitive = retain_primitive(self, index, storage)?;
             let stats = self
                 .source
@@ -276,9 +296,9 @@ impl<'a> GeometrySelectionPlan<'a> {
                     let mut selected = 0;
                     for row in 0..self.source.primitives().len() {
                         let target = self
-                            .mappings
+                            .rows
                             .get(selected)
-                            .filter(|mapping| mapping.row == row);
+                            .filter(|selection| selection.mapping.row == row);
                         let primitive = if target.is_some() && self.changed(selected) {
                             retain_primitive(self, selected, storage)?
                         } else {
@@ -314,14 +334,14 @@ impl<'a> GeometrySelectionPlan<'a> {
         local: u32,
     ) -> bool {
         let index = self
-            .mappings
-            .partition_point(|mapping| mapping.row < primitive as usize);
+            .rows
+            .partition_point(|row| row.mapping.row < primitive as usize);
         match self
-            .mappings
+            .rows
             .get(index)
-            .filter(|mapping| mapping.row == primitive as usize)
+            .filter(|row| row.mapping.row == primitive as usize)
         {
-            Some(mapping) => (local as usize) < mapping.output_count,
+            Some(row) => (local as usize) < row.mapping.output_count,
             None => self
                 .source
                 .primitive_attributes(primitive as usize)
@@ -338,16 +358,17 @@ impl<'a> GeometrySelectionPlan<'a> {
             .primitive_attributes(primitive as usize)?
             .get(local as usize)?;
         let index = self
-            .mappings
-            .partition_point(|m| m.row < primitive as usize);
-        let Some(m) = self
-            .mappings
+            .rows
+            .partition_point(|row| row.mapping.row < primitive as usize);
+        let Some(row) = self
+            .rows
             .get(index)
-            .filter(|m| m.row == primitive as usize)
+            .filter(|row| row.mapping.row == primitive as usize)
         else {
             return Some(local);
         };
-        let edit = &self.edits[index];
+        let m = row.mapping;
+        let edit = &row.replacement;
         if m.normal == Some(local) && edit.normals.is_some() {
             return m.output_normal;
         }
@@ -753,7 +774,7 @@ fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRun
 impl std::fmt::Debug for GeometrySelectionPlan<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GeometrySelectionPlan")
-            .field("targets", &self.edits.len())
+            .field("targets", &self.len())
             .field("work", &self.work)
             .finish_non_exhaustive()
     }

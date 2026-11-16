@@ -83,7 +83,7 @@ where
         .ok_or(StorePlanError::SizeOverflow)
         .map_err(StoreRuntimeError::Plan)?;
     let capacities = [
-        CapacityPlan::for_type::<SceneGeometryTargetRow>(0, 0, plan.edits().len()),
+        CapacityPlan::for_type::<SceneGeometryTargetRow>(0, 0, plan.len()),
         CapacityPlan::for_type::<u32>(0, 0, corner_count),
         CapacityPlan::for_type::<u32>(0, 0, face_count),
     ]
@@ -131,7 +131,10 @@ where
             })
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         execution.resize(&mut reservation, actual)?;
-        for (index, edit) in plan.edits().iter().enumerate() {
+        for index in 0..plan.len() {
+            let edit = plan
+                .replacement(index)
+                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
             execution.checkpoint()?;
             execution.begin_action(1)?;
             let row = super::selected::target_row(plan, index)

@@ -74,7 +74,7 @@ impl ProfileEditTargets<'_> {
         if entries.is_empty() {
             return Ok(false);
         }
-        for index in 0..plan.edits().len() {
+        for index in 0..plan.len() {
             let primitive = u32::try_from(plan.mapping(index).row)
                 .map_err(|_| TypedStorageBuildError::Invariant)?;
             let first_owner = CanonicalMetadataOwner::Entity(CanonicalProfileOwner::Attribute {

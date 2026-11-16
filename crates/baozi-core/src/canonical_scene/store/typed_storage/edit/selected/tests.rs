@@ -183,15 +183,14 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     let normals = vec![[0.0_f64, -0.0, 1.0]; CORNERS];
     let mut edits = requests(1);
     edits[0].normals = Some(VectorValues::F64(&normals));
-    let mut mappings = Vec::with_capacity(1);
+    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let mut planning = Control {
         completed: 0,
         stop: Some(32),
     };
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut planning,
     )
     .expect("planning must not spend the later scalar-write allowance");
@@ -297,11 +296,10 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     let mut edits = requests(1);
     edits[0].normal_domain = AttributeDomain::Vertex;
     edits[0].normals = Some(VectorValues::F64(&normals));
-    let mut mappings = Vec::with_capacity(1);
+    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -420,11 +418,10 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
         edits[0].normal_domain = domain;
         edits[0].normals = Some(VectorValues::F64(normals));
         edits[0].tangents = Some(VectorValues::F64(&[[1.0, 0.0, 0.0, 1.0]; 6]));
-        let mut mappings = Vec::with_capacity(1);
+        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -506,12 +503,11 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
         edits[0].normal_domain = domain;
         edits[0].normals = Some(VectorValues::F64(&normals[..count]));
         edits[0].tangents = tangent_count.map(|count| VectorValues::F64(&tangents[..count]));
-        let mut mappings = Vec::with_capacity(1);
+        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         assert!(matches!(
             GeometrySelectionPlan::try_new(
                 &source,
-                &edits,
-                SceneGeometryPlanScratch::for_test(&mut mappings),
+                SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             ),
             Err(TypedStorageBuildError::Invariant)
@@ -532,13 +528,12 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         for edit in &mut edits {
             edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
         }
-        let mut mappings = Vec::with_capacity(edits.len());
-        let scratch = SceneGeometryPlanScratch::for_test(&mut mappings);
+        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+        let scratch = SceneGeometryPlanScratch::for_test(&mut rows);
         let mut plan = None;
         let allocations = allocation_counter::measure(|| {
             plan = Some(
-                GeometrySelectionPlan::try_new(&source, &edits, scratch, &mut Control::default())
-                    .unwrap(),
+                GeometrySelectionPlan::try_new(&source, scratch, &mut Control::default()).unwrap(),
             );
         });
         assert_eq!(allocations.count_total, 0);
@@ -611,11 +606,10 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             triangles: &expected,
             face_offsets: &[0, 1, 2],
         });
-        let mut mappings = Vec::with_capacity(1);
+        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -625,12 +619,15 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             triangles: &rotated,
             face_offsets: &[0, 1, 2],
         });
-        let mut invalid_mappings = Vec::with_capacity(1);
+        let mut invalid_rows: Vec<_> = invalid
+            .iter()
+            .copied()
+            .map(SelectionRow::for_test)
+            .collect();
         assert!(
             GeometrySelectionPlan::try_new(
                 &source,
-                &invalid,
-                SceneGeometryPlanScratch::for_test(&mut invalid_mappings),
+                SceneGeometryPlanScratch::for_test(&mut invalid_rows),
                 &mut Control::default(),
             )
             .is_err()
@@ -682,11 +679,10 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
             triangles: &[[0, 1, 2], [1, 3, 2]],
             face_offsets: &[0, 1, 2],
         });
-        let mut mappings = Vec::with_capacity(1);
+        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -736,21 +732,19 @@ fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
     for edit in &mut edits {
         edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
     }
-    let mut mappings = Vec::with_capacity(3);
+    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let mut control = Control::default();
     GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut control,
     )
     .unwrap();
     for stop in 0..control.completed {
-        let mut mappings = Vec::with_capacity(3);
+        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let result = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control {
                 completed: 0,
                 stop: Some(stop),
@@ -792,11 +786,10 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
     for edit in &mut edits {
         edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
     }
-    let mut mappings = Vec::with_capacity(3);
+    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -878,11 +871,10 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
             let mut edits = requests(1);
             edits[0].normals = Some(VectorValues::F64(&normals));
             edits[0].tangents = Some(VectorValues::F64(&tangents));
-            let mut mappings = Vec::with_capacity(1);
+            let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
             let plan = GeometrySelectionPlan::try_new(
                 &source,
-                &edits,
-                SceneGeometryPlanScratch::for_test(&mut mappings),
+                SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
             .unwrap();
@@ -1029,11 +1021,10 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
         data.primitives[0] = fixtures.primitive(row, indices, sizes, attributes, Vec::new());
         let source = fixtures.finish(data);
         let edits = requests(1);
-        let mut mappings = Vec::with_capacity(1);
+        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -1126,11 +1117,10 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         let mut edits = requests(1);
         edits[0].normal_domain = domain;
         edits[0].tangents = Some(VectorValues::F64(&[[1.0, 0.0, 0.0, 1.0]; 3]));
-        let mut mappings = Vec::with_capacity(1);
+        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -1229,11 +1219,10 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         triangles: &[[0, 1, 2], [0, 2, 3]],
         face_offsets: &[0, 2],
     });
-    let mut mappings = Vec::with_capacity(1);
+    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -1360,11 +1349,10 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     let source = fixtures.finish(data);
     let mut edits = requests(1);
     edits[0].normals = Some(VectorValues::F64(&[[0.0, 1.0, 0.0]; 3]));
-    let mut mappings = Vec::with_capacity(1);
+    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -1401,11 +1389,10 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     drop(source);
 
     edits[0].normals = Some(VectorValues::F64(&[[1.0, 0.0, 0.0]; 3]));
-    let mut mappings = Vec::with_capacity(1);
+    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &first,
-        &edits,
-        SceneGeometryPlanScratch::for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -1515,11 +1502,10 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         let mut edits = requests(1);
         edits[0].remove_tangents = !replace;
         edits[0].tangents = replace.then_some(VectorValues::F64(&[[0.0, 1.0, 0.0, 1.0]; 3]));
-        let mut mappings = Vec::with_capacity(1);
+        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();

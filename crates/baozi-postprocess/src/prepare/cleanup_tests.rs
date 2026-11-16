@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::PostProcessDimension;
-use crate::operation::runtime::ActiveRuntime;
+use crate::operation::runtime::{ActiveRuntime, ScratchVec};
 use crate::operation::{PostProcessProgressPhase, PostProcessProgressUnit};
 use baozi_core::__scene_integration::integration::SceneVectorValues;
 use baozi_core::{AttributeData, AttributeDomain};
@@ -243,10 +243,7 @@ pub(super) fn preparation_returned(prepared: &input::PreparedSelection) {
     });
 }
 
-pub(super) fn selection_ready(
-    prepared: &ScratchVec<input::PreparedPrimitive>,
-    replacements: &[SceneGeometryReplacement<'_>],
-) {
+pub(super) fn selection_ready(prepared: &ScratchVec<input::PreparedPrimitive>) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace else { return };
         // Earlier preparation temporaries may have reused the same allocator addresses.
@@ -256,11 +253,6 @@ pub(super) fn selection_ready(
             name: "prepared",
             address: prepared.values().as_ptr() as usize,
             len: prepared.values().len(),
-        });
-        trace.buffers.push(Buffer {
-            name: "replacements",
-            address: replacements.as_ptr() as usize,
-            len: replacements.len(),
         });
         for primitive in prepared.values() {
             if let Some(origins) = &primitive.origins {
@@ -427,8 +419,8 @@ impl Trace {
     fn assert_cleanup(&self, branch: Branch) -> StoreTerminalCause {
         assert_eq!(
             self.buffers.len(),
-            5,
-            "prepared, replacements, both origins and generated normals"
+            4,
+            "prepared, both origins and generated normals"
         );
         assert_eq!(self.corner_origins.len(), 6);
         assert_eq!(self.face_offsets, [0, 2]);
@@ -441,17 +433,15 @@ impl Trace {
                 .count(),
             1
         );
-        let mapping_dropped = self.at(Event::PreparedEditDropped);
-        // PreparedEdit owns the actual mapping allocation; its Drop releases the storage and
+        let selection_dropped = self.at(Event::PreparedEditDropped);
+        // PreparedEdit owns the actual selection rows; its Drop releases the storage and
         // reservation before the observation below, independently of the core build outcome.
-        assert!(self.at(Event::BuildStarted) < mapping_dropped);
-        let replacements = self.dropped("replacements");
+        assert!(self.at(Event::BuildStarted) < selection_dropped);
         let prepared = self.dropped("prepared");
-        assert!(mapping_dropped < replacements);
         for name in ["triangles", "face_offsets", "normals"] {
             let dropped = self.dropped(name);
             assert!(
-                replacements < dropped && dropped < prepared,
+                selection_dropped < dropped && dropped < prepared,
                 "{name} cleanup order"
             );
         }
@@ -617,14 +607,8 @@ fn final_publication_cancellation_retains_original_error_after_scratch_and_sourc
     );
     assert_eq!(terminal.code(), 1);
     let preparing = trace.at(Event::Preparing(Branch::Candidate));
-    assert!(trace.at(Event::PreparedEditDropped) < trace.dropped("replacements"));
-    for name in [
-        "replacements",
-        "triangles",
-        "face_offsets",
-        "normals",
-        "prepared",
-    ] {
+    assert!(trace.at(Event::PreparedEditDropped) < trace.dropped("prepared"));
+    for name in ["triangles", "face_offsets", "normals", "prepared"] {
         assert!(trace.dropped(name) < preparing);
     }
     assert!(preparing < trace.at(Event::PublicationProgress));
@@ -746,12 +730,6 @@ impl Trace {
                 | Event::PreparedEditDropped
                 | Event::Preparing(_)
         )));
-        assert!(
-            !self
-                .buffers
-                .iter()
-                .any(|buffer| buffer.name == "replacements")
-        );
     }
 
     fn assert_unchanged_selection_dropped(&self, selection_len: usize) {

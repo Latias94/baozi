@@ -80,8 +80,8 @@ fn overflow<E>() -> TypedStorageBuildError<E> {
 #[cfg(test)]
 mod tests {
     use super::selected::{
-        GeometrySelectionPlan, LocalMapping, SceneGeometryPlanScratch, SceneGeometryReplacement,
-        SceneTriangleOrigins,
+        GeometrySelectionPlan, SceneGeometryPlanScratch, SceneGeometryReplacement,
+        SceneTriangleOrigins, SelectionRow,
     };
     use super::*;
     use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
@@ -316,12 +316,10 @@ mod tests {
         );
         let mut edit = SceneGeometryReplacement::new(target());
         edit.origins = Some(origins());
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -536,12 +534,10 @@ mod tests {
             );
             let mut edit = SceneGeometryReplacement::new(target());
             edit.origins = Some(origins());
-            let edits = [edit];
-            let mut mappings = [LocalMapping::EMPTY];
+            let mut rows = [SelectionRow::for_test(edit)];
             let plan = GeometrySelectionPlan::try_new(
                 &source,
-                &edits,
-                SceneGeometryPlanScratch::single_for_test(&mut mappings),
+                SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
             .unwrap();
@@ -633,14 +629,12 @@ mod tests {
         let source = fixtures.finish(data);
         let mut edit = SceneGeometryReplacement::new(target());
         edit.origins = Some(origins());
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let mut planned = false;
         let allocations = allocation_counter::measure(|| {
             planned = GeometrySelectionPlan::try_new(
                 &source,
-                &edits,
-                SceneGeometryPlanScratch::single_for_test(&mut mappings),
+                SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
             .is_ok();
@@ -658,12 +652,11 @@ mod tests {
                 triangles: &triangles,
                 face_offsets: &FACE_OFFSETS,
             });
-            let edits = [edit];
+            let mut rows = [SelectionRow::for_test(edit)];
             assert!(matches!(
                 GeometrySelectionPlan::try_new(
                     &source,
-                    &edits,
-                    SceneGeometryPlanScratch::single_for_test(&mut mappings),
+                    SceneGeometryPlanScratch::for_test(&mut rows),
                     &mut Control::default()
                 ),
                 Err(TypedStorageBuildError::Invariant)
@@ -675,12 +668,11 @@ mod tests {
                 triangles: &TRIANGLES,
                 face_offsets: &offsets,
             });
-            let edits = [edit];
+            let mut rows = [SelectionRow::for_test(edit)];
             assert!(matches!(
                 GeometrySelectionPlan::try_new(
                     &source,
-                    &edits,
-                    SceneGeometryPlanScratch::single_for_test(&mut mappings),
+                    SceneGeometryPlanScratch::for_test(&mut rows),
                     &mut Control::default()
                 ),
                 Err(TypedStorageBuildError::Invariant)
@@ -770,12 +762,10 @@ mod tests {
             triangles: &triangles,
             face_offsets: &offsets,
         });
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();

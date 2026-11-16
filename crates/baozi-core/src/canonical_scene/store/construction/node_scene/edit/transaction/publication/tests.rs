@@ -61,19 +61,22 @@ fn build_geometry(
                 .id())
         })
         .unwrap();
-    let mut mappings = operation
-        .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(execution, TestDimension::ScratchBytes as usize, 1)
-        })
-        .unwrap();
     let replacements = [SceneGeometryReplacement {
         normals: Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3])),
         ..SceneGeometryReplacement::new(target)
     }];
+    let mut rows = operation
+        .with_action_execution(|_, execution| {
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                TestDimension::ScratchBytes as usize,
+                replacements.into_iter(),
+            )
+        })
+        .unwrap();
     operation
         .build_geometry(
-            &replacements,
-            mappings.scratch(),
+            rows.scratch(),
             SceneValidationLimits::default(),
             evidence_dimension,
         )

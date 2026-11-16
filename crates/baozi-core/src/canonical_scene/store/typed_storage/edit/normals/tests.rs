@@ -4,7 +4,7 @@ use crate::canonical_scene::store::typed_storage::build::{
 };
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
-    GeometrySelectionPlan, LocalMapping, SceneGeometryPlanScratch, SceneGeometryReplacement,
+    GeometrySelectionPlan, SceneGeometryPlanScratch, SceneGeometryReplacement, SelectionRow,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
@@ -399,12 +399,10 @@ fn removing_tangents_compacts_primary_text_and_shares_secondary_name_ranges() {
     let mut edit = SceneGeometryReplacement::new(target(1));
     edit.normals = Some(VectorValues::F32(&NORMALS));
     edit.remove_tangents = true;
-    let edits = [edit];
-    let mut mappings = [LocalMapping::EMPTY];
+    let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::single_for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -578,12 +576,10 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     let mut edit = SceneGeometryReplacement::new(target(1));
     edit.normals = Some(VectorValues::F32(&NORMALS));
     edit.remove_tangents = true;
-    let edits = [edit];
-    let mut mappings = [LocalMapping::EMPTY];
+    let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::single_for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -706,12 +702,10 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             let mut edit = SceneGeometryReplacement::new(target(1));
             edit.normals = Some(VectorValues::F32(&NORMALS));
             edit.remove_tangents = true;
-            let edits = [edit];
-            let mut mappings = [LocalMapping::EMPTY];
+            let mut rows = [SelectionRow::for_test(edit)];
             let plan = GeometrySelectionPlan::try_new(
                 &source,
-                &edits,
-                SceneGeometryPlanScratch::single_for_test(&mut mappings),
+                SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
             .unwrap();
@@ -1029,12 +1023,10 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(candidate);
         edit.remove_tangents = true;
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -1107,12 +1099,10 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         normals[5] = invalid;
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(VectorValues::F64(&normals));
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -1150,12 +1140,10 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         let normals = [normal; 6];
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(VectorValues::F64(&normals));
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -1205,12 +1193,10 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(VectorValues::F32(&NORMALS));
         edit.remove_tangents = true;
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -1281,12 +1267,10 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     let source = fixtures.finish(data);
     let mut edit = SceneGeometryReplacement::new(target(0));
     edit.normals = Some(VectorValues::F32(&NORMALS[..3]));
-    let edits = [edit];
-    let mut mappings = [LocalMapping::EMPTY];
+    let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::single_for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
@@ -1342,14 +1326,12 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
     let mut edit = SceneGeometryReplacement::new(target(1));
     edit.normals = Some(VectorValues::F32(&NORMALS));
     edit.remove_tangents = true;
-    let edits = [edit];
-    let mut mappings = [LocalMapping::EMPTY];
+    let mut rows = [SelectionRow::for_test(edit)];
     let mut planned = false;
     let allocation = allocation_counter::measure(|| {
         planned = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .is_ok();
@@ -1361,12 +1343,11 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
         let mut edit = SceneGeometryReplacement::new(target(local));
         edit.normals = Some(VectorValues::F32(&NORMALS));
         edit.remove_tangents = true;
-        let edits = [edit];
+        let mut rows = [SelectionRow::for_test(edit)];
         assert!(matches!(
             GeometrySelectionPlan::try_new(
                 &source,
-                &edits,
-                SceneGeometryPlanScratch::single_for_test(&mut mappings),
+                SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default()
             ),
             Err(TypedStorageBuildError::Invariant)
@@ -1376,12 +1357,11 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(VectorValues::F32(normals));
         edit.remove_tangents = true;
-        let edits = [edit];
+        let mut rows = [SelectionRow::for_test(edit)];
         assert!(matches!(
             GeometrySelectionPlan::try_new(
                 &source,
-                &edits,
-                SceneGeometryPlanScratch::single_for_test(&mut mappings),
+                SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default()
             ),
             Err(TypedStorageBuildError::Invariant)
@@ -1408,12 +1388,10 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(VectorValues::F32(&normals));
         edit.remove_tangents = true;
-        let edits = [edit];
-        let mut mappings = [LocalMapping::EMPTY];
+        let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
-            &edits,
-            SceneGeometryPlanScratch::single_for_test(&mut mappings),
+            SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
@@ -1434,12 +1412,10 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
     let mut edit = SceneGeometryReplacement::new(target(1));
     edit.normals = Some(VectorValues::F32(&rounded));
     edit.remove_tangents = true;
-    let edits = [edit];
-    let mut mappings = [LocalMapping::EMPTY];
+    let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
-        &edits,
-        SceneGeometryPlanScratch::single_for_test(&mut mappings),
+        SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();

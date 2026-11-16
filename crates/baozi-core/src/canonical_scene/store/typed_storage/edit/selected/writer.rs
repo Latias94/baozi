@@ -17,7 +17,9 @@ where
     let mapping = plan.mapping(index);
     let source = &plan.source.primitives()[mapping.row];
     let primary = source.primary();
-    let edit = &plan.edits[index];
+    let edit = plan
+        .replacement(index)
+        .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
     let share_names = mapping.primary_name_bytes == primary.names().len();
     let capacities = [
         capacity::<StoredAttribute, StoreRuntimeError<D>>(mapping.primary_output_count)
