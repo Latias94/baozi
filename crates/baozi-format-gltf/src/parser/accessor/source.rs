@@ -19,7 +19,7 @@ pub(in crate::parser) enum AttributeSource<'bytes> {
 }
 
 pub(in crate::parser) struct BindingSet<'scope, 'bytes> {
-    pub(in crate::parser) attributes: MeteredVec<'scope, AttributeSource<'bytes>>,
+    pub(in crate::parser) attributes: MeteredVec<'scope, (AttributeSource<'bytes>, u32)>,
     pub(in crate::parser) indices: MeteredVec<'scope, IndexSource<'bytes>>,
 }
 
@@ -120,6 +120,7 @@ impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
         buffers: &'bytes [Option<BufferData<'_>>],
         semantic: Semantic,
         expected: usize,
+        attribute: u32,
     ) -> Result<usize> {
         let key = (accessor.index(), BindingRole::float(&semantic));
         let insertion = match self.find(ctx, &key)? {
@@ -140,7 +141,7 @@ impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
         let index = self.values.attributes.len();
         self.values
             .attributes
-            .try_push_reserved(AttributeSource::F32(source))?;
+            .try_push_reserved((AttributeSource::F32(source), attribute))?;
         self.insert(insertion, key, index)?;
         Ok(index)
     }
@@ -151,6 +152,7 @@ impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
         accessor: Accessor<'_>,
         buffers: &'bytes [Option<BufferData<'_>>],
         expected: usize,
+        attribute: u32,
     ) -> Result<usize> {
         let key = (accessor.index(), BindingRole::IntegerData);
         let insertion = match self.find(ctx, &key)? {
@@ -170,7 +172,7 @@ impl<'scope, 'bytes> BindingBuilder<'scope, 'bytes> {
         let index = self.values.attributes.len();
         self.values
             .attributes
-            .try_push_reserved(AttributeSource::U32(source))?;
+            .try_push_reserved((AttributeSource::U32(source), attribute))?;
         self.insert(insertion, key, index)?;
         Ok(index)
     }

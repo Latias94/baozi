@@ -531,6 +531,12 @@ without a global structural index or an extra GLB BIN copy.
 - Source bindings retain immutable buffer spans, checked stored-bound declarations and copied
   interpretation. Fields referencing the same actual Accessor and role reuse that binding;
   Position, Normal, Tangent, Color, data and index-position-domain roles remain distinct.
+  Repeated base attributes with the same binding and identical declared lanes/count explicitly
+  share the first attribute's final numeric owner. Each descriptor retains its own semantic,
+  source origin and conventions. A different role or declaration uses its own checked source
+  path; no accessor-wide byte deduplication bypasses direction, color or cardinality checks.
+  Only defining attributes drain the source; attribute counts and logical cell limits still
+  count every use. Index, morph and animation payloads keep their existing ownership.
   A single extraction-local cursor holds the active field's partial tuple, sparse position,
   observed bounds and scalar progress. Reading offset zero creates a fresh cursor from the
   immutable binding; contiguous reads advance that cursor without rescanning a sparse prefix.

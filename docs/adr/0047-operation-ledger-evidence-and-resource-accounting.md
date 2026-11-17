@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-16
+updated: 2026-11-17
 authors:
   - Codex
 decision_type: architecture
@@ -550,6 +550,15 @@ is admitted before its first read. A bounded action's control cost governs poll 
 of its one completed work unit. Deleted format staging loops introduce no compensating work,
 semantic counters or credits. Source-specific pre-IO caps remain actual format obligations, while
 the final Scene reports its real cardinalities.
+
+Explicit geometry attribute references share one final numeric owner while preserving each
+descriptor's logical semantic-cell, entity and relation accounting. Only the direct definition
+admits numeric backing/header construction and source/write work; each reference still performs
+its actual descriptor validation and write. A batch containing references admits a temporary
+completion-prefix Vec of owner handles as scratch, reconciles its actual allocator capacity,
+and destroys the handles/backing before refunding that reservation. The Scene scratch ceiling
+applies to this real allocation. Reference-free batches allocate no prefix, and sharing creates
+neither a new physical lease per alias nor a scalar-copy charge for values never copied.
 
 Import and edits consume the same direct mechanism and their own original numerical invocation.
 The candidate's actual operation identity, work-row shape, physical storage residue and final control

@@ -146,7 +146,7 @@ pub(super) fn submit<'session>(
         {
             ctx.charge(ImportWorkClass::WorkUnits, to_u64(attribute_batch.len()))?;
             for attribute in attribute_batch {
-                let source = geometry_storage
+                let (source, first_attribute) = geometry_storage
                     .bindings
                     .attributes
                     .as_slice()
@@ -154,21 +154,39 @@ pub(super) fn submit<'session>(
                     .ok_or_else(|| {
                         gltf_parse_error("glTF attribute binding table is incomplete")
                     })?;
-                let mut authored = match source {
-                    AttributeSource::F32(source) => GeometryAttributeAuthoring::f32_source(
+                let definition = geometry_storage
+                    .attributes
+                    .as_slice()
+                    .get(*first_attribute as usize)
+                    .ok_or_else(|| {
+                        gltf_parse_error("glTF attribute binding definition is incomplete")
+                    })?;
+                let mut authored = if (*first_attribute as usize) < attributes.len()
+                    && attribute.lanes == definition.lanes
+                    && attribute.logical_count == definition.logical_count
+                {
+                    GeometryAttributeAuthoring::shared(
                         attribute.semantic.clone(),
                         AttributeDomain::Vertex,
-                        attribute.lanes,
-                        attribute.logical_count,
-                        source,
-                    ),
-                    AttributeSource::U32(source) => GeometryAttributeAuthoring::u32_source(
-                        attribute.semantic.clone(),
-                        AttributeDomain::Vertex,
-                        attribute.lanes,
-                        attribute.logical_count,
-                        source,
-                    ),
+                        GeometryAttributeLocalId::new(*first_attribute),
+                    )
+                } else {
+                    match source {
+                        AttributeSource::F32(source) => GeometryAttributeAuthoring::f32_source(
+                            attribute.semantic.clone(),
+                            AttributeDomain::Vertex,
+                            attribute.lanes,
+                            attribute.logical_count,
+                            source,
+                        ),
+                        AttributeSource::U32(source) => GeometryAttributeAuthoring::u32_source(
+                            attribute.semantic.clone(),
+                            AttributeDomain::Vertex,
+                            attribute.lanes,
+                            attribute.logical_count,
+                            source,
+                        ),
+                    }
                 };
                 if let Some(source_origin) = attribute.source_origin {
                     authored = authored.with_source_origin(SourceIdentityLocalId::new(

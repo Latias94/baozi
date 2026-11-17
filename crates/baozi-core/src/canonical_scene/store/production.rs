@@ -72,8 +72,9 @@ pub(super) use input::deformation::{
 pub(super) use input::geometry::GeometryAuthoringBatch;
 #[cfg(test)]
 pub(super) use input::geometry::{
-    AuthoringRange, GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring,
-    GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, LogicalMeshLocalId,
+    AuthoringRange, GeometryAttributeAuthoring, GeometryAttributeLocalId,
+    GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
+    LogicalMeshLocalId,
 };
 #[cfg(test)]
 pub(super) use input::geometry::{GeometryAttributePayloadAuthoring, GeometryTopologyAuthoring};

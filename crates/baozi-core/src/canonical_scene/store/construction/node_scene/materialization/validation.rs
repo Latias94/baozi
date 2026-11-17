@@ -311,6 +311,12 @@ pub(super) fn geometry_validation_error(
         Source::UnownedAttributes { unowned } => {
             SceneValidationError::UnownedAttributes { unowned: *unowned }
         }
+        Source::AttributeReference { attribute, target } => {
+            SceneValidationError::AttributeReference {
+                attribute: *attribute,
+                target: *target,
+            }
+        }
         Source::MissingPosition {
             primitive,
             vertex_count,
@@ -531,6 +537,7 @@ pub(super) fn geometry_validation_error(
                 GeometryAuthoringLimit::Edges => SceneValidationLimit::Edges,
                 GeometryAuthoringLimit::References => SceneValidationLimit::References,
                 GeometryAuthoringLimit::SemanticCells => SceneValidationLimit::SemanticCells,
+                GeometryAuthoringLimit::ScratchBytes => SceneValidationLimit::ScratchBytes,
             },
             actual: *actual,
             maximum: *maximum,

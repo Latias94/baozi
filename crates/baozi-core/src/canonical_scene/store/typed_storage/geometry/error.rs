@@ -13,6 +13,7 @@ pub(in crate::canonical_scene::store) enum GeometryAuthoringLimit {
     Edges,
     References,
     SemanticCells,
+    ScratchBytes,
 }
 
 #[derive(Debug, Clone, Copy, Error)]
@@ -67,6 +68,8 @@ pub(in crate::canonical_scene::store) enum GeometryAuthoringSemanticError {
     },
     #[error("flat attribute table has {unowned} rows without exactly one primitive owner")]
     UnownedAttributes { unowned: usize },
+    #[error("attribute {attribute} shared target {target} must be an earlier direct definition")]
+    AttributeReference { attribute: usize, target: u32 },
     #[error("primitive {primitive} has no POSITION attribute for {vertex_count} vertices")]
     MissingPosition { primitive: usize, vertex_count: u32 },
     #[error("primitive {primitive} attribute {attribute} repeats an earlier canonical key")]

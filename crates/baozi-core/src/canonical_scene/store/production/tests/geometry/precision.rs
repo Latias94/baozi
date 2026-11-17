@@ -2,6 +2,123 @@ use super::*;
 use crate::canonical_scene::store::typed_storage::StoredAttributeSemantic;
 
 #[test]
+fn explicit_sharing_retains_sparse_native_values_defaults_and_selectors_in_one_owner() {
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 6),
+    )];
+    let values = [f64::from_bits(1), 1.0e200, -f64::from_bits(1)];
+    let default = [-0.0_f64, 0.0, 3.0];
+    let custom = |name| AttributeSemantic::Custom(CustomAttributeSemantic::new(name).unwrap());
+    let attributes = [
+        GeometryAttributeAuthoring::sparse_f64(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            3,
+            &[1],
+            &values,
+            &default,
+        ),
+        GeometryAttributeAuthoring::shared(
+            AttributeSemantic::Normal,
+            AttributeDomain::Vertex,
+            GeometryAttributeLocalId::new(0),
+        ),
+        GeometryAttributeAuthoring::sparse_u32(
+            custom("test:a"),
+            AttributeDomain::Vertex,
+            2,
+            3,
+            &[2],
+            &[u32::MAX, 0],
+            &[1, 2],
+        ),
+        GeometryAttributeAuthoring::shared(
+            custom("test:b"),
+            AttributeDomain::Vertex,
+            GeometryAttributeLocalId::new(2),
+        ),
+        GeometryAttributeAuthoring::sparse_i32(
+            custom("test:c"),
+            AttributeDomain::Vertex,
+            2,
+            3,
+            &[0],
+            &[i32::MIN, i32::MAX],
+            &[-1, 0],
+        ),
+        GeometryAttributeAuthoring::shared(
+            custom("test:d"),
+            AttributeDomain::Vertex,
+            GeometryAttributeLocalId::new(4),
+        ),
+    ];
+    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    assert_eq!(measure(input).semantic_cell_count(), 2 * (7 + 5 + 5) + 24);
+    let geometry = build_geometry(input, 0);
+    let primitive = &geometry.primitives()[0];
+    for definition in [0, 2, 4] {
+        let original = primitive.attribute(definition).unwrap().0;
+        let consumer = primitive.attribute(definition + 1).unwrap().0;
+        assert_eq!(consumer.element_count, 3);
+        assert_eq!(consumer.lanes, original.lanes);
+        assert!(std::ptr::eq(
+            original.payload.as_ref(),
+            consumer.payload.as_ref(),
+        ));
+    }
+    let StoredAttributePayload::SparseF64 {
+        indices,
+        values: retained,
+        default: retained_default,
+    } = primitive.attribute(1).unwrap().0.payload.as_ref()
+    else {
+        panic!("shared sparse F64 changed representation");
+    };
+    assert_eq!(indices, &[1]);
+    assert_eq!(
+        retained
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        values.map(f64::to_bits),
+    );
+    assert_eq!(
+        retained_default
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        default.map(f64::to_bits),
+    );
+    let StoredAttributePayload::SparseU32 {
+        indices,
+        values,
+        default,
+    } = primitive.attribute(3).unwrap().0.payload.as_ref()
+    else {
+        panic!("shared sparse U32 changed representation");
+    };
+    assert_eq!(indices, &[2]);
+    assert_eq!(values, &[u32::MAX, 0]);
+    assert_eq!(default, &[1, 2]);
+    let StoredAttributePayload::SparseI32 {
+        indices,
+        values,
+        default,
+    } = primitive.attribute(5).unwrap().0.payload.as_ref()
+    else {
+        panic!("shared sparse I32 changed representation");
+    };
+    assert_eq!(indices, &[0]);
+    assert_eq!(values, &[i32::MIN, i32::MAX]);
+    assert_eq!(default, &[-1, 0]);
+}
+
+#[test]
 fn precision_contract_f64_builtins_reject_nonfinite_dense_sparse_and_default_writes() {
     let positions = [0.0_f32; 3];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];

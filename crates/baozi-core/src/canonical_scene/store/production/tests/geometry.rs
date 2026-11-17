@@ -7,7 +7,7 @@ use crate::SceneValidationLimits;
 use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
 use crate::canonical_scene::store::production::CanonicalAuthoringControl;
 use crate::canonical_scene::store::production::input::geometry::{
-    AuthoringRange, GeometryAttributeAuthoring, GeometryAuthoringBatch,
+    AuthoringRange, GeometryAttributeAuthoring, GeometryAttributeLocalId, GeometryAuthoringBatch,
     GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
     GeometryTopologyAuthoring, LogicalMeshLocalId,
 };
@@ -128,6 +128,252 @@ fn reject_nonfinite_geometry(input: GeometryAuthoringBatch<'_>) -> (usize, usize
         }
         error => panic!("expected nonfinite source coordinates, got {error:?}"),
     }
+}
+
+#[test]
+fn direct_attribute_references_reject_invalid_targets_without_reading_sources() {
+    let reads = std::cell::Cell::new(0);
+    let reader = |_: usize, destination: &mut [f32]| {
+        reads.set(reads.get() + 1);
+        destination.fill(0.0);
+        Ok::<_, Infallible>(destination.len())
+    };
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 3),
+    )];
+    for (consumer, target) in [(0, 0), (0, 1), (0, u32::MAX), (1, 1), (1, 2), (2, 1)] {
+        let attributes = [
+            if consumer == 0 {
+                GeometryAttributeAuthoring::shared(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    GeometryAttributeLocalId::new(target),
+                )
+            } else {
+                GeometryAttributeAuthoring::f32_source(
+                    AttributeSemantic::Position,
+                    AttributeDomain::Vertex,
+                    3,
+                    1,
+                    &reader,
+                )
+            },
+            GeometryAttributeAuthoring::shared(
+                AttributeSemantic::Normal,
+                AttributeDomain::Vertex,
+                GeometryAttributeLocalId::new(if consumer == 1 { target } else { 0 }),
+            ),
+            GeometryAttributeAuthoring::shared(
+                AttributeSemantic::Texcoord(0),
+                AttributeDomain::Vertex,
+                GeometryAttributeLocalId::new(if consumer == 2 { target } else { 0 }),
+            ),
+        ];
+        assert!(matches!(
+            GeometryConstruction::measure(
+                GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+                SceneValidationLimits::default(),
+                &mut MeasureControl::default(),
+            ),
+            Err(GeometryAuthoringFailure::Semantic(
+                GeometryAuthoringSemanticError::AttributeReference { attribute, target: actual }
+            )) if attribute == consumer && actual == target
+        ));
+    }
+    assert_eq!(reads.get(), 0);
+}
+
+#[test]
+fn shared_attributes_keep_the_consumers_schema_and_cardinality() {
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::TriangleList,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 2),
+    )];
+    for (semantic, domain) in [
+        (AttributeSemantic::Normal, AttributeDomain::Face),
+        (AttributeSemantic::Normal, AttributeDomain::Instance),
+        (AttributeSemantic::Tangent, AttributeDomain::Vertex),
+        (AttributeSemantic::Color(0), AttributeDomain::Face),
+    ] {
+        let attributes = [
+            GeometryAttributeAuthoring::f64(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                &[0.0; 9],
+            ),
+            GeometryAttributeAuthoring::shared(semantic, domain, GeometryAttributeLocalId::new(0)),
+        ];
+        let error = reject_geometry(
+            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            0,
+        );
+        if domain == AttributeDomain::Face {
+            assert!(matches!(
+                error,
+                GeometryAuthoringSemanticError::AttributeCardinality {
+                    attribute: 1,
+                    domain: AttributeDomain::Face,
+                    expected: 1,
+                    actual: 3,
+                }
+            ));
+        } else {
+            assert!(matches!(
+                error,
+                GeometryAuthoringSemanticError::AttributeSchema { attribute: 1 }
+            ));
+        }
+    }
+}
+
+#[test]
+fn shared_projected_f32_keeps_the_definitions_projection_checks_on_each_consumer() {
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
+    let projected_values = [-0.0, 1.0, 2.0, f32::from_bits(1)];
+    for projected_domain in [AttributeDomain::Vertex, AttributeDomain::Corner] {
+        let primitives = [
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::Points,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(0, 2),
+            ),
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::Points,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(2, 2),
+            ),
+        ];
+        let attributes = [
+            GeometryAttributeAuthoring::f64(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                &[0.0; 6],
+            ),
+            GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Texcoord(0),
+                AttributeDomain::Corner,
+                2,
+                &projected_values,
+                Presence::Present(&[1, 0]),
+            ),
+            GeometryAttributeAuthoring::f64(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                &[0.0; 9],
+            ),
+            GeometryAttributeAuthoring::shared(
+                AttributeSemantic::Texcoord(0),
+                projected_domain,
+                GeometryAttributeLocalId::new(1),
+            ),
+        ];
+        let error = reject_geometry(
+            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+            0,
+        );
+        if projected_domain == AttributeDomain::Vertex {
+            assert!(matches!(
+                error,
+                GeometryAuthoringSemanticError::SourceProjectionDomain { attribute: 3 }
+            ));
+        } else {
+            assert!(matches!(
+                error,
+                GeometryAuthoringSemanticError::SourceProjectionCardinality {
+                    attribute: 3,
+                    expected: 3,
+                    actual: 2,
+                }
+            ));
+        }
+    }
+}
+
+#[test]
+fn sharing_measurement_stays_allocation_free_and_counts_each_logical_payload() {
+    let reads = std::cell::Cell::new(0);
+    let reader = |_: usize, destination: &mut [f32]| {
+        reads.set(reads.get() + 1);
+        destination.fill(0.0);
+        Ok::<_, Infallible>(destination.len())
+    };
+    let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+    let primitives = [GeometryPrimitiveAuthoring::new(
+        GeometryTopologyAuthoring::Points,
+        Presence::Absent,
+        crate::MaterialAssignment::Unspecified,
+        AuthoringRange::new(0, 2),
+    )];
+    let attributes = [
+        GeometryAttributeAuthoring::f32_source(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            1,
+            &reader,
+        ),
+        GeometryAttributeAuthoring::shared(
+            AttributeSemantic::Normal,
+            AttributeDomain::Vertex,
+            GeometryAttributeLocalId::new(0),
+        ),
+    ];
+    let input = GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]);
+    let allocations = allocation_counter::measure(|| {
+        let construction = GeometryConstruction::measure(
+            input,
+            SceneValidationLimits::default().with_max_payload_cells(6),
+            &mut MeasureControl::default(),
+        )
+        .unwrap();
+        assert_eq!(construction.entity_count(), 4);
+        assert_eq!(construction.edge_count(), 3);
+        assert_eq!(construction.reference_count(), 3);
+        assert_eq!(construction.semantic_cell_count(), 6);
+        assert!(matches!(
+            GeometryConstruction::measure(
+                input,
+                SceneValidationLimits::default().with_max_payload_cells(5),
+                &mut MeasureControl::default(),
+            ),
+            Err(GeometryAuthoringFailure::Semantic(
+                GeometryAuthoringSemanticError::LimitExceeded {
+                    limit: GeometryAuthoringLimit::SemanticCells,
+                    actual: 6,
+                    maximum: 5,
+                }
+            ))
+        ));
+        assert!(matches!(
+            GeometryConstruction::measure(
+                input,
+                SceneValidationLimits::default().with_max_scratch_bytes(0),
+                &mut MeasureControl::default(),
+            ),
+            Err(GeometryAuthoringFailure::Semantic(
+                GeometryAuthoringSemanticError::LimitExceeded {
+                    limit: GeometryAuthoringLimit::ScratchBytes,
+                    actual,
+                    maximum: 0,
+                }
+            )) if actual > 0
+        ));
+    });
+    assert_eq!(reads.get(), 0);
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(allocations.bytes_total, 0);
 }
 
 #[test]

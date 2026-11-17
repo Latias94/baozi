@@ -737,6 +737,9 @@ fn encode_gltf_source(
             | GeometryAttributePayloadAuthoring::SourceI32 { .. } => {
                 panic!("the wire fixture encodes borrowed slices; sources run only in checked construction")
             }
+            GeometryAttributePayloadAuthoring::Reference(..) => {
+                panic!("the wire fixture encodes numeric definitions; references run only in checked construction")
+            }
             GeometryAttributePayloadAuthoring::SparseF32 {
                 lanes,
                 logical_count,

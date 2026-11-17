@@ -25,9 +25,10 @@ use crate::canonical_scene::store::construction::{
 };
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AuthoringRange, DeformationAuthoringBatch,
-    GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
-    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, NodeAuthoringBatch, NodeAuthoringNode,
-    NodeLocalId, Presence, SceneAuthoringBatch, SpatialAuthoringBatch,
+    GeometryAttributeAuthoring, GeometryAttributeLocalId, GeometryAuthoringBatch,
+    GeometryLogicalMeshAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
+    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence, SceneAuthoringBatch,
+    SourceIdentityLocalId, SpatialAuthoringBatch,
 };
 use crate::canonical_scene::store::typed_storage::{SceneTables, StoredAttributePayload};
 use crate::entity::AuthoredTransform;
@@ -294,6 +295,163 @@ fn direct_numeric_sources_keep_native_values_after_the_borrowed_owners_drop() {
 }
 
 #[test]
+fn direct_shared_numeric_source_is_read_once_and_its_owner_outlives_the_scene() {
+    let mut operation = operation(OperationControl::default());
+    let candidate = {
+        let values = [1.0_f64, -0.0, 1.0e200].repeat(23);
+        let reads = RefCell::new(Vec::new());
+        let source = |offset: usize, destination: &mut [f64]| {
+            reads.borrow_mut().push((offset, destination.len()));
+            destination.copy_from_slice(&values[offset..offset + destination.len()]);
+            Ok::<_, Infallible>(destination.len())
+        };
+        let definition = GeometryAttributeLocalId::new(0);
+        let attributes = [
+            GeometryAttributeAuthoring::f64_source(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                23,
+                &source,
+            ),
+            GeometryAttributeAuthoring::shared(
+                AttributeSemantic::Normal,
+                AttributeDomain::Vertex,
+                definition,
+            )
+            .with_source_origin(SourceIdentityLocalId::new(0)),
+            GeometryAttributeAuthoring::shared(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                definition,
+            ),
+            GeometryAttributeAuthoring::shared(
+                AttributeSemantic::Normal,
+                AttributeDomain::Corner,
+                definition,
+            ),
+        ];
+        let primitives = [0, 2].map(|offset| {
+            GeometryPrimitiveAuthoring::new(
+                GeometryTopologyAuthoring::Points,
+                Presence::Absent,
+                crate::MaterialAssignment::Unspecified,
+                AuthoringRange::new(offset, 2),
+            )
+        });
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 2))];
+        let candidate = materialize_geometry(
+            &mut operation,
+            single_trs_batch(),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        )
+        .unwrap();
+        assert_eq!(*reads.borrow(), [(0, 32), (32, 32), (64, 5)]);
+        candidate
+    };
+    let geometry = &candidate.candidate.as_ref().tables.geometry;
+    let definition = &geometry.primitives()[0].attributes()[0];
+    for (primitive, local) in [(0, 1), (1, 0), (1, 1)] {
+        assert!(std::ptr::eq(
+            definition.payload.as_ref(),
+            geometry.primitives()[primitive].attributes()[local]
+                .payload
+                .as_ref(),
+        ));
+    }
+    assert!(definition.source_origin.is_none());
+    assert_eq!(
+        geometry.primitives()[0].attributes()[1]
+            .source_origin
+            .map(|origin| origin.get()),
+        Some(1)
+    );
+    assert!(
+        geometry.primitives()[1].attributes()[1]
+            .source_origin
+            .is_none()
+    );
+    assert_eq!(
+        geometry.primitives()[1].attributes()[1].domain,
+        AttributeDomain::Corner
+    );
+    let survivor = definition.payload.share();
+    let completed = candidate
+        .complete_direct(operation, final_progress())
+        .unwrap();
+    let scene = completed
+        .scene
+        .as_ref()
+        .expect("the shared geometry must publish");
+    assert!(scene.as_node_scene().semantic_view().is_ok());
+    drop(completed);
+    let StoredAttributePayload::DenseF64(values) = survivor.as_ref() else {
+        panic!("the shared source must preserve its F64 representation");
+    };
+    assert_eq!(values.len(), 69);
+    assert_eq!(values[0], 1.0);
+    assert_eq!(values[1].to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(values[68], 1.0e200);
+}
+
+#[test]
+fn direct_invalid_shared_attribute_retains_its_public_coordinates() {
+    for (attribute, target) in [(1, 1), (1, 2), (1, u32::MAX), (2, 1)] {
+        let attributes = [
+            GeometryAttributeAuthoring::f32(
+                AttributeSemantic::Position,
+                AttributeDomain::Vertex,
+                3,
+                &[0.0; 9],
+                Presence::Absent,
+            ),
+            GeometryAttributeAuthoring::shared(
+                AttributeSemantic::Normal,
+                AttributeDomain::Vertex,
+                GeometryAttributeLocalId::new(if attribute == 1 { target } else { 0 }),
+            ),
+            GeometryAttributeAuthoring::shared(
+                AttributeSemantic::Texcoord(0),
+                AttributeDomain::Vertex,
+                GeometryAttributeLocalId::new(if attribute == 2 { target } else { 0 }),
+            ),
+        ];
+        let primitives = [GeometryPrimitiveAuthoring::new(
+            GeometryTopologyAuthoring::Points,
+            Presence::Absent,
+            crate::MaterialAssignment::Unspecified,
+            AuthoringRange::new(0, 3),
+        )];
+        let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
+        let mut operation = operation(OperationControl::default());
+        let rejection = materialize_geometry(
+            &mut operation,
+            single_trs_batch(),
+            GeometryAuthoringBatch::new(&meshes, &primitives, &attributes, &[]),
+        )
+        .err()
+        .expect("only an earlier direct definition is a valid sharing target");
+        let error = rejection.scene_validation_error().unwrap();
+        assert_eq!(
+            error,
+            crate::SceneValidationError::AttributeReference { attribute, target }
+        );
+        assert_eq!(error.domain(), crate::SceneValidationDomain::Geometry);
+        assert_eq!(error.code(), "geometry.attribute-reference");
+        assert!(!rejection.is_draft_built());
+        let completed = operation
+            .finish_output::<(), ()>(
+                None,
+                Some(rejection.stable_code()),
+                final_progress(),
+                || panic!("a rejected sharing reference cannot reserve a generation"),
+            )
+            .unwrap();
+        assert!(completed.output.is_none());
+    }
+}
+
+#[test]
 fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_prior_owners() {
     #[derive(Clone, Copy)]
     struct SourceFailure<'a>(&'a str);
@@ -320,6 +478,11 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
             23,
             &position_source,
         ),
+        GeometryAttributeAuthoring::shared(
+            AttributeSemantic::Normal,
+            AttributeDomain::Vertex,
+            GeometryAttributeLocalId::new(0),
+        ),
         GeometryAttributeAuthoring::f64_source(
             AttributeSemantic::Texcoord(0),
             AttributeDomain::Vertex,
@@ -332,7 +495,7 @@ fn direct_source_rejection_preserves_a_borrowed_non_debug_error_and_releases_pri
         GeometryTopologyAuthoring::Points,
         Presence::Absent,
         crate::MaterialAssignment::Unspecified,
-        AuthoringRange::new(0, 2),
+        AuthoringRange::new(0, 3),
     )];
     let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
     let mut operation = operation(OperationControl::default());

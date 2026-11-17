@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-16
+updated: 2026-11-17
 authors:
   - Codex
 decision_type: architecture
@@ -185,6 +185,18 @@ only the synchronous authoring/construction values carry it. Final tables and ca
 neither E nor reader/input references. Count mismatches are typed geometry errors; a source error
 keeps its original value and cannot claim a completed draft. PLY-style row accumulation remains
 a slice consumer of the same writer.
+
+Fresh authoring may explicitly share an earlier attribute's final numeric payload through
+`GeometryAttributeAuthoring::shared` and a batch-local `GeometryAttributeLocalId`. Only direct
+definitions are valid targets; references cannot point forward, to themselves or to other
+references. Scalar type, lanes, element count and dense/sparse representation come from the
+definition. Every consumer keeps independently checked semantic, domain, source origin and
+tangent conventions, including projected-source restrictions. A defining source has one full
+bounded read pass; references acquire the actual immutable final owner without reading again.
+After publication no construction-local reference remains, so edits may replace the defining
+descriptor without invalidating surviving aliases. Changed uses may acquire separate owners.
+Construction allocates one admitted temporary prefix of owner handles only when the batch
+contains a reference; it does not add a global payload pool or persistent lookup.
 
 The source error type specializes only the geometry step. Source-independent construction before
 and after it uses two fixed function pointers supplied by the operation's owning crate. Import

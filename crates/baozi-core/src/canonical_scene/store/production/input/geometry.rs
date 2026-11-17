@@ -108,6 +108,23 @@ impl LogicalMeshLocalId {
     }
 }
 
+/// One attribute row in the current batch's flat authoring slice.
+///
+/// This construction-local ID is resolved before publication and is independent of the
+/// published primitive-local attribute IDs and source identities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GeometryAttributeLocalId(u32);
+
+impl GeometryAttributeLocalId {
+    pub const fn new(index: u32) -> Self {
+        Self(index)
+    }
+
+    pub(in crate::canonical_scene::store) const fn index(self) -> u32 {
+        self.0
+    }
+}
+
 /// Borrowed topology authored for one primitive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeometryTopologyAuthoring<'a> {
@@ -124,6 +141,7 @@ pub enum GeometryTopologyAuthoring<'a> {
 /// Borrowed canonical attribute payload, before retained leaf construction.
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) enum GeometryAttributePayloadAuthoring<'a, E = Infallible> {
+    Reference(GeometryAttributeLocalId),
     DenseF32 {
         lanes: u8,
         source_values: &'a [f32],
@@ -413,6 +431,35 @@ impl<'a> GeometryAttributeAuthoring<'a, Infallible> {
 }
 
 impl<'a, E> GeometryAttributeAuthoring<'a, E> {
+    /// Shares the final numeric payload of an earlier, directly authored attribute.
+    ///
+    /// The target must precede this row in the batch's flat attribute slice and must not
+    /// itself be a shared reference. Its scalar type, lanes, element count and dense or
+    /// sparse representation are inherited without conversion. The defining source is
+    /// read once; this descriptor causes no additional numeric read or allocation.
+    ///
+    /// Semantic, domain, source origin and tangent conventions belong to this descriptor
+    /// and are checked independently. In particular, sharing does not waive domain
+    /// cardinality or projected-source restrictions. The resulting Scene owns the payload
+    /// independently of the input and the continued presence of the defining descriptor.
+    pub const fn shared(
+        semantic: AttributeSemantic,
+        domain: AttributeDomain,
+        target: GeometryAttributeLocalId,
+    ) -> Self {
+        Self {
+            tangent_conventions: if matches!(&semantic, AttributeSemantic::Tangent) {
+                Some(TangentConventions::UNKNOWN)
+            } else {
+                None
+            },
+            semantic,
+            domain,
+            payload: GeometryAttributePayloadAuthoring::Reference(target),
+            source_origin: None,
+        }
+    }
+
     /// Authors final F32 tuples from a borrowed bounded source.
     pub const fn f32_source(
         semantic: AttributeSemantic,

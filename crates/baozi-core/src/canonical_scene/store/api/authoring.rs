@@ -16,7 +16,7 @@ pub use super::super::production::input::deformation::{
     PrimitiveMorphTargetAuthoring, SkinAuthoring, SkinLocalId,
 };
 pub use super::super::production::input::geometry::{
-    AuthoringRange, GeometryAttributeAuthoring, GeometryAuthoringBatch,
+    AuthoringRange, GeometryAttributeAuthoring, GeometryAttributeLocalId, GeometryAuthoringBatch,
     GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring,
     GeometryTopologyAuthoring, GeometryValueSource, LogicalMeshLocalId,
 };

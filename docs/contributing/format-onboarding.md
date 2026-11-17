@@ -142,6 +142,17 @@ the public parser interface.
   the existing bounded error capture. Slice inputs remain appropriate when parsing actually
   collects rows, as in PLY. `StaticSceneBuilder::new` supports empty and slice-only submissions
   without a type annotation; `with_geometry` infers a numerical source's error type.
+- When multiple descriptors intentionally use the same final numeric values, author the first
+  normally and use `GeometryAttributeAuthoring::shared` with its `GeometryAttributeLocalId`
+  for later uses in the same batch. The ID is an absolute row in the flat attribute slice and
+  must point backward to a direct definition. Shape, scalar width and dense/sparse form come
+  from that definition; semantic, domain, origin and tangent conventions remain per use.
+  Each use still passes its own schema and cardinality checks. Match the source's actual
+  decoding interpretation and declared shape before requesting sharing: an accessor used
+  as a Normal may need stronger source checks than the same accessor used as custom data.
+  Core drains a defining source once and shares its immutable final owner. Reference-free
+  batches need no sharing scratch; a sharing batch admits one temporary table of owner
+  handles. Equal pointers or equal bytes alone do not request sharing.
 - Preserve checks against original source coordinates and widths before projection discards data.
   Core's closed writers qualify local values and actual destination relations; parsers construct no
   retained validation proof or encoded record directory. The original operation owns bounded work,

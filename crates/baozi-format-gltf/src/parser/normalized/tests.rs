@@ -34,6 +34,10 @@ enum FixtureFault {
     RetiredAttributeOrigin,
     InspectSourceMap,
     InspectGeometrySources,
+    AttributeShape {
+        lanes: u8,
+        logical_count: u32,
+    },
     Light,
     CancelSourceParents(CancellationToken, Arc<AtomicUsize>),
 }
@@ -219,21 +223,45 @@ fn build_fixture<'scope, 'bytes>(
         },
     };
     let mut attributes = one(scope, position_attribute)?;
-    if matches!(fault, FixtureFault::InspectGeometrySources) {
+    if matches!(
+        fault,
+        FixtureFault::InspectGeometrySources | FixtureFault::AttributeShape { .. }
+    ) {
         let source_origin =
             authoring_u32(scope, delta_source.source_index, "gltf-source-accessor")?;
+        let (lanes, logical_count) = match fault {
+            FixtureFault::AttributeShape {
+                lanes,
+                logical_count,
+            } => (*lanes, *logical_count),
+            _ => (3, 3),
+        };
         scope.push(
             &mut attributes,
             AttributeStorage {
                 semantic: AttributeSemantic::Custom(
                     CustomAttributeSemantic::new("gltf:_SHARED").unwrap(),
                 ),
-                lanes: 3,
-                logical_count: 3,
+                lanes,
+                logical_count,
                 source: 0,
                 source_origin: Some(source_origin),
             },
         )?;
+        if matches!(fault, FixtureFault::AttributeShape { .. }) {
+            scope.push(
+                &mut attributes,
+                AttributeStorage {
+                    semantic: AttributeSemantic::Custom(
+                        CustomAttributeSemantic::new("gltf:_SHARED_AGAIN").unwrap(),
+                    ),
+                    lanes: 3,
+                    logical_count: 3,
+                    source: 0,
+                    source_origin: Some(source_origin),
+                },
+            )?;
+        }
     }
     let primitive = PrimitiveStorage {
         topology: GeometryTopologyAuthoring::TriangleList,
@@ -271,7 +299,7 @@ fn build_fixture<'scope, 'bytes>(
         attributes,
         logical_mesh_ids: values(scope, &[Some(LogicalMeshLocalId::new(0))])?,
         bindings: super::super::accessor::BindingSet {
-            attributes: one(scope, AttributeSource::F32(positions))?,
+            attributes: one(scope, (AttributeSource::F32(positions), 0))?,
             indices: one(scope, indices)?,
         },
     };
@@ -557,10 +585,10 @@ fn borrowed_geometry_sources_cross_tuple_blocks_and_restart_for_actual_submissio
         .unwrap()
         .element(2)
     else {
-        panic!("the same source must be re-read for the second attribute");
+        panic!("the shared payload must retain F32 values");
     };
     assert_eq!(shared, value);
-    assert_ne!(shared.as_ptr(), value.as_ptr());
+    assert_eq!(shared.as_ptr(), value.as_ptr());
     let position_source = scene
         .source_origin(primitive.positions().unwrap().metadata_owner())?
         .unwrap();
@@ -582,6 +610,76 @@ fn borrowed_geometry_sources_cross_tuple_blocks_and_restart_for_actual_submissio
         );
     }
     assert_ne!(position_source.index(), shared_source.index());
+    Ok(())
+}
+
+#[test]
+fn normalized_attribute_shape_mismatches_keep_the_independent_source_path()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let report = import_fixture(
+        FIXTURE_PRIMARY,
+        FixtureFault::AttributeShape {
+            lanes: 1,
+            logical_count: 3,
+        },
+    )??;
+    let primitive = report
+        .scene()
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap();
+    let attribute = primitive
+        .attribute(
+            baozi_core::AttributeSemanticRef::Custom("gltf:_SHARED"),
+            AttributeDomain::Vertex,
+        )
+        .unwrap();
+    assert_eq!(attribute.lanes(), 1);
+    assert_eq!(attribute.len(), 3);
+    let Some(baozi_core::AttributeElement::F32(value)) = attribute.element(0) else {
+        panic!("the independent declaration must retain its own F32 shape");
+    };
+    let Some(baozi_core::AttributeElement::F32(position)) =
+        primitive.positions().unwrap().element(0)
+    else {
+        panic!("expected F32 positions");
+    };
+    assert_eq!(value, &[0.0]);
+    assert_ne!(value.as_ptr(), position.as_ptr());
+    let Some(baozi_core::AttributeElement::F32(shared_again)) = primitive
+        .attribute(
+            baozi_core::AttributeSemanticRef::Custom("gltf:_SHARED_AGAIN"),
+            AttributeDomain::Vertex,
+        )
+        .unwrap()
+        .element(0)
+    else {
+        panic!("a later matching row must retain the original definition");
+    };
+    assert_eq!(shared_again, position);
+    assert_eq!(shared_again.as_ptr(), position.as_ptr());
+
+    let failure = import_fixture(
+        FIXTURE_PRIMARY,
+        FixtureFault::AttributeShape {
+            lanes: 3,
+            logical_count: 2,
+        },
+    )?
+    .expect_err("a reused binding must not replace the consumer's declared count")
+    .into_operation_failure()?;
+    assert!(matches!(
+        failure.cause().scene_validation_error(),
+        Some(baozi_core::SceneValidationError::AttributeCardinality {
+            attribute: 1,
+            domain: AttributeDomain::Vertex,
+            expected: 3,
+            actual: 2,
+        })
+    ));
     Ok(())
 }
 
@@ -659,7 +757,7 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
     binary.extend([2_u16, 0, 1].into_iter().flat_map(u16::to_le_bytes));
     let attributes = json!({
         "POSITION": 0, "_FLOAT": 1, "_ID": 2, "COLOR_0": 3,
-        "_NORMALIZED": 4, "TEXCOORD_0": 6,
+        "_NORMALIZED": 4, "TEXCOORD_0": 6, "_UV_COPY": 6,
         "_FLOAT_COPY": 1, "_ID_COPY": 2, "COLOR_1": 3, "_COLOR_DATA": 3,
     });
     let document = serde_json::to_vec(&json!({
@@ -704,7 +802,7 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
     for mesh in scene.meshes() {
         for primitive in mesh.primitives() {
             assert_eq!(primitive.vertex_count(), COUNT as u32);
-            assert_eq!(primitive.attributes().len(), 10);
+            assert_eq!(primitive.attributes().len(), 11);
             assert_eq!(
                 primitive.indices(),
                 if ordinal == 1 {
@@ -724,7 +822,8 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
                 assert_eq!(attribute.element(COUNT), None);
                 let accessor = match attribute.semantic() {
                     AttributeSemanticRef::Position => 0,
-                    AttributeSemanticRef::Texcoord(0) => 6,
+                    AttributeSemanticRef::Texcoord(0)
+                    | AttributeSemanticRef::Custom("gltf:_UV_COPY") => 6,
                     AttributeSemanticRef::Color(0 | 1)
                     | AttributeSemanticRef::Custom("gltf:_COLOR_DATA") => 3,
                     AttributeSemanticRef::Custom("gltf:_FLOAT" | "gltf:_FLOAT_COPY") => 1,
@@ -783,13 +882,19 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
                 )
                 .unwrap();
             let texcoords = primitive.texcoords(0, AttributeDomain::Vertex).unwrap();
+            let uv_copy = primitive
+                .attribute(
+                    AttributeSemanticRef::Custom("gltf:_UV_COPY"),
+                    AttributeDomain::Vertex,
+                )
+                .unwrap();
             let Some(AttributeElement::F32(position)) = primitive.positions().unwrap().element(0)
             else {
                 panic!("expected F32 positions");
             };
             assert_eq!(position[0].to_bits(), (-0.0_f32).to_bits());
             if let Some(previous) = previous_positions {
-                assert_ne!(position.as_ptr(), previous);
+                assert_eq!(position.as_ptr(), previous);
             }
             previous_positions = Some(position.as_ptr());
             for vertex in 0..COUNT {
@@ -800,10 +905,10 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
                 assert_eq!(value.len(), 1);
                 assert_eq!(value[0].to_bits(), bits);
                 let Some(AttributeElement::F32(copy)) = float_copy.element(vertex) else {
-                    panic!("expected independent F32 custom values");
+                    panic!("expected shared F32 custom values");
                 };
                 assert_eq!(copy[0].to_bits(), bits);
-                assert_ne!(copy.as_ptr(), value.as_ptr());
+                assert_eq!(copy.as_ptr(), value.as_ptr());
                 assert_eq!(
                     integers.element(vertex),
                     Some(AttributeElement::U32(&INTEGER_VALUES[vertex % 3])),
@@ -812,10 +917,10 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
                     panic!("expected U32 custom values");
                 };
                 let Some(AttributeElement::U32(copy)) = integer_copy.element(vertex) else {
-                    panic!("expected independent U32 custom values");
+                    panic!("expected shared U32 custom values");
                 };
                 assert_eq!(copy, value);
-                assert_ne!(copy.as_ptr(), value.as_ptr());
+                assert_eq!(copy.as_ptr(), value.as_ptr());
                 assert_eq!(
                     normalized.element(vertex),
                     Some(AttributeElement::F32(&NORMALIZED_VALUES[vertex % 3])),
@@ -824,7 +929,14 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
                     colors.element(vertex),
                     Some(AttributeElement::F32(&COLOR_VALUES[vertex % 3])),
                 );
-                assert_eq!(color_copy.element(vertex), colors.element(vertex));
+                let Some(AttributeElement::F32(color)) = colors.element(vertex) else {
+                    panic!("expected F32 color values");
+                };
+                let Some(AttributeElement::F32(copy)) = color_copy.element(vertex) else {
+                    panic!("expected shared F32 color values");
+                };
+                assert_eq!(copy, color);
+                assert_eq!(copy.as_ptr(), color.as_ptr());
                 assert_eq!(
                     color_data.element(vertex),
                     Some(AttributeElement::F32(&COLOR_VALUES[vertex % 3][..3])),
@@ -833,6 +945,14 @@ fn direct_geometry_sources_preserve_mixed_streams_across_primitives()
                     texcoords.element(vertex),
                     Some(AttributeElement::F32(&[0.0, 0.0])),
                 );
+                let Some(AttributeElement::F32(uv)) = texcoords.element(vertex) else {
+                    panic!("expected F32 texture coordinates");
+                };
+                let Some(AttributeElement::F32(copy)) = uv_copy.element(vertex) else {
+                    panic!("expected shared F32 custom texture coordinates");
+                };
+                assert_eq!(copy, uv);
+                assert_eq!(copy.as_ptr(), uv.as_ptr());
             }
             ordinal += 1;
         }

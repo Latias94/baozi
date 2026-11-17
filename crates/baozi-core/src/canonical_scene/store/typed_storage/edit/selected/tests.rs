@@ -1448,9 +1448,7 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         domain: AttributeDomain::Corner,
         lanes: 3,
         element_count: 3,
-        payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
-            &[0.0, 0.0, 1.0].repeat(3),
-        ))),
+        payload: attributes[0].payload.share(),
     });
     attributes.push(StoredAttribute {
         source_origin: None,
@@ -1469,6 +1467,10 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         b"keep:name".to_vec(),
     );
     let source = fixtures.finish(data);
+    assert!(std::ptr::eq(
+        source.primitives()[0].attributes()[0].payload.as_ref(),
+        source.primitives()[0].attributes()[1].payload.as_ref(),
+    ));
     let mut edits = requests(1);
     edits[0].normals = Some(VectorValues::F64(&[[0.0, 1.0, 0.0]; 3]));
     let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();

@@ -2047,12 +2047,14 @@ fn build_primitive_authoring<'scope, 'bytes>(
         .get(&Semantic::Positions)
         .ok_or_else(|| gltf_parse_error("glTF POSITION accessor disappeared after preflight"))?;
     let position_origin = authoring_u32(ctx, position.index(), "gltf-source-accessor")?;
+    let attribute_id = authoring_u32(ctx, attributes.len(), "gltf-attribute-id")?;
     let positions = bindings.float(
         ctx,
         position,
         buffers,
         Semantic::Positions,
         contract.position_count,
+        attribute_id,
     )?;
     let attribute_offset = attributes.len();
     ctx.push(
@@ -2071,7 +2073,15 @@ fn build_primitive_authoring<'scope, 'bytes>(
     ] {
         if let Some(source) = primitive.get(&semantic) {
             let source_origin = authoring_u32(ctx, source.index(), "gltf-source-accessor")?;
-            let source = bindings.float(ctx, source, buffers, semantic, contract.position_count)?;
+            let attribute_id = authoring_u32(ctx, attributes.len(), "gltf-attribute-id")?;
+            let source = bindings.float(
+                ctx,
+                source,
+                buffers,
+                semantic,
+                contract.position_count,
+                attribute_id,
+            )?;
             ctx.push(
                 attributes,
                 AttributeStorage {
@@ -2116,6 +2126,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
     for (ordinal, (semantic, source)) in supplementary.enumerate() {
         poll_parser_loop(ctx, ordinal)?;
         let source_origin = authoring_u32(ctx, source.index(), "gltf-source-accessor")?;
+        let attribute_id = authoring_u32(ctx, attributes.len(), "gltf-attribute-id")?;
         let mut lanes = match source.row().type_ {
             json::accessor::Type::Scalar => 1,
             json::accessor::Type::Vec2 => 2,
@@ -2133,7 +2144,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
             && source.row().component_type != json::accessor::ComponentType::F32
             && !source.row().normalized
         {
-            bindings.integer(ctx, source, buffers, contract.position_count)?
+            bindings.integer(ctx, source, buffers, contract.position_count, attribute_id)?
         } else {
             bindings.float(
                 ctx,
@@ -2141,6 +2152,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
                 buffers,
                 semantic.clone(),
                 contract.position_count,
+                attribute_id,
             )?
         };
         let semantic = match semantic {

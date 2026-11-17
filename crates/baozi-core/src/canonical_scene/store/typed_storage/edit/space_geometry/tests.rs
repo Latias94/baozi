@@ -1765,7 +1765,9 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
 #[test]
 fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_drop() {
     let source = fixture(|fixtures| {
-        let mut source = triangle_data(fixtures, true);
+        let mut source = triangle_data_with_fields(fixtures, true, |_, attributes, _| {
+            attributes[1].payload = attributes[0].payload.share();
+        });
         let mut attributes = Vec::new();
         attribute(
             fixtures,
@@ -1792,6 +1794,10 @@ fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_
         source.logical_meshes[0].primitives = TableRange::new(0, 2);
         source
     });
+    assert!(std::ptr::eq(
+        source.primitives()[0].attributes()[0].payload.as_ref(),
+        source.primitives()[0].attributes()[1].payload.as_ref(),
+    ));
     let conversion = conversion(Handedness::Right, 0.5, FrontFaceWinding::CounterClockwise);
     let (output, source) = converted(source, conversion);
     let actual = &output;
@@ -1862,7 +1868,7 @@ fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_
         Some("shared")
     );
     assert_eq!(&dense_f32(actual, 0)[..3], &[2.0, 4.0, 6.0]);
-    assert_eq!(&dense_f32(actual, 1)[..3], &[2.0, 3.0, 5.0]);
+    assert_eq!(&dense_f32(actual, 1)[..3], &[1.0, 2.0, 3.0]);
     assert_eq!(
         actual.primitives()[0].indices(),
         Some(&[0, 1, 2, 2, 1, 3][..])

@@ -360,6 +360,8 @@ pub enum SceneValidationError {
     },
     #[error("flat attribute table has {unowned} rows without exactly one primitive owner")]
     UnownedAttributes { unowned: usize },
+    #[error("attribute {attribute} shared target {target} must be an earlier direct definition")]
+    AttributeReference { attribute: usize, target: u32 },
     #[error("primitive {primitive} has no POSITION attribute for {vertex_count} vertices")]
     MissingPosition { primitive: usize, vertex_count: u32 },
     #[error("primitive {primitive} attribute {attribute} repeats an earlier canonical key")]
@@ -1225,6 +1227,7 @@ impl SceneValidationError {
             | Self::PrimitiveAttributeRangeOrder { .. }
             | Self::PrimitiveAttributeRangeOutOfBounds { .. }
             | Self::UnownedAttributes { .. }
+            | Self::AttributeReference { .. }
             | Self::MissingPosition { .. }
             | Self::DuplicateAttributeKey { .. }
             | Self::AttributeOrder { .. }
@@ -1415,6 +1418,7 @@ impl SceneValidationError {
                 "geometry.primitive-attribute-range-out-of-bounds"
             }
             Self::UnownedAttributes { .. } => "geometry.unowned-attributes",
+            Self::AttributeReference { .. } => "geometry.attribute-reference",
             Self::MissingPosition { .. } => "geometry.missing-position",
             Self::DuplicateAttributeKey { .. } => "geometry.duplicate-attribute-key",
             Self::AttributeOrder { .. } => "geometry.attribute-order",
