@@ -387,7 +387,6 @@ impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
         rows: ProgressRows<'_, PP, U>,
         final_progress: FinalProgress<PP, U>,
     ) -> Result<(), ControlCause> {
-        ledger.seal_ordinary_work();
         let delivery = {
             let (mut poll, mut progress) = self.split_progress(rows);
             progress
@@ -414,16 +413,6 @@ impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
             return Err(cause);
         }
         Ok(())
-    }
-
-    fn close_for_terminal_extraction<O: OperationOwner, D: Copy + fmt::Debug>(
-        &mut self,
-        ledger: &mut LedgerView<'_, O, D>,
-    ) -> Result<(), ControlCause> {
-        ledger.seal_ordinary_work();
-        let disposal = self.dispose_control_owners();
-        ledger.close_work();
-        disposal
     }
 }
 

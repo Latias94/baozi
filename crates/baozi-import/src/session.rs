@@ -27,9 +27,9 @@ use crate::scope::{
 use crate::source_scope::SourceScopeRecord;
 use crate::store::ImportParserOutcome;
 use crate::store::{
-    ImportRootExecution, ImportStoreFailureCauseAuthority, ImportStoreFinish, ImportStorePlan,
-    ImportStorePlanError, ImportStoreReservation, ImportStoreSceneBoundary,
-    ImportStoreSessionOwner, ImportStoreTerminalOutcome, finish_scene, try_import_store_plan,
+    ImportRootExecution, ImportStoreFailureCauseAuthority, ImportStorePlan, ImportStorePlanError,
+    ImportStoreReservation, ImportStoreSceneBoundary, ImportStoreSessionOwner,
+    ImportStoreTerminalOutcome, finish_scene, try_import_store_plan,
 };
 use baozi_core::FormatId;
 use baozi_io::{
@@ -179,7 +179,31 @@ fn run_import_session(
         let (store, outcome) = session.stage(execution);
         store.into_finish(outcome)
     };
-    data.finish(finish)
+    let terminal = finish_scene(finish).map_err(ImportRunError::finalization)?;
+    let ImportSessionData {
+        source,
+        report,
+        staging,
+        last_completed,
+        ..
+    } = data;
+    let report = report.expect("the body staged retained report evidence");
+    match staging.expect("the import body staged its outcome before terminal completion") {
+        ImportSessionStaging::Success { format, resources } => {
+            finish_success(terminal, format, resources, report, source, last_completed)
+        }
+        ImportSessionStaging::Failure {
+            selected_format,
+            cause,
+        } => finish_failure(
+            terminal,
+            selected_format,
+            cause,
+            report,
+            source,
+            last_completed,
+        ),
+    }
 }
 
 struct DirectBytesAuthority {
@@ -720,133 +744,6 @@ impl ImportSessionData<'_> {
         Ok(ImportSessionStaging::Success { format, resources })
     }
 
-    #[allow(
-        clippy::result_large_err,
-        reason = "terminal import failures retain complete bounded session evidence without heap indirection"
-    )]
-    fn finish(mut self, finish: ImportStoreFinish) -> ImportResult<ImportReport> {
-        let terminal = finish_scene(finish).map_err(ImportRunError::finalization)?;
-        match self
-            .staging
-            .take()
-            .expect("the import body staged its outcome before terminal completion")
-        {
-            ImportSessionStaging::Success { format, resources } => {
-                self.finish_success(terminal, format, resources)
-            }
-            ImportSessionStaging::Failure {
-                selected_format,
-                cause,
-            } => self.finish_failure(terminal, selected_format, cause),
-        }
-    }
-
-    #[allow(clippy::result_large_err)]
-    fn finish_success(
-        self,
-        terminal: ImportStoreTerminalOutcome,
-        format: Arc<crate::FormatDescriptor>,
-        resources: ImportResources,
-    ) -> ImportResult<ImportReport> {
-        let staging = self
-            .report
-            .expect("the body staged retained report evidence");
-        let source = self.source;
-        let mut last_completed = self.last_completed;
-        match terminal {
-            ImportStoreTerminalOutcome::Success { scene, evidence } => {
-                last_completed = ImportPhaseEvidence::new(ImportPhase::Validated);
-                let TerminalReportEvidence {
-                    detection,
-                    diagnostics,
-                    diagnostic_summary,
-                    optional_dependency_evidence,
-                    loss_evidence,
-                    source_scope_record,
-                } = staging;
-                drop(source);
-                Ok(ImportReport::from_parts(ImportReportParts {
-                    scene,
-                    format,
-                    detection,
-                    diagnostics,
-                    diagnostic_summary,
-                    optional_dependency_evidence,
-                    loss_evidence,
-                    source_scope_record,
-                    resources,
-                    resource_usage: evidence,
-                    last_completed,
-                }))
-            }
-            ImportStoreTerminalOutcome::Failure {
-                evidence,
-                control_cause,
-                cause_authority,
-            } => {
-                let cause = select_terminal_failure_cause(
-                    TerminalFailureCause {
-                        context: AccountedErrorContext::new(
-                            operation_terminal_cause(&evidence),
-                            None,
-                        ),
-                        terminal_control_cause: None,
-                    },
-                    &evidence,
-                    control_cause,
-                    cause_authority,
-                );
-                Err(ImportRunError::operation(terminal_failure(
-                    cause,
-                    source,
-                    Some(format.id().clone()),
-                    staging,
-                    evidence,
-                    last_completed,
-                )))
-            }
-        }
-    }
-
-    #[allow(
-        clippy::result_large_err,
-        reason = "import failures retain the linear terminal owner without post-terminal allocation"
-    )]
-    fn finish_failure(
-        self,
-        terminal: ImportStoreTerminalOutcome,
-        selected_format: Option<FormatId>,
-        cause: TerminalFailureCause,
-    ) -> ImportResult<ImportReport> {
-        let staging = self
-            .report
-            .expect("the body staged retained report evidence");
-        let source = self.source;
-        let last_completed = self.last_completed;
-        let failure = match terminal {
-            ImportStoreTerminalOutcome::Success { .. } => {
-                unreachable!("a failed import cannot publish a canonical Scene");
-            }
-            ImportStoreTerminalOutcome::Failure {
-                evidence,
-                control_cause,
-                cause_authority,
-            } => {
-                let cause =
-                    select_terminal_failure_cause(cause, &evidence, control_cause, cause_authority);
-                terminal_failure(
-                    cause,
-                    source,
-                    selected_format,
-                    staging,
-                    evidence,
-                    last_completed,
-                )
-            }
-        };
-        Err(ImportRunError::operation(failure))
-    }
-
     fn release_transient_live(&mut self) {
         drop(self.primary_snapshot.take());
         drop(self.resource_graph.take());
@@ -878,6 +775,103 @@ impl ImportSessionData<'_> {
             terminal_control_cause: None,
         }
     }
+}
+
+#[allow(clippy::result_large_err)]
+fn finish_success(
+    terminal: ImportStoreTerminalOutcome,
+    format: Arc<crate::FormatDescriptor>,
+    resources: ImportResources,
+    staging: TerminalReportEvidence,
+    source: AssetPath,
+    mut last_completed: ImportPhaseEvidence,
+) -> ImportResult<ImportReport> {
+    match terminal {
+        ImportStoreTerminalOutcome::Success { scene, evidence } => {
+            last_completed = ImportPhaseEvidence::new(ImportPhase::Validated);
+            let TerminalReportEvidence {
+                detection,
+                diagnostics,
+                diagnostic_summary,
+                optional_dependency_evidence,
+                loss_evidence,
+                source_scope_record,
+            } = staging;
+            drop(source);
+            Ok(ImportReport::from_parts(ImportReportParts {
+                scene,
+                format,
+                detection,
+                diagnostics,
+                diagnostic_summary,
+                optional_dependency_evidence,
+                loss_evidence,
+                source_scope_record,
+                resources,
+                resource_usage: evidence,
+                last_completed,
+            }))
+        }
+        ImportStoreTerminalOutcome::Failure {
+            evidence,
+            control_cause,
+            cause_authority,
+        } => {
+            let cause = select_terminal_failure_cause(
+                TerminalFailureCause {
+                    context: AccountedErrorContext::new(operation_terminal_cause(&evidence), None),
+                    terminal_control_cause: None,
+                },
+                &evidence,
+                control_cause,
+                cause_authority,
+            );
+            Err(ImportRunError::operation(terminal_failure(
+                cause,
+                source,
+                Some(format.id().clone()),
+                staging,
+                evidence,
+                last_completed,
+            )))
+        }
+    }
+}
+
+#[allow(
+    clippy::result_large_err,
+    reason = "import failures retain the linear terminal owner without post-terminal allocation"
+)]
+fn finish_failure(
+    terminal: ImportStoreTerminalOutcome,
+    selected_format: Option<FormatId>,
+    cause: TerminalFailureCause,
+    staging: TerminalReportEvidence,
+    source: AssetPath,
+    last_completed: ImportPhaseEvidence,
+) -> ImportResult<ImportReport> {
+    let failure = match terminal {
+        ImportStoreTerminalOutcome::Success { .. } => {
+            unreachable!("a failed import cannot publish a canonical Scene");
+        }
+        ImportStoreTerminalOutcome::Failure {
+            evidence,
+            control_cause,
+            cause_authority,
+        } => {
+            let cause =
+                select_terminal_failure_cause(cause, &evidence, control_cause, cause_authority);
+            terminal_failure(
+                cause,
+                source,
+                selected_format,
+                staging,
+                evidence,
+                last_completed,
+            )
+        }
+    };
+    Err(ImportRunError::operation(failure))
 }
 
 struct LiveReportStaging {

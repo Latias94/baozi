@@ -322,8 +322,12 @@ where
             .view()
             .try_prepare_terminal_control(progress);
         let control_cause = self.lifecycle.record_terminal_gate(control);
-        let disposal = self.view().close_terminal_owners();
-        let control_cause = control_cause.or(disposal);
+        self.coordinator
+            .as_mut()
+            .expect("live direct operation")
+            .retained_ledger_mut()
+            .view()
+            .close_work();
         if self.lifecycle.sticky_terminal_cause.get().is_some() {
             drop(candidate.take());
         }

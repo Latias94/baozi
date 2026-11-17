@@ -57,11 +57,6 @@ where
         }
     }
 
-    pub(crate) fn close_terminal_owners(&mut self) -> Option<ControlCause> {
-        let result = self.coordinator.close_for_terminal_extraction();
-        self.lifecycle.record_terminal_gate(result)
-    }
-
     pub(crate) fn admit_service_work<const N: usize>(
         &mut self,
         positions: [usize; N],

@@ -25,9 +25,7 @@ use crate::ledger::{
 use crate::limits::ResourceLimits;
 use crate::metered_storage::AccountedVec;
 
-pub(crate) use scene_activation::{
-    ImportParserOutcome, ImportStoreFinish, ImportStoreSceneBoundary, finish_scene,
-};
+pub(crate) use scene_activation::{ImportParserOutcome, ImportStoreSceneBoundary, finish_scene};
 
 type ImportStoreOperation = DirectStoreOperation<
     ImportOperationOwner,
@@ -541,7 +539,7 @@ mod tests {
         control: ImportOperationControl,
         outcome: ImportParserOutcome,
         body: impl FnOnce(&mut ImportStoreSessionOwner),
-    ) -> ImportStoreFinish {
+    ) -> scene_activation::ImportStoreFinish {
         let mut owner = start_store_owner(limits, control);
         body(&mut owner);
         // The callback's captured parser scratch is destroyed before entering final control.

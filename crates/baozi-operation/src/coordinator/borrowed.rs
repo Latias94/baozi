@@ -63,11 +63,6 @@ where
         )
     }
 
-    pub(crate) fn close_for_terminal_extraction(&mut self) -> Result<(), ControlCause> {
-        self.control_state
-            .close_for_terminal_extraction(&mut self.ledger)
-    }
-
     pub(crate) fn into_exclusive_progress_and_ledger(self) -> CoordinatorParts<'op, O, PP, U, D> {
         let (poll, progress) = self.control_state.split_progress(self.progress);
         (poll, progress, self.ledger)
