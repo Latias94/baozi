@@ -466,19 +466,172 @@ mod tests {
     use crate::primary::PrimarySource;
     use crate::store::try_import_store_plan;
     use crate::{ImportOperationControl, TextInputOptions};
+    use std::collections::HashSet;
+
+    #[test]
+    fn text_diagnostic_location_rejects_foreign_session_with_identical_primary() {
+        let mut first_owner = text_test_owner();
+        let mut second_owner = text_test_owner();
+        crate::scope::testing::with_context_pair(
+            &mut first_owner,
+            &mut second_owner,
+            |first, second| {
+                let primary = PrimarySource::borrowed(first.source(), first.primary_bytes());
+                first.primary = primary;
+                second.primary = primary;
+                assert_eq!(first.source(), second.source());
+                assert!(std::ptr::eq(first.primary_bytes(), second.primary_bytes()));
+                let location = first
+                    .with_conformed_text_input(
+                        first.diagnostic_source(),
+                        TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text"),
+                        |context, input, _| {
+                            let line = input.lines().next(context)?.unwrap();
+                            Ok(line.start_diagnostic_location())
+                        },
+                    )
+                    .unwrap()
+                    .unwrap();
+                let code = DiagnosticCode::new("test.text_location_owner").unwrap();
+                first
+                    .emit_text_diagnostic_with(
+                        DiagnosticSeverity::Warning,
+                        code,
+                        ImportProgressPhase::Decode,
+                        location,
+                        None,
+                        |_| {},
+                        format_args!("local text location"),
+                    )
+                    .unwrap();
+                {
+                    let diagnostics = first.diagnostics.borrow();
+                    let diagnostic = &diagnostics.diagnostics()[0];
+                    assert_eq!(diagnostic.source(), first.source());
+                    assert_eq!(diagnostic.byte_range(), Some(location.byte_range()));
+                    assert_eq!(diagnostic.line_column(), Some(location.line_column()));
+                }
+                let summary = second.diagnostics.borrow().summary();
+                let details_called = Cell::new(false);
+                assert!(
+                    second
+                        .emit_text_diagnostic_with(
+                            DiagnosticSeverity::Warning,
+                            code,
+                            ImportProgressPhase::Decode,
+                            location,
+                            None,
+                            |_| details_called.set(true),
+                            format_args!("foreign text location"),
+                        )
+                        .is_err(),
+                    "another session must reject a text location even for identical primary bytes"
+                );
+                assert!(!details_called.get());
+                assert!(second.diagnostics.borrow().diagnostics().is_empty());
+                assert_eq!(second.diagnostics.borrow().summary(), summary);
+                assert!(matches!(
+                    second.terminal.borrow().as_ref(),
+                    Some(ScopeAbortCause::DescriptorContract {
+                        code: "parse-storage-foreign-session"
+                    })
+                ));
+                assert!(second.poll().is_err());
+                first.poll().unwrap();
+            },
+        );
+    }
+
+    fn text_test_owner() -> ImportStoreSessionOwner {
+        ImportStoreSessionOwner::try_new(
+            ImportOperationControl::default(),
+            try_import_store_plan(&ResourceLimits::default()).unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn text_diagnostic_locations_preserve_copy_eq_hash_and_bounded_range_ownership() {
+        fn locations<'session>(
+            context: &mut ParseContext<'session, '_>,
+        ) -> [TextDiagnosticLocation<'session>; 3] {
+            context
+                .with_conformed_text_input(
+                    context.diagnostic_source(),
+                    TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text"),
+                    |context, input, _| {
+                        let line = input.lines().next(context)?.unwrap();
+                        let start = line.start_diagnostic_location();
+                        Ok([
+                            start,
+                            line.diagnostic_location(start.byte_range()).unwrap(),
+                            line.diagnostic_location(DiagnosticByteRange::new(1, 4).unwrap())
+                                .unwrap(),
+                        ])
+                    },
+                )
+                .unwrap()
+                .unwrap()
+        }
+
+        let mut first_owner = text_test_owner();
+        let mut second_owner = text_test_owner();
+        crate::scope::testing::with_context_pair(
+            &mut first_owner,
+            &mut second_owner,
+            |first, second| {
+                second.primary = first.primary;
+                let first_locations = locations(first);
+                let second_locations = locations(second);
+                assert_eq!(first_locations[0], first_locations[1]);
+                assert_ne!(first_locations[0], second_locations[0]);
+                let mut distinct = HashSet::from(first_locations);
+                distinct.extend(second_locations);
+                distinct.extend(first_locations);
+                assert_eq!(distinct.len(), 4);
+                assert!(distinct.contains(&first_locations[0]));
+                let code = DiagnosticCode::new("test.text_location_owner").unwrap();
+                second
+                    .emit_text_diagnostic_with(
+                        DiagnosticSeverity::Warning,
+                        code,
+                        ImportProgressPhase::Decode,
+                        second_locations[2],
+                        None,
+                        |_| {},
+                        format_args!("receiver local text location"),
+                    )
+                    .unwrap();
+                let summary = second.diagnostics.borrow().summary();
+                assert!(
+                    second
+                        .emit_text_diagnostic_with(
+                            DiagnosticSeverity::Warning,
+                            code,
+                            ImportProgressPhase::Decode,
+                            first_locations[2],
+                            None,
+                            |_| panic!("foreign locations must not run diagnostic details"),
+                            format_args!("foreign bounded text location"),
+                        )
+                        .is_err()
+                );
+                assert_eq!(second.diagnostics.borrow().summary(), summary);
+                assert!(matches!(
+                    second.terminal.borrow().as_ref(),
+                    Some(ScopeAbortCause::DescriptorContract {
+                        code: "parse-storage-foreign-session"
+                    })
+                ));
+                first.poll().unwrap();
+            },
+        );
+    }
 
     #[test]
     fn borrowed_text_source_retains_its_session_across_conformance_and_record_reborrows() {
-        let limits = ResourceLimits::default();
-        let new_owner = || {
-            ImportStoreSessionOwner::try_new(
-                ImportOperationControl::default(),
-                try_import_store_plan(&limits).unwrap(),
-            )
-            .unwrap()
-        };
-        let mut first_owner = new_owner();
-        let mut second_owner = new_owner();
+        let mut first_owner = text_test_owner();
+        let mut second_owner = text_test_owner();
         crate::scope::testing::with_context_pair(
             &mut first_owner,
             &mut second_owner,
@@ -502,15 +655,38 @@ mod tests {
                     .text_input_record_cursor(source, options)
                     .unwrap()
                     .unwrap();
-                cursor
+                let location = cursor
                     .with_next_record(second, |context, input, _| {
                         let line = input.lines().next(context)?.unwrap();
                         assert!(!line.start_diagnostic_location().is_primary_source());
-                        Ok(())
+                        Ok(line.start_diagnostic_location())
                     })
                     .unwrap()
                     .unwrap()
                     .unwrap();
+                let summary = second.diagnostics.borrow().summary();
+                assert!(
+                    second
+                        .emit_text_diagnostic_with(
+                            DiagnosticSeverity::Warning,
+                            DiagnosticCode::new("test.secondary_text_location").unwrap(),
+                            ImportProgressPhase::Decode,
+                            location,
+                            None,
+                            |_| panic!("secondary locations must not run diagnostic details"),
+                            format_args!("secondary text location"),
+                        )
+                        .is_err()
+                );
+                assert!(matches!(
+                    second.terminal.borrow().as_ref(),
+                    Some(ScopeAbortCause::DescriptorContract {
+                        code: "text-diagnostic-location-not-primary"
+                    })
+                ));
+                assert_eq!(second.diagnostics.borrow().summary(), summary);
+                assert!(second.diagnostics.borrow().diagnostics().is_empty());
+                first.poll().unwrap();
             },
         );
     }

@@ -69,6 +69,8 @@ conversion of each returned line has before/after checkpoints and the configured
 Diagnostic sources preserve the real asset domain or the borrowed source's existing
 session issuer through text cursors and recovery. Reusing a caller label and slice
 across sessions does not make borrowed diagnostic capabilities interchangeable.
+Text locations borrow that existing issuer as well. Only the issuing parse context
+can consume them; equality and hashing distinguish sessions with identical coordinates.
 
 See [format onboarding](https://github.com/Latias94/baozi/blob/main/docs/contributing/format-onboarding.md), the
 [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md),

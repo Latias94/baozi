@@ -14,7 +14,6 @@ use crate::scope::{
     ParseResult,
 };
 use std::fmt;
-use std::marker::PhantomData;
 use std::ops::Range;
 
 const TEXT_INPUT_WORK_CHUNK_BYTES: usize = METERED_COPY_POLL_INTERVAL;
@@ -406,7 +405,6 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
     }
 }
 
-#[derive(Debug)]
 pub struct TextInputLine<'input, 'scope> {
     number: u64,
     text: &'input str,
@@ -417,7 +415,24 @@ pub struct TextInputLine<'input, 'scope> {
     newline: Option<TextNewline>,
     replacements: &'input [TextInputReplacement],
     primary_source: bool,
-    scope: PhantomData<&'scope ()>,
+    issuer: &'scope DependencyOriginIssuer,
+}
+
+impl fmt::Debug for TextInputLine<'_, '_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TextInputLine")
+            .field("number", &self.number)
+            .field("text", &self.text)
+            .field("raw_content_range", &self.raw_content_range)
+            .field("raw_record_range", &self.raw_record_range)
+            .field("decoded_content_range", &self.decoded_content_range)
+            .field("decoded_record_range", &self.decoded_record_range)
+            .field("newline", &self.newline)
+            .field("replacements", &self.replacements)
+            .field("primary_source", &self.primary_source)
+            .finish()
+    }
 }
 
 impl<'input, 'scope> TextInputLine<'input, 'scope> {
@@ -463,7 +478,7 @@ impl<'input, 'scope> TextInputLine<'input, 'scope> {
             .expect("conformed line start must form a valid diagnostic range");
         let line_column = DiagnosticLineColumn::new(self.number, 1)
             .expect("conformed line number must form a valid diagnostic location");
-        TextDiagnosticLocation::new(byte_range, line_column, self.primary_source)
+        TextDiagnosticLocation::new(byte_range, line_column, self.primary_source, self.issuer)
     }
 
     pub fn diagnostic_location(
@@ -484,6 +499,7 @@ impl<'input, 'scope> TextInputLine<'input, 'scope> {
             byte_range,
             line_column,
             self.primary_source,
+            self.issuer,
         ))
     }
 }
@@ -586,7 +602,7 @@ impl<'input, 'scope> TextInputLines<'input, 'scope> {
             newline,
             replacements,
             primary_source: self.primary_source,
-            scope: PhantomData,
+            issuer: self.issuer,
         };
         if record_end < self.text.len() {
             self.line_number = self.line_number.checked_add(1).ok_or_else(|| {

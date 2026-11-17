@@ -8,7 +8,7 @@ use baozi_io::{AssetPath, AuthorityDomain};
 use baozi_operation::{CapacityPlan, CapacityPlanError};
 use std::error::Error;
 use std::fmt::{self, Write as _};
-use std::marker::PhantomData;
+use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const MAX_DIAGNOSTIC_DETAILS: usize = 32;
@@ -176,13 +176,45 @@ impl DiagnosticLineColumn {
 /// A source location derived from one conformed text-input line.
 ///
 /// The constructor is private so callers cannot pair an arbitrary byte range with an unrelated
-/// line and column. The lifetime brands the location to the parse scope that produced it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// line and column. The location borrows its issuing parse session's existing identity and can
+/// only be consumed by that session. Equality and hashing include the issuing session.
+#[derive(Clone, Copy)]
 pub struct TextDiagnosticLocation<'scope> {
     byte_range: DiagnosticByteRange,
     line_column: DiagnosticLineColumn,
     primary_source: bool,
-    scope: PhantomData<&'scope ()>,
+    issuer: &'scope DependencyOriginIssuer,
+}
+
+impl fmt::Debug for TextDiagnosticLocation<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TextDiagnosticLocation")
+            .field("byte_range", &self.byte_range)
+            .field("line_column", &self.line_column)
+            .field("primary_source", &self.primary_source)
+            .finish()
+    }
+}
+
+impl PartialEq for TextDiagnosticLocation<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.issuer, other.issuer)
+            && self.byte_range == other.byte_range
+            && self.line_column == other.line_column
+            && self.primary_source == other.primary_source
+    }
+}
+
+impl Eq for TextDiagnosticLocation<'_> {}
+
+impl Hash for TextDiagnosticLocation<'_> {
+    fn hash<HasherState: Hasher>(&self, state: &mut HasherState) {
+        std::ptr::hash(self.issuer, state);
+        self.byte_range.hash(state);
+        self.line_column.hash(state);
+        self.primary_source.hash(state);
+    }
 }
 
 impl<'scope> TextDiagnosticLocation<'scope> {
@@ -190,12 +222,13 @@ impl<'scope> TextDiagnosticLocation<'scope> {
         byte_range: DiagnosticByteRange,
         line_column: DiagnosticLineColumn,
         primary_source: bool,
+        issuer: &'scope DependencyOriginIssuer,
     ) -> Self {
         Self {
             byte_range,
             line_column,
             primary_source,
-            scope: PhantomData,
+            issuer,
         }
     }
 
@@ -209,6 +242,10 @@ impl<'scope> TextDiagnosticLocation<'scope> {
 
     pub(crate) const fn is_primary_source(self) -> bool {
         self.primary_source
+    }
+
+    pub(crate) const fn session_issuer(self) -> &'scope DependencyOriginIssuer {
+        self.issuer
     }
 }
 

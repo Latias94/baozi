@@ -1167,6 +1167,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         details: impl FnOnce(&mut dyn DiagnosticDetailSink),
         message: fmt::Arguments<'_>,
     ) -> ParseResult<()> {
+        self.check_session(location.session_issuer())?;
         if !location.is_primary_source() {
             return Err(self.abort(ScopeAbortCause::DescriptorContract {
                 code: "text-diagnostic-location-not-primary",
