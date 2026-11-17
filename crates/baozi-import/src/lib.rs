@@ -34,6 +34,7 @@ mod loss;
 mod metered_storage;
 mod options;
 mod outcome;
+mod primary;
 mod registry;
 mod request;
 mod resource_graph;
@@ -68,7 +69,8 @@ pub use dependency::{
     AuthorizedDependency, DenyDependencies, DependencyCacheDisposition, DependencyFailureContext,
     DependencyIdentity, DependencyOrigin, DependencyOutcome, DependencyPolicyError,
     DependencyReference, DependencyRequirement, DependencyResolver, DependencyRoleId,
-    DependencyRoleIdError, DependencySnapshot, OptionalDependencyEvidence,
+    DependencyRoleIdError, DependencySnapshot, DependencySourceIdentity,
+    OptionalDependencyEvidence,
 };
 pub use descriptor::{
     CapabilityStatus, DeclarationEvidenceAuthority, DescriptorError, FormatCapability,

@@ -21,7 +21,7 @@ fn already_deeper_target_needs_no_scratch_or_descendant_traversal() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let (mut graph, (authority, primary_path), _, target, _) = shared_depth_prefix(exec, 3);
-        let primary_binding = (&authority, &primary_path);
+        let primary_binding = Some((&authority, &primary_path));
         let target = graph
             .find_node(exec, &target, primary_binding)
             .unwrap()
@@ -54,7 +54,7 @@ fn converging_paths_merge_longest_depth_and_rejected_cycles_change_no_committed_
             let authority = AuthorityDomain::new();
             let role = DependencyRoleId::new("test.resource").unwrap();
             let primary_path = AssetPath::new("main.bin").unwrap();
-            let primary_binding = (&authority, &primary_path);
+            let primary_binding = Some((&authority, &primary_path));
             let mut graph = ResourceGraph::new(&limits);
             graph
                 .bind_primary(exec, &primary_path, b"primary".len())
@@ -169,7 +169,7 @@ fn interrupted_local_walk_releases_scratch_without_changing_committed_state() {
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let (mut graph, (authority, primary_path), _, identity, source) =
                 shared_depth_prefix(exec, 3);
-            let primary_binding = (&authority, &primary_path);
+            let primary_binding = Some((&authority, &primary_path));
             let target = graph
                 .find_node(exec, &identity, primary_binding)
                 .unwrap()
@@ -207,7 +207,7 @@ fn late_depth_work_denial_commits_neither_relation_nor_depth_updates() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let (mut graph, (authority, primary_path), role, target, source) =
             shared_depth_prefix(exec, 3);
-        let primary_binding = (&authority, &primary_path);
+        let primary_binding = Some((&authority, &primary_path));
         let mut pending = graph
             .begin_relation(
                 exec,
@@ -252,7 +252,7 @@ fn rejected_relation_completion_commits_no_new_node_cache_binding_or_links() {
         let authority = AuthorityDomain::new();
         let role = DependencyRoleId::new("test.resource").unwrap();
         let primary_path = AssetPath::new("main.bin").unwrap();
-        let primary_binding = (&authority, &primary_path);
+        let primary_binding = Some((&authority, &primary_path));
         let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &primary_path, b"primary".len())
@@ -309,7 +309,7 @@ fn prepared_target_rejects_interleaved_commits_that_change_depth_or_create_a_bac
             let authority = AuthorityDomain::new();
             let role = DependencyRoleId::new("test.resource").unwrap();
             let primary_path = AssetPath::new("main.bin").unwrap();
-            let primary_binding = (&authority, &primary_path);
+            let primary_binding = Some((&authority, &primary_path));
             let mut graph = ResourceGraph::new(&limits);
             graph
                 .bind_primary(exec, &primary_path, b"primary".len())
@@ -369,7 +369,7 @@ fn cancellation_after_cached_target_preparation_cannot_commit_the_edge_or_depths
             |exec| {
                 let (mut graph, (authority, primary_path), role, target, source) =
                     shared_depth_prefix(exec, 3);
-                let primary_binding = (&authority, &primary_path);
+                let primary_binding = Some((&authority, &primary_path));
                 let source = if changes_depth { source } else { 0 };
                 let mut pending = graph
                     .begin_relation(
@@ -436,7 +436,7 @@ fn cancellation_during_local_depth_walk_releases_its_scratch() {
         |exec| {
             let (mut graph, (authority, primary_path), _, target, source) =
                 shared_depth_prefix(exec, 3);
-            let primary_binding = (&authority, &primary_path);
+            let primary_binding = Some((&authority, &primary_path));
             let target = graph
                 .find_node(exec, &target, primary_binding)
                 .unwrap()

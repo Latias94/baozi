@@ -10,6 +10,20 @@ registry, storage, and proof mechanisms retain their internal/backend status.
 Dependencies require origin-qualified resolver authority. Registering a format
 does not establish Baozi maturity or authorize filesystem or network access.
 
+Asset reads retain the actual backend, frozen authority and acquired snapshot.
+`read_bytes` borrows the caller's immutable slice and source label without creating
+an AssetIo or backend domain. Both lend one coherent primary view to the same
+detection, parsing and Scene submission path. Borrowed acquisition counts against
+primary/total byte limits without claiming an import-owned byte-buffer allocation.
+
+Borrowed primary input grants no external dependency authority. Requests still pass
+through session/role/reference admission and path normalization before policy denial.
+Optional omission requires the declared Optional role and explicit loss permission.
+`DependencyFailureContext::origin()` returns `DependencySourceIdentity`: Asset retains
+the declaring resource's real identity; Borrowed retains its caller label and has no
+authority. Actual authorized targets and acquired snapshots keep backend-qualified
+identities. A borrowed label does not establish persistent byte identity.
+
 Default reads try a strong preferred match, then declared-extension candidates, before content
 fallback. `Likely` or `Certain` confirms the hinted format; `Maybe` still permits other formats'
 content detection. Shared extensions retain deterministic ambiguity. Every scheduled detector runs
@@ -52,6 +66,9 @@ a fallible cursor advanced by `next(context)?`, with line views borrowed from th
 no complete line directory and exposes no whole-text string. Source and session lifetimes are
 independent, including for dependency snapshots. Record scans poll in4096-byte blocks; safe UTF-8
 conversion of each returned line has before/after checkpoints and the configured line-length bound.
+Diagnostic sources preserve the real asset domain or the borrowed source's existing
+session issuer through text cursors and recovery. Reusing a caller label and slice
+across sessions does not make borrowed diagnostic capabilities interchangeable.
 
 See [format onboarding](https://github.com/Latias94/baozi/blob/main/docs/contributing/format-onboarding.md), the
 [API tiers](https://github.com/Latias94/baozi/blob/main/docs/adr/0006-public-api-versioning-and-crate-stability-policy.md),

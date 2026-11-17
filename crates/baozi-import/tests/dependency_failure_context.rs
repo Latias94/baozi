@@ -2,12 +2,12 @@ use baozi_import::authoring::FormatId;
 use baozi_import::{
     AuthorizedDependency, CapabilityStatus, CauseOwner, CompiledOptions, DependencyPolicyError,
     DependencyReference, DependencyRequirement, DependencyResolver, DependencyRoleId,
-    DetectionOutcome, DetectionResult, DetectionScope, Format, FormatCapability, FormatDescriptor,
-    FormatEncoding, FormatFailureEvidenceProducer, ImportCause, ImportConfigOverlay, ImportFailure,
-    ImportLossKind, ImportOperationControl, ImportPlan, ImportRequest, ImportRequestLayer,
-    LossPolicy, NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext,
-    ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
-    RegistryBuilder, ScopeAbortCause,
+    DependencySourceIdentity, DetectionOutcome, DetectionResult, DetectionScope, Format,
+    FormatCapability, FormatDescriptor, FormatEncoding, FormatFailureEvidenceProducer, ImportCause,
+    ImportConfigOverlay, ImportFailure, ImportLossKind, ImportOperationControl, ImportPlan,
+    ImportRequest, ImportRequestLayer, LossPolicy, NoFormatOptions, OptionCompileError,
+    OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits,
+    RegistryBuildScope, RegistryBuilder, ScopeAbortCause,
 };
 use baozi_io::{
     AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenWorkError, AssetPath, AuthorityDomain,
@@ -208,8 +208,15 @@ fn assert_context(failure: &ImportFailure, origin_io: &LoggedIo, reference: &str
         .cause()
         .dependency_context()
         .expect("dependency context");
+    assert!(matches!(
+        context.origin(),
+        DependencySourceIdentity::Asset(_)
+    ));
     assert_eq!(context.origin().path().as_str(), ORIGIN);
-    assert_eq!(context.origin().authority(), &origin_io.authority_domain());
+    assert_eq!(
+        context.origin().authority(),
+        Some(&origin_io.authority_domain())
+    );
     assert_eq!(context.role().as_str(), "payload.required");
     assert_eq!(
         context.requested_reference(),
@@ -343,7 +350,7 @@ fn redirected_required_dependency_retains_the_authorized_backend_identity() {
     };
     assert_eq!(target.path().as_str(), "private/payload.bin");
     assert_eq!(target.authority(), &target_io.authority_domain());
-    assert_ne!(target.authority(), context.origin().authority());
+    assert_ne!(Some(target.authority()), context.origin().authority());
     assert_eq!(
         target_io.opened_paths(),
         [AssetPath::new("private/payload.bin").unwrap()]

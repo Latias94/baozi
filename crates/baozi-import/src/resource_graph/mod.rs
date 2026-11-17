@@ -557,7 +557,7 @@ impl ResourceGraph {
         exec: &mut ImportRootExecution<'_, '_>,
         pending: &mut PendingResourceRelation,
         identity: &DependencyIdentity,
-        primary: (&AuthorityDomain, &AssetPath),
+        primary: Option<(&AuthorityDomain, &AssetPath)>,
     ) -> Result<(), ResourceGraphError> {
         if pending.target.is_some() {
             return Err(ResourceGraphError::IncompleteRelation);
@@ -603,7 +603,7 @@ impl ResourceGraph {
         cache_index: usize,
         bytes: &[u8],
         identity: AvailableResourceIdentity<'_>,
-        (primary_authority, primary_source): (&AuthorityDomain, &AssetPath),
+        primary: Option<(&AuthorityDomain, &AssetPath)>,
     ) -> Result<(), ResourceGraphError> {
         if pending.prepared_revision != self.relation_count {
             return Err(ResourceGraphError::StaleRelation);
@@ -633,8 +633,9 @@ impl ResourceGraph {
                     .get(index)
                     .ok_or(ResourceGraphError::DanglingNode)?;
                 let target_matches = if self.primary == Some(index) {
-                    identity.exact.authority() == primary_authority
-                        && identity.exact.path() == primary_source
+                    primary.is_some_and(|(authority, source)| {
+                        identity.exact.authority() == authority && identity.exact.path() == source
+                    })
                 } else {
                     self.cache_to_node.get(cache_index).copied().flatten() == Some(index)
                 };
@@ -949,17 +950,19 @@ impl ResourceGraph {
         &self,
         exec: &mut ImportRootExecution<'_, '_>,
         identity: &DependencyIdentity,
-        (primary_authority, primary_source): (&AuthorityDomain, &AssetPath),
+        primary: Option<(&AuthorityDomain, &AssetPath)>,
     ) -> Result<Option<usize>, ResourceGraphError> {
-        if let Some(primary) = self.primary {
+        if let Some(primary_index) = self.primary {
             self.nodes
-                .get(primary)
+                .get(primary_index)
                 .ok_or(ResourceGraphError::DanglingNode)?;
             exec.poll()
                 .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
             charge_graph_work(exec, 1)?;
-            if identity.authority() == primary_authority && identity.path() == primary_source {
-                return Ok(Some(primary));
+            if primary.is_some_and(|(authority, source)| {
+                identity.authority() == authority && identity.path() == source
+            }) {
+                return Ok(Some(primary_index));
             }
         }
         let Some(cache_index) = self
@@ -1396,7 +1399,7 @@ mod tests {
     fn add_available(
         graph: &mut ResourceGraph,
         exec: &mut ImportRootExecution<'_, '_>,
-        primary: (&AuthorityDomain, &AssetPath),
+        primary: Option<(&AuthorityDomain, &AssetPath)>,
         source: usize,
         role: &DependencyRoleId,
         identity: &DependencyIdentity,
@@ -1491,7 +1494,7 @@ mod tests {
         limits.max_resource_graph_nodes = 4;
         let authority = AuthorityDomain::default();
         let primary_path = AssetPath::new("main.asset").unwrap();
-        let primary_binding = (&authority, &primary_path);
+        let primary_binding = Some((&authority, &primary_path));
         let role = DependencyRoleId::new("test.resource").unwrap();
         let mut graph = ResourceGraph::new(&limits);
         graph
@@ -1537,7 +1540,7 @@ mod tests {
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let (mut graph, (authority, primary_path), role, identity_a, node_c) =
                 shared_depth_prefix(exec, 2);
-            let primary_binding = (&authority, &primary_path);
+            let primary_binding = Some((&authority, &primary_path));
             let mut pending = graph
                 .begin_relation(
                     exec,
@@ -1564,7 +1567,7 @@ mod tests {
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let (mut graph, (authority, primary_path), role, identity_a, node_c) =
                 shared_depth_prefix(exec, 3);
-            let primary_binding = (&authority, &primary_path);
+            let primary_binding = Some((&authority, &primary_path));
             let mut pending = graph
                 .begin_relation(
                     exec,
@@ -1604,7 +1607,7 @@ mod tests {
                 .live_bytes();
             let authority = AuthorityDomain::default();
             let primary_path = AssetPath::new("main.asset").unwrap();
-            let primary_binding = (&authority, &primary_path);
+            let primary_binding = Some((&authority, &primary_path));
             let role = DependencyRoleId::new("test.resource").unwrap();
             let identity = dependency_identity(&authority, "dependency.asset");
             let mut graph = ResourceGraph::new(&limits);

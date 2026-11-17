@@ -190,10 +190,38 @@ impl DependencyIdentity {
     }
 }
 
+/// The declaring source of a dependency failure.
+///
+/// Asset sources retain their backend namespace. A borrowed source path is a caller label
+/// without a backend or persistent byte identity.
+#[derive(Debug)]
+pub enum DependencySourceIdentity {
+    Asset(DependencyIdentity),
+    Borrowed { path: AssetPath },
+}
+
+impl DependencySourceIdentity {
+    pub fn path(&self) -> &AssetPath {
+        match self {
+            Self::Asset(identity) => identity.path(),
+            Self::Borrowed { path } => path,
+        }
+    }
+
+    /// Returns the actual backend namespace when the declaring source is an asset.
+    pub fn authority(&self) -> Option<&AuthorityDomain> {
+        match self {
+            Self::Asset(identity) => Some(identity.authority()),
+            Self::Borrowed { .. } => None,
+        }
+    }
+}
+
 /// Owned context for one failed required dependency request.
 ///
-/// The origin and target identities retain their backend namespaces. The normalized path is the
-/// logical reference before resolver redirection; `target_identity` is the authorized open target.
+/// Asset origins and target identities retain their backend namespaces; borrowed origins retain
+/// only the caller's source label. The normalized path is the logical reference before resolver
+/// redirection; `target_identity` is the authorized open target.
 /// Rejected references retain their full byte length without retaining unsafe authored text. Reading this value never allocates or performs IO.
 #[derive(Debug)]
 pub struct DependencyFailureContext {
@@ -202,7 +230,7 @@ pub struct DependencyFailureContext {
 
 #[derive(Debug)]
 struct DependencyFailureDetails {
-    origin: DependencyIdentity,
+    origin: DependencySourceIdentity,
     role: DependencyRoleId,
     requested_reference: Option<String>,
     requested_reference_bytes: usize,
@@ -217,7 +245,7 @@ impl DependencyFailureContext {
     }
 
     /// The resource that declared the failing reference, rather than the primary import source.
-    pub fn origin(&self) -> &DependencyIdentity {
+    pub fn origin(&self) -> &DependencySourceIdentity {
         &self.details().origin
     }
 
@@ -263,7 +291,7 @@ impl DependencyFailureContext {
 
     pub(crate) fn try_capture(
         exec: &mut ImportRootExecution<'_, '_>,
-        origin_authority: &AuthorityDomain,
+        origin_authority: Option<&AuthorityDomain>,
         origin_path: &AssetPath,
         role: &DependencyRoleId,
         requested_reference: &str,
@@ -317,10 +345,13 @@ impl DependencyFailureContext {
         detail_plan
             .finish(0, details.capacity())
             .map_err(capacity_error)?;
-        let origin = DependencyIdentity::new(
-            origin_authority.clone(),
-            origin_path.try_clone().map_err(|_| allocation_error())?,
-        );
+        let path = origin_path.try_clone().map_err(|_| allocation_error())?;
+        let origin = match origin_authority {
+            Some(authority) => {
+                DependencySourceIdentity::Asset(DependencyIdentity::new(authority.clone(), path))
+            }
+            None => DependencySourceIdentity::Borrowed { path },
+        };
         let mut requested = String::new();
         requested
             .try_reserve_exact(requested_prefix.len())
@@ -454,6 +485,13 @@ pub trait DependencyResolver: Send + Sync {
 #[derive(Debug, Default)]
 pub struct DenyDependencies;
 
+pub(crate) fn deny_dependency(reference: DependencyReference<'_>) -> DependencyPolicyError {
+    match reference.normalized().try_clone() {
+        Ok(path) => DependencyPolicyError::Denied { path },
+        Err(_) => DependencyPolicyError::AllocationFailed,
+    }
+}
+
 impl DependencyResolver for DenyDependencies {
     fn authorize<'a>(
         &'a self,
@@ -463,12 +501,7 @@ impl DependencyResolver for DenyDependencies {
         _role: &DependencyRoleId,
         reference: DependencyReference<'_>,
     ) -> Result<AuthorizedDependency<'a>, DependencyPolicyError> {
-        Err(DependencyPolicyError::Denied {
-            path: reference
-                .normalized()
-                .try_clone()
-                .map_err(|_| DependencyPolicyError::AllocationFailed)?,
-        })
+        Err(deny_dependency(reference))
     }
 }
 
@@ -512,9 +545,12 @@ impl DependencyOriginIssuer {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum DependencyOriginNode {
+pub(crate) enum DependencyOriginNode<'scope> {
     Primary,
-    Dependency(usize),
+    Dependency {
+        index: usize,
+        io: &'scope dyn AssetIo,
+    },
 }
 
 /// An opaque, session-issued capability naming the resource that declared a dependency.
@@ -523,18 +559,13 @@ pub(crate) enum DependencyOriginNode {
 /// value-revealing debug interface. It is only valid when returned to the issuing parse scope.
 pub struct DependencyOrigin<'scope> {
     issuer: &'scope DependencyOriginIssuer,
-    io: &'scope dyn AssetIo,
-    node: DependencyOriginNode,
+    node: DependencyOriginNode<'scope>,
 }
 
 impl<'scope> DependencyOrigin<'scope> {
-    pub(crate) const fn primary(
-        issuer: &'scope DependencyOriginIssuer,
-        io: &'scope dyn AssetIo,
-    ) -> Self {
+    pub(crate) const fn primary(issuer: &'scope DependencyOriginIssuer) -> Self {
         Self {
             issuer,
-            io,
             node: DependencyOriginNode::Primary,
         }
     }
@@ -542,12 +573,11 @@ impl<'scope> DependencyOrigin<'scope> {
     const fn dependency(
         issuer: &'scope DependencyOriginIssuer,
         io: &'scope dyn AssetIo,
-        node: usize,
+        index: usize,
     ) -> Self {
         Self {
             issuer,
-            io,
-            node: DependencyOriginNode::Dependency(node),
+            node: DependencyOriginNode::Dependency { index, io },
         }
     }
 
@@ -555,11 +585,7 @@ impl<'scope> DependencyOrigin<'scope> {
         std::ptr::eq(self.issuer, issuer)
     }
 
-    pub(crate) const fn io(&self) -> &'scope dyn AssetIo {
-        self.io
-    }
-
-    pub(crate) const fn node(&self) -> DependencyOriginNode {
+    pub(crate) const fn node(&self) -> DependencyOriginNode<'scope> {
         self.node
     }
 }
@@ -643,7 +669,7 @@ impl<'scope> DependencySnapshot<'scope> {
     }
 
     pub fn diagnostic_source(&self) -> DiagnosticSource<'_> {
-        DiagnosticSource::new(
+        DiagnosticSource::from_asset(
             self.identity.exact.authority().clone(),
             self.identity.exact.path(),
             self.bytes(),
@@ -2150,11 +2176,17 @@ mod tests {
             let role = DependencyRoleId::new("payload.required").unwrap();
             let reference = "界".repeat(AssetPath::MAX_BYTES);
             let (context, reservation) = DependencyFailureContext::try_capture(
-                exec, &authority, &source, &role, &reference, None, None,
+                exec,
+                Some(&authority),
+                &source,
+                &role,
+                &reference,
+                None,
+                None,
             )
             .unwrap();
             assert_eq!(context.origin().path(), &source);
-            assert_eq!(context.origin().authority(), &authority);
+            assert_eq!(context.origin().authority(), Some(&authority));
             assert_eq!(context.role(), &role);
             assert_eq!(context.requested_reference_bytes(), reference.len());
             assert!(!context.requested_reference_is_truncated());
@@ -2683,11 +2715,15 @@ mod tests {
 
             assert!(size_of::<DependencyOriginIssuer>() > 0);
             assert!(origin.is_issued_by(&issuer));
-            assert!(std::ptr::eq(origin.io(), &io));
-            assert!(matches!(
-                origin.node(),
-                DependencyOriginNode::Dependency(index) if index == origin_node
-            ));
+            let DependencyOriginNode::Dependency {
+                index,
+                io: origin_io,
+            } = origin.node()
+            else {
+                panic!("a dependency snapshot retains its declaring origin");
+            };
+            assert_eq!(index, origin_node);
+            assert!(std::ptr::eq(origin_io, &io));
             assert!(cache.available_identity(origin_node).is_some());
         });
     }

@@ -67,9 +67,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     }
 
     pub(crate) fn diagnostic_source_is_primary(&self, source: &DiagnosticSource<'_>) -> bool {
-        source.authority() == self.primary_authority
-            && source.path() == self.primary_source
-            && std::ptr::eq(source.bytes(), self.primary_bytes)
+        source.is_primary(self.primary, self.dependency_origin_issuer)
     }
 
     pub(crate) fn check_session(&self, issuer: &DependencyOriginIssuer) -> ParseResult<()> {
@@ -459,5 +457,61 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
                 message,
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::primary::PrimarySource;
+    use crate::store::try_import_store_plan;
+    use crate::{ImportOperationControl, TextInputOptions};
+
+    #[test]
+    fn borrowed_text_source_retains_its_session_across_conformance_and_record_reborrows() {
+        let limits = ResourceLimits::default();
+        let new_owner = || {
+            ImportStoreSessionOwner::try_new(
+                ImportOperationControl::default(),
+                try_import_store_plan(&limits).unwrap(),
+            )
+            .unwrap()
+        };
+        let mut first_owner = new_owner();
+        let mut second_owner = new_owner();
+        crate::scope::testing::with_context_pair(
+            &mut first_owner,
+            &mut second_owner,
+            |first, second| {
+                let primary = PrimarySource::borrowed(first.source(), first.primary_bytes());
+                first.primary = primary;
+                second.primary = primary;
+                let source = first.diagnostic_source();
+                assert!(first.diagnostic_source_is_primary(&source));
+                assert!(!second.diagnostic_source_is_primary(&source));
+                let options = TextInputOptions::new(TextDecodingMode::RejectInvalid, "test-text");
+                first
+                    .with_conformed_text_input(source.reborrow(), options, |context, input, _| {
+                        let line = input.lines().next(context)?.unwrap();
+                        assert!(line.start_diagnostic_location().is_primary_source());
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap();
+                let mut cursor = second
+                    .text_input_record_cursor(source, options)
+                    .unwrap()
+                    .unwrap();
+                cursor
+                    .with_next_record(second, |context, input, _| {
+                        let line = input.lines().next(context)?.unwrap();
+                        assert!(!line.start_diagnostic_location().is_primary_source());
+                        Ok(())
+                    })
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+            },
+        );
     }
 }

@@ -905,7 +905,7 @@ mod tests {
                     .with_root_execution(|execution| {
                         crate::DependencyFailureContext::try_capture(
                             execution,
-                            &baozi_io::AuthorityDomain::new(),
+                            Some(&baozi_io::AuthorityDomain::new()),
                             &source,
                             &crate::DependencyRoleId::new("test.error").unwrap(),
                             "missing.bin",

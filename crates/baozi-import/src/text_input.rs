@@ -279,11 +279,7 @@ impl<'session, 'source> TextInputRecordCursor<'session, 'source> {
             .with_raw_base(self.raw_offset)
             .with_raw_end(raw_end)
             .with_line_number_base(self.line_number);
-        let source = DiagnosticSource::new(
-            self.source.authority().clone(),
-            self.source.path(),
-            self.source.bytes(),
-        );
+        let source = self.source.reborrow();
         let conformed = with_conformed_text_facts(context, self.facts, source, options, action)?;
         match conformed {
             Ok(value) => {
@@ -835,11 +831,7 @@ impl<'session> TextInputRecoveryTracker<'_, 'session> {
     }
 
     fn bound_source(&self) -> DiagnosticSource<'_> {
-        DiagnosticSource::new(
-            self.source.authority().clone(),
-            self.source.path(),
-            self.source.bytes(),
-        )
+        self.source.reborrow()
     }
 
     fn finish(self, context: &mut ParseContext<'session, '_>) -> ParseResult<()> {
@@ -950,7 +942,7 @@ fn with_conformed_text_facts<'session, 'inv: 'session, 'source, T>(
     };
     let mut recoveries = TextInputRecoveryTracker {
         issuer: context.session_issuer(),
-        source: DiagnosticSource::new(source.authority().clone(), source.path(), source.bytes()),
+        source: source.reborrow(),
         line_number_base: input.line_number_base,
         pending_bom_diagnostic: input.bom().filter(|bom| bom.requires_diagnostic()),
         replacements: input.replacements.as_slice(),

@@ -3,8 +3,8 @@ title: Represent the actual primary input without a fabricated backend
 type: refactor
 date: 2026-11-17
 parent: docs/plans/2026-11-10-1234-refactor-format-depth-extension-plan.md
-baseline: 30270f6d2fd9c736f1d25b5bf2723b605290245c
-status: planned
+baseline: d69b9949
+status: in_progress
 ---
 
 # Actual primary input ownership
@@ -159,3 +159,21 @@ The completed source-consumer audit is
 Assimp's memory entry uses a real MemoryIOSystem that serves a stream and can
 delegate sidecars. Reference its shared orchestration, while retaining Baozi's
 explicit borrowed-input dependency policy and actual source identities.
+
+## Implementation checkpoint
+
+The complete input/interface migration is implemented without a compatibility
+alias. Workspace2912/6skip,29docs, strict workspace/fuzz checks,
+assets145/1skip, Scene10, fuzz16/all-binaries and fmt pass. The normal build
+includes the new primary module and all frozen inputs remain unchanged.
+
+Both reversed 32-path comparisons pass the original oracles with zero qualifying
+repeated gains or regressions; this is a contract simplification, not a measured
+stable speedup. Both original110 rounds pass the original oracles, with 41 paths
+above1.2 and three above3 each. All five same-method RSS medians are below3.
+The parent performance objective remains unmet and active.
+
+The [report](../reviews/2026-11-17-real-primary-binding.md) and 64/220/5-row
+CSV files retain actual medians, IQRs and byte values. The next acceptance step
+is current-source actual packages, archive member/byte comparison, registry-only
+consumers and independent formats after the scoped implementation commit.

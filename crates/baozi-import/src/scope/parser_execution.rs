@@ -16,15 +16,12 @@ type FailureStorage<'b, 'op> = StoreFailureStorage<
 
 pub(super) struct ParseViews<'borrow, 'session> {
     pub(super) entry: &'borrow RegistryEntry,
-    pub(super) source: &'session AssetPath,
-    pub(super) bytes: &'session [u8],
+    pub(super) primary: PrimarySource<'session>,
     pub(super) limits: &'session ResourceLimits,
     pub(super) issuer: &'session DependencyOriginIssuer,
     pub(super) terminal: &'session RefCell<Option<ScopeAbortCause>>,
     pub(super) callback_active: &'borrow Cell<bool>,
     pub(super) failure_storage: &'session RefCell<FailureEvidenceStorage>,
-    pub(super) primary_io: &'session dyn AssetIo,
-    pub(super) primary_authority: &'session AuthorityDomain,
     pub(super) conformance_policy: ConformancePolicy,
     pub(super) loss_policy: LossPolicy,
     pub(super) diagnostics: &'session RefCell<DiagnosticSink>,
@@ -147,15 +144,12 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         preflight_terminal(self.terminal).map_err(E::from)?;
         let views = ParseViews {
             entry: &self.entry,
-            source: self.primary_source,
-            bytes: self.primary_bytes,
+            primary: self.primary,
             limits: self.limits,
             issuer: self.dependency_origin_issuer,
             terminal: self.terminal,
             callback_active: &self.callback_active,
             failure_storage: self.format_failure_storage,
-            primary_io: self.primary_io,
-            primary_authority: self.primary_authority,
             conformance_policy: self.conformance_policy,
             loss_policy: self.loss_policy,
             diagnostics: self.diagnostics,

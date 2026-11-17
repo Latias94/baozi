@@ -6,7 +6,8 @@ use crate::dependency::{
     DependencyFailureContext, DependencyIdentity, DependencyOrigin, DependencyOriginIssuer,
     DependencyOriginNode, DependencyOutcome, DependencyReference, DependencyRequirement,
     DependencyRoleId, DependencySnapshot, DependencySnapshotIdentity, OptionalDependencyEvidence,
-    ResolverBinding, SharedDependencySnapshot, shared_dependency_snapshot_allocation_bytes,
+    ResolverBinding, SharedDependencySnapshot, deny_dependency,
+    shared_dependency_snapshot_allocation_bytes,
 };
 use crate::descriptor::TextDecodingMode;
 use crate::diagnostic::{
@@ -28,6 +29,7 @@ use crate::metered_storage::{
     MeteredVec, StorageIdentity, metered_replacement_plan_with_element_size,
     metered_vec_replacement_plan,
 };
+use crate::primary::PrimarySource;
 use crate::registry::RegistryEntry;
 use crate::resource_graph::{
     AvailableResourceIdentity, PendingResourceRelation, ResourceAcquisitionState, ResourceGraph,
@@ -217,10 +219,7 @@ impl FailureEvidenceStorage {
 /// Exclusive outer parse authority. Scene submission occurs outside execution regions.
 pub struct ParseContext<'session, 'inv: 'session> {
     entry: RegistryEntry,
-    primary_io: &'session dyn AssetIo,
-    primary_authority: &'session AuthorityDomain,
-    primary_source: &'session AssetPath,
-    primary_bytes: &'session [u8],
+    primary: PrimarySource<'session>,
     resolver: ResolverBinding<'session>,
     dependency_origin_issuer: &'session DependencyOriginIssuer,
     conformance_policy: ConformancePolicy,
@@ -251,10 +250,7 @@ pub(crate) struct ParseServices<'borrow, 'op, 'session> {
 
 pub(crate) struct ParseContextParts<'session, 'inv: 'session> {
     pub entry: RegistryEntry,
-    pub primary_io: &'session dyn AssetIo,
-    pub primary_authority: &'session AuthorityDomain,
-    pub primary_source: &'session AssetPath,
-    pub primary_bytes: &'session [u8],
+    pub primary: PrimarySource<'session>,
     pub resolver: ResolverBinding<'session>,
     pub dependency_origin_issuer: &'session DependencyOriginIssuer,
     pub conformance_policy: ConformancePolicy,
@@ -337,10 +333,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     pub(crate) fn new(parts: ParseContextParts<'session, 'inv>) -> Self {
         Self {
             entry: parts.entry,
-            primary_io: parts.primary_io,
-            primary_authority: parts.primary_authority,
-            primary_source: parts.primary_source,
-            primary_bytes: parts.primary_bytes,
+            primary: parts.primary,
             resolver: parts.resolver,
             dependency_origin_issuer: parts.dependency_origin_issuer,
             conformance_policy: parts.conformance_policy,
@@ -363,7 +356,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     }
 
     pub fn source(&self) -> &'session AssetPath {
-        self.primary_source
+        self.primary.source()
     }
 
     pub const fn conformance_policy(&self) -> ConformancePolicy {
@@ -375,15 +368,12 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     }
 
     pub fn primary_bytes(&self) -> &'session [u8] {
-        self.primary_bytes
+        self.primary.bytes()
     }
 
     pub fn diagnostic_source(&self) -> DiagnosticSource<'session> {
-        DiagnosticSource::new(
-            self.primary_authority.clone(),
-            self.primary_source,
-            self.primary_bytes,
-        )
+        self.primary
+            .diagnostic_source(self.dependency_origin_issuer)
     }
 
     pub fn limits(&self) -> &'session ResourceLimits {
@@ -391,7 +381,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     }
 
     pub fn root_origin(&self) -> DependencyOrigin<'session> {
-        DependencyOrigin::primary(self.dependency_origin_issuer, self.primary_io)
+        DependencyOrigin::primary(self.dependency_origin_issuer)
     }
 
     pub(crate) fn begin_importer_boundary(&self) -> bool {
@@ -502,20 +492,16 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
 
 impl<'op, 'session> ParseServices<'_, 'op, 'session> {
     pub fn source(&self) -> &'session AssetPath {
-        self.views.source
+        self.views.primary.source()
     }
 
     pub fn diagnostic_source(&self) -> DiagnosticSource<'session> {
-        DiagnosticSource::new(
-            self.views.primary_authority.clone(),
-            self.views.source,
-            self.views.bytes,
-        )
+        self.views.primary.diagnostic_source(self.views.issuer)
     }
 
     #[cfg(test)]
     pub fn root_origin(&self) -> DependencyOrigin<'session> {
-        DependencyOrigin::primary(self.views.issuer, self.views.primary_io)
+        DependencyOrigin::primary(self.views.issuer)
     }
 }
 
@@ -1135,7 +1121,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
                 severity,
                 code,
                 phase: ImportProgressPhase::Decode,
-                source: self.views.source,
+                source: self.views.primary.source(),
                 byte_range: None,
                 line_column: None,
                 object_path: None,
@@ -1508,19 +1494,12 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         let requirement = self.frozen_dependency_requirement(role)?;
 
         let source = match origin.node() {
-            DependencyOriginNode::Primary => {
-                if !std::ptr::eq(origin.io(), self.views.primary_io) {
-                    return Err(self.abort(ScopeAbortCause::DescriptorContract {
-                        code: "dependency-origin-primary-backend-mismatch",
-                    }));
-                }
-                resource_graph
-                    .try_borrow()
-                    .map_err(|_| self.reentrant_capability_failure())?
-                    .source_for_primary()
-                    .map_err(|cause| self.abort(cause.into_scope_cause()))?
-            }
-            DependencyOriginNode::Dependency(index) => resource_graph
+            DependencyOriginNode::Primary => resource_graph
+                .try_borrow()
+                .map_err(|_| self.reentrant_capability_failure())?
+                .source_for_primary()
+                .map_err(|cause| self.abort(cause.into_scope_cause()))?,
+            DependencyOriginNode::Dependency { index, .. } => resource_graph
                 .try_borrow()
                 .map_err(|_| self.reentrant_capability_failure())?
                 .source_for_cache(index)
@@ -1541,13 +1520,15 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         let authorized = match origin.node() {
             DependencyOriginNode::Primary => self.authorize_dependency(
                 pending,
-                origin.io(),
-                self.views.primary_authority,
-                self.views.source,
+                self.views
+                    .primary
+                    .asset_backing()
+                    .map(|asset| (asset.io, asset.authority)),
+                self.views.primary.source(),
                 role,
                 raw_reference,
             ),
-            DependencyOriginNode::Dependency(index) => {
+            DependencyOriginNode::Dependency { index, io } => {
                 let cache = resource_graph
                     .try_borrow()
                     .map_err(|_| self.reentrant_capability_failure())?;
@@ -1559,8 +1540,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                 };
                 self.authorize_dependency(
                     pending,
-                    origin.io(),
-                    identity.authority(),
+                    Some((io, identity.authority())),
                     identity.path(),
                     role,
                     raw_reference,
@@ -1589,7 +1569,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                             normalized.path(),
                             snapshot.stable_identity_schema(),
                         ),
-                        (self.views.primary_authority, self.views.source),
+                        self.views.primary.asset_identity(),
                     )
                     .map_err(|cause| self.abort(cause.into_scope_cause()))?;
                 Ok(DependencyOutcome::available(snapshot))
@@ -1768,8 +1748,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
     fn authorize_dependency(
         &mut self,
         mut pending: PendingResourceRelation,
-        origin_io: &'session dyn AssetIo,
-        origin_authority: &AuthorityDomain,
+        origin: Option<(&'session dyn AssetIo, &AuthorityDomain)>,
         origin_source: &AssetPath,
         role: &DependencyRoleId,
         raw_reference: &str,
@@ -1799,6 +1778,13 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                 },
             ));
         }
+        let Some((origin_io, origin_authority)) = origin else {
+            let (pending, normalized) =
+                self.normalize_declared_reference(pending, origin_source, raw_reference)?;
+            let reference = DependencyReference::new(raw_reference, normalized.path());
+            let cause = ScopeAbortCause::DependencyPolicy(deny_dependency(reference));
+            return Err(self.dependency_failure(Some(pending), None, normalized, cause));
+        };
         let (normalized, authorized) = match self.resolver {
             ResolverBinding::Registered(profile) => {
                 let envelope = match dependency_normalization_capacity_envelope(
@@ -1889,31 +1875,9 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                 (normalized, authorized)
             }
             ResolverBinding::Custom(resolver) => {
-                let normalized = match self
-                    .normalize_dependency_path_from(origin_source, raw_reference)
-                {
-                    Ok(normalized) => normalized,
-                    Err(cause @ ScopeAbortCause::Path(_)) => {
-                        let origin_source = match self.clone_metered_dependency_path(
-                            origin_source,
-                            "dependency-failure-source",
-                        ) {
-                            Ok(origin_source) => origin_source,
-                            Err(clone_cause) => {
-                                return Err(self
-                                    .dependency_failure_without_path(Some(pending), clone_cause));
-                            }
-                        };
-                        return Err(self.dependency_failure_with_rejected_reference(
-                            Some(pending),
-                            origin_source,
-                            cause,
-                        ));
-                    }
-                    Err(cause) => {
-                        return Err(self.dependency_failure_without_path(Some(pending), cause));
-                    }
-                };
+                let (returned_pending, normalized) =
+                    self.normalize_declared_reference(pending, origin_source, raw_reference)?;
+                pending = returned_pending;
                 let reference = DependencyReference::new(raw_reference, normalized.path());
                 let authorized = match catch_unwind(AssertUnwindSafe(|| {
                     resolver.authorize(origin_io, origin_authority, origin_source, role, reference)
@@ -1955,6 +1919,35 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         Ok((pending, normalized, authorized))
     }
 
+    fn normalize_declared_reference(
+        &mut self,
+        pending: PendingResourceRelation,
+        origin_source: &AssetPath,
+        raw_reference: &str,
+    ) -> Result<(PendingResourceRelation, MeteredDependencyPath), DependencyResolutionFailure> {
+        match self.normalize_dependency_path_from(origin_source, raw_reference) {
+            Ok(normalized) => Ok((pending, normalized)),
+            Err(cause @ ScopeAbortCause::Path(_)) => {
+                let origin_source = match self
+                    .clone_metered_dependency_path(origin_source, "dependency-failure-source")
+                {
+                    Ok(origin_source) => origin_source,
+                    Err(clone_cause) => {
+                        return Err(
+                            self.dependency_failure_without_path(Some(pending), clone_cause)
+                        );
+                    }
+                };
+                Err(self.dependency_failure_with_rejected_reference(
+                    Some(pending),
+                    origin_source,
+                    cause,
+                ))
+            }
+            Err(cause) => Err(self.dependency_failure_without_path(Some(pending), cause)),
+        }
+    }
+
     fn prepare_authorized_target(
         &mut self,
         mut pending: PendingResourceRelation,
@@ -1976,7 +1969,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                     &mut self.store,
                     &mut pending,
                     authorized.identity(),
-                    (self.views.primary_authority, self.views.source),
+                    self.views.primary.asset_identity(),
                 )
                 .map_err(|cause| cause.into_scope_cause()),
             Err(_) => Err(ScopeAbortCause::DescriptorContract {
@@ -2006,8 +1999,13 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         let resource_graph = self.resource_graph;
 
         let (io, identity, stable_identity_schema) = authorized.into_parts();
-        let backend_authority = if std::ptr::eq(io, self.views.primary_io) {
-            self.views.primary_authority.clone()
+        let backend_authority = if let Some(primary) = self
+            .views
+            .primary
+            .asset_backing()
+            .filter(|primary| std::ptr::eq(io, primary.io))
+        {
+            primary.authority.clone()
         } else {
             match catch_unwind(AssertUnwindSafe(|| io.authority_domain())) {
                 Ok(authority) => authority,
@@ -2569,14 +2567,20 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
                 });
             }
             let (origin_authority, origin_path) = match origin.node() {
-                DependencyOriginNode::Primary => (self.views.primary_authority, self.views.source),
-                DependencyOriginNode::Dependency(index) => {
+                DependencyOriginNode::Primary => (
+                    self.views
+                        .primary
+                        .asset_backing()
+                        .map(|asset| asset.authority),
+                    self.views.primary.source(),
+                ),
+                DependencyOriginNode::Dependency { index, .. } => {
                     let identity = graph.origin_identity(index).ok_or(
                         ScopeAbortCause::DescriptorContract {
                             code: "dependency-origin-stale",
                         },
                     )?;
-                    (identity.authority(), identity.path())
+                    (Some(identity.authority()), identity.path())
                 }
             };
             DependencyFailureContext::try_capture(
@@ -4161,10 +4165,7 @@ mod tests {
                     };
                     let mut context = ParseContext::new(ParseContextParts {
                         entry: entry.clone(),
-                        primary_io: &io,
-                        primary_authority: &authority,
-                        primary_source: &source,
-                        primary_bytes: b"primary",
+                        primary: PrimarySource::asset(&io, &authority, &source, b"primary"),
                         resolver: ResolverBinding::registered(
                             baozi_io::__semantic_identity::same_authority_resolver_v1(),
                         ),
@@ -4209,8 +4210,7 @@ mod tests {
                         let (pending, normalized, authorized) = scope
                             .authorize_dependency(
                                 pending,
-                                &io,
-                                &authority,
+                                Some((&io, &authority)),
                                 &source,
                                 &role,
                                 "dependency.bin",

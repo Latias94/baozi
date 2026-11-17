@@ -79,7 +79,7 @@ of relying on ADR number, file date, or merge order.
 | Material/custom-attribute descriptors and bounded namespaced extensions | ADR 0023 | Canonical typed fields remain owned by their semantic ADRs. |
 | Per-field validation, stable digest, bounded preview, direct tests, and fuzz reachability | ADR 0026 | Broader portfolio/oracle policy remains under ADR 0005. |
 | glTF semantic ownership and private backend replacement boundary | ADR 0027 | General backend admission remains under ADR 0004. |
-| Format detection, shared stable primary input, direct-byte snapshot ownership, fresh session authority isolation, selection, and detection failure evidence | ADR 0029 | Direct bytes grant no dependency authority; general authorization remains under ADR 0010 and import finalization under ADR 0046. |
+| Format detection, shared stable primary input, direct-byte snapshot ownership, session-bound source isolation, selection, and detection failure evidence | ADR 0029 | Direct bytes retain no backend and grant no dependency authority; general authorization remains under ADR 0010 and import finalization under ADR 0046. |
 | Logical mesh, primitive topology, attribute domains, and their cardinality | ADR 0030 | Deformer semantics belong to ADR 0031. |
 | Skin, influence, morph, animation, and deformer semantics | ADR 0031 | Structural edit/remap behavior belongs to ADR 0032. |
 | Source-bound edit transactionality, entity/domain remaps, failure atomicity, and derived-data validity | ADR 0032 | Direct-operation policy and any future composition remain under ADR 0013; Core owns the source borrow and original operation together under ADR 0045. |

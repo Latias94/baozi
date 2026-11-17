@@ -4,10 +4,10 @@ use baozi::{
     AssetIo, AssetLength, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError,
     AssetPath, AssetReadError, AssetReader, AuthorityDomain, AuthorizedDependency,
     DependencyIdentity, DependencyPolicyError, DependencyReference, DependencyResolver,
-    DependencyRoleId, DependencyRoleIdError, FormatId, FormatOptionEnvelope,
-    FormatOptionEnvelopeError, FormatOptionSchemaId, FormatOptionSchemaIdError,
-    FormatOptionSchemaKey, ImportRequest, ImportRequestLayer, Importer, OpenedAsset,
-    OptionCompileLimits, OptionScopeLimits, RegistryBuildLimits,
+    DependencyRoleId, DependencyRoleIdError, DependencySourceIdentity, FormatId,
+    FormatOptionEnvelope, FormatOptionEnvelopeError, FormatOptionSchemaId,
+    FormatOptionSchemaIdError, FormatOptionSchemaKey, ImportRequest, ImportRequestLayer, Importer,
+    OpenedAsset, OptionCompileLimits, OptionScopeLimits, RegistryBuildLimits,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
@@ -315,6 +315,63 @@ fn missing_required_dependency_preserves_the_facade_io_error() {
         io.bytes_read.load(Ordering::Relaxed),
         MATERIAL_TRIANGLE.len()
     );
+}
+
+#[test]
+fn borrowed_required_dependency_preserves_the_facade_source_origin() {
+    let importer = required_dependency_fixture::importer();
+    let request = importer.default_plan().expect("default request compiles");
+    let source = AssetPath::new("models/triangle.obj").expect("valid source path");
+    let failure = request
+        .read_bytes(
+            source.clone(),
+            MATERIAL_TRIANGLE,
+            baozi::ImportOperationControl::default(),
+        )
+        .expect_err("a borrowed primary cannot authorize a required material library")
+        .into_operation_failure()
+        .expect("dependency denial retains the import failure");
+
+    assert_eq!(failure.source_identity(), &source);
+    let context = failure
+        .cause()
+        .dependency_context()
+        .expect("required dependency denial retains its source");
+    let origin: &DependencySourceIdentity = context.origin();
+    assert!(matches!(
+        origin,
+        DependencySourceIdentity::Borrowed { path } if path == &source
+    ));
+    assert_eq!(origin.path(), &source);
+    assert_eq!(origin.authority(), None);
+    assert_eq!(context.role().as_str(), "material-library");
+    assert_eq!(
+        context.requested_reference(),
+        Some("./materials/triangle.mtl")
+    );
+    assert_eq!(
+        context
+            .normalized_path()
+            .expect("normalized reference")
+            .as_str(),
+        "models/materials/triangle.mtl"
+    );
+    assert!(context.target_identity().is_none());
+    assert!(matches!(
+        failure.cause(),
+        baozi::ImportCause::Scope(abort)
+            if matches!(
+                abort.cause(),
+                baozi::ScopeAbortCause::DependencyPolicy(DependencyPolicyError::Denied { path })
+                    if path.as_str() == "models/materials/triangle.mtl"
+            )
+    ));
+    assert_eq!(failure.cause().owner(), baozi::CauseOwner::DependencyPolicy);
+    assert!(failure.optional_dependency_evidence().is_empty());
+    assert!(failure.loss_evidence().is_empty());
+    let display = failure.to_string();
+    assert!(display.contains(source.as_str()), "{display}");
+    assert!(display.contains("./materials/triangle.mtl"), "{display}");
 }
 
 // Only this private parser fixture uses the deliberate plugin tier. The consumer tests and

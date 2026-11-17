@@ -73,7 +73,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         })?;
         let id = resource_id(self, ordinal)?;
         let path = dependency.identity().path().as_str();
-        let collision = path == self.primary_source.as_str()
+        let collision = path == self.primary.source().as_str()
             || resources
                 .as_slice()
                 .iter()
@@ -108,7 +108,7 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     pub(crate) fn primary_resource_identity(
         &mut self,
     ) -> ParseResult<AuthoringResourceIdentity<'session>> {
-        resource_identity(self, Some(self.primary_source.as_str()), 0)
+        resource_identity(self, Some(self.primary.source().as_str()), 0)
     }
 }
 
@@ -221,13 +221,14 @@ mod tests {
                         ))
                     })
                     .unwrap();
+                let primary = context.primary.asset_backing().expect("asset fixture");
                 let snapshot = DependencySnapshot::new(
                     &FOREIGN_ISSUER,
-                    context.primary_io,
+                    primary.io,
                     0,
                     DependencySnapshotIdentity::new(
                         DependencyIdentity::new(
-                            context.primary_authority.clone(),
+                            primary.authority.clone(),
                             AssetPath::new("foreign.bin").unwrap(),
                         ),
                         None,

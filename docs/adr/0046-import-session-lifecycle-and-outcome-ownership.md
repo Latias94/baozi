@@ -106,8 +106,27 @@ Direct-byte input grants no secondary asset authority; asset and resolver method
 stable snapshot rules of ADRs 0010 and 0029.
 
 Direct-byte execution borrows its immutable caller slice for the synchronous session. File input
-owns the acquired buffer. Both lend one stable primary view through detection, parsing and
-input hashing; terminal reports and canonical output retain no borrow of either session view.
+owns the acquired buffer. One bound primary value contains the actual Asset or Borrowed
+backing and its snapshot, instead of independently supplied IO, authority and byte fields.
+Both lend one coherent primary view through the same detection, parsing and Scene submission
+path; terminal reports and canonical output retain no borrow of either session view.
+Borrowed input creates no backend provider or AuthorityDomain. Actual asset input retains
+its frozen backend identity, hard limit and opened-object checks.
+
+The primary dependency origin contains its existing session issuer and Primary discriminant;
+the bound input supplies any real backend. Nested origins retain their actual acquired
+backend/cache index. Borrowed dependency requests keep poll, issuer/role/reference/graph
+admission, path limits and normalization before the shared policy-denial path. They never
+enter resolver authorization, target cache lookup or backend open. Required and optional
+failure handling retain their original ordering and eligibility.
+
+Required failure evidence exposes `DependencySourceIdentity::Asset` or
+`DependencySourceIdentity::Borrowed { path }` through `DependencyFailureContext::origin()`.
+Authority access is optional for this declaring-source identity. Actual targets and
+dependency snapshots retain nonoptional backend-qualified identities. A borrowed caller
+label is session-local evidence, without an invented persistent backend identity.
+Diagnostic sources preserve an actual asset domain or borrow the existing session issuer;
+text reconstruction retains that distinction without allocating a replacement identity.
 
 Input, entity, live-byte, evidence-byte and work limits govern the actual execution. Completed
 Scenes and reports inherit no import quota, and later edits use their own invocation limits.

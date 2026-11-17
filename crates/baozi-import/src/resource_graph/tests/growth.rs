@@ -9,7 +9,7 @@ fn graph_work(exec: &ImportRootExecution<'_, '_>) -> u64 {
 
 #[test]
 fn graph_lookup_uses_the_detector_and_parser_work_allowance() {
-    for maximum in [5, 4] {
+    for (maximum, asset_primary) in [(5, true), (4, true), (5, false), (4, false)] {
         let limits = ResourceLimits {
             max_work_units: maximum,
             ..ResourceLimits::default()
@@ -26,9 +26,10 @@ fn graph_lookup_uses_the_detector_and_parser_work_allowance() {
                 .unwrap();
             exec.charge_attempted(ImportDimension::WorkUnits, 2)
                 .unwrap();
-            let result = graph.find_node(exec, &identity, (&authority, &path));
+            let primary_binding = asset_primary.then_some((&authority, &path));
+            let result = graph.find_node(exec, &identity, primary_binding);
             if maximum == 5 {
-                assert_eq!(result.unwrap(), Some(0));
+                assert_eq!(result.unwrap(), asset_primary.then_some(0));
             } else {
                 assert!(matches!(
                     result,
@@ -63,7 +64,7 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let primary_path = AssetPath::new("main.bin").unwrap();
-            let primary_binding = (&authority, &primary_path);
+            let primary_binding = Some((&authority, &primary_path));
             let role = DependencyRoleId::new("test.resource").unwrap();
             let mut graph = ResourceGraph::new(&limits);
             graph
@@ -261,7 +262,7 @@ fn indexed_node_lookup_requires_an_available_bound_exact_identity() {
         let authority = AuthorityDomain::new();
         let other_authority = AuthorityDomain::new();
         let primary_path = AssetPath::new("main.bin").unwrap();
-        let primary_binding = (&authority, &primary_path);
+        let primary_binding = Some((&authority, &primary_path));
         let role = DependencyRoleId::new("test.resource").unwrap();
         let mut graph = ResourceGraph::new(&limits);
         graph
@@ -373,7 +374,7 @@ fn abandoned_cache_slot_reuse_binds_only_the_new_available_identity() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let primary_path = AssetPath::new("main.bin").unwrap();
-        let primary_binding = (&authority, &primary_path);
+        let primary_binding = Some((&authority, &primary_path));
         let role = DependencyRoleId::new("test.resource").unwrap();
         let mut graph = ResourceGraph::new(&limits);
         graph

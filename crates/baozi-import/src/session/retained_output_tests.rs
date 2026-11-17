@@ -11,6 +11,7 @@ use crate::{
     RegistryBuildScope, RegistryBuilder, SourceScopeDisposition, SourceScopeEntityKind,
     SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
+use baozi_io::AuthorityDomain;
 use baozi_operation::{CancellationOrigin, CancellationToken, ProgressDecision};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -264,7 +265,7 @@ fn replacing_an_accounted_error_releases_its_detail_before_terminal_publication(
             .with_root_execution(|exec| {
                 crate::DependencyFailureContext::try_capture(
                     exec,
-                    &AuthorityDomain::new(),
+                    Some(&AuthorityDomain::new()),
                     &path,
                     &role(),
                     "missing.bin",

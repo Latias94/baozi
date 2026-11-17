@@ -56,7 +56,7 @@ The session is created before binding the source. Public logical source identity
 - An IO-backed request performs one ADR 0010-authorized open, enforces the primary byte limit while
   reading, and stores the first immutable snapshot or terminal acquisition failure.
 - A direct-byte request admits the logical input size under ADR 0047 and keeps the caller's shared
-  slice borrow through detection, parsing and input hashing. The caller allocation is not
+  slice borrow through detection, parsing and Scene submission. The caller allocation is not
   Baozi-owned live storage and needs no physical reservation. PrimaryBytes and TotalAssetBytes
   attempted/consumed evidence still records the complete admitted input; physical-open evidence
   is zero. Canonical Scene data, report evidence and retained image bytes own their output.
@@ -64,10 +64,13 @@ The session is created before binding the source. Public logical source identity
 Both paths expose the same snapshot contract to detection and parsing. The snapshot is never copied
 into a second detection buffer or reacquired for parsing.
 
-Each direct-byte session creates a fresh opaque authority domain for capability and cache isolation.
-That domain is not derived from the caller's public source label, is not serialized, and never enters
-public provenance. Reusing a source label therefore grants no cache or dependency authority and does
-not prove byte equality; ADR 0036 content evidence remains separate.
+One bound primary value distinguishes actual asset backing from a borrowed slice.
+Asset backing retains the real IO, frozen domain, acquired snapshot and backend cap;
+borrowed input creates no provider or authority domain. Primary origins and borrowed
+diagnostic sources use the session's existing issuer. Reusing a caller label and slice
+does not make capabilities interchangeable across sessions or grant a cache identity.
+Borrowed failure origins retain the caller label, without claiming persistent byte
+identity; ADR 0036 content evidence remains separate.
 
 Direct bytes grant no dependency authority. That entry path is unconditionally ADR 0010 `Deny` and
 cannot be overridden; every sidecar request is rejected before backend IO. A caller that needs
@@ -233,7 +236,7 @@ Negative:
 | Wrong extension hides valid content | High | Require actual strong confirmation; weak/negative hints continue content fallback. Parsing always validates the selected source. |
 | Forced format becomes a validation bypass | High | Forced selection changes only routing; all parse, budget, and validation gates remain. |
 | Detector panic aborts the process | High | Catch unwind where available; document abort/hostile extension need for process isolation. |
-| Direct bytes gain ambient sidecar access | Critical | Give each session a fresh opaque authority domain and deny dependencies unless the caller chooses an explicit IO/bundle entry path. |
+| Direct bytes gain ambient sidecar access | Critical | Keep borrowed input without a backend; preserve issuer/role/reference/path admission followed by policy denial. Explicit IO/bundle reads retain real resolver authorization. |
 
 ## Acceptance Criteria
 
@@ -242,7 +245,7 @@ Negative:
 | IO-backed snapshot | Instrumented mutable IO observes one physical primary open and one logical acquisition; detector and parser share one backing allocation. |
 | Direct-byte snapshot | Detector and parser observe the original caller slice; no input copy or escaped caller borrow exists. |
 | Direct-byte evidence | Physical-open attempted and consumed are both zero; logical primary/total byte admission precedes input processing, and borrowed input creates no physical live charge. |
-| Direct-byte authority | Reused public source labels do not reuse the fresh session authority domain; dependency requests perform no backend open and required dependencies fail. |
+| Direct-byte source isolation | Reused labels/slices retain distinct existing session issuers; no fabricated backend domain is created. Dependency requests perform no backend open and required dependencies fail. |
 | Probe boundaries | Zero, below, exact, and above probe limits distinguish `Inconclusive` from `NoMatch`. |
 | Order independence | Every registration permutation yields identical selection/ambiguity and actual cohort call evidence. |
 | Fault aggregation | Called faults remain evidence; uncalled faults are not fabricated. Content fallback retains strongest-match and no-clean-unsupported rules. |

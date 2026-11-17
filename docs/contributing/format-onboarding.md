@@ -73,6 +73,11 @@ the public parser interface.
 - Use `ParseContext::dependency` and the snapshot's origin for every sidecar. Format crates
   receive no raw `AssetIo` or unrestricted path authority. Resolve nested references from the
   resource that declared them, and reuse the host's immutable dependency snapshots.
+- A direct `read_bytes` source has no backend and denies external dependencies after ordinary
+  reference/path admission. Optional omission still needs the descriptor's Optional role and
+  explicit loss permission. Required failure origins distinguish Asset from Borrowed through
+  `DependencySourceIdentity`; authority access is optional for that origin, while actual
+  dependency targets and acquired snapshots retain their real backend identities.
 - The host records acquired resources and each original dependency request in `ImportResources`.
   Formats supply real origins, references and source locators; they construct no resource transcript,
   replay proof or aggregate graph digest. Report-local resource IDs are separate from Scene/source

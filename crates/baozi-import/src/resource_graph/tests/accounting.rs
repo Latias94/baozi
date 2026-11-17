@@ -14,7 +14,7 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
         ))
         .unwrap();
         let authority = AuthorityDomain::new();
-        let primary_binding = (&authority, &source);
+        let primary_binding = Some((&authority, &source));
         let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &source, b"immutable-primary".len())
@@ -159,7 +159,7 @@ fn denied_output_capacity_does_not_consume_observation_payloads() {
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let primary_path = AssetPath::new("primary.bin").unwrap();
-            let primary_binding = (&authority, &primary_path);
+            let primary_binding = Some((&authority, &primary_path));
             let mut graph = ResourceGraph::new(&limits);
             graph
                 .bind_primary(exec, &primary_path, b"primary".len())
@@ -263,7 +263,7 @@ fn incomplete_request_does_not_consume_observation_payloads() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let primary_path = AssetPath::new("primary.bin").unwrap();
-        let primary_binding = (&authority, &primary_path);
+        let primary_binding = Some((&authority, &primary_path));
         let mut graph = ResourceGraph::new(&limits);
         graph
             .bind_primary(exec, &primary_path, b"primary".len())
@@ -470,7 +470,7 @@ fn pending_depth_updates_retain_only_their_own_scratch_capacity() {
             .live_bytes();
         let (mut graph, (authority, primary_path), role, target, source) =
             shared_depth_prefix(exec, 3);
-        let primary_binding = (&authority, &primary_path);
+        let primary_binding = Some((&authority, &primary_path));
         let mut pending = graph
             .begin_relation(
                 exec,
@@ -510,6 +510,48 @@ fn pending_depth_updates_retain_only_their_own_scratch_capacity() {
                 .live_bytes(),
             startup
         );
+    });
+}
+
+#[test]
+fn borrowed_primary_does_not_bypass_target_node_admission() {
+    let limits = ResourceLimits {
+        max_resource_graph_nodes: 1,
+        ..ResourceLimits::default()
+    };
+    with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+        let path = AssetPath::new("primary.bin").unwrap();
+        let authority = AuthorityDomain::new();
+        let identity = dependency_identity(&authority, path.as_str());
+        let role = DependencyRoleId::new("test.resource").unwrap();
+        let mut graph = ResourceGraph::new(&limits);
+        graph.bind_primary(exec, &path, b"primary".len()).unwrap();
+        let mut pending = graph
+            .begin_relation(
+                exec,
+                0,
+                &role,
+                DependencyRequirement::Required,
+                path.as_str(),
+            )
+            .unwrap();
+
+        assert!(matches!(
+            graph.prepare_target(exec, &mut pending, &identity, None),
+            Err(ResourceGraphError::Limit {
+                resource: "max_resource_graph_nodes",
+                limit: 1,
+            })
+        ));
+        assert!(pending.target.is_none());
+        assert_eq!(graph.source_for_primary().unwrap(), 0);
+        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(graph.relation_count, 0);
+        let nodes = exec
+            .dimension_state(ImportDimension::ResourceGraphNodes)
+            .unwrap();
+        assert_eq!(nodes.attempted(), 1);
+        assert_eq!(nodes.consumed(), 1);
     });
 }
 

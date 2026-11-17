@@ -18,6 +18,7 @@ use crate::outcome::{
     ImportInitializationError, ImportPhase, ImportPhaseEvidence, ImportReport, ImportReportParts,
     ImportResult, ImportRunError,
 };
+use crate::primary::{BoundPrimary, PrimaryInput};
 use crate::registry::{ParseInvocationError, RegistryEntry};
 use crate::request::ImportPlan;
 use crate::resource_graph::{ImportResources, ResourceGraph};
@@ -32,10 +33,7 @@ use crate::store::{
     ImportStoreTerminalOutcome, finish_scene, try_import_store_plan,
 };
 use baozi_core::FormatId;
-use baozi_io::{
-    __semantic_identity::same_authority_resolver_v1, AssetIo, AssetOpenError, AssetOpenErrorKind,
-    AssetOpenStage, AssetPath, AuthorityDomain, OpenedAsset,
-};
+use baozi_io::{__semantic_identity::same_authority_resolver_v1, AssetIo, AssetPath};
 use baozi_operation::ControlCause;
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -78,10 +76,9 @@ pub fn import_asset(
 ) -> ImportResult<ImportReport> {
     run_import_session(
         request,
-        io,
         source,
+        PrimaryInput::Asset(io),
         ResolverBinding::registered(same_authority_resolver_v1()),
-        None,
         control,
         try_import_store_plan(request.limits()),
     )
@@ -101,10 +98,9 @@ pub fn import_asset_with_resolver(
 ) -> ImportResult<ImportReport> {
     run_import_session(
         request,
-        io,
         source,
+        PrimaryInput::Asset(io),
         ResolverBinding::custom(resolver),
-        None,
         control,
         try_import_store_plan(request.limits()),
     )
@@ -126,13 +122,11 @@ pub fn import_bytes(
     control: ImportOperationControl,
 ) -> ImportResult<ImportReport> {
     let plan = try_import_store_plan(request.limits());
-    let primary_io = DirectBytesAuthority::new();
     run_import_session(
         request,
-        &primary_io,
         source,
+        PrimaryInput::Borrowed(bytes),
         ResolverBinding::custom(&DenyDependencies),
-        Some(bytes),
         control,
         plan,
     )
@@ -154,12 +148,11 @@ fn prepare_import_entry(
     clippy::result_large_err,
     reason = "the outer frame retains the complete owned import evidence through body cleanup"
 )]
-fn run_import_session(
-    request: &ImportPlan,
-    primary_io: &dyn AssetIo,
+fn run_import_session<'io, 'input>(
+    request: &'io ImportPlan,
     source: AssetPath,
-    resolver: ResolverBinding<'_>,
-    bytes: Option<&[u8]>,
+    input: PrimaryInput<'io, 'input>,
+    resolver: ResolverBinding<'io>,
     control: ImportOperationControl,
     plan: Result<ImportStorePlan, ImportStorePlanError>,
 ) -> ImportResult<ImportReport> {
@@ -171,11 +164,8 @@ fn run_import_session(
     let finish = {
         #[cfg(feature = "tracing")]
         let _span = tracing::info_span!("baozi.import").entered();
-        let mut session = ImportSession::new(request, primary_io, resolver, &mut data, store);
-        let execution = match bytes {
-            Some(bytes) => session.execute_bytes(bytes),
-            None => session.execute(),
-        };
+        let mut session = ImportSession::new(request, resolver, &mut data, store);
+        let execution = session.execute(input);
         let (store, outcome) = session.stage(execution);
         store.into_finish(outcome)
     };
@@ -206,62 +196,14 @@ fn run_import_session(
     }
 }
 
-struct DirectBytesAuthority {
-    domain: AuthorityDomain,
-}
-
-impl DirectBytesAuthority {
-    fn new() -> Self {
-        Self {
-            domain: AuthorityDomain::new(),
-        }
-    }
-}
-
-impl AssetIo for DirectBytesAuthority {
-    fn authority_domain(&self) -> AuthorityDomain {
-        self.domain.clone()
-    }
-
-    fn open_work_bound(
-        &self,
-        _path: &AssetPath,
-    ) -> Result<std::num::NonZeroU64, baozi_io::AssetOpenWorkError> {
-        // Direct bytes have no backend-open entry point, even for failed requests.
-        Err(baozi_io::AssetOpenWorkError::Unbounded)
-    }
-
-    fn open(&self, _path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
-        Err(AssetOpenError::new(
-            AssetOpenStage::Open,
-            AssetOpenErrorKind::CapabilityUnavailable,
-        ))
-    }
-}
-
-enum PrimarySnapshot<'input> {
-    Borrowed(&'input [u8]),
-    Acquired(AccountedVec<u8>),
-}
-
-impl PrimarySnapshot<'_> {
-    fn as_slice(&self) -> &[u8] {
-        match self {
-            Self::Borrowed(bytes) => bytes,
-            Self::Acquired(bytes) => bytes,
-        }
-    }
-}
-
 struct ImportSession<'a, 'input, 'session> {
     request: &'a ImportPlan,
-    primary_io: &'a dyn AssetIo,
     resolver: ResolverBinding<'a>,
-    data: &'session mut ImportSessionData<'input>,
+    data: &'session mut ImportSessionData<'a, 'input>,
     store: ImportStoreSessionOwner,
 }
 
-struct ImportSessionData<'input> {
+struct ImportSessionData<'io, 'input> {
     source: AssetPath,
     dependency_origin_issuer: DependencyOriginIssuer,
     diagnostics: Option<RefCell<DiagnosticSink>>,
@@ -270,9 +212,7 @@ struct ImportSessionData<'input> {
     loss_evidence: RefCell<AccountedVec<ImportLossEvidence>>,
     source_scope_record: RefCell<Option<SourceScopeRecord>>,
     terminal: RefCell<Option<ScopeAbortCause>>,
-    primary_authority: Option<AuthorityDomain>,
-    primary_backend_hard_limit: Option<u64>,
-    primary_snapshot: Option<PrimarySnapshot<'input>>,
+    primary: Option<BoundPrimary<'io, 'input>>,
     format_failure_storage: RefCell<FailureEvidenceStorage>,
     selected: Option<RegistryEntry>,
     effective_limits: Option<ResourceLimits>,
@@ -297,7 +237,7 @@ enum ImportSessionStaging {
     },
 }
 
-impl ImportSessionData<'_> {
+impl ImportSessionData<'_, '_> {
     fn new(request: &ImportPlan, source: AssetPath) -> Self {
         Self {
             source,
@@ -313,9 +253,7 @@ impl ImportSessionData<'_> {
             loss_evidence: RefCell::new(AccountedVec::new()),
             source_scope_record: RefCell::new(None),
             terminal: RefCell::new(None),
-            primary_authority: None,
-            primary_backend_hard_limit: None,
-            primary_snapshot: None,
+            primary: None,
             format_failure_storage: RefCell::new(FailureEvidenceStorage::default()),
             selected: None,
             effective_limits: None,
@@ -330,14 +268,12 @@ impl ImportSessionData<'_> {
 impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
     fn new(
         request: &'a ImportPlan,
-        primary_io: &'a dyn AssetIo,
         resolver: ResolverBinding<'a>,
-        data: &'session mut ImportSessionData<'input>,
+        data: &'session mut ImportSessionData<'a, 'input>,
         store: ImportStoreSessionOwner,
     ) -> Self {
         Self {
             request,
-            primary_io,
             resolver,
             data,
             store,
@@ -352,23 +288,20 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         (self.store, outcome)
     }
 
-    fn execute(&mut self) -> Result<(), ImportCause> {
-        self.bind_primary()?;
+    fn execute(&mut self, input: PrimaryInput<'a, 'input>) -> Result<(), ImportCause> {
+        match input {
+            PrimaryInput::Asset(io) => self.bind_primary(io)?,
+            PrimaryInput::Borrowed(bytes) => self.bind_primary_bytes(bytes)?,
+        }
         self.select_format()?;
         self.parse_selected()
     }
 
-    fn execute_bytes(&mut self, bytes: &'input [u8]) -> Result<(), ImportCause> {
-        self.bind_primary_bytes(bytes)?;
-        self.select_format()?;
-        self.parse_selected()
-    }
-
-    fn bind_primary(&mut self) -> Result<(), ImportCause> {
+    fn bind_primary(&mut self, io: &'a dyn AssetIo) -> Result<(), ImportCause> {
         self.poll_boundary()?;
         self.charge_open_attempt()?;
-        let expected_domain = catch_unwind(AssertUnwindSafe(|| self.primary_io.authority_domain()))
-            .map_err(|payload| {
+        let expected_domain =
+            catch_unwind(AssertUnwindSafe(|| io.authority_domain())).map_err(|payload| {
                 discard_untrusted_panic_payload(payload);
                 ImportCause::TrustedExtension {
                     boundary: TrustedExtensionBoundary::AssetIo,
@@ -376,18 +309,13 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 }
             })?;
         let (opened, backend_hard_limit) = self.store.with_root_execution(|exec| {
-            let opened = open_asset(
-                exec,
-                self.primary_io,
-                &self.data.source,
-                AssetOpenContext::Primary,
-            )
-            .map_err(|cause| match cause {
-                ScopeAbortCause::TrustedExtension { boundary, code } => {
-                    ImportCause::TrustedExtension { boundary, code }
-                }
-                cause => Self::scope_cause(cause),
-            })?;
+            let opened = open_asset(exec, io, &self.data.source, AssetOpenContext::Primary)
+                .map_err(|cause| match cause {
+                    ScopeAbortCause::TrustedExtension { boundary, code } => {
+                        ImportCause::TrustedExtension { boundary, code }
+                    }
+                    cause => Self::scope_cause(cause),
+                })?;
             if !opened
                 .asset()
                 .matches_identity(&expected_domain, &self.data.source)
@@ -426,25 +354,18 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                     .map_err(|cause| cause.into_scope_cause())
             })
             .map_err(Self::scope_cause)?;
-        self.data.primary_authority = Some(expected_domain);
-        self.data.primary_backend_hard_limit = backend_hard_limit;
-        self.data.primary_snapshot = Some(PrimarySnapshot::Acquired(snapshot));
+        self.data.primary = Some(BoundPrimary::Asset {
+            io,
+            authority: expected_domain,
+            snapshot,
+            backend_hard_limit,
+        });
         self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::PrimaryBound);
         Ok(())
     }
 
     fn bind_primary_bytes(&mut self, bytes: &'input [u8]) -> Result<(), ImportCause> {
         self.poll_boundary()?;
-        let primary_authority =
-            catch_unwind(AssertUnwindSafe(|| self.primary_io.authority_domain())).map_err(
-                |payload| {
-                    discard_untrusted_panic_payload(payload);
-                    ImportCause::TrustedExtension {
-                        boundary: TrustedExtensionBoundary::AssetIo,
-                        code: "primary-authority-panicked",
-                    }
-                },
-            )?;
         let byte_count = u64::try_from(bytes.len()).map_err(|_| {
             Self::scope_cause(ScopeAbortCause::ResourceLimit {
                 resource: "asset-bytes",
@@ -478,14 +399,13 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                     .map_err(|cause| cause.into_scope_cause())
             })
             .map_err(Self::scope_cause)?;
-        self.data.primary_snapshot = Some(PrimarySnapshot::Borrowed(bytes));
+        self.data.primary = Some(BoundPrimary::Borrowed(bytes));
         self.report_boundary_progress(
             ImportProgressPhase::AcquirePrimary,
             ImportProgressUnit::Bytes,
             byte_count,
             Some(byte_count),
         )?;
-        self.data.primary_authority = Some(primary_authority);
         self.data.last_completed = ImportPhaseEvidence::new(ImportPhase::PrimaryBound);
         Ok(())
     }
@@ -507,10 +427,15 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                 code: "selected-limits-frozen-more-than-once",
             }));
         }
-        self.data.effective_limits = Some(self.request.limits().effective_for_selected_format(
-            entry.descriptor().text_profile(),
-            self.data.primary_backend_hard_limit,
-        ));
+        self.data.effective_limits = Some(
+            self.request.limits().effective_for_selected_format(
+                entry.descriptor().text_profile(),
+                self.data
+                    .primary
+                    .as_ref()
+                    .and_then(BoundPrimary::backend_hard_limit),
+            ),
+        );
         let tightening = {
             let effective_limits = self.data.effective_limits.as_ref().ok_or_else(|| {
                 Self::scope_cause(ScopeAbortCause::DescriptorContract {
@@ -545,25 +470,14 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
             })
         })?;
         let (parsed, latched) = {
+            let primary = self.data.primary.as_ref().ok_or_else(|| {
+                Self::scope_cause(ScopeAbortCause::DescriptorContract {
+                    code: "primary-snapshot-missing",
+                })
+            })?;
             let mut context = ParseContext::new(ParseContextParts {
                 entry: entry.clone(),
-                primary_io: self.primary_io,
-                primary_authority: self.data.primary_authority.as_ref().ok_or_else(|| {
-                    Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                        code: "primary-authority-missing",
-                    })
-                })?,
-                primary_source: &self.data.source,
-                primary_bytes: self
-                    .data
-                    .primary_snapshot
-                    .as_ref()
-                    .ok_or_else(|| {
-                        Self::scope_cause(ScopeAbortCause::DescriptorContract {
-                            code: "primary-snapshot-missing",
-                        })
-                    })?
-                    .as_slice(),
+                primary: primary.view(&self.data.source),
                 resolver: self.resolver,
                 dependency_origin_issuer: &self.data.dependency_origin_issuer,
                 conformance_policy: self.request.config().conformance_policy(),
@@ -688,7 +602,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
     }
 }
 
-impl ImportSessionData<'_> {
+impl ImportSessionData<'_, '_> {
     fn stage_execution(&mut self, execution: Result<(), ImportCause>) -> ImportParserOutcome {
         let staging = match execution.and_then(|()| self.stage_success()) {
             Ok(staging) => staging,
@@ -745,7 +659,7 @@ impl ImportSessionData<'_> {
     }
 
     fn release_transient_live(&mut self) {
-        drop(self.primary_snapshot.take());
+        drop(self.primary.take());
         drop(self.resource_graph.take());
     }
 
@@ -1032,6 +946,9 @@ mod tests {
         OptionCompileError, OptionCompileLimits, ParseResult, RegistryBuildLimits,
         RegistryBuildScope, RegistryBuilder, ResourceLimitsOverlay,
     };
+    use baozi_io::{
+        AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AuthorityDomain, OpenedAsset,
+    };
     use baozi_operation::{
         LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimitsError, ProgressDecision,
     };
@@ -1195,10 +1112,9 @@ mod tests {
                 catch_unwind(AssertUnwindSafe(|| {
                     run_import_session(
                         &request,
-                        &io,
                         source,
+                        PrimaryInput::Asset(&io),
                         ResolverBinding::custom(&DenyDependencies),
-                        None,
                         control,
                         Err(ImportStorePlanError::LedgerLimits(
                             LedgerLimitsError::Evidence { cause: injected },
@@ -1211,10 +1127,9 @@ mod tests {
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             run_import_session(
                 &request,
-                &io,
                 source,
+                PrimaryInput::Asset(&io),
                 ResolverBinding::custom(&DenyDependencies),
-                None,
                 control,
                 Err(ImportStorePlanError::LedgerLimits(
                     LedgerLimitsError::Evidence { cause: injected },
@@ -1268,7 +1183,6 @@ mod tests {
             ..ResourceLimits::default()
         };
         let request = initialization_test_request_with_limits(limits);
-        let io = DirectBytesAuthority::new();
         let mut payload = vec![
             0x5a;
             usize::try_from(LIVE_LIMIT + 1)
@@ -1288,7 +1202,6 @@ mod tests {
             let store = {
                 let mut session = ImportSession::new(
                     &request,
-                    &io,
                     ResolverBinding::custom(&DenyDependencies),
                     &mut data,
                     store,
@@ -1313,12 +1226,12 @@ mod tests {
                     .unwrap();
                 session.store
             };
-            let snapshot = data.primary_snapshot.as_ref().expect("bound primary input");
-            assert!(matches!(snapshot, PrimarySnapshot::Borrowed(_)));
-            assert!(std::ptr::eq(snapshot.as_slice(), payload.as_slice()));
+            let snapshot = data.primary.as_ref().expect("bound primary input");
+            assert!(matches!(snapshot, BoundPrimary::Borrowed(_)));
+            assert!(std::ptr::eq(snapshot.bytes(), payload.as_slice()));
             assert_eq!(data.last_completed.phase(), ImportPhase::PrimaryBound);
             data.release_transient_live();
-            assert!(data.primary_snapshot.is_none());
+            assert!(data.primary.is_none());
             store.into_finish(ImportParserOutcome::Rejected)
         };
         drop(finish);

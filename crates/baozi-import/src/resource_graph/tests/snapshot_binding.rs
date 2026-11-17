@@ -91,7 +91,7 @@ fn cancellation_before_first_dependency_publication_keeps_node_relation_and_cach
         with_store_body(limits.clone(), control, |exec| {
             let authority = AuthorityDomain::new();
             let path = AssetPath::new("primary.bin").unwrap();
-            let primary_binding = (&authority, &path);
+            let primary_binding = Some((&authority, &path));
             let identity = dependency_identity(&authority, "dependency.bin");
             let role = DependencyRoleId::new("test.resource").unwrap();
             let bytes = vec![41; 32 * 1024 + 17];
@@ -160,7 +160,7 @@ fn repeated_available_references_reuse_one_immutable_snapshot() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
-        let primary_binding = (&authority, &path);
+        let primary_binding = Some((&authority, &path));
         let identity = dependency_identity(&authority, "shared.bin");
         let role = DependencyRoleId::new("test.resource").unwrap();
         let bytes = vec![31; 2 * (16 * 1024) + 17];
@@ -238,12 +238,80 @@ fn repeated_available_references_reuse_one_immutable_snapshot() {
 }
 
 #[test]
+fn borrowed_primary_keeps_a_same_label_backend_target_separate() {
+    let limits = ResourceLimits {
+        max_resource_graph_nodes: 2,
+        ..ResourceLimits::default()
+    };
+    with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
+        let path = AssetPath::new("primary.bin").unwrap();
+        let authority = AuthorityDomain::new();
+        let identity = dependency_identity(&authority, path.as_str());
+        let role = DependencyRoleId::new("test.resource").unwrap();
+        let mut graph = ResourceGraph::new(&limits);
+        graph.bind_primary(exec, &path, b"primary".len()).unwrap();
+        let primary = graph.source_for_primary().unwrap();
+        assert_eq!(primary, 0);
+        assert_eq!(graph.find_node(exec, &identity, None).unwrap(), None);
+
+        let target = add_available(
+            &mut graph, exec, None, primary, &role, &identity, b"backend",
+        );
+        assert_eq!(target, 1);
+        assert_eq!(
+            graph.find_node(exec, &identity, None).unwrap(),
+            Some(target)
+        );
+        assert_eq!(
+            add_available(
+                &mut graph, exec, None, primary, &role, &identity, b"backend",
+            ),
+            target
+        );
+        let other_authority = AuthorityDomain::new();
+        let other_identity = dependency_identity(&other_authority, path.as_str());
+        assert_eq!(graph.find_node(exec, &other_identity, None).unwrap(), None);
+        let nodes = exec
+            .dimension_state(ImportDimension::ResourceGraphNodes)
+            .unwrap();
+        assert_eq!(nodes.attempted(), 2);
+        assert_eq!(nodes.consumed(), 2);
+        let relations = exec
+            .dimension_state(ImportDimension::ResourceGraphRelations)
+            .unwrap();
+        assert_eq!(relations.attempted(), 2);
+        assert_eq!(relations.consumed(), 2);
+        assert_eq!(graph.nodes[primary].depth, 0);
+        assert_eq!(graph.nodes[target].depth, 1);
+
+        graph.seal(exec).unwrap();
+        let observations = graph.take_resources().unwrap();
+        assert_eq!(observations.primary(), ResourceRecordId(0));
+        assert_eq!(observations.acquired().len(), 2);
+        assert_eq!(observations.requests().len(), 2);
+        for resource in observations.acquired() {
+            assert_eq!(resource.identity().value(), &path);
+            assert_eq!(resource.byte_length(), b"primary".len() as u64);
+        }
+        for request in observations.requests() {
+            assert_eq!(request.origin(), observations.primary());
+            assert!(matches!(
+                request.outcome(),
+                ResourceRequestOutcome::Available {
+                    target: ResourceRecordId(1),
+                }
+            ));
+        }
+    });
+}
+
+#[test]
 fn shared_snapshot_keeps_distinct_authority_qualified_cache_entries() {
     let limits = ResourceLimits::default();
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
-        let primary_binding = (&authority, &path);
+        let primary_binding = Some((&authority, &path));
         let identity = dependency_identity(&authority, "first.bin");
         let alias = dependency_identity(&authority, "alias.bin");
         let role = DependencyRoleId::new("test.resource").unwrap();
@@ -309,13 +377,28 @@ fn shared_snapshot_keeps_distinct_authority_qualified_cache_entries() {
 
 #[test]
 fn available_reference_rejects_cache_snapshot_and_existing_target_mismatches() {
-    for mismatch in ["index", "owner", "slice", "target", "length", "primary"] {
+    for mismatch in [
+        "index",
+        "owner",
+        "slice",
+        "target",
+        "length",
+        "primary",
+        "borrowed-primary",
+    ] {
         let limits = ResourceLimits::default();
         with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
             let authority = AuthorityDomain::new();
             let path = AssetPath::new("primary.bin").unwrap();
-            let primary_binding = (&authority, &path);
-            let identity = dependency_identity(&authority, "dependency.bin");
+            let primary_binding = (mismatch != "borrowed-primary").then_some((&authority, &path));
+            let identity = dependency_identity(
+                &authority,
+                if mismatch == "borrowed-primary" {
+                    path.as_str()
+                } else {
+                    "dependency.bin"
+                },
+            );
             let other_identity = dependency_identity(&authority, "other.bin");
             let role = DependencyRoleId::new("test.resource").unwrap();
             let mut graph = ResourceGraph::new(&limits);
@@ -353,7 +436,7 @@ fn available_reference_rejects_cache_snapshot_and_existing_target_mismatches() {
                     primary,
                     &role,
                     DependencyRequirement::Required,
-                    "dependency.bin",
+                    identity.path().as_str(),
                 )
                 .unwrap();
             graph
@@ -369,7 +452,7 @@ fn available_reference_rejects_cache_snapshot_and_existing_target_mismatches() {
                 "length" => {
                     graph.nodes[existing.unwrap().0].observation.byte_length += 1;
                 }
-                "primary" => {
+                "primary" | "borrowed-primary" => {
                     pending.target = Some(TargetAdmission::Existing {
                         index: primary,
                         depth_updates: AccountedVec::new(),
@@ -381,7 +464,9 @@ fn available_reference_rejects_cache_snapshot_and_existing_target_mismatches() {
                 "index" => (other_index, snapshot.bytes()),
                 "owner" => (cache_index, other_snapshot.bytes()),
                 "slice" => (cache_index, &snapshot.bytes()[..3]),
-                "target" | "length" | "primary" => (cache_index, snapshot.bytes()),
+                "target" | "length" | "primary" | "borrowed-primary" => {
+                    (cache_index, snapshot.bytes())
+                }
                 _ => unreachable!(),
             };
 
@@ -419,7 +504,7 @@ fn cached_snapshot_reuse_preserves_content_and_cycle_guards() {
     with_store_body(limits.clone(), ImportOperationControl::default(), |exec| {
         let authority = AuthorityDomain::new();
         let path = AssetPath::new("primary.bin").unwrap();
-        let primary_binding = (&authority, &path);
+        let primary_binding = Some((&authority, &path));
         let primary_identity =
             DependencyIdentity::new(authority.clone(), path.try_clone().unwrap());
         let identity = dependency_identity(&authority, "dependency.bin");

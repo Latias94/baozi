@@ -1,3 +1,4 @@
+use crate::dependency::DependencyOriginIssuer;
 use crate::error::ScopeAbortCause;
 use crate::format::discard_untrusted_panic_payload;
 use crate::ledger::ImportProgressPhase;
@@ -18,19 +19,36 @@ pub(crate) const MAX_DIAGNOSTIC_CODE_BYTES: usize = 96;
 
 /// A session-bound source capability used for authoritative byte locations.
 pub struct DiagnosticSource<'source> {
-    authority: AuthorityDomain,
+    identity: DiagnosticSourceIdentity<'source>,
     path: &'source AssetPath,
     bytes: &'source [u8],
 }
 
+enum DiagnosticSourceIdentity<'source> {
+    Asset(AuthorityDomain),
+    Borrowed(&'source DependencyOriginIssuer),
+}
+
 impl<'source> DiagnosticSource<'source> {
-    pub(crate) fn new(
+    pub(crate) fn from_asset(
         authority: AuthorityDomain,
         path: &'source AssetPath,
         bytes: &'source [u8],
     ) -> Self {
         Self {
-            authority,
+            identity: DiagnosticSourceIdentity::Asset(authority),
+            path,
+            bytes,
+        }
+    }
+
+    pub(crate) fn from_borrowed(
+        issuer: &'source DependencyOriginIssuer,
+        path: &'source AssetPath,
+        bytes: &'source [u8],
+    ) -> Self {
+        Self {
+            identity: DiagnosticSourceIdentity::Borrowed(issuer),
             path,
             bytes,
         }
@@ -44,8 +62,34 @@ impl<'source> DiagnosticSource<'source> {
         self.bytes
     }
 
-    pub(crate) fn authority(&self) -> &AuthorityDomain {
-        &self.authority
+    pub(crate) fn reborrow(&self) -> DiagnosticSource<'source> {
+        match &self.identity {
+            DiagnosticSourceIdentity::Asset(authority) => {
+                Self::from_asset(authority.clone(), self.path, self.bytes)
+            }
+            DiagnosticSourceIdentity::Borrowed(issuer) => {
+                Self::from_borrowed(issuer, self.path, self.bytes)
+            }
+        }
+    }
+
+    pub(crate) fn is_primary(
+        &self,
+        primary: crate::primary::PrimarySource<'_>,
+        issuer: &DependencyOriginIssuer,
+    ) -> bool {
+        let identity_matches = match (&self.identity, primary.asset_identity()) {
+            (DiagnosticSourceIdentity::Asset(authority), Some((primary_authority, _))) => {
+                authority == primary_authority
+            }
+            (DiagnosticSourceIdentity::Borrowed(source_issuer), None) => {
+                std::ptr::eq(*source_issuer, issuer)
+            }
+            _ => false,
+        };
+        identity_matches
+            && self.path == primary.source()
+            && std::ptr::eq(self.bytes, primary.bytes())
     }
 }
 

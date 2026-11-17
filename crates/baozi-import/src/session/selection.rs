@@ -20,18 +20,18 @@ use super::{ImportSessionData, ReadHint, reserve_retained_bytes, store_cause};
 
 pub(super) fn select(
     request: &ImportPlan,
-    data: &mut ImportSessionData<'_>,
+    data: &mut ImportSessionData<'_, '_>,
     store: &mut ImportStoreSessionOwner,
 ) -> Result<RegistryEntry, ImportCause> {
     let bytes = data
-        .primary_snapshot
+        .primary
         .as_ref()
         .ok_or_else(|| {
             scope_cause(ScopeAbortCause::DescriptorContract {
                 code: "primary-snapshot-missing",
             })
         })?
-        .as_slice();
+        .bytes();
     let probe_len = usize::try_from(request.config().detection_options().max_probe_bytes())
         .unwrap_or(usize::MAX)
         .min(bytes.len());
