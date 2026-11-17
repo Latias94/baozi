@@ -44,6 +44,13 @@ prices or removable savings. Defer the broader borrowed-candidate migration;
 locate earlier parsing/construction instead. A bounded current native attempt
 fails recording finalization and supplies no qualified new native data.
 
+The [current construction measurement](../reviews/2026-11-17-current-construction-cost.md)
+also passes 46 diagnostic calls/four normal controls. Within its own executable,
+STL1 head/geometry retention/tail/relations medians are 9.3545/7.4790/6.3960/2.0005
+microseconds; GLB32 geometry retention is 35.9580. The independent head/tail
+consumer audit finds no complete redundant stage. These are locating values,
+not ordinary prices or a reason to remove actual source/graph/relation duties.
+
 **Current unpublished-contract cleanup, 2026-11-17:** The user explicitly
 requires Baozi-owned prerelease contracts to remain v1. The
 [v1 execution plan](2026-11-17-unpublished-v1-contracts-plan.md) migrates current
