@@ -1,24 +1,20 @@
 use crate::detect::exact_binary_facets;
 use crate::error::{StlFailure, StlFailureCode};
-use crate::{FORMAT_ID, ascii, binary};
+use crate::{ascii, binary};
 use baozi_import::authoring::{
-    AlphaMode, AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeDomain,
-    AttributeSemantic, AuthoredTransform, AuthoringRange, Color, DeformationAuthoringBatch,
-    FormatId, GeometryAttributeAuthoring, GeometryAuthoringBatch, GeometryLogicalMeshAuthoring,
-    GeometryMeshInstanceAuthoring, GeometryPrimitiveAuthoring, GeometryTopologyAuthoring,
-    LogicalMeshLocalId, MaterialAuthoring, MaterialFactors, MaterialLocalId,
-    MetadataAuthoringBatch, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
-    ObservedResourceAuthoring, PbrMetallicRoughnessFactors, Presence, ProfileAuthoringBatch,
-    ProfileOwner, ResourceIdentity, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
-    SessionOpaqueReason, ShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
-    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
+    AlphaMode, AttributeDomain, AttributeSemantic, AuthoredTransform, AuthoringRange, Color,
+    GeometryAttributeAuthoring, GeometryLogicalMeshAuthoring, GeometryMeshInstanceAuthoring,
+    GeometryPrimitiveAuthoring, GeometryTopologyAuthoring, LogicalMeshLocalId, MaterialAuthoring,
+    MaterialFactors, MaterialLocalId, MetadataAuthoringBatch, NodeAuthoringNode, NodeLocalId,
+    PbrMetallicRoughnessFactors, Presence, ProfileAuthoringBatch, ProfileOwner,
+    ResourceIdentityLocalId, ShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
+    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, StaticSceneBuilder,
 };
 use baozi_import::{
     ImportWorkClass, MeteredString, MeteredVec, ParseContext, ParseFailure, ParseResult,
 };
 
 const MATERIAL_NAME: &str = "STL Default Material";
-const FALLBACK_RESOURCE_IDENTITY: &str = "session/stl-primary";
 
 pub(crate) struct ParsedMesh<'session> {
     pub source_ordinal: u64,
@@ -213,17 +209,7 @@ fn scene_from_one_mesh<'input>(
         node_id,
         LogicalMeshLocalId::new(0),
     )];
-    let scene_space = SceneSpace::UNKNOWN;
-    let spatial = SpatialAuthoringBatch::new(&scene_space, &[], &[]);
-    let node_batch = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
-    let appearance = AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials);
-    let (resource_identity, resource_stability) = profile_resource_identity(context)?;
-    let resources = [ObservedResourceAuthoring::session_opaque(
-        &resource_identity,
-        resource_stability,
-    )];
-    let format = FormatId::new(FORMAT_ID)
-        .map_err(|_| context.allocation_failure("stl-profile-format-id"))?;
+    let format = context.selected_format_id();
     let locator = SourceObjectLocator::indexed(SourceObjectKind::Mesh, mesh.source_ordinal);
     let source_identities = [SourceIdentityAuthoring::new(
         ResourceIdentityLocalId::new(0),
@@ -235,22 +221,16 @@ fn scene_from_one_mesh<'input>(
         SourceOriginAuthoring::new(ProfileOwner::LogicalMesh(0), source),
         SourceOriginAuthoring::new(ProfileOwner::Primitive(0), source),
     ];
-    let profile = ProfileAuthoringBatch::new(
-        &resources,
-        &source_identities,
-        MetadataAuthoringBatch::empty(),
-    )
-    .with_source_origins(&source_origins);
+    let profile =
+        ProfileAuthoringBatch::new(&[], &source_identities, MetadataAuthoringBatch::empty())
+            .with_source_origins(&source_origins);
     let mut submit = |attributes: &[GeometryAttributeAuthoring<'input>]| {
-        context.submit_complete(SceneAuthoringBatch::new(
-            spatial,
-            node_batch,
-            appearance,
-            GeometryAuthoringBatch::new(&logical_meshes, &primitives, attributes, &mesh_instances),
-            DeformationAuthoringBatch::empty(),
-            AnimationAuthoringBatch::empty(),
-            profile,
-        ))
+        context.submit(
+            StaticSceneBuilder::new(Presence::Present(&roots), &nodes)
+                .with_geometry(&logical_meshes, &primitives, attributes, &mesh_instances)
+                .with_appearance(&[], &[], &[], &[], &materials)
+                .with_profile(profile),
+        )
     };
     match mesh.colors {
         Some(colors) => submit(&[mesh.positions, mesh.normals, colors]),
@@ -353,24 +333,7 @@ fn scene_from_parsed_meshes<'session>(
         mesh_instances,
     } = authoring_tables(context, meshes)?;
 
-    let appearance = AppearanceAuthoringBatch::new(&[], &[], &[], &[], materials.as_slice());
-    let geometry = GeometryAuthoringBatch::new(
-        logical_meshes.as_slice(),
-        primitives.as_slice(),
-        attributes.as_slice(),
-        mesh_instances.as_slice(),
-    );
-    let node_batch = NodeAuthoringBatch::new(Presence::Present(roots.as_slice()), nodes.as_slice());
-    let scene_space = SceneSpace::UNKNOWN;
-    let spatial = SpatialAuthoringBatch::new(&scene_space, &[], &[]);
-    let animations = AnimationAuthoringBatch::empty();
-    let (resource_identity, resource_stability) = profile_resource_identity(context)?;
-    let resources = [ObservedResourceAuthoring::session_opaque(
-        &resource_identity,
-        resource_stability,
-    )];
-    let format = FormatId::new(FORMAT_ID)
-        .map_err(|_| context.allocation_failure("stl-profile-format-id"))?;
+    let format = context.selected_format_id();
     let mut locators = context.vec("stl-source-locators");
     for mesh in meshes {
         context.push(
@@ -398,32 +361,23 @@ fn scene_from_parsed_meshes<'session>(
         }
     }
     let profile = ProfileAuthoringBatch::new(
-        &resources,
+        &[],
         source_identities.as_slice(),
         MetadataAuthoringBatch::empty(),
     )
     .with_source_origins(source_origins.as_slice());
 
-    context.submit_complete(SceneAuthoringBatch::new(
-        spatial,
-        node_batch,
-        appearance,
-        geometry,
-        DeformationAuthoringBatch::empty(),
-        animations,
-        profile,
-    ))
-}
-
-fn profile_resource_identity(
-    context: &mut ParseContext<'_, '_>,
-) -> ParseResult<(ResourceIdentity, SessionOpaqueReason)> {
-    match ResourceIdentity::new(context.source().as_str()) {
-        Ok(identity) => Ok((identity, SessionOpaqueReason::CallerLabel)),
-        Err(_) => ResourceIdentity::new(FALLBACK_RESOURCE_IDENTITY)
-            .map(|identity| (identity, SessionOpaqueReason::SessionFallback))
-            .map_err(|_| context.allocation_failure("stl-profile-resource-identity")),
-    }
+    context.submit(
+        StaticSceneBuilder::new(Presence::Present(roots.as_slice()), nodes.as_slice())
+            .with_geometry(
+                logical_meshes.as_slice(),
+                primitives.as_slice(),
+                attributes.as_slice(),
+                mesh_instances.as_slice(),
+            )
+            .with_appearance(&[], &[], &[], &[], materials.as_slice())
+            .with_profile(profile),
+    )
 }
 
 fn profile_index(context: &ParseContext<'_, '_>, index: usize) -> Result<u32, ParseFailure> {

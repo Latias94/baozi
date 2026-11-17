@@ -55,6 +55,7 @@ enum Input {
     InvalidParent,
     Metadata,
     BulkDefault,
+    PrimarySource,
     FineProfile,
     InvalidSourceOrigin,
     FullPrimaryProfile,
@@ -303,6 +304,25 @@ impl Format for CustomImporter {
                 AnimationAuthoringBatch::empty(),
                 ProfileAuthoringBatch::empty(),
             ));
+        }
+        if matches!(self.input, Input::PrimarySource) {
+            let format = scope.selected_format_id();
+            let locator = SourceObjectLocator::indexed(SourceObjectKind::Primitive, 17);
+            let sources = [SourceIdentityAuthoring::new(
+                ResourceIdentityLocalId::new(0),
+                &format,
+                &locator,
+            )];
+            let origins = [SourceOriginAuthoring::new(
+                ProfileOwner::Primitive(0),
+                SourceIdentityLocalId::new(0),
+            )];
+            return scope.submit(
+                builder.with_profile(
+                    ProfileAuthoringBatch::new(&[], &sources, MetadataAuthoringBatch::empty())
+                        .with_source_origins(&origins),
+                ),
+            );
         }
         if matches!(self.input, Input::FineProfile) {
             let (identity, reason) = match ResourceIdentity::new(scope.source().as_str()) {
@@ -634,6 +654,62 @@ fn primary_document_resource_references_use_the_session_snapshot() {
             .unwrap()
             .is_none()
     );
+}
+
+#[test]
+fn source_only_profiles_use_primary_completion_without_invented_origins() {
+    for (path, identity, reason) in [
+        (PATH, PATH, SessionOpaqueReason::CallerLabel),
+        (
+            "models/triangle#variant.static",
+            "session/resource/0",
+            SessionOpaqueReason::Generated,
+        ),
+        (
+            "session/resource/fixture.static",
+            "session/resource/0",
+            SessionOpaqueReason::Generated,
+        ),
+    ] {
+        let report = import_with(
+            Input::PrimarySource,
+            path,
+            SOURCE,
+            ResourceLimitsOverlay::default(),
+        )
+        .unwrap();
+        let scene = report.scene();
+        assert_eq!(scene.profile_resource_count(), 1);
+        assert_eq!(scene.source_identity_count(), 1);
+        assert_eq!(scene.image_count(), 0);
+        let source = scene.source_identities().next().unwrap();
+        assert_eq!(source.index(), 0);
+        assert_eq!(source.resource().index(), 0);
+        assert_eq!(source.resource().identity(), identity);
+        assert_eq!(
+            source.resource().stability(),
+            baozi_core::ProfileResourceStabilityRef::SessionOpaque(reason)
+        );
+        assert_eq!(source.format(), FORMAT);
+        assert_eq!(
+            source.locator(),
+            baozi_core::SourceObjectLocatorRef::Indexed {
+                kind: SourceObjectKind::Primitive,
+                index: 17,
+            }
+        );
+        let mesh = scene.meshes().next().unwrap();
+        let primitive = mesh.primitives().next().unwrap();
+        assert_eq!(
+            scene.source_origin(primitive.metadata_owner()).unwrap(),
+            Some(source)
+        );
+        for owner in [scene.metadata_owner(), mesh.metadata_owner()] {
+            assert!(scene.source_origin(owner).unwrap().is_none());
+        }
+        assert!(report.diagnostics().is_empty());
+        assert!(report.loss_evidence().is_empty());
+    }
 }
 
 #[test]

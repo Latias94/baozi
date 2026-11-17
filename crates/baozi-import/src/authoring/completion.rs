@@ -26,10 +26,23 @@ pub(crate) fn submit<E: Copy + FormatFailureEvidenceProducer>(
     }
 
     context.poll()?;
+    let primary = context.primary_resource_identity()?;
+    if acquired.is_empty() {
+        let resources = [ObservedResourceAuthoring::session_opaque(
+            &primary.value,
+            primary.reason,
+        )];
+        let snapshots = [ResourceSnapshotAuthoring::snapshotted(
+            context.primary_bytes(),
+        )];
+        let completed =
+            ProfileAuthoringBatch::new(&resources, profile.source_identities(), profile.metadata())
+                .with_source_origins(profile.source_origins())
+                .with_resource_snapshots(&snapshots);
+        return context.publish_scene(input.with_profile(completed));
+    }
     let mut resources = context.vec("scene-session-resources");
     let mut snapshots = context.vec("scene-session-resource-snapshots");
-    // Keep the primary identity alive through synchronous materialization.
-    let primary = context.primary_resource_identity()?;
     context.push(
         &mut resources,
         ObservedResourceAuthoring::session_opaque(&primary.value, primary.reason),

@@ -42,7 +42,7 @@ use crate::source_scope::{
 };
 use crate::store::{ImportStoreReservation, ImportStoreSessionOwner, scene_validation_limits};
 use baozi_core::__scene_integration::integration::SceneConstruction;
-use baozi_core::{OrderedMap, OrderedMapError};
+use baozi_core::{FormatId, OrderedMap, OrderedMapError};
 use baozi_io::{
     __semantic_identity::StableResourceIdentitySchema, AssetIo, AssetLength, AssetPath,
     AssetReadErrorKind, AuthorityDomain, OpenedAsset, PathError,
@@ -357,6 +357,11 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
 
     pub fn source(&self) -> &'session AssetPath {
         self.primary.source()
+    }
+
+    /// Returns the registered format identity selected for this parse invocation.
+    pub fn selected_format_id(&self) -> FormatId {
+        self.entry.format_id().clone()
     }
 
     pub const fn conformance_policy(&self) -> ConformancePolicy {

@@ -2,7 +2,8 @@ mod common;
 
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, MaterialAssignment,
-    PrimitiveRef, SceneProfileOwner, SourceObjectKind, SourceObjectLocatorRef,
+    PrimitiveRef, ProfileResourceStabilityRef, ProfileSessionOpaqueReason, SceneProfileOwner,
+    SourceObjectKind, SourceObjectLocatorRef,
 };
 use baozi_import::{DiagnosticSeverity, ResourceKind};
 use baozi_postprocess::{
@@ -72,33 +73,112 @@ fn assert_source_facets(primitive: PrimitiveRef<'_>) {
 #[test]
 fn coincident_ascii_and_binary_facets_retain_source_domains_and_exact_scalar_bits() {
     let binary = binary_stl(b"facet domains", &binary_facets());
-    for (source, bytes) in [
-        ("facets-ascii.stl", ASCII),
-        ("facets-binary.stl", binary.as_slice()),
+    let multiple_solids = [ASCII, ASCII].concat();
+    let long_label = format!("models/{}.stl", "long-name".repeat(64));
+    for (ordinary_label, bytes, source_ordinals) in [
+        ("facets-ascii.stl", ASCII, &[0_u64][..]),
+        (
+            "facets-multi-ascii.stl",
+            multiple_solids.as_slice(),
+            &[0, 1][..],
+        ),
+        ("facets-binary.stl", binary.as_slice(), &[0][..]),
     ] {
-        let report = import_bytes(source, bytes).unwrap();
-        assert!(report.diagnostics().is_empty());
-        assert!(report.loss_evidence().is_empty());
-        let scene = report.scene();
-        let mesh = scene.meshes().next().unwrap();
-        let primitive = mesh.primitives().next().unwrap();
-        assert_source_facets(primitive);
-        let origin = scene
-            .source_origin(mesh.metadata_owner())
-            .unwrap()
-            .expect("ASCII and binary meshes retain their actual source object");
-        assert_eq!(
-            scene.source_origin(primitive.metadata_owner()).unwrap(),
-            Some(origin)
-        );
-        assert_eq!(origin.resource().identity(), source);
-        assert_eq!(
-            origin.locator(),
-            SourceObjectLocatorRef::Indexed {
-                kind: SourceObjectKind::Mesh,
-                index: 0,
+        for (label, expected_identity, expected_reason) in [
+            (
+                ordinary_label,
+                ordinary_label,
+                ProfileSessionOpaqueReason::CallerLabel,
+            ),
+            (
+                "models/facets#variant.stl",
+                "session/resource/0",
+                ProfileSessionOpaqueReason::Generated,
+            ),
+            (
+                long_label.as_str(),
+                "session/resource/0",
+                ProfileSessionOpaqueReason::Generated,
+            ),
+            (
+                "session/resource/41.stl",
+                "session/resource/0",
+                ProfileSessionOpaqueReason::Generated,
+            ),
+        ] {
+            let report = import_bytes(label, bytes).unwrap();
+            assert!(report.diagnostics().is_empty());
+            assert!(report.loss_evidence().is_empty());
+            let scene = report.scene();
+            assert_eq!(scene.mesh_count(), source_ordinals.len());
+            assert_eq!(scene.primitive_count(), source_ordinals.len());
+            assert_eq!(scene.source_identity_count(), source_ordinals.len());
+            assert_eq!(scene.profile_resource_count(), 1);
+            let resource = scene.profile_resources().next().unwrap();
+            assert_eq!(resource.index(), 0);
+            assert_eq!(resource.identity(), expected_identity);
+            assert_eq!(
+                resource.stability(),
+                ProfileResourceStabilityRef::SessionOpaque(expected_reason)
+            );
+            for ((source_index, mesh), ordinal) in scene
+                .meshes()
+                .enumerate()
+                .zip(source_ordinals.iter().copied())
+            {
+                let primitive = mesh.primitives().next().unwrap();
+                assert_source_facets(primitive);
+                let origin = scene
+                    .source_origin(mesh.metadata_owner())
+                    .unwrap()
+                    .expect("ASCII and binary meshes retain their actual source object");
+                assert_eq!(
+                    scene.source_origin(primitive.metadata_owner()).unwrap(),
+                    Some(origin)
+                );
+                assert_eq!(scene.source_identities().nth(source_index), Some(origin));
+                assert_eq!(origin.index(), source_index);
+                assert_eq!(origin.resource().index(), 0);
+                assert_eq!(origin.resource().identity(), expected_identity);
+                assert_eq!(origin.format(), baozi_format_stl::FORMAT_ID);
+                assert_eq!(
+                    origin.locator(),
+                    SourceObjectLocatorRef::Indexed {
+                        kind: SourceObjectKind::Mesh,
+                        index: ordinal,
+                    }
+                );
+                for attribute in primitive.attributes() {
+                    assert!(
+                        scene
+                            .source_origin(attribute.metadata_owner())
+                            .unwrap()
+                            .is_none()
+                    );
+                }
             }
-        );
+            for owner in [
+                scene.metadata_owner(),
+                scene.materials().next().unwrap().metadata_owner(),
+            ]
+            .into_iter()
+            .chain(scene.nodes().map(|node| node.metadata_owner()))
+            .chain(
+                scene
+                    .mesh_instances()
+                    .map(|instance| instance.metadata_owner()),
+            ) {
+                assert!(scene.source_origin(owner).unwrap().is_none());
+            }
+            let observations = report.resources();
+            assert_eq!(observations.acquired().len(), 1);
+            let primary = observations
+                .resource(observations.primary())
+                .expect("the complete STL input remains an acquired primary resource");
+            assert_eq!(primary.kind(), ResourceKind::Primary);
+            assert_eq!(primary.identity().value().as_str(), label);
+            assert_eq!(primary.byte_length(), bytes.len() as u64);
+        }
     }
 }
 
@@ -153,6 +233,8 @@ fn omitted_empty_solids_do_not_renumber_later_source_solids() {
                 scene.source_origin(primitive.metadata_owner()).unwrap(),
                 Some(origin)
             );
+            assert_eq!(origin.index(), owner_index);
+            assert_eq!(origin.resource().index(), 0);
             assert_eq!(origin.resource().identity(), "solid-ordinals.stl");
             assert_eq!(origin.format(), baozi_format_stl::FORMAT_ID);
             assert_eq!(
@@ -188,10 +270,13 @@ fn omitted_empty_solids_do_not_renumber_later_source_solids() {
         ) {
             assert!(scene.source_origin(owner).unwrap().is_none());
         }
-        for (source, ordinal) in scene
+        for ((source_index, source), ordinal) in scene
             .source_identities()
+            .enumerate()
             .zip(source_ordinals.iter().copied())
         {
+            assert_eq!(source.index(), source_index);
+            assert_eq!(source.resource().index(), 0);
             assert_eq!(source.resource().identity(), "solid-ordinals.stl");
             assert_eq!(source.format(), baozi_format_stl::FORMAT_ID);
             assert_eq!(

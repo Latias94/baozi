@@ -20,6 +20,19 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent implementation — primary-only authoring, 2026-11-17:**
+The [host/STL migration](../reviews/2026-11-17-primary-only-authoring.md)
+uses the selected registered FormatId and the existing resource-completion
+policy, with fixed descriptors for no-dependency primary completion.
+Both STL routes remove manual resource identity/fallback/static format
+reconstruction and unrelated empty-domain assembly; fine origins remain
+format-owned. Host admission and generated-label policy are explicit.
+Import/STL565, strict affected checks, OBJ197,18docs, Assets145/one skip,
+Scene10, fuzz16/bins and fmt pass. Both reversed original32 comparisons
+pass all oracles with zero stable gains/regressions. No principal latency
+repair or new complete110/RSS/archive qualification is claimed; the parent
+goal and final-source acceptance remain open.
+
 **Subsequent bounded experiment — failure-helper cold annotations, 2026-11-17:**
 The [four-file/eight-attribute trial](../reviews/2026-11-17-failure-helper-cold.md)
 keeps all existing bodies/callers/control/causes unchanged. Independent local

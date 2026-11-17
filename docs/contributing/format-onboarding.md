@@ -119,6 +119,9 @@ the public parser interface.
   with a `StaticSceneBuilder`, or `submit_complete` with a `SceneAuthoringBatch`. Both use one
   completion path: absent deformation tables and actual resource snapshots come from the host;
   metadata, animation and optional direct declaration origins are supplied only when present.
+  Reuse `selected_format_id()` for declarations belonging to this registered parser. Source-only
+  profiles can leave resource/snapshot tables empty and refer to primary resource zero; completion
+  supplies its actual bytes and sanitized session label without inventing source declarations.
   No producer or host constructs all-owner provenance or a derivation graph. Return
   `ParseResult<()>`. The session retains the candidate and owns central validation, final control
   reconciliation and publication of `ValidatedScene` by consuming its original direct operation.

@@ -49,6 +49,32 @@ Status values: `Supported`, `Partial`, `ParsedLossy`, `IgnoredWithDiagnostic`, `
 - Texture color-space rules: not applicable.
 - Sidecar resolution: STL does not open sidecars; bytes imports remain self-contained.
 
+## Resource and Source Ownership
+
+Both STL authoring paths borrow the selected registered format identity from a local
+`ParseContext::selected_format_id()` value. They retain format-owned Mesh locators, source IDs,
+and direct LogicalMesh/Primitive origins, all associated with primary resource zero. No Document
+source or unrelated owner origin is synthesized.
+
+STL submits empty profile resource and snapshot tables through `StaticSceneBuilder` and
+`ParseContext::submit`. The existing host completion path supplies primary resource zero and
+its actual input-byte snapshot. The builder defaults to unknown space and absent spatial,
+deformation, and animation input. STL still owns its numerical sources, mesh tables, material
+factors, and optional Face color channel.
+
+Suitable logical labels retain their spelling with `CallerLabel` stability. Unsuitable or
+oversized labels use `session/resource/0` with `Generated` stability. The host reserves the
+`session/resource/` prefix, so caller labels in that namespace also use the generated primary
+ordinal. Identity allocation and live-byte admission failures remain terminal; fallback does
+not mask them. Admission can fail before an unsuitable label reaches fallback. This replaces
+STL's former `session/stl-primary` / `SessionFallback` policy. Explicit profile
+authoring may still supply `SessionFallback` rows under the existing contract;
+the shared reason enum and explicit-profile behavior are unchanged.
+
+`facet_domains.rs` covers ordinary, rejected, oversized, and reserved-prefix labels across
+single-solid ASCII, multiple-solid ASCII, and binary imports, preserving source IDs, resource
+zero, Mesh ordinals, exact facet scalars, and direct origins.
+
 ## Geometry and Normal Policy
 
 For `F` facets, the imported primitive has `3 * F` Vertex positions, `3 * F` Corners, and `F` Faces.
@@ -145,10 +171,13 @@ another complete solid block is accepted, so trailing garbage fails.
 - Binary STL has no decoded text surface or line index and consumes zero corresponding attempted,
   consumed, or live evidence, including when the binary header begins with `solid`.
 - A document with exactly one non-empty mesh submits fixed local authoring and source-profile
-  arrays through the shared batch interface. This includes binary STL and single-solid ASCII;
-  multiple retained ASCII solids use metered growable directories. The original solid ordinal
-  remains independent of dense Scene owner indices. Final retained fields and input declarations
-  keep their existing budgets; deleted temporary heap directories have no replacement charge.
+  arrays through the existing static Scene builder. This includes binary STL and single-solid
+  ASCII; multiple retained ASCII solids use metered growable directories. The original solid
+  ordinal remains independent of dense Scene owner indices. Primary-only host completion uses
+  fixed resource/snapshot descriptors and meters the temporary canonical identity through the
+  existing admission path. Its reported live-byte peak can include identity storage that STL
+  previously left unmetered; final retained fields and input declarations keep their existing
+  budgets.
 - ASCII qualification and forward boundary scanning poll control for every at-most4-KiB block.
   Checked UTF-8 conversion of an individual returned line has before/after checkpoints and the
   configured line-length bound. Owned solid-name copies use UTF-8-boundary-safe4-KiB chunks.
