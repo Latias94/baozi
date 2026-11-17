@@ -1959,6 +1959,8 @@ fn build_geometry_storage<'scope, 'bytes>(
     ctx.reserve(&mut logical_meshes, selected_mesh_count)?;
     let mut logical_mesh_ids = try_vec_filled(ctx, mesh_count, None, "gltf-logical-mesh-id-map")?;
     let mut bindings = accessor::BindingBuilder::new(ctx, active);
+    let mut primitives = ctx.vec("gltf-authoring-primitives");
+    let mut attributes = ctx.vec("gltf-authoring-attributes");
     for (mesh_ordinal, mesh) in gltf.meshes().enumerate() {
         poll_parser_loop(ctx, mesh_ordinal)?;
         let mesh_contracts = contracts
@@ -1992,8 +1994,8 @@ fn build_geometry_storage<'scope, 'bytes>(
                 "glTF geometry contract primitive count changed before materialization",
             ));
         }
-        let mut primitives = ctx.vec("gltf-authoring-primitives-per-logical-mesh");
         ctx.reserve(&mut primitives, primitive_count)?;
+        let primitive_offset = primitives.len();
         for (primitive_ordinal, primitive) in mesh.primitives().enumerate() {
             poll_parser_loop(ctx, primitive_ordinal)?;
             let contract = *mesh_contracts
@@ -2006,20 +2008,22 @@ fn build_geometry_storage<'scope, 'bytes>(
             primitives.try_push_reserved(build_primitive_authoring(
                 ctx,
                 buffers,
-                &mesh,
                 primitive,
                 contract,
                 appearance,
                 &mut bindings,
+                &mut attributes,
             )?)?;
         }
         logical_meshes.try_push_reserved(LogicalMeshStorage {
             name: owned_name(ctx, name, "gltf-normalized-mesh-name")?,
-            primitives,
+            primitives: primitive_offset..primitives.len(),
         })?;
     }
     Ok(GeometryStorage {
         logical_meshes,
+        primitives,
+        attributes,
         logical_mesh_ids,
         bindings: bindings.finish(),
     })
@@ -2028,11 +2032,11 @@ fn build_geometry_storage<'scope, 'bytes>(
 fn build_primitive_authoring<'scope, 'bytes>(
     ctx: &mut ParseContext<'scope, '_>,
     buffers: &'bytes [Option<BufferData<'_>>],
-    mesh: &crate::document::Mesh<'_>,
     primitive: crate::document::Primitive<'_>,
     contract: PrimitiveContract,
     appearance: &AppearanceStorage<'_>,
     bindings: &mut accessor::BindingBuilder<'scope, 'bytes>,
+    attributes: &mut MeteredVec<'scope, AttributeStorage>,
 ) -> Result<PrimitiveStorage<'scope>> {
     ctx.charge_batch([
         (ImportWorkClass::Primitives, 1),
@@ -2050,9 +2054,9 @@ fn build_primitive_authoring<'scope, 'bytes>(
         Semantic::Positions,
         contract.position_count,
     )?;
-    let mut attributes = ctx.vec("gltf-authoring-primitive-attributes");
+    let attribute_offset = attributes.len();
     ctx.push(
-        &mut attributes,
+        attributes,
         AttributeStorage {
             semantic: AttributeSemantic::Position,
             lanes: 3,
@@ -2069,7 +2073,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
             let source_origin = authoring_u32(ctx, source.index(), "gltf-source-accessor")?;
             let source = bindings.float(ctx, source, buffers, semantic, contract.position_count)?;
             ctx.push(
-                &mut attributes,
+                attributes,
                 AttributeStorage {
                     semantic: authored_semantic,
                     lanes,
@@ -2149,7 +2153,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
             _ => unreachable!("filtered supplementary attribute"),
         };
         ctx.push(
-            &mut attributes,
+            attributes,
             AttributeStorage {
                 semantic,
                 lanes,
@@ -2187,7 +2191,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
             "gltf.influence_weight_sum",
             format_args!(
                 "glTF mesh {} primitive {} has {} vertices with non-unit influence weights; values are preserved",
-                mesh.index(),
+                primitive.mesh,
                 primitive.index(),
                 influences.non_unit_rows,
             ),
@@ -2197,7 +2201,7 @@ fn build_primitive_authoring<'scope, 'bytes>(
         topology: contract.topology,
         indices,
         material_assignment,
-        attributes,
+        attributes: attribute_offset..attributes.len(),
         influence_offsets: influences.offsets,
         influences: influences.values,
     })

@@ -136,38 +136,102 @@ pub(super) fn submit<'session>(
         let mut primitives = ctx.vec("gltf-complete-batch-primitives");
         let mut attributes = ctx.vec("gltf-complete-batch-attributes");
         let mut has_influences = false;
-        let mut primitive_count = 0usize;
-        let mut attribute_count = 0usize;
-        for mesh_batch in geometry_storage
-            .logical_meshes
+        ctx.reserve(&mut logical_meshes, geometry_storage.logical_meshes.len())?;
+        ctx.reserve(&mut primitives, geometry_storage.primitives.len())?;
+        ctx.reserve(&mut attributes, geometry_storage.attributes.len())?;
+        for attribute_batch in geometry_storage
+            .attributes
             .as_slice()
             .chunks(super::GEOMETRY_POLL_INTERVAL)
         {
-            ctx.charge(ImportWorkClass::WorkUnits, to_u64(mesh_batch.len()))?;
-            for mesh in mesh_batch {
-                primitive_count = primitive_count
-                    .checked_add(mesh.primitives.len())
-                    .ok_or_else(|| ctx.allocation_failure("gltf-complete-batch-primitive-count"))?;
-                for primitive_batch in mesh
-                    .primitives
+            ctx.charge(ImportWorkClass::WorkUnits, to_u64(attribute_batch.len()))?;
+            for attribute in attribute_batch {
+                let source = geometry_storage
+                    .bindings
+                    .attributes
                     .as_slice()
-                    .chunks(super::GEOMETRY_POLL_INTERVAL)
-                {
-                    ctx.charge(ImportWorkClass::WorkUnits, to_u64(primitive_batch.len()))?;
-                    for primitive in primitive_batch {
-                        has_influences |= !primitive.influences.is_empty();
-                        attribute_count = attribute_count
-                            .checked_add(primitive.attributes.len())
-                            .ok_or_else(|| {
-                            ctx.allocation_failure("gltf-complete-batch-attribute-count")
-                        })?;
-                    }
+                    .get(attribute.source)
+                    .ok_or_else(|| {
+                        gltf_parse_error("glTF attribute binding table is incomplete")
+                    })?;
+                let mut authored = match source {
+                    AttributeSource::F32(source) => GeometryAttributeAuthoring::f32_source(
+                        attribute.semantic.clone(),
+                        AttributeDomain::Vertex,
+                        attribute.lanes,
+                        attribute.logical_count,
+                        source,
+                    ),
+                    AttributeSource::U32(source) => GeometryAttributeAuthoring::u32_source(
+                        attribute.semantic.clone(),
+                        AttributeDomain::Vertex,
+                        attribute.lanes,
+                        attribute.logical_count,
+                        source,
+                    ),
+                };
+                if let Some(source_origin) = attribute.source_origin {
+                    authored = authored.with_source_origin(SourceIdentityLocalId::new(
+                        selected_sources.source_index(
+                            ctx,
+                            origin_resource_count,
+                            source_profile::entity(
+                                crate::source_map::SourceEntityKind::Accessor,
+                                None,
+                                source_origin as usize,
+                            ),
+                        )?,
+                    ));
                 }
+                if attribute.semantic == AttributeSemantic::Tangent {
+                    authored = authored.with_tangent_conventions(TangentConventions {
+                        basis: TangentBasisConvention::Unknown,
+                        encoding: TangentHandednessEncoding::SignInW,
+                    });
+                }
+                attributes.try_push_reserved(authored)?;
             }
         }
-        ctx.reserve(&mut logical_meshes, geometry_storage.logical_meshes.len())?;
-        ctx.reserve(&mut primitives, primitive_count)?;
-        ctx.reserve(&mut attributes, attribute_count)?;
+        for primitive_batch in geometry_storage
+            .primitives
+            .as_slice()
+            .chunks(super::GEOMETRY_POLL_INTERVAL)
+        {
+            ctx.charge(ImportWorkClass::WorkUnits, to_u64(primitive_batch.len()))?;
+            for primitive in primitive_batch {
+                has_influences |= !primitive.influences.is_empty();
+                let mut authored: GeometryPrimitiveAuthoring<'_, GltfFailure> =
+                    GeometryPrimitiveAuthoring::new(
+                        primitive.topology,
+                        Presence::Absent,
+                        primitive.material_assignment,
+                        AuthoringRange::new(
+                            authoring_u32(
+                                ctx,
+                                primitive.attributes.start,
+                                "gltf-complete-batch-attribute-offset",
+                            )?,
+                            authoring_u32(
+                                ctx,
+                                primitive.attributes.len(),
+                                "gltf-complete-batch-attribute-count",
+                            )?,
+                        ),
+                    );
+                if let Some((count, index)) = &primitive.indices {
+                    let source = geometry_storage
+                        .bindings
+                        .indices
+                        .as_slice()
+                        .get(*index)
+                        .ok_or_else(|| {
+                            gltf_parse_error("glTF index binding table is incomplete")
+                        })?;
+                    authored = authored.with_indices_source(*count, source);
+                }
+                primitives.try_push_reserved(authored)?;
+            }
+        }
         for mesh_batch in geometry_storage
             .logical_meshes
             .as_slice()
@@ -175,115 +239,12 @@ pub(super) fn submit<'session>(
         {
             ctx.charge(ImportWorkClass::WorkUnits, to_u64(mesh_batch.len()))?;
             for mesh in mesh_batch {
-                let primitive_offset = authoring_u32(
-                    ctx,
-                    primitives.len(),
-                    "gltf-complete-batch-primitive-offset",
-                )?;
-                for primitive_batch in mesh
-                    .primitives
-                    .as_slice()
-                    .chunks(super::GEOMETRY_POLL_INTERVAL)
-                {
-                    ctx.charge(ImportWorkClass::WorkUnits, to_u64(primitive_batch.len()))?;
-                    for primitive in primitive_batch {
-                        let attribute_offset = authoring_u32(
-                            ctx,
-                            attributes.len(),
-                            "gltf-complete-batch-attribute-offset",
-                        )?;
-                        for attribute_batch in primitive
-                            .attributes
-                            .as_slice()
-                            .chunks(super::GEOMETRY_POLL_INTERVAL)
-                        {
-                            ctx.charge(ImportWorkClass::WorkUnits, to_u64(attribute_batch.len()))?;
-                            for attribute in attribute_batch {
-                                let source = geometry_storage
-                                    .bindings
-                                    .attributes
-                                    .as_slice()
-                                    .get(attribute.source)
-                                    .ok_or_else(|| {
-                                        gltf_parse_error(
-                                            "glTF attribute binding table is incomplete",
-                                        )
-                                    })?;
-                                let mut authored = match source {
-                                    AttributeSource::F32(source) => {
-                                        GeometryAttributeAuthoring::f32_source(
-                                            attribute.semantic.clone(),
-                                            AttributeDomain::Vertex,
-                                            attribute.lanes,
-                                            attribute.logical_count,
-                                            source,
-                                        )
-                                    }
-                                    AttributeSource::U32(source) => {
-                                        GeometryAttributeAuthoring::u32_source(
-                                            attribute.semantic.clone(),
-                                            AttributeDomain::Vertex,
-                                            attribute.lanes,
-                                            attribute.logical_count,
-                                            source,
-                                        )
-                                    }
-                                };
-                                if let Some(source_origin) = attribute.source_origin {
-                                    authored = authored.with_source_origin(
-                                        SourceIdentityLocalId::new(selected_sources.source_index(
-                                            ctx,
-                                            origin_resource_count,
-                                            source_profile::entity(
-                                                crate::source_map::SourceEntityKind::Accessor,
-                                                None,
-                                                source_origin as usize,
-                                            ),
-                                        )?),
-                                    );
-                                }
-                                if attribute.semantic == AttributeSemantic::Tangent {
-                                    // glTF defines bitangent reconstruction without identifying the
-                                    // construction algorithm.
-                                    authored =
-                                        authored.with_tangent_conventions(TangentConventions {
-                                            basis: TangentBasisConvention::Unknown,
-                                            encoding: TangentHandednessEncoding::SignInW,
-                                        });
-                                }
-                                attributes.try_push_reserved(authored)?;
-                            }
-                        }
-                        let mut authored: GeometryPrimitiveAuthoring<'_, GltfFailure> =
-                            GeometryPrimitiveAuthoring::new(
-                                primitive.topology,
-                                Presence::Absent,
-                                primitive.material_assignment,
-                                AuthoringRange::new(
-                                    attribute_offset,
-                                    authoring_u32(
-                                        ctx,
-                                        primitive.attributes.len(),
-                                        "gltf-complete-batch-attribute-count",
-                                    )?,
-                                ),
-                            );
-                        if let Some((count, index)) = &primitive.indices {
-                            let source = geometry_storage
-                                .bindings
-                                .indices
-                                .as_slice()
-                                .get(*index)
-                                .ok_or_else(|| {
-                                gltf_parse_error("glTF index binding table is incomplete")
-                            })?;
-                            authored = authored.with_indices_source(*count, source);
-                        }
-                        primitives.try_push_reserved(authored)?;
-                    }
-                }
                 let mut authored = GeometryLogicalMeshAuthoring::new(AuthoringRange::new(
-                    primitive_offset,
+                    authoring_u32(
+                        ctx,
+                        mesh.primitives.start,
+                        "gltf-complete-batch-primitive-offset",
+                    )?,
                     authoring_u32(
                         ctx,
                         mesh.primitives.len(),
@@ -399,37 +360,34 @@ pub(super) fn submit<'session>(
         let mut primitive_deformations = ctx.vec("gltf-complete-batch-primitive-deformations");
         if has_influences || !morph_targets.is_empty() {
             ctx.reserve(&mut primitive_deformations, primitives.len())?;
-            for mesh in geometry_storage.logical_meshes.as_slice() {
-                for batch in mesh
-                    .primitives
-                    .as_slice()
-                    .chunks(super::GEOMETRY_POLL_INTERVAL)
-                {
-                    ctx.charge(ImportWorkClass::WorkUnits, to_u64(batch.len()))?;
-                    for primitive in batch {
-                        let influences = if primitive.influences.is_empty() {
-                            Presence::Absent
-                        } else {
-                            Presence::Present(InfluenceRowsAuthoring::new(
-                                primitive.influence_offsets.as_slice(),
-                                primitive.influences.as_slice(),
-                            ))
-                        };
-                        let range = morph_storage
-                            .primitives
-                            .as_slice()
-                            .get(primitive_deformations.len())
-                            .ok_or_else(|| {
-                                gltf_parse_error("glTF primitive morph target range is missing")
-                            })?;
-                        let targets =
-                            morph_targets.as_slice().get(range.clone()).ok_or_else(|| {
-                                gltf_parse_error("glTF primitive morph target range is invalid")
-                            })?;
-                        primitive_deformations.try_push_reserved(
-                            PrimitiveDeformationAuthoring::new(influences, targets),
-                        )?;
-                    }
+            for batch in geometry_storage
+                .primitives
+                .as_slice()
+                .chunks(super::GEOMETRY_POLL_INTERVAL)
+            {
+                ctx.charge(ImportWorkClass::WorkUnits, to_u64(batch.len()))?;
+                for primitive in batch {
+                    let influences = if primitive.influences.is_empty() {
+                        Presence::Absent
+                    } else {
+                        Presence::Present(InfluenceRowsAuthoring::new(
+                            primitive.influence_offsets.as_slice(),
+                            primitive.influences.as_slice(),
+                        ))
+                    };
+                    let range = morph_storage
+                        .primitives
+                        .as_slice()
+                        .get(primitive_deformations.len())
+                        .ok_or_else(|| {
+                            gltf_parse_error("glTF primitive morph target range is missing")
+                        })?;
+                    let targets = morph_targets.as_slice().get(range.clone()).ok_or_else(|| {
+                        gltf_parse_error("glTF primitive morph target range is invalid")
+                    })?;
+                    primitive_deformations.try_push_reserved(
+                        PrimitiveDeformationAuthoring::new(influences, targets),
+                    )?;
                 }
             }
         }

@@ -239,7 +239,7 @@ fn build_fixture<'scope, 'bytes>(
         topology: GeometryTopologyAuthoring::TriangleList,
         indices: Some((3, 0)),
         material_assignment: MaterialAssignment::Unspecified,
-        attributes,
+        attributes: 0..attributes.len(),
         influence_offsets: values(scope, &[])?,
         influences: values(scope, &[])?,
     };
@@ -262,11 +262,13 @@ fn build_fixture<'scope, 'bytes>(
     };
     let mesh = LogicalMeshStorage {
         name: owned_name(scope, Some("hand-built mesh"), "fixture-mesh-name")?,
-        primitives: one(scope, primitive)?,
+        primitives: 0..1,
     };
     let node_id = NodeLocalId::new(0);
     let geometry = GeometryStorage {
         logical_meshes: one(scope, mesh)?,
+        primitives: one(scope, primitive)?,
+        attributes,
         logical_mesh_ids: values(scope, &[Some(LogicalMeshLocalId::new(0))])?,
         bindings: super::super::accessor::BindingSet {
             attributes: one(scope, AttributeSource::F32(positions))?,

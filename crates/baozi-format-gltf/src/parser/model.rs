@@ -199,18 +199,20 @@ pub(super) struct PrimitiveStorage<'scope> {
     pub(super) topology: GeometryTopologyAuthoring<'static>,
     pub(super) indices: Option<(u32, usize)>,
     pub(super) material_assignment: MaterialAssignment<MaterialLocalId>,
-    pub(super) attributes: MeteredVec<'scope, AttributeStorage>,
+    pub(super) attributes: std::ops::Range<usize>,
     pub(super) influence_offsets: MeteredVec<'scope, u32>,
     pub(super) influences: MeteredVec<'scope, InfluenceAuthoring>,
 }
 
 pub(super) struct LogicalMeshStorage<'scope> {
     pub(super) name: Option<MeteredString<'scope>>,
-    pub(super) primitives: MeteredVec<'scope, PrimitiveStorage<'scope>>,
+    pub(super) primitives: std::ops::Range<usize>,
 }
 
 pub(super) struct GeometryStorage<'scope, 'bytes> {
     pub(super) logical_meshes: MeteredVec<'scope, LogicalMeshStorage<'scope>>,
+    pub(super) primitives: MeteredVec<'scope, PrimitiveStorage<'scope>>,
+    pub(super) attributes: MeteredVec<'scope, AttributeStorage>,
     pub(super) logical_mesh_ids: MeteredVec<'scope, Option<LogicalMeshLocalId>>,
     pub(super) bindings: accessor::BindingSet<'scope, 'bytes>,
 }
