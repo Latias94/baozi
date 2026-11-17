@@ -227,7 +227,8 @@ pub(crate) fn triangulate_polygon<C>(
 /// `12*n*n + 32*n + 1` actions, separate from entry/final checkpoints. Scratch is
 /// disposable on any result, and its tail beyond `n` is untouched. Input and candidate
 /// slices are always unchanged, including abort.
-pub(crate) fn validate_polygon_triangulation<C>(
+#[cfg(test)]
+fn validate_polygon_triangulation<C>(
     positions: &[[f64; 3]],
     source_corners: &[usize],
     triangles: &[[usize; 3]],

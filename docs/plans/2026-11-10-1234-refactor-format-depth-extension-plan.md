@@ -20,7 +20,28 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current complete implementation — original final-output actions, 2026-11-18:**
+**Current complete implementation — one private polygon postflight, 2026-11-18:**
+The [common polygon cut](../reviews/2026-11-18-single-polygon-postflight.md) removes
+the adapter's repeated source admission and result validation after its private
+kernel has already run the same complete geometric/topology checker. Identity
+translation, checked origins, work/control and atomic publication remain. The
+standalone candidate checker is test-only; no skip flag or compatibility path
+is added. Both 64-face application inputs have stable gains: quads take 148/156 to
+115.5/107 µs, and concave rings take 489/488.5 to 320.5/317 µs. Actual actions drop by
+6,656/24,448, with all exposed non-time/non-work summaries matching.
+Original 32 controls retain GLB32 Extract +1.2705/+1.104 µs. Current successful native
+captures have identical application instruction counts and zero code faults;
+net +402 instructions are in the same system allocator. The elapsed regression
+remains explicit, without claiming its full price or choosing a faster identity.
+Normal `9d69f8d3` passes workspace 2,934/six skips, 29 docs, strict lint/fmt,
+Assets 145/one skip, Scene ten, fuzz 16/all binaries and actual package rehearsal:
+ten archives, 616 exact Rust members/ten READMEs, twelve configurations,
+independent-format eight and glTF eight/one existing ignore. Both original
+110-path rounds pass all oracles; 58/56 are faster, 43/44 exceed 1.2 and the same
+three exceed 3. Five RSS ratios pass 3, with GLB32 1.602 and STL1024 1.366.
+Parent U9, the original timing goal and the 1.2 aspiration remain active.
+
+**Previous complete implementation — original final-output actions, 2026-11-18:**
 The [completed shared protocol cut](../reviews/2026-11-18-actual-output-actions.md)
 removes the final-writer forecast/exact-exhaustion controller and all Core work-only
 producers. Every final writer borrows the original executor; byte/header admission,

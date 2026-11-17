@@ -6,10 +6,7 @@
 use baozi_core::{AttributeData, AttributeRef};
 
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
-use crate::triangulation::{
-    CornerScratch, TriangulationError, WorkEvent, triangulate_polygon,
-    validate_polygon_triangulation,
-};
+use crate::triangulation::{CornerScratch, TriangulationError, WorkEvent, triangulate_polygon};
 use crate::{PostProcessDimension, TriangulationCause};
 
 const MAX_SPARSE_COMPARISONS: u64 = 33;
@@ -118,14 +115,6 @@ pub(crate) fn build_origins(
             corners.values(),
             scratch.values_mut(),
             output.values_mut(),
-            &mut control,
-        )
-        .map_err(|cause| polygon_cause(face as u32, cause))?;
-        validate_polygon_triangulation(
-            positions.values(),
-            corners.values(),
-            output.values(),
-            scratch.values_mut(),
             &mut control,
         )
         .map_err(|cause| polygon_cause(face as u32, cause))?;

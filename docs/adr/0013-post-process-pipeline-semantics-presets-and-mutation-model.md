@@ -308,26 +308,25 @@ reuses the same concrete geometry transaction and operation-specific evidence un
 
 ### Triangulation Contract
 
-Triangulation operates per polygon face and keeps the public and core boundary independent of any
-tessellation crate. The private adapter accepts one projected simple ring and returns only indices
-into its working ring. Canonical positions remain owned by the primitive.
+Triangulation operates per polygon face. The private kernel accepts ordered positions and their
+source-corner identities, then writes source-corner triples into caller-admitted candidate storage.
+Canonical positions remain owned by the primitive. The caller admits actual scratch and output
+capacities before allocation; each real action uses the original operation's work and control.
 
-Before calling a backend, Baozi must:
+Before clipping, the kernel must:
 
-- enforce per-polygon corner, scratch, output, work, and cancellation bounds, including a
-  conservative peak-live allowance for backend-internal buffers before entry;
-- validate all source indices and finite 3D positions;
+- check ring/scratch/output cardinalities and honor bounded work and cancellation;
+- retain the adapter's checked source indices and validate finite 3D positions;
 - compute a stable plane and reject a degenerate or materially non-planar ring under a documented,
   scale-aware tolerance;
 - project in `f64`, retain a working-corner to source-corner map, and prove a non-zero signed area;
 - reject non-adjacent intersections, overlapping edges, and other non-simple rings;
 - handle consecutive duplicate or zero-length edges only through an explicit reject-or-repair
   option whose repair is admitted by the loss policy and recorded in the corner remap; and
-- keep long collinear boundary chains when they still form a valid simple polygon, without relying
-  on the backend to diagnose degeneracy.
+- keep long collinear boundary chains when they still form a valid simple polygon.
 
-After the backend returns for a retained working ring of `n` corners, Baozi checks all of the
-following inside the declared postflight work cap:
+After clipping a ring of `n` corners, one postflight independently checks the candidate's projected
+geometry and topology under the same operation:
 
 - exactly `n - 2` triangles for the simple no-hole ring, with checked arithmetic;
 - every index in range, three distinct corners per triangle, and finite non-zero triangle area;
@@ -342,10 +341,9 @@ following inside the declared postflight work cap:
 - consistent source winding, polygon/triangle area agreement within the declared scale-aware
   tolerance, and deterministic indices.
 
-These index, incidence, Euler, intersection, winding, and area checks are cross-validation rather
-than interchangeable heuristics. Backend output is reoriented to match source face winding before
-the directed-edge checks. Any failed postcondition is a typed backend fault handled by the ADR 0032
-transaction.
+These index, incidence, Euler, intersection, winding, and area checks establish distinct facts.
+Candidate output preserves source face winding before directed-edge checks. Any failed
+postcondition remains a typed triangulation rejection handled by the ADR 0032 transaction.
 
 Triangulation leaves vertex-domain attributes unchanged, maps every output corner to its source
 corner, duplicates face-domain values and material binding for each produced triangle, and publishes
@@ -367,17 +365,19 @@ indices. The kernel allocates no storage internally. Projection and predicates u
 `f64`; numerically unresolved geometry is rejected conservatively rather than repaired or accepted
 under an exact-predicate claim.
 
-The caller derives checked per-face scratch, output, and work bounds before entry. The kernel and
-independent postflight poll the operation's control at input-dependent loop checkpoints. Partial
+The caller admits checked per-face scratch and output before entry. Each kernel action admits its
+actual work, and the kernel's postflight polls the same operation's control. Partial
 scratch or output remains private candidate data and is discarded on any error. The private kernel
 does not generate points, remove source corners, repair intersections, bridge holes, or fall back to
 a triangle fan.
 
-Independent postflight checks the geometric contract above before core receives the origin
-relation. Core then checks the retained indices and Corner/Face values against that same relation
-as part of final candidate validation. Kernel, adapter, correspondence, cancellation, and lifetime
-tests are required integration evidence; this ADR amendment is not a claim that those gates have
-all passed.
+The private kernel checks the complete geometric contract once against its projected points and
+output ordinals, independently of its clipping links, before translating those ordinals to source
+corners. The adapter does not re-project and re-admit the same ring or validate that unchanged
+result a second time. Core checks retained indices and Corner/Face values against the actual
+origin relation. A test-only independent entry continues to admit hand-authored candidates and
+exercise the same output checks. Kernel, adapter, correspondence, cancellation, and lifetime tests
+remain required integration evidence.
 
 The earlier decision selected GeoRust `earcut` 0.4.10 behind Baozi checks. Its package/source,
 portability, license, and failure analysis remain historical evidence in
