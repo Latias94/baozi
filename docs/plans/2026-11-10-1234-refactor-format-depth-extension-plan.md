@@ -20,6 +20,16 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent bounded experiment — failure-helper cold annotations, 2026-11-17:**
+The [four-file/eight-attribute trial](../reviews/2026-11-17-failure-helper-cold.md)
+keeps all existing bodies/callers/control/causes unchanged. Independent local
+role review confirms failure-only work. Both reversed original32-memory
+comparisons pass their oracles with zero stable gains or regressions.
+Retire exactly the eight attributes and reverify 1,013 ordinary and 1,073
+qualification inputs. Accepted runtime remains `9f5afef5`; no candidate
+failure/native/full110/RSS/package qualification is claimed. The three
+repeating ordinary timing differences and parent goal remain open.
+
 **Subsequent implementation — unused Operation capabilities, 2026-11-17:**
 The [complete deletion cut](../reviews/2026-11-17-unused-operation-capabilities.md)
 removes the unused borrowed storage-observation tokens and executor byte
