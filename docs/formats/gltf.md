@@ -338,6 +338,11 @@ not promise pixel identity with every other renderer.
 
 ### Primitive counts and index validation
 
+Each source mesh retains one logical mesh name across all its primitives.
+`max_string_bytes` limits that actual name, and `max_canonical_string_bytes`
+counts it once. Import does not construct or limit synthetic per-primitive name
+suffixes. Actual selected mesh names remain checked before dependency I/O.
+
 Draw Corner count comes from the index accessor when present, otherwise from the vertex attributes.
 glTF requires nonempty points, complete nonempty line/triangle lists, at least two Corners for line
 strips/loops and at least three for triangle strips/fans. These format rules are checked before

@@ -322,14 +322,6 @@ fn preflight_canonical_base_strings(
                     enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
                 }?;
                 add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
-                let primitive_count = { mesh.primitives().len() };
-                for primitive_index in 0..primitive_count {
-                    let generated_len = primitive_name_len(ctx, name, primitive_index)?;
-                    {
-                        let argument_0 = ctx.limits().max_string_bytes;
-                        enforce_usize_limit(ctx, "max_string_bytes", generated_len, argument_0)
-                    }?;
-                }
             }
         }
 
@@ -619,33 +611,6 @@ fn add_repeated_string_bytes(
 ) -> Result<()> {
     *bytes = checked_add_with_limit(ctx, "max_canonical_string_bytes", *bytes, amount, limit)?;
     Ok(())
-}
-
-fn primitive_name_len(
-    ctx: &mut ParseContext<'_, '_>,
-    mesh_name: &str,
-    primitive_index: usize,
-) -> Result<usize> {
-    let suffix_len = if primitive_index == 0 {
-        0
-    } else {
-        1usize
-            .checked_add(decimal_digits(primitive_index))
-            .ok_or_else(|| ctx.allocation_failure("gltf-primitive-name-length"))?
-    };
-    mesh_name
-        .len()
-        .checked_add(suffix_len)
-        .ok_or_else(|| ctx.allocation_failure("gltf-primitive-name-length").into())
-}
-
-fn decimal_digits(mut value: usize) -> usize {
-    let mut digits = 1;
-    while value >= 10 {
-        value /= 10;
-        digits += 1;
-    }
-    digits
 }
 
 fn load_buffers<'scope>(

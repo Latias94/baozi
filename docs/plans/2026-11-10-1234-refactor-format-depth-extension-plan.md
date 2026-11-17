@@ -20,7 +20,20 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current complete implementation — one private polygon postflight, 2026-11-18:**
+**Latest format correction — actual glTF mesh names, 2026-11-18:**
+The [format-specific correction](../reviews/2026-11-18-gltf-actual-mesh-names.md)
+removes a per-primitive length check for synthetic names that current production
+never writes. One logical mesh retains its original name; both actual string
+limits and predependency ordering remain. An isolated embedded-GLB success test
+fails before the deletion and passes afterward; actual per-name and canonical
+denial controls remain. All 544 glTF all-feature tests, strict format Clippy,
+workspace fmt and Assets 145/one existing skip pass. No latency gain, new complete
+comparison or package qualification is claimed. The
+[Scene-root audit](../reviews/2026-11-18-scene-root-transport.md) selects no new
+ownership treatment. Current complete 110/RSS/archive evidence remains attached
+to the polygon implementation below; the parent goal stays active.
+
+**Previous complete implementation — one private polygon postflight, 2026-11-18:**
 The [common polygon cut](../reviews/2026-11-18-single-polygon-postflight.md) removes
 the adapter's repeated source admission and result validation after its private
 kernel has already run the same complete geometric/topology checker. Identity

@@ -293,45 +293,6 @@ fn mesh_name_limit_is_rejected_before_sidecar_io() -> TestResult<()> {
 }
 
 #[test]
-fn generated_primitive_name_suffix_is_limited_before_sidecar_io() -> TestResult<()> {
-    const PRIMITIVE_COUNT: usize = 11;
-
-    let primitive = r#"{
-      "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
-      "indices": 3,
-      "material": 0,
-      "mode": 4
-    }"#;
-    let primitives = (0..PRIMITIVE_COUNT)
-        .map(|_| primitive)
-        .collect::<Vec<_>>()
-        .join(",");
-    let document = String::from_utf8(triangle_gltf())
-        .expect("fixture is valid utf-8")
-        .replace(
-            r#""name": "Triangle",
-    "primitives""#,
-            r#""name": "n",
-    "primitives""#,
-        )
-        .replace(primitive, &primitives)
-        .into_bytes();
-    let mut options = GltfTestOptions::memory();
-    options.limits.max_string_bytes = 3;
-
-    let (result, diagnostics) = import_assets_result(
-        "models/generated-name.gltf",
-        [("models/generated-name.gltf", document)],
-        options,
-    )?;
-    let error = expected_error(result)?;
-
-    assert!(diagnostics.is_empty());
-    assert_resource_limit(&error, "max_string_bytes");
-    Ok(())
-}
-
-#[test]
 fn selected_overlong_texture_uri_fails_before_source_scope_and_dependency_io() -> TestResult<()> {
     let long_uri = "x".repeat(128);
     let document = String::from_utf8(triangle_gltf())

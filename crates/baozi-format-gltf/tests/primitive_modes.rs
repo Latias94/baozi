@@ -7,9 +7,9 @@ use baozi_import::{
     MetadataValueRef, ScopeAbortCause, SourceObjectKind, SourceScopeEntityKind,
 };
 use common::{
-    GltfTestOptions, TestResult, assert_gltf_failure, assert_resource_limit, expected_error,
-    glb_with_json, import_assets, import_assets_result, sidecar_options, source_coordinates,
-    structural_locator,
+    GltfTestOptions, TestResult, append_glb_chunk, assert_gltf_failure, assert_resource_limit,
+    expected_error, glb_with_json, import_assets, import_assets_result, sidecar_options,
+    source_coordinates, structural_locator,
 };
 use serde_json::{Value, json};
 
@@ -113,6 +113,55 @@ fn reject_before_dependency_io(
     let failure = expected_error(result)?;
     assert!(failure.source_scope_record().is_none());
     Ok(failure)
+}
+
+#[test]
+fn repeated_primitives_keep_one_mesh_name_within_its_actual_string_limit() -> TestResult<()> {
+    for name in ["n", "nnn"] {
+        let (mut document, buffer) = fixture(4, 3, None);
+        document["meshes"][0]["name"] = json!(name);
+        document["meshes"][0]["primitives"] =
+            json!(vec![document["meshes"][0]["primitives"][0].clone(); 11]);
+        document["buffers"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("uri");
+        let bytes = append_glb_chunk(
+            glb_with_json(&serde_json::to_vec(&document)?),
+            b"BIN\0",
+            &buffer,
+        );
+        let mut options = GltfTestOptions::memory();
+        options.limits.max_string_bytes = 3;
+        let (report, diagnostics) = import_assets("n.glb", [("n.glb", bytes)], options)?;
+        assert!(diagnostics.is_empty());
+        assert!(report.loss_evidence().is_empty());
+        assert_eq!(
+            (
+                report.scene().mesh_count(),
+                report.scene().primitive_count()
+            ),
+            (1, 11)
+        );
+        let mesh = report.scene().meshes().next().unwrap();
+        assert_eq!(mesh.name(), Some(name));
+        for primitive in mesh.primitives() {
+            assert_eq!(primitive.vertex_count(), 3);
+            assert_eq!((primitive.corner_count(), primitive.face_count()), (3, 1));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn overlong_logical_mesh_name_is_rejected_before_dependency_io() -> TestResult<()> {
+    let (mut document, _buffer) = fixture(4, 3, None);
+    document["meshes"][0]["name"] = json!("nnnn");
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_string_bytes = 3;
+    let failure = reject_before_dependency_io(&document, options)?;
+    assert_resource_limit(&failure, "max_string_bytes");
+    Ok(())
 }
 
 #[test]
