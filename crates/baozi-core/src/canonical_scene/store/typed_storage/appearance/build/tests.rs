@@ -370,9 +370,6 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
         let plan = batch.storage_plan();
         assert_eq!(plan.row_counts(), [3, 2, 3, 4, 5]);
         assert_eq!(plan.payload_counts(), [9, 45]);
-        assert_eq!(plan.rows_work().unwrap(), 17);
-        assert_eq!(plan.payload_work().unwrap(), 66);
-        assert_eq!(plan.work().unwrap(), 83);
         assert_eq!(
             plan.rows_capacities()
                 .unwrap()
@@ -413,10 +410,6 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
     assert_eq!(payload_control.completed, 66);
     assert_eq!(payload_control.string_completed, 45);
     assert_eq!(payload_control.string_completed, plan.name_bytes());
-    assert_eq!(
-        (rows_control.completed + payload_control.completed) as u64,
-        plan.work().unwrap()
-    );
     assert_eq!(
         AppearanceStoragePlan::for_storage(&storage.rows, &storage.payloads).unwrap(),
         plan
@@ -615,8 +608,9 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
 #[test]
 fn each_row_action_releases_partial_rows_on_error_and_unwind() {
     with_fixture(|batch| {
-        let plan = batch.storage_plan();
-        for before in 0..usize::try_from(plan.rows_work().unwrap()).unwrap() {
+        let mut completed = Control::default();
+        batch.build_rows(&mut completed).unwrap();
+        for before in 0..completed.completed {
             let mut control = Control {
                 reject_before: Some(before),
                 ..Control::default()
@@ -649,8 +643,9 @@ fn each_row_action_releases_partial_rows_on_error_and_unwind() {
 #[test]
 fn each_payload_descriptor_byte_and_string_action_releases_buffers_on_error_and_unwind() {
     with_fixture(|batch| {
-        let plan = batch.storage_plan();
-        for before in 0..usize::try_from(plan.payload_work().unwrap()).unwrap() {
+        let mut completed = Control::default();
+        batch.build_payloads(&mut completed).unwrap();
+        for before in 0..completed.completed {
             let mut control = Control {
                 reject_before: Some(before),
                 ..Control::default()
@@ -729,9 +724,6 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
         [0; 2]
     );
     assert_eq!(plan.name_bytes(), 0);
-    assert_eq!(plan.rows_work().unwrap(), 0);
-    assert_eq!(plan.payload_work().unwrap(), 0);
-    assert_eq!(plan.work().unwrap(), 0);
     let mut control = Control::default();
     let allocations = allocation_counter::measure(|| {
         let storage = BuiltAppearance {
@@ -772,9 +764,6 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
     )
     .unwrap();
     let plan = batch.storage_plan();
-    assert_eq!(plan.rows_work().unwrap(), 3);
-    assert_eq!(plan.payload_work().unwrap(), 3);
-    assert_eq!(plan.work().unwrap(), 6);
     assert_eq!(plan.name_bytes(), 0);
     let mut rows_control = Control::default();
     let rows = batch.build_rows(&mut rows_control).unwrap().0;

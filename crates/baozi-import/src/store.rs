@@ -400,9 +400,6 @@ impl From<StoreRuntimeError<ImportDimension>> for ImportStoreHostError {
             StoreRuntimeError::ObservedWorkOutstanding => Self::Contract {
                 code: "import-store-observed-work-outstanding",
             },
-            StoreRuntimeError::ObservedWorkExceedsAdmitted => Self::Contract {
-                code: "import-store-observed-work-overrun",
-            },
             StoreRuntimeError::ObservedWorkIncomplete => Self::Contract {
                 code: "import-store-observed-work-incomplete",
             },

@@ -104,7 +104,8 @@ impl<'a> GeometrySpacePlan<'a> {
                                 attribute: index,
                             });
                         }
-                        attribute_work(attribute).ok_or(GeometrySpacePlanError::Invariant)?;
+                        validate_attribute_shape(attribute)
+                            .ok_or(GeometrySpacePlanError::Invariant)?;
                         spatial_tuple(attribute).ok_or(GeometrySpacePlanError::Invariant)
                     })
                     .map_err(GeometrySpacePlanError::Control)??;
@@ -145,7 +146,6 @@ impl<'a> GeometrySpacePlan<'a> {
         let rows = storage
             .build_inline_prepared::<_, _, Infallible, 1>(
                 [self.row_capacity],
-                0,
                 0,
                 |storage| self.materialize(storage),
                 |(rows, actual_stats, bytes), _| {
@@ -221,7 +221,6 @@ impl<'a> GeometrySpacePlan<'a> {
         storage
             .build_shared_prepared::<_, _, Infallible, 1>(
                 [capacity],
-                0,
                 0,
                 |storage| {
                     let flip = flip_triangles(primitive, self.conversion);
@@ -329,7 +328,6 @@ impl<'a> GeometrySpacePlan<'a> {
             .build_shared_prepared::<_, _, Infallible, 1>(
                 [capacity],
                 0,
-                0,
                 |storage| self.retain_block(source.as_ref(), capacity, flip, None, storage),
                 |prepared, _| Ok(prepared),
             )
@@ -385,10 +383,8 @@ impl<'a> GeometrySpacePlan<'a> {
         let spatial = spatial.filter(|_| changed);
         let capacities =
             payload_capacities(attribute.payload.as_ref()).map_err(StoreRuntimeError::Plan)?;
-        let work =
-            attribute_work(attribute).ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
         storage
-            .build_shared::<_, Infallible, 3>(capacities, work, 0, |control| {
+            .build_shared::<_, Infallible, 3>(capacities, 0, |control| {
                 self.copy_payload(attribute, remap, spatial, capacities, control)
                     .map_err(|error| StoreOutputStorageBuildError::Runtime(map_build(error)))
             })
@@ -581,7 +577,7 @@ impl<'a> GeometrySpacePlan<'a> {
         let count = source.map_or(primitive.corner_count as usize, <[u32]>::len);
         let capacity = capacity::<u32>(count).map_err(StoreRuntimeError::Plan)?;
         storage
-            .build_shared::<_, Infallible, 1>([capacity], count as u64, 0, |control| {
+            .build_shared::<_, Infallible, 1>([capacity], 0, |control| {
                 let built: BuildResult<_, StoreRuntimeError<D>> = (|| {
                     let mut values = GeometryU32Pool::allocate(capacity)?;
                     let indices = values.append_indices(
@@ -702,15 +698,14 @@ fn changed_spatial(
         SpatialTuple::Direction | SpatialTuple::Tangent => changes_direction,
     }))
 }
-fn attribute_work(attribute: &StoredAttribute) -> Option<u64> {
+fn validate_attribute_shape(attribute: &StoredAttribute) -> Option<()> {
     let lanes = usize::from(attribute.lanes);
     if lanes == 0 {
         return None;
     }
     macro_rules! dense {
         ($values:expr) => {
-            ($values.len() == (attribute.element_count as usize).checked_mul(lanes)?)
-                .then_some(u64::from(attribute.element_count))
+            ($values.len() == (attribute.element_count as usize).checked_mul(lanes)?).then_some(())
         };
     }
     macro_rules! sparse {
@@ -718,10 +713,7 @@ fn attribute_work(attribute: &StoredAttribute) -> Option<u64> {
             if $indices.len().checked_mul(lanes)? != $values.len() || $default.len() != lanes {
                 return None;
             }
-            u64::try_from($indices.len())
-                .ok()?
-                .checked_mul(2)?
-                .checked_add(1)
+            Some(())
         }};
     }
     match attribute.payload.as_ref() {

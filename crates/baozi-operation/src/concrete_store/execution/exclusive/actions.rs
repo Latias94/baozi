@@ -4,10 +4,7 @@ use super::*;
 mod output;
 use crate::retained::UNFINISHED_ACTION_CODE;
 pub(in crate::concrete_store) use output::execute_store_output_parts;
-pub use output::{
-    SharedOutputStorage, StoreBuiltOutput, StoreOutputExecution, StoreOutputStorage,
-    StoreOutputStorageBuildControl,
-};
+pub use output::{SharedOutputStorage, StoreBuiltOutput, StoreOutputExecution, StoreOutputStorage};
 
 /// A borrowed action host for kernels that report separate begin and completion events.
 ///

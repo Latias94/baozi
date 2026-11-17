@@ -96,9 +96,7 @@ pub enum StoreRuntimeError<D> {
     SuccessOutcomeRejected,
     /// Another producer observed-work owner is still unresolved.
     ObservedWorkOutstanding,
-    /// Producer completion exceeded the action's admitted observed-work envelope.
-    ObservedWorkExceedsAdmitted,
-    /// Exact producer work completion left part of the admitted envelope unfinished.
+    /// An action event returned without its matching completion.
     ObservedWorkIncomplete,
     ExecutionStopped,
 }
@@ -130,10 +128,9 @@ impl<D: fmt::Debug> fmt::Display for StoreRuntimeError<D> {
             Self::ObservedWorkOutstanding => {
                 formatter.write_str("retained store producer has unresolved observed work")
             }
-            Self::ObservedWorkExceedsAdmitted => formatter
-                .write_str("retained store producer completed work beyond its admitted envelope"),
-            Self::ObservedWorkIncomplete => formatter
-                .write_str("retained store observed work did not complete its admitted envelope"),
+            Self::ObservedWorkIncomplete => {
+                formatter.write_str("retained store action event did not complete")
+            }
             Self::ExecutionStopped => {
                 formatter.write_str("the original operation no longer admits execution")
             }

@@ -324,7 +324,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 plans[NAMES],
             ],
             0,
-            0,
             |storage| {
                 storage.execution().charge_semantic_bytes(name_bytes)?;
                 match self.build(plans, authored_node_count, storage) {
@@ -497,7 +496,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             let owner = storage
                 .build_shared_prepared(
                     [field_plans[0][0]],
-                    0,
                     0,
                     |storage| match self
                         .build_primitive(
@@ -683,7 +681,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 storage
                     .build_shared_prepared(
                         [plans[1][0]],
-                        0,
                         0,
                         |storage| match self
                             .build_attribute_block(
@@ -938,7 +935,6 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     .build_shared_prepared(
                         [plans[1]],
                         0,
-                        0,
                         |storage| match write_names(storage).map_err(map_geometry_build) {
                             Ok(built) => Ok(Ok(built)),
                             Err(StoreOutputStorageBuildError::Runtime(cause)) => Err(cause),
@@ -968,7 +964,6 @@ struct AttributeShape {
     lanes: u8,
     element_count: u32,
     scalars: [u64; 4],
-    payload_work: u64,
 }
 
 fn resolve_attribute_payload<'input, E>(
@@ -1010,7 +1005,6 @@ fn attribute_shape<E>(
             lanes,
             element_count,
             scalars,
-            payload_work: payload_copy_work(kind, count)?,
         })
     };
     match payload {
@@ -1032,14 +1026,6 @@ fn attribute_shape<E>(
                     u64::from(lanes),
                     "projected attribute scalars",
                 )?;
-                shape.payload_work = checked_add(
-                    usize_count(
-                        source_values.len().div_ceil(SOURCE_CHECK_SCALARS),
-                        "projected source checks",
-                    )?,
-                    usize_count(indices.len(), "projected selector and tuple actions")?,
-                    "geometry payload work",
-                )?;
             }
             Ok(shape)
         }
@@ -1057,16 +1043,7 @@ fn attribute_shape<E>(
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            let mut shape = dense(Kind::F32, lanes, count, 0)?;
-            shape.payload_work = checked_mul(
-                usize_count(
-                    count.div_ceil(SOURCE_CHECK_SCALARS),
-                    "geometry source chunks",
-                )?,
-                2,
-                "geometry source payload work",
-            )?;
-            Ok(shape)
+            dense(Kind::F32, lanes, count, 0)
         }
         Payload::SourceF64 {
             lanes,
@@ -1079,16 +1056,7 @@ fn attribute_shape<E>(
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            let mut shape = dense(Kind::F64, lanes, count, 1)?;
-            shape.payload_work = checked_mul(
-                usize_count(
-                    count.div_ceil(SOURCE_CHECK_SCALARS),
-                    "geometry source chunks",
-                )?,
-                2,
-                "geometry source payload work",
-            )?;
-            Ok(shape)
+            dense(Kind::F64, lanes, count, 1)
         }
         Payload::SourceU32 {
             lanes,
@@ -1101,16 +1069,7 @@ fn attribute_shape<E>(
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            let mut shape = dense(Kind::U32, lanes, count, 2)?;
-            shape.payload_work = checked_add(
-                shape.payload_work,
-                usize_count(
-                    count.div_ceil(SOURCE_CHECK_SCALARS),
-                    "geometry source reads",
-                )?,
-                "geometry source payload work",
-            )?;
-            Ok(shape)
+            dense(Kind::U32, lanes, count, 2)
         }
         Payload::SourceI32 {
             lanes,
@@ -1123,16 +1082,7 @@ fn attribute_shape<E>(
                 "geometry source scalars",
             )?)
             .map_err(|_| overflow("geometry source scalars"))?;
-            let mut shape = dense(Kind::I32, lanes, count, 3)?;
-            shape.payload_work = checked_add(
-                shape.payload_work,
-                usize_count(
-                    count.div_ceil(SOURCE_CHECK_SCALARS),
-                    "geometry source reads",
-                )?,
-                "geometry source payload work",
-            )?;
-            Ok(shape)
+            dense(Kind::I32, lanes, count, 3)
         }
         Payload::SparseF32 {
             lanes,
@@ -1243,29 +1193,7 @@ fn sparse_shape(
         lanes,
         element_count: logical_count,
         scalars,
-        payload_work: checked_add(
-            checked_add(
-                usize_count(index_count, "sparse selector actions")?,
-                payload_copy_work(kind, value_count)?,
-                "sparse payload work",
-            )?,
-            payload_copy_work(kind, default_count)?,
-            "sparse payload work",
-        )?,
     })
-}
-
-fn payload_copy_work(
-    kind: GeometryAttributeScalarKind,
-    scalar_count: usize,
-) -> Result<u64, GeometryAuthoringSemanticError> {
-    let actions = match kind {
-        GeometryAttributeScalarKind::F32 | GeometryAttributeScalarKind::F64 => {
-            scalar_count.div_ceil(FLOAT_WRITE_SCALARS)
-        }
-        GeometryAttributeScalarKind::U32 | GeometryAttributeScalarKind::I32 => scalar_count,
-    };
-    usize_count(actions, "geometry payload copy actions")
 }
 
 fn scalar_element_count(
@@ -1674,7 +1602,7 @@ where
         .map_err(StoreRuntimeError::Plan)
         .map_err(TypedStorageBuildError::Control)?;
     storage
-        .build_shared(plans, shape.payload_work, 0, |control| {
+        .build_shared(plans, 0, |control| {
             write_payload(plans, payload, attribute, control).map_err(map_geometry_build)
         })
         .map_err(retained_build_error)
@@ -2056,20 +1984,9 @@ where
     let plan = capacity::<u32>(count)
         .map_err(StoreRuntimeError::Plan)
         .map_err(TypedStorageBuildError::Control)?;
-    let index_chunks = index_count.div_ceil(GeometryU32Pool::INDICES_PER_ACTION as u64);
-    let index_work =
-        match primitive.indices() {
-            Presence::Present(GeometryIndicesAuthoring::Source { .. }) => index_chunks
-                .checked_mul(2)
-                .ok_or(TypedStorageBuildError::Invariant)?,
-            _ => index_chunks,
-        };
-    let work = boundary_count
-        .checked_add(index_work)
-        .ok_or(TypedStorageBuildError::Invariant)?;
     let mut boundary_corners = None;
     let topology = storage
-        .build_shared([plan], work, 0, |control| {
+        .build_shared([plan], 0, |control| {
             let built = (|| {
                 let mut values = GeometryU32Pool::allocate(plan)?;
                 let polygon_boundaries = if let Some(boundaries) = boundaries {
@@ -2139,7 +2056,7 @@ where
     })
 }
 
-/// Reads only after the factory has admitted the complete field's actions and physical owner.
+/// Reads after physical admission; each source read and final write admits its own work.
 /// The fixed typed chunk never becomes retained storage or an alternative scalar writer.
 pub(in crate::canonical_scene::store) fn append_source_chunks<T, E, C>(
     source: &dyn GeometryValueSource<T, E>,

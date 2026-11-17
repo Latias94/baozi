@@ -330,7 +330,6 @@ fn build_owns_bits_names_domains_direct_targets_and_key_major_payloads() {
                     .map(|plan| plan.desired_capacity()),
                 [5, 6, 11, 36, 14, 14, 8]
             );
-            assert_eq!(construction.work().unwrap(), 94);
             let mut control = Control::default();
             let (storage, backing_bytes) = construction
                 .build(authored_node_count, geometry, deformation, &mut control)
@@ -606,7 +605,11 @@ fn build_owns_bits_names_domains_direct_targets_and_key_major_payloads() {
 #[test]
 fn interrupted_writes_release_partial_buffers_on_error_and_unwind() {
     with_fixture(|input, authored_node_count, geometry, deformation| {
-        let work = measure(input).work().unwrap() as usize;
+        let mut completed = Control::default();
+        measure(input)
+            .build(authored_node_count, geometry, deformation, &mut completed)
+            .unwrap();
+        let work = completed.completed;
         // Entry, name copy, time/value writes, a later channel, and the last row.
         for before in [0, 1, 9, 50, work - 1] {
             let construction = measure(input);
@@ -672,7 +675,6 @@ fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
         );
         assert_eq!(construction.row_counts(), [0; 2]);
         assert_eq!(construction.name_bytes(), 0);
-        assert_eq!(construction.work().unwrap(), 0);
         let mut control = Control::default();
         let allocations = allocation_counter::measure(|| {
             let (storage, bytes) = construction
@@ -693,7 +695,7 @@ fn empty_owner_has_seven_empty_capacities_and_zero_write_actions() {
 }
 
 #[test]
-fn actual_length_helpers_reject_domain_capacity_and_work_overflow() {
+fn actual_length_helpers_reject_domain_and_capacity_overflow() {
     assert!(matches!(
         animation_capacities([u64::from(u32::MAX) + 1, 0, 0, 0, 0, 0, 0]),
         Err(StorePlanError::SizeOverflow)
@@ -704,10 +706,6 @@ fn actual_length_helpers_reject_domain_capacity_and_work_overflow() {
     ));
     assert!(animation_capacities([0, 0, u64::MAX, 0, 0, 0, 0]).is_err());
     assert!(animation_capacities([0, 0, 0, 0, 0, 0, u64::MAX]).is_err());
-    assert!(matches!(
-        animation_work([u64::MAX; 7]),
-        Err(StorePlanError::SizeOverflow)
-    ));
 }
 
 #[test]

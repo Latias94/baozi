@@ -39,11 +39,6 @@ impl AnimationValidationScratchRequirements {
         };
         Some(Self { target_marks })
     }
-
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) fn initialization_work_units(self) -> Option<u64> {
-        u64::try_from(self.target_marks).ok()
-    }
 }
 
 /// The central scratch owner initializes every mark to zero once before relations.

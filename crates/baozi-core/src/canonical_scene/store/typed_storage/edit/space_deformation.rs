@@ -51,13 +51,12 @@ pub(in crate::canonical_scene::store) enum DeformationSpacePlanError<E> {
     Invariant,
 }
 
-/// Only a source borrow, arithmetic, initialized shape, and aggregate work/change facts persist.
+/// Only a source borrow, arithmetic, initialized shape, and aggregate change facts persist.
 #[derive(Clone, Copy)]
 pub(in crate::canonical_scene::store) struct DeformationSpacePlan<'a> {
     source: &'a DeformationStorage,
     conversion: SpaceConversion,
     shape: DeformationStorageShape,
-    work: u64,
     changes_storage: bool,
 }
 
@@ -82,7 +81,6 @@ impl<'a> DeformationSpacePlan<'a> {
         }
         let shape = DeformationStorageShape::for_storage(source)
             .map_err(DeformationSpacePlanError::Plan)?;
-        let work = shape.work().map_err(DeformationSpacePlanError::Plan)?;
         let mut changes_storage = false;
         for (index, &skin) in source.skins.iter().enumerate() {
             let changed = control
@@ -163,7 +161,6 @@ impl<'a> DeformationSpacePlan<'a> {
             source,
             conversion,
             shape,
-            work,
             changes_storage,
         })
     }
@@ -172,12 +169,6 @@ impl<'a> DeformationSpacePlan<'a> {
         self,
     ) -> Result<[CapacityPlan; 17], StorePlanError> {
         self.shape.capacities()
-    }
-
-    /// Exactly sum(rows) + 2*joints + names + offsets + 3*influences + weights + values + indices.
-    /// Corrections are inline skin-row work; a bind matrix is one element, a morph scalar is one.
-    pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
-        self.work
     }
 
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
@@ -335,8 +326,8 @@ fn convert_morph_tuple(
     Ok(converted)
 }
 
-/// Repeating three bounded component conversions avoids a tuple cache while retaining the existing
-/// scalar work formula. Both the arithmetic and each scalar write/check run inside their action.
+/// Repeating bounded component conversions avoids a tuple cache.
+/// Conversion arithmetic and each scalar write/check run inside their action.
 fn convert_morph_component(
     conversion: SpaceConversion,
     semantic: MorphDeltaSemantic,

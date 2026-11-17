@@ -711,7 +711,6 @@ fn one_shared_mark_array_uses_actual_node_and_instance_indices_without_a_root_sl
     )
     .unwrap();
     assert_eq!(requirements.target_marks, 14);
-    assert_eq!(requirements.initialization_work_units(), Some(14));
     let mut marks = [0; 14];
     let mut control = Control::default();
     assert_eq!(
@@ -818,7 +817,6 @@ fn channel_free_storage_has_no_marks_or_payload_actions() {
     let requirements =
         AnimationValidationScratchRequirements::try_new(0, usize::MAX, usize::MAX).unwrap();
     assert_eq!(requirements.target_marks, 0);
-    assert_eq!(requirements.initialization_work_units(), Some(0));
     assert!(AnimationValidationScratchRequirements::try_new(1, 0, 2).is_none());
     assert!(AnimationValidationScratchRequirements::try_new(1, usize::MAX, 2).is_none());
 }

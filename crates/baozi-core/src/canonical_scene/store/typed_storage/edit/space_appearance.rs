@@ -44,7 +44,6 @@ pub(in crate::canonical_scene::store) struct AppearanceSpacePlan<'a> {
     source: &'a AppearanceStorage,
     conversion: SpaceConversion,
     shape: AppearanceStoragePlan,
-    work: u64,
     changes_storage: bool,
 }
 
@@ -58,13 +57,11 @@ impl<'a> AppearanceSpacePlan<'a> {
     ) -> Result<Self, AppearanceSpacePlanError<C::Error>> {
         let shape = AppearanceStoragePlan::for_storage(&source.rows, &source.payloads)
             .map_err(AppearanceSpacePlanError::Plan)?;
-        let work = shape.rows_work().map_err(AppearanceSpacePlanError::Plan)?;
         let changes_storage = preflight_rows(&source.rows, conversion, control)?;
         Ok(Self {
             source,
             conversion,
             shape,
-            work,
             changes_storage,
         })
     }
@@ -77,10 +74,6 @@ impl<'a> AppearanceSpacePlan<'a> {
         self,
     ) -> Result<[CapacityPlan; 5], StorePlanError> {
         self.shape.rows_capacities()
-    }
-
-    pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
-        self.work
     }
 
     pub(in crate::canonical_scene::store) const fn name_bytes(self) -> usize {

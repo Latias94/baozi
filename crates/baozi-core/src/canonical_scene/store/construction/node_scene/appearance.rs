@@ -5,9 +5,7 @@ use std::fmt::Debug;
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputStorage, StoreOutputStorageBuildError,
 };
-use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
-};
+use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 use crate::canonical_scene::store::typed_storage::appearance::build::AppearanceStorageBuildError;
 use crate::canonical_scene::store::typed_storage::appearance::construction::AppearanceConstruction;
@@ -33,11 +31,6 @@ where
     let [images, samplers, textures, bindings, materials] =
         shape.rows_capacities().map_err(plan_error)?;
     let [image_bytes, text] = shape.payload_capacities().map_err(plan_error)?;
-    let work = shape
-        .rows_work()
-        .map_err(plan_error)?
-        .checked_add(shape.payload_work().map_err(plan_error)?)
-        .ok_or_else(|| plan_error(StorePlanError::SizeOverflow))?;
     let name_bytes = u64::try_from(shape.name_bytes())
         .map_err(|_| StoreRuntimeError::<D>::AccountingOverflow)?;
     let appearance = storage
@@ -51,7 +44,6 @@ where
                 image_bytes,
                 text,
             ],
-            work,
             name_bytes,
             |control| {
                 let (rows, row_bytes) = construction

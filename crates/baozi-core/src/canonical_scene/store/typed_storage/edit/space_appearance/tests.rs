@@ -309,7 +309,6 @@ fn reflected_conversion_scales_only_thickness_and_displacement_with_exact_row_wo
         capacities.map(|plan| plan.desired_capacity()),
         [2, 2, 2, 5, 3]
     );
-    assert_eq!(shape.rows_work().unwrap(), FIXTURE_ROW_WORK);
     let mut build = Control::default();
     let actual = materialize_rows(&source, conversion, capacities, &mut build)
         .unwrap()

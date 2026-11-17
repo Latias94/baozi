@@ -910,7 +910,7 @@ fn all_twenty_metadata_tags_empty_arrays_and_exact_numeric_bits_survive_interlea
 }
 
 #[test]
-fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_partial_effects() {
+fn actual_retention_work_accepts_exact_cost_and_stops_at_the_next_unaffordable_action() {
     with_source_inventory(|input| {
         let key = NamespacedName::new("test:budget").unwrap();
         let values = [Vec3::new(-0.0, f32::from_bits(1), 1.0); 128];
@@ -968,10 +968,23 @@ fn actual_retention_work_admission_accepts_the_exact_cost_and_rejects_before_par
                         ProfileAuthoringFailure::Control(RuntimeError::Ledger(_))
                     )) | Err(Rejection::Materialization(RuntimeError::Ledger(_)))
                 ));
-                if allowed == 0 {}
             }
 
-            drop(operation);
+            let finished = operation
+                .finish_without_output(
+                    None,
+                    FinalProgress::new(
+                        SceneConstructionPhase::Publication,
+                        SceneConstructionUnit::Scene,
+                        1,
+                    ),
+                )
+                .unwrap();
+            assert!(finished.output.is_none());
+            if allowed == 0 {
+                assert_eq!(finished.resources.attempted_work(), before.0 + 1);
+                assert_eq!(finished.resources.consumed_work(), before.1);
+            }
         }
     });
 }

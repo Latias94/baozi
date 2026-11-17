@@ -392,11 +392,17 @@ where
 {
     let pending = selected::plan(input, scratch, semantic)?;
     let plan = pending.geometry;
+    let before_retention = semantic.consumed_work()?;
     let changes = semantic
         .with_output_storage(|storage| super::graph::construct_selected_edit(storage, &pending))?;
-    let facts =
-        evidence::SelectionFacts::from_changes(input.as_node_scene(), plan, changes.as_ref())
-            .ok_or_else(SceneEditRejection::construction_invariant)?;
+    let reconstruction_work_items = semantic.consumed_work()? - before_retention;
+    let facts = evidence::SelectionFacts::from_changes(
+        input.as_node_scene(),
+        plan,
+        changes.as_ref(),
+        reconstruction_work_items,
+    )
+    .ok_or_else(SceneEditRejection::construction_invariant)?;
     Ok(BuiltGeometryEdit {
         changes,
         origin: semantic.origin(),

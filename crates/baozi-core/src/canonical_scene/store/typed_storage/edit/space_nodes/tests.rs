@@ -105,7 +105,7 @@ fn matrix_and_trs_preserve_authored_form_hierarchy_and_singular_scale() {
     let plan = NodeSpacePlan::try_new(&source, conversion(), &mut Control::default()).unwrap();
     let mut build = Control::default();
     let actual = plan.materialize(&mut build).unwrap().0;
-    assert_eq!(build.work, plan.work());
+    assert_eq!(build.work, 16);
     assert_eq!(actual.children, source.children);
     assert_eq!(actual.nodes[1].camera, Some(0));
     assert_eq!(actual.nodes[2].light, Some(1));
@@ -166,7 +166,9 @@ fn numeric_error_identifies_the_public_node_before_materialization() {
 fn every_materialization_action_can_stop_without_mutating_the_source() {
     let source = nodes();
     let plan = NodeSpacePlan::try_new(&source, conversion(), &mut Control::default()).unwrap();
-    for stop in 0..plan.work() {
+    let mut completed = Control::default();
+    plan.materialize(&mut completed).unwrap();
+    for stop in 0..completed.work {
         let mut control = Control {
             stop: Some(stop),
             ..Control::default()

@@ -515,7 +515,6 @@ fn preflight_counts_two_capacities_inline_space_and_every_row_without_allocating
             .map(|capacity| capacity.desired_capacity()),
         [3, 5]
     );
-    assert_eq!(plan.work(), 9);
     let mut control = Control::default();
     let actual = plan.materialize(&mut control).unwrap().0;
     assert_eq!(control.completed, 9);
@@ -640,7 +639,6 @@ fn declaration_only_and_empty_owners_keep_exact_work_and_preserve_uv_origin() {
     let mut control = Control::default();
     let plan = SpatialSpacePlan::try_new(&source, conversion, &mut control).unwrap();
     assert_eq!(control.completed, 1);
-    assert_eq!(plan.work(), 1);
     assert_eq!(
         plan.capacities()
             .map(|capacity| capacity.desired_capacity()),

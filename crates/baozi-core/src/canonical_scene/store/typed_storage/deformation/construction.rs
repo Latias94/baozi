@@ -229,10 +229,6 @@ impl<'input, 'tables> DeformationConstruction<'input, 'tables> {
         self.shape.capacities()
     }
 
-    /// Only the remaining actual writes enter the retained-storage factory.
-    pub(in crate::canonical_scene::store) fn work(&self) -> Result<u64, StorePlanError> {
-        self.shape.work()
-    }
     pub(in crate::canonical_scene::store) fn name_bytes(&self) -> usize {
         self.shape.name_bytes()
     }

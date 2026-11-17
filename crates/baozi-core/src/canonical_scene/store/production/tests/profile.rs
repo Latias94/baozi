@@ -333,8 +333,8 @@ fn measurement_is_allocation_free_and_payload_cardinality_does_not_walk_values()
             1023 * 3
         );
         assert!(
-            large.metadata_plan().work().unwrap() > small.metadata_plan().work().unwrap(),
-            "the consuming writer must still admit the actual dense copy and finite checks"
+            large.metadata_plan().capacities()[6].desired_capacity()
+                > small.metadata_plan().capacities()[6].desired_capacity()
         );
     });
 }

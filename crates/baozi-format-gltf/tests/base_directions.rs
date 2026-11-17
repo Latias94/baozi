@@ -272,7 +272,11 @@ fn cancellation_at_sample_256_preserves_prefix_before_direction_validation() -> 
         let expected_work = completed_work(&malformed)
             .checked_sub(1)
             .expect("the malformed source read must execute one real action");
-        let expected_admitted = malformed.resource_usage().attempted_work();
+        let expected_admitted = malformed
+            .resource_usage()
+            .attempted_work()
+            .checked_sub(1)
+            .expect("cancellation precedes the malformed source read admission");
         let mut low = 1;
         let mut high = polls.load(Ordering::SeqCst);
         assert!(high > 0);

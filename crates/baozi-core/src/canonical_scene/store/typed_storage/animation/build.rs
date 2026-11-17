@@ -138,10 +138,6 @@ impl<'input> AnimationConstruction<'input> {
         self.lengths[NAMES] as usize
     }
 
-    pub(in crate::canonical_scene::store) fn work(&self) -> Result<u64, StorePlanError> {
-        animation_work(self.lengths)
-    }
-
     pub(in crate::canonical_scene::store) const fn entity_count(&self) -> u64 {
         self.lengths[CLIPS] + self.lengths[CHANNELS]
     }
@@ -372,15 +368,6 @@ pub(in crate::canonical_scene::store) fn animation_capacities(
         capacity::<f32>(lengths[OUT_TANGENTS])?,
         capacity::<u8>(lengths[NAMES])?,
     ])
-}
-
-/// Each initialized row, scalar, and name byte is one real write action.
-pub(in crate::canonical_scene::store) fn animation_work(
-    lengths: [u64; 7],
-) -> Result<u64, StorePlanError> {
-    lengths.into_iter().try_fold(0_u64, |sum, count| {
-        sum.checked_add(count).ok_or(StorePlanError::SizeOverflow)
-    })
 }
 
 fn check_limits(

@@ -268,10 +268,8 @@ fn skin_writes_preserve_matrix_bits_corrections_and_actual_backing() {
             construction.semantic_cell_count(),
             16 + if spaces.correction().is_some() { 16 } else { 0 } + 1 + name.len() as u64,
         );
-        let writer_work = construction.work().unwrap();
         let mut writer = WriteControl::default();
         let (storage, backing_bytes) = construction.build(&mut writer).unwrap();
-        assert_eq!(writer.completed, writer_work);
         assert_eq!(writer.strings, name.len() as u64);
         assert_eq!(storage.joints, [StoredNodeIndex(1)]);
         assert_eq!(storage.names, name.as_bytes());
@@ -614,10 +612,8 @@ fn nested_descriptors_use_actual_requirements_and_release_each_interrupted_prefi
     assert_eq!(construction.semantic_cell_count(), 3);
     assert_eq!(baseline.reserves, 0);
     assert_eq!(baseline.resizes, 0);
-    let writer_work = construction.work().unwrap();
     let mut writer = WriteControl::default();
     let (storage, _) = construction.build(&mut writer).unwrap();
-    assert_eq!(writer.completed, writer_work);
     assert_eq!(storage.morph_targets.len(), 3);
     assert_eq!(storage.morph_deltas.len(), 9);
 

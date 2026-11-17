@@ -328,7 +328,6 @@ fn mixed_curves_have_hand_expected_values_derivatives_and_unchanged_time_and_row
     let plan = AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut preflight).unwrap();
     assert_eq!(preflight.completed, 95); // 7 channels + 40 values + 24 input + 24 output.
     assert!(plan.changes_storage());
-    assert_eq!(plan.work(), 118); // 5 clips + 7 channels + 12 times + 40 + 24 + 24 + 6 bytes.
     assert_eq!(plan.name_bytes(), 6);
     assert_eq!(
         plan.capacities().unwrap().map(|p| p.desired_capacity()),
@@ -689,7 +688,6 @@ fn preflight_allocates_nothing_and_shape_queries_are_fixed_size() {
     assert_eq!(control.completed, 95);
     let plan = planned.unwrap();
     let allocations = allocation_counter::measure(|| {
-        assert_eq!(plan.work(), 118);
         assert_eq!(plan.name_bytes(), 6);
         assert_eq!(
             plan.capacities().unwrap().map(|p| p.desired_capacity()),
@@ -710,7 +708,6 @@ fn preflight_allocates_nothing_and_shape_queries_are_fixed_size() {
     let allocations = allocation_counter::measure(|| {
         let plan = AnimationSpacePlan::try_new(&source, conversion, &mut control).unwrap();
         assert!(!plan.changes_storage());
-        assert_eq!(plan.work(), 4_099);
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(control.completed, 4_097);
@@ -808,7 +805,6 @@ fn empty_and_channel_free_owners_preserve_presence_without_inventing_payload_wor
     let mut control = Control::default();
     let plan = AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut control).unwrap();
     assert_eq!(control.completed, 0);
-    assert_eq!(plan.work(), 0);
     assert_eq!(plan.name_bytes(), 0);
     assert!(!plan.changes_storage());
     assert_eq!(
@@ -836,7 +832,6 @@ fn empty_and_channel_free_owners_preserve_presence_without_inventing_payload_wor
     let plan =
         AnimationSpacePlan::try_new(&source, mixed_conversion(), &mut Control::default()).unwrap();
     assert!(!plan.changes_storage());
-    assert_eq!(plan.work(), 6);
     let mut control = Control::default();
     let actual = plan.materialize(&mut control).unwrap().0;
     assert_eq!(control.completed, 6);

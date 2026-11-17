@@ -139,17 +139,6 @@ impl DeformationStorageShape {
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
         self.payloads[NAMES - 7]
     }
-
-    /// Exact successful construction work, including string actions. Cancellation or an
-    /// invariant failure consumes only the prefix whose actions actually ran.
-    pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
-        self.row_counts()
-            .into_iter()
-            .chain(self.payload_counts())
-            .try_fold(0_u64, |sum, count| {
-                sum.checked_add(count).ok_or(StorePlanError::SizeOverflow)
-            })
-    }
 }
 
 impl DeformationConstruction<'_, '_> {

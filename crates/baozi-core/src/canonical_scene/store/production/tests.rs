@@ -322,7 +322,7 @@ fn single_trs_measurement_releases_scratch_before_controlled_node_writes() {
         &mut control,
     )
     .expect("the actual node writer must accept the measured forest");
-    assert_eq!(control.work - before_write, shape.build_work());
+    assert_eq!(control.work - before_write, 8);
     assert_eq!(actual.authored_node_count(), 1);
     assert_eq!(
         actual.nodes[0].children.get(&actual.children).unwrap()[0].0,

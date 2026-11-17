@@ -4,7 +4,7 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes, capacity,
-    count_work, finish, push,
+    finish, push,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalar;
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
@@ -21,13 +21,11 @@ use super::{ProfileBuildResult, allocate_text, ensure_room, finish_text, semanti
 #[derive(Debug, Clone, Copy)]
 pub(in crate::canonical_scene::store) struct MetadataStoragePlan {
     capacities: [CapacityPlan; 7],
-    entries: usize,
 }
 
 impl MetadataStoragePlan {
     pub(in crate::canonical_scene::store) fn new(
         lengths: [u64; 7],
-        entries: u64,
     ) -> Result<Self, StorePlanError> {
         Ok(Self {
             capacities: [
@@ -39,18 +37,11 @@ impl MetadataStoragePlan {
                 capacity::<f64>(lengths[5])?,
                 capacity::<f32>(lengths[6])?,
             ],
-            entries: usize::try_from(entries).map_err(|_| StorePlanError::SizeOverflow)?,
         })
     }
 
     pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 7] {
         self.capacities
-    }
-
-    pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
-        count_work(self.capacities)?
-            .checked_add(self.entries as u64)
-            .ok_or(StorePlanError::SizeOverflow)
     }
 
     pub(in crate::canonical_scene::store) const fn text_bytes(self) -> usize {

@@ -124,19 +124,6 @@ impl<'input> SpatialConstruction<'input> {
     pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
         self.shape.semantic_cells
     }
-
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) fn measurement_work(&self) -> u64 {
-        self.entity_count()
-    }
-
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) fn build_work(&self) -> u64 {
-        self.shape
-            .storage
-            .work()
-            .expect("spatial measurement checks writer work arithmetic")
-    }
 }
 
 fn collection_count(

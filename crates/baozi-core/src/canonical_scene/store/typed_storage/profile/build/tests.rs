@@ -174,7 +174,6 @@ fn metadata_payloads_follow_producer_order_and_descriptors_only_compute_ranges()
         [(-0.0_f64).to_bits(), 1]
     );
     assert_eq!(payloads.u64s, [u64::MAX]);
-    assert_eq!(control.completed, plan.work().unwrap());
     assert_eq!(control.strings, plan.text_bytes() as u64);
     let mut cursor = MetadataDescriptorCursor::default();
     let first = cursor

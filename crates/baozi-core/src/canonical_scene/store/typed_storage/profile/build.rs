@@ -5,7 +5,7 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 use crate::canonical_scene::store::production::ResourceIdentityStability;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TEXT_COPY_CHUNK_BYTES, TypedStorageBuildControl, TypedStorageBuildError, allocate,
-    backing_bytes, capacity, count_work, finish, push,
+    backing_bytes, capacity, finish, push,
 };
 use crate::provenance::SourceObjectLocator;
 
@@ -61,9 +61,6 @@ impl SourceStoragePlan {
 
     pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 3] {
         self.capacities
-    }
-    pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
-        count_work(self.capacities)
     }
     pub(in crate::canonical_scene::store) const fn text_bytes(self) -> usize {
         self.capacities[2].desired_capacity()

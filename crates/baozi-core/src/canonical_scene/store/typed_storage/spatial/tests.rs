@@ -140,9 +140,7 @@ fn measured_definitions_have_no_placement_input_or_scratch_and_keep_exact_work()
     assert_eq!(construction.reference_count(), 0);
     // Space 8, cameras 7 + 9, lights 9 + 10 + 11; node attachment cells live elsewhere.
     assert_eq!(construction.semantic_cell_count(), 54);
-    assert_eq!(construction.measurement_work(), 5);
     assert_eq!(measurement.work, 5);
-    assert_eq!(construction.build_work(), 6);
     let shape = construction.storage_shape();
     assert_eq!(
         shape.capacities().map(|plan| plan.desired_capacity()),
@@ -215,9 +213,7 @@ fn empty_partial_space_preserves_f64_unit_extremes_and_one_actual_space_write() 
             &mut control,
         )
         .unwrap();
-        assert_eq!(construction.measurement_work(), 0);
         assert_eq!(control.work, 0);
-        assert_eq!(construction.build_work(), 1);
         let (actual, bytes) = construction.build(&mut control).unwrap();
         assert_eq!(
             actual.space.unit_scale_to_meters.map(f64::to_bits),

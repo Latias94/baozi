@@ -49,7 +49,6 @@ pub(in crate::canonical_scene::store) struct SpatialSpacePlan<'a> {
     source: &'a SpatialStorage,
     conversion: SpaceConversion,
     shape: SpatialStorageShape,
-    work: u64,
 }
 
 impl<'a> SpatialSpacePlan<'a> {
@@ -62,7 +61,6 @@ impl<'a> SpatialSpacePlan<'a> {
     ) -> Result<Self, SpatialSpacePlanError<C::Error>> {
         let shape =
             SpatialStorageShape::for_storage(source).map_err(SpatialSpacePlanError::Plan)?;
-        let work = shape.work().map_err(SpatialSpacePlanError::Plan)?;
         let valid = control
             .run_unit(|| {
                 converted_space(&source.space, conversion)
@@ -102,16 +100,11 @@ impl<'a> SpatialSpacePlan<'a> {
             source,
             conversion,
             shape,
-            work,
         })
     }
 
     pub(in crate::canonical_scene::store) fn capacities(self) -> [CapacityPlan; 2] {
         self.shape.capacities()
-    }
-
-    pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
-        self.work
     }
 
     /// Local buffers drop before an error or unwind returns to the enclosing retained lane.

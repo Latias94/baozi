@@ -362,7 +362,7 @@ impl GeometryFixtures {
         let value = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| {
-                    storage.build_shared::<_, Infallible, 3>(plans, 0, 0, |_| {
+                    storage.build_shared::<_, Infallible, 3>(plans, 0, |_| {
                         // The final copies are allocated only after their physical admission.
                         let value = match &source {
                             P::DenseF32(v) => P::DenseF32(FiniteScalarPool::fixture(v)),
@@ -430,7 +430,7 @@ impl GeometryFixtures {
         let value = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| {
-                    storage.build_shared::<_, Infallible, 1>([plan], count as u64, 0, |control| {
+                    storage.build_shared::<_, Infallible, 1>([plan], 0, |control| {
                         let mut values =
                             GeometryU32Pool::allocate::<StoreRuntimeError<Dimension>>(plan)
                                 .unwrap();
@@ -494,7 +494,7 @@ impl GeometryFixtures {
             let value = operation
                 .with_output_execution(|execution| {
                     execution.with_output_storage(|storage| {
-                        storage.build_shared::<_, Infallible, 1>([plan], count, 0, |control| {
+                        storage.build_shared::<_, Infallible, 1>([plan], 0, |control| {
                             let mut retained =
                                 allocate::<_, StoreRuntimeError<Dimension>>(plan).unwrap();
                             for attribute in secondary_attributes {
@@ -544,7 +544,7 @@ impl GeometryFixtures {
         let value = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| {
-                    storage.build_shared::<_, Infallible, 1>([plan], count as u64, 0, |control| {
+                    storage.build_shared::<_, Infallible, 1>([plan], 0, |control| {
                         let mut retained =
                             allocate::<_, StoreRuntimeError<Dimension>>(plan).unwrap();
                         for range in attributes
@@ -578,7 +578,7 @@ impl GeometryFixtures {
                         capacity::<u8>(data.names.len() as u64).unwrap(),
                     ];
                     let directory = storage
-                        .build_inline::<_, Infallible, 3>(directory_plans, 0, 0, |_| {
+                        .build_inline::<_, Infallible, 3>(directory_plans, 0, |_| {
                             let mut directory = GeometryDirectory {
                                 logical_meshes: allocate::<_, Infallible>(directory_plans[0])
                                     .unwrap(),
@@ -616,7 +616,6 @@ impl GeometryFixtures {
                         .build_inline_prepared::<_, _, Infallible, 1>(
                             [row_plan],
                             0,
-                            0,
                             |storage| {
                                 let mut rows = PrimitiveTableBuilder::allocate::<
                                     StoreRuntimeError<Dimension>,
@@ -630,7 +629,6 @@ impl GeometryFixtures {
                                     let primitive = storage
                                         .build_shared_prepared::<_, _, Infallible, 1>(
                                             [plan],
-                                            0,
                                             0,
                                             |storage| {
                                                 let mut attributes =

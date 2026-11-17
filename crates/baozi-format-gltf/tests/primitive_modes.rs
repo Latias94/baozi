@@ -313,11 +313,11 @@ fn index_decode_work_is_bounded_and_rejected_before_the_next_invalid_index() -> 
         let work = failure.resource_usage();
         prefixes.push((work.attempted_work(), work.consumed_work()));
     }
-    // The actual field factory admits one envelope, and only returned read/write actions
-    // consume it. A later malformed source executes a longer prefix of that same envelope.
-    assert_eq!(prefixes[1].0, prefixes[0].0);
+    // Each returned source read and write completes its own admitted action.
+    // A later malformed source preserves the longer actual prefix.
     assert!(prefixes[1].1 > prefixes[0].1);
-    let attempted = prefixes[0].0;
+    assert_eq!(prefixes[1].0 - prefixes[0].0, prefixes[1].1 - prefixes[0].1);
+    let attempted = prefixes[1].0;
     for malformed in [false, true] {
         let mut indices = valid_indices.clone();
         if malformed {
@@ -348,9 +348,10 @@ fn index_decode_work_is_bounded_and_rejected_before_the_next_invalid_index() -> 
             )),
             "{failure:?}"
         );
-        assert!(
-            failure.resource_usage().consumed_work() < prefixes[0].1,
-            "the rejected factory must not execute even its first source read"
+        assert_eq!(
+            failure.resource_usage().consumed_work(),
+            prefixes[1].1 - 1,
+            "the affordable prefix completes before the final source read is denied"
         );
         assert!(failure.scene_validation_error().is_none());
     }

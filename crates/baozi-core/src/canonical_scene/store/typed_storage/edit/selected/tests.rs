@@ -197,11 +197,6 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     assert!(plan.row_capacity.is_none());
     assert_eq!(plan.reconstructed_primitive_count(), 1);
     assert_eq!(plan.mapping(0).output_count, 2);
-    assert_eq!(
-        plan.work(),
-        CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 3
-    );
-    let planned_work = plan.work();
     let source_facts = fixtures::geometry_facts(&source);
     let (retained, work) = retain(plan);
     let GeometryChanges::Single {
@@ -219,8 +214,11 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     let source = source_facts;
     let output = &retained;
     // Changed field descriptors and Normal payload; Position and topology keep their actual aliases.
-    assert_eq!(work, planned_work);
-    assert!(planning.completed < planned_work);
+    assert_eq!(
+        work,
+        CORNERS.div_ceil(GENERATED_VECTORS_PER_ACTION) as u64 + 3
+    );
+    assert!(planning.completed < work);
     assert!(std::ptr::eq(
         output.primitives()[0].attributes()[0].payload.as_ref(),
         source.primitives()[0].attributes()[0].payload.as_ref()
@@ -307,14 +305,12 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     assert_eq!(plan.mapping(0).output_normal, Some(1));
     assert_eq!(plan.output_attribute(0, 1), Some(1));
     assert!(plan.contains_output_attribute(0, 1));
-    assert_eq!(plan.work(), 4);
-    let planned_work = plan.work();
     let source_facts = fixtures::geometry_facts(&source);
     let (retained, work) = retain(plan);
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
-    assert_eq!(work, planned_work);
+    assert_eq!(work, 4);
     assert!(std::ptr::eq(
         output.primitives()[0].attributes()[0].payload.as_ref(),
         source.primitives()[0].attributes()[0].payload.as_ref()
@@ -425,13 +421,11 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
             &mut Control::default(),
         )
         .unwrap();
-        let planned_work = plan.work();
         let source_facts = fixtures::geometry_facts(&source);
-        let (retained, work) = retain(plan);
+        let (retained, _) = retain(plan);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
-        assert_eq!(work, planned_work);
         assert_eq!(output.primitives()[0].topology, TopologyKind::TriangleList);
         assert_eq!(output.primitives()[0].vertex_count, 4);
         assert_eq!(output.primitives()[0].corner_count, 6);
@@ -540,7 +534,6 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         let plan = plan.unwrap();
         assert_eq!(plan.reconstructed_primitive_count(), count);
         assert!(plan.row_capacity.is_some());
-        let planned_work = plan.work();
         let source_facts = fixtures::geometry_facts(&source);
         let (retained, work) = retain(plan);
         let GeometryChanges::Bulk(table) = &retained else {
@@ -552,13 +545,13 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         let source = source_facts;
         let output = &retained;
         // One field descriptor set, count Normal payloads, and count retained Position aliases.
-        assert_eq!(work, planned_work);
+        assert_eq!(work, 5 * count as u64);
         check_relations(output);
-        if let Some(work) = previous {
-            assert!(planned_work <= work * 4);
-            assert!(planned_work >= work * 4 - 16);
+        if let Some(previous_work) = previous {
+            assert!(work <= previous_work * 4);
+            assert!(work >= previous_work * 4 - 16);
         }
-        previous = Some(planned_work);
+        previous = Some(work);
         for index in 0..count {
             assert!(std::ptr::eq(
                 output.primitives()[index].attributes()[0].payload.as_ref(),
@@ -632,15 +625,13 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             )
             .is_err()
         );
-        let planned_work = plan.work();
         assert!(source.primitives().topologies().contains(topology));
         let source_facts = fixtures::geometry_facts(&source);
-        let (retained, work) = retain(plan);
+        let (retained, _) = retain(plan);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
         // Changed field descriptors and index topology; the Position payload keeps its actual alias.
-        assert_eq!(work, planned_work);
         assert!(
             output
                 .primitives()
@@ -799,6 +790,7 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
 
     let attempt = |stop_at: Option<u64>| {
         let polls = Cell::new(0);
+        let completed = Cell::new(0);
         let generation_reserved = Cell::new(false);
         let allocations = allocation_counter::measure(|| {
             let seen = Arc::new(AtomicU64::new(0));
@@ -841,20 +833,19 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
                 )
                 .unwrap();
             assert!(finished.output.is_none());
-            assert!(finished.resources.consumed_work() <= plan.work());
-            if stop_at.is_none() {
-                assert_eq!(finished.resources.consumed_work(), plan.work());
-            }
+            completed.set(finished.resources.consumed_work());
         });
         assert_eq!(allocations.count_current, 0);
         assert_eq!(allocations.bytes_current, 0);
         assert!(!generation_reserved.get());
-        polls.get()
+        (polls.get(), completed.get())
     };
-    let successful_polls = attempt(None);
+    let (successful_polls, successful_work) = attempt(None);
     assert!(successful_polls > 0);
+    assert!(successful_work > 0);
     for stop in 0..successful_polls {
-        attempt(Some(stop));
+        let (_, completed) = attempt(Some(stop));
+        assert!(completed <= successful_work);
     }
     for attribute in source
         .primitives()
@@ -901,7 +892,6 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             assert_eq!(plan.len(), 2 + usize::from(inspect_unchanged));
             assert_eq!(plan.reconstructed_primitive_count(), 2);
             assert_eq!(plan.row_capacity.unwrap().desired_capacity(), 2);
-            let planned_work = plan.work();
             let original = fixtures::geometry_facts(&source);
             let (changes, work) = retain(plan);
             let GeometryChanges::Batch { rows, stats } = &changes else {
@@ -911,8 +901,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             assert_eq!([rows[0].row, rows[1].row], [prefix, prefix + 3]);
             assert_eq!(stats.attribute_count, count + 2);
             assert_eq!(work, 12 + u64::from(inspect_unchanged));
-            assert_eq!(planned_work, work + 2);
-            let measured = (rows.capacity(), work, planned_work);
+            let measured = (rows.capacity(), work);
             let baseline = &mut baseline[usize::from(inspect_unchanged)];
             if let Some(baseline) = baseline {
                 assert_eq!(measured, *baseline);
@@ -1150,8 +1139,6 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
             &mut Control::default(),
         )
         .unwrap();
-        let planned_work = plan.work();
-        assert_eq!(planned_work, 0);
         assert_eq!(plan.reconstructed_primitive_count(), 0);
         let source_facts = fixtures::geometry_facts(&source);
         let (retained, work) = retain(plan);
@@ -1159,7 +1146,7 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
-        assert_eq!(work, planned_work);
+        assert_eq!(work, 0);
         assert_eq!(
             std::ptr::from_ref(&output.primitives()[0]) as usize,
             source.primitives()[0].owner_backing
@@ -1249,14 +1236,12 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         assert_eq!(plan.mapping(0).normal, Some(normal));
         assert_eq!(plan.output_attribute(0, normal), Some(normal));
         assert_eq!(plan.mapping(0).output_tangent, Some(4));
-        let planned_work = plan.work();
         let source_facts = fixtures::geometry_facts(&source);
-        let (retained, work) = retain(plan);
+        let (retained, _) = retain(plan);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
         // Changed field descriptors and Tangent payload; Position, three Normals, and UV keep actual aliases.
-        assert_eq!(work, planned_work);
         check_relations(output);
         let Payload::DenseF64(values) = output.primitives()[0]
             .attributes()
@@ -1348,17 +1333,15 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         &mut Control::default(),
     )
     .unwrap();
-    let planned_work = plan.work();
     let output_fields: Vec<_> = (0..plan.mapping(0).source_count as u32)
         .map(|local| plan.output_attribute(0, local))
         .collect();
     let source_facts = fixtures::geometry_facts(&source);
-    let (retained, work) = retain(plan);
+    let (retained, _) = retain(plan);
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
     // Changed field descriptors, topology and three projected payloads; two Vertex fields keep their aliases.
-    assert_eq!(work, planned_work);
     for index in 0..2 {
         assert!(std::ptr::eq(
             output.primitives()[0].attributes()[index].payload.as_ref(),
@@ -1637,11 +1620,9 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         assert_eq!(plan.mapping(0).primary_name_bytes, 0);
         assert_eq!(plan.output_attribute(0, 1), replace.then_some(1));
         assert_eq!(plan.output_attribute(0, 2), Some(custom_local));
-        let planned_work = plan.work();
         let facts = fixtures::geometry_facts(&source);
-        let (changes, work) = retain(plan);
+        let (changes, _) = retain(plan);
         let output = fixtures::apply_geometry_changes(source.data, changes);
-        assert_eq!(work, planned_work);
         let primitive = &output.primitives()[0];
         assert!(primitive.primary().names().is_empty());
         assert!(primitive.primary().names_owner().is_none());

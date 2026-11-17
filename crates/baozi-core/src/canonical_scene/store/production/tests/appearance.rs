@@ -428,10 +428,6 @@ fn measurement_is_allocation_free_and_writers_report_actual_backing() {
         assert_eq!(rows_control.strings, 0);
         assert_eq!(payload_control.completed, 8 + 6 + 24);
         assert_eq!(payload_control.strings, 24);
-        assert_eq!(
-            rows_control.completed + payload_control.completed,
-            construction.storage_plan().work().unwrap()
-        );
         assert_eq!(row_bytes + payload_bytes, allocation.bytes_current as u64);
         let plan = AppearanceStoragePlan::for_storage(&rows, &payloads).unwrap();
         assert_eq!(plan.row_counts(), [2, 1, 2, 3, 3]);
@@ -531,10 +527,8 @@ fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
             .with_max_references(10)
             .with_max_payload_cells(58)
             .with_max_scratch_bytes(0);
-        let construction =
-            AppearanceConstruction::measure(input, snapshots, exact, &mut TestControl::default())
-                .unwrap();
-        assert_eq!(construction.storage_plan().work().unwrap(), 49);
+        AppearanceConstruction::measure(input, snapshots, exact, &mut TestControl::default())
+            .unwrap();
         for (limit, limits) in [
             (
                 AppearanceAuthoringLimit::Entities,
@@ -679,7 +673,6 @@ fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
         )
         .unwrap();
         assert_eq!(construction.semantic_cell_count(), 0);
-        assert_eq!(construction.storage_plan().work().unwrap(), 0);
         let (rows, _) = construction
             .build_rows(&mut WriteControl::default())
             .unwrap();
@@ -893,7 +886,6 @@ fn opaque_encoded_bytes_change_capacity_and_copy_work_without_a_measurement_scan
         )
         .expect("opaque contents contribute copy work, not a semantic byte scan");
         assert_eq!(control.work, 1);
-        assert_eq!(construction.storage_plan().work().unwrap(), size as u64 + 2);
         assert_eq!(construction.semantic_cell_count(), size as u64);
         let mut rows_control = WriteControl::default();
         construction.build_rows(&mut rows_control).unwrap();
@@ -1747,7 +1739,7 @@ fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_
     clippy::result_large_err,
     reason = "real retained admission preserves the original inline runtime cause"
 )]
-fn retained_combined_admission_is_exact_and_rejects_before_allocation() {
+fn retained_combined_admission_preserves_action_prefix_and_checks_bytes_before_allocation() {
     with_input(|input, snapshots| {
         let construction = AppearanceConstruction::measure(
             input,
@@ -1757,8 +1749,6 @@ fn retained_combined_admission_is_exact_and_rejects_before_allocation() {
         )
         .unwrap();
         let shape = construction.storage_plan();
-        assert_eq!(shape.rows_work().unwrap(), 11);
-        assert_eq!(shape.payload_work().unwrap(), 38);
         assert_eq!(shape.name_bytes(), 24);
         let envelope: u64 = shape
             .rows_capacities()
@@ -1855,16 +1845,18 @@ fn retained_combined_admission_is_exact_and_rejects_before_allocation() {
                                 limit,
                             }))
                         );
-                        assert_eq!(completed, 0);
+                        assert_eq!(completed, if work == 48 { 48 } else { 0 });
                         assert!(!error.is_authoring_rejection());
                         assert!(!error.is_draft_built());
                         requested = Some(error.stable_code());
                     }
                 }
             });
-            if requested.is_some() {
+            if text == 23 || retained < envelope {
                 assert_eq!(allocations.count_total, 0);
                 assert_eq!(allocations.bytes_total, 0);
+            } else {
+                assert!(allocations.count_total > 0);
             }
             assert_eq!(allocations.count_current, 0);
             assert_eq!(allocations.bytes_current, 0);
@@ -1956,7 +1948,6 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
         let shape = construction.storage_plan();
         assert_eq!(shape.row_counts(), [1; 5]);
         assert_eq!(shape.payload_counts(), [4, 4]);
-        assert_eq!(shape.work().unwrap(), 16);
         let final_bytes = (size_of::<StoredImage>()
             + size_of::<StoredSampler>()
             + size_of::<StoredTexture>()
@@ -2099,7 +2090,7 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
     clippy::result_large_err,
     reason = "the real writer keeps both admission precedence and original semantic detail"
 )]
-fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitted_cause() {
+fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause() {
     with_input(|input, snapshots| {
         let materials = [
             input.materials()[0],
@@ -2113,7 +2104,7 @@ fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitt
             input.bindings(),
             &materials,
         );
-        for (work, text) in [(56, 32), (57, 31), (57, 32)] {
+        for (work, text) in [(10, 32), (56, 32), (57, 31), (57, 32)] {
             let construction = AppearanceConstruction::measure(
                 batch,
                 snapshots,
@@ -2121,8 +2112,6 @@ fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitt
                 &mut TestControl::default(),
             )
             .expect("the actual row writer owns local material name validation");
-            assert_eq!(construction.storage_plan().rows_work().unwrap(), 11);
-            assert_eq!(construction.storage_plan().payload_work().unwrap(), 46);
             assert_eq!(construction.storage_plan().name_bytes(), 32);
             let mut operation =
                 retained_operation(OperationControl::default(), [work, 8, u64::MAX, text]);
@@ -2145,11 +2134,11 @@ fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitt
                 });
                 let error = result.err().expect("every case has a real rejection");
                 assert!(!error.is_draft_built());
-                if work == 56 || text == 31 {
+                if work == 10 || text == 31 {
                     let (dimension, value, limit) = if text == 31 {
                         (RetainedDimension::Text, 32, 31)
                     } else {
-                        (RetainedDimension::Work, 57, 56)
+                        (RetainedDimension::Work, 11, 10)
                     };
                     assert_eq!(
                         error.runtime_error(),
@@ -2162,7 +2151,7 @@ fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitt
                     );
                     assert!(!error.is_authoring_rejection());
                     assert!(error.scene_validation_error().is_none());
-                    assert_eq!(completed, 0);
+                    assert_eq!(completed, if work == 10 { 10 } else { 0 });
                 } else {
                     assert!(error.is_authoring_rejection());
                     assert!(error.runtime_error().is_none());
@@ -2177,7 +2166,7 @@ fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitt
                 }
                 requested = Some(error.stable_code());
             });
-            if work == 57 && text == 32 {
+            if text == 32 {
                 assert!(allocations.count_total > 0);
             } else {
                 assert_eq!(allocations.count_total, 0);
@@ -2203,11 +2192,11 @@ fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitt
             assert!(finished.control_cause.is_none());
             assert_eq!(
                 finished.resources.attempted_work(),
-                if text == 31 { 0 } else { 57 }
+                if text == 31 { 0 } else { 11 }
             );
             assert_eq!(finished.resources.consumed_work(), completed);
             match finished.terminal_cause {
-                StoreTerminalCause::Failure(cause) if work == 57 && text == 32 => {
+                StoreTerminalCause::Failure(cause) if work != 10 && text == 32 => {
                     assert_eq!(cause.class(), StorePreparationFailureClass::Requested);
                     assert_eq!(Some(cause.code()), requested);
                 }
@@ -2264,7 +2253,6 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
             input.bindings(),
             input.materials(),
         );
-        let work = 11 + 8 + encoded.len() as u64 + 3 + 24;
         for unwind in [false, true] {
             let construction = AppearanceConstruction::measure(
                 batch,
@@ -2274,8 +2262,6 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
             )
             .unwrap();
             let shape = construction.storage_plan();
-            assert_eq!(shape.rows_work().unwrap(), 11);
-            assert_eq!(shape.work().unwrap(), work);
             let envelope: u64 = shape
                 .rows_capacities()
                 .unwrap()
@@ -2355,7 +2341,7 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
                     StoreTerminalCause::Failure(cause)
                         if cause.class() == StorePreparationFailureClass::Control
                 ));
-                assert_eq!(finished.resources.attempted_work(), work);
+                assert_eq!(finished.resources.attempted_work(), completed);
                 assert_eq!(finished.resources.consumed_work(), completed);
                 assert_eq!(finished.resources.peak_live_bytes(), 8 + envelope);
                 assert_eq!(finished.resources.peak_staging_bytes(), 8);

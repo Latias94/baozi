@@ -77,8 +77,8 @@ fn duplicate_completion_trace(view: &mut WorkView<'_, u8>) {
 }
 
 #[test]
-fn observed_work_records_the_actual_prefix_and_drops_only_its_local_suffix() {
-    for completed in 0..=3 {
+fn observed_work_records_whole_callback_completion_and_keeps_dropped_attempts() {
+    for completed in [false, true] {
         let mut rows = [row(1, 8, 8), row(2, 8, 8)];
         let mut header = WorkHeader::new();
         let mut view = WorkView {
@@ -87,13 +87,14 @@ fn observed_work_records_the_actual_prefix_and_drops_only_its_local_suffix() {
         };
         {
             let mut observed = view.admit_observed(0, 3).unwrap();
-            for prefix in 0..completed {
-                assert_eq!(observed.remaining(), 3 - prefix);
-                observed.complete_units(1);
+            if completed {
+                observed.complete_all();
             }
-            assert_eq!(observed.remaining(), 3 - completed);
         }
-        assert_eq!(counters(&view), [(3, completed), (0, 0)]);
+        assert_eq!(
+            counters(&view),
+            [(3, if completed { 3 } else { 0 }), (0, 0)]
+        );
     }
 }
 
@@ -111,17 +112,13 @@ fn observed_work_keeps_admitted_headroom_at_the_counter_boundary() {
     };
     {
         let mut observed = view.admit_observed(0, 3).unwrap();
-        for _ in 0..3 {
-            assert!(observed.remaining() > 0);
-            observed.complete_units(1);
-        }
-        assert_eq!(observed.remaining(), 0);
+        observed.complete_all();
     }
     assert_eq!(counters(&view), [(u64::MAX, u64::MAX), (0, 0)]);
 }
 
 #[test]
-fn observed_work_completes_the_entire_remainder_at_zero_and_the_counter_boundary() {
+fn observed_work_completes_whole_callbacks_idempotently_at_zero_and_the_counter_boundary() {
     for amount in [0, 3, u64::MAX] {
         let mut rows = [row(1, u64::MAX, u64::MAX), row(2, 8, 8)];
         let mut header = WorkHeader::new();
@@ -131,15 +128,8 @@ fn observed_work_completes_the_entire_remainder_at_zero_and_the_counter_boundary
         };
         {
             let mut observed = view.admit_observed(0, amount).unwrap();
-            assert_eq!(observed.remaining(), amount);
-            if observed.remaining() > 0 {
-                observed.complete_units(1);
-                assert_eq!(observed.remaining(), amount - 1);
-            }
             observed.complete_all();
-            assert_eq!(observed.remaining(), 0);
             observed.complete_all();
-            assert_eq!(observed.remaining(), 0);
         }
         assert_eq!(counters(&view), [(amount, amount), (0, 0)]);
     }
@@ -307,10 +297,15 @@ fn work_view_reborrows_actual_fixed_rows_and_header_for_local_observed_work() {
         assert_eq!(std::ptr::from_ref(view.as_read().header), original_header);
         {
             let mut loan = view.reborrow();
-            let mut observed = loan.admit_observed(1, 3).unwrap();
-            observed.complete_units(1);
-            observed.complete_units(1);
-            assert_eq!(observed.remaining(), 1);
+            {
+                let mut observed = loan.admit_observed(1, 2).unwrap();
+                observed.complete_all();
+            }
+            assert_eq!(
+                (loan.rows[1].state.attempted, loan.rows[1].state.consumed),
+                (2, 2)
+            );
+            let _observed = loan.admit_observed(1, 1).unwrap();
         }
         assert_eq!(
             (view.rows[1].state.attempted, view.rows[1].state.consumed),
@@ -318,9 +313,15 @@ fn work_view_reborrows_actual_fixed_rows_and_header_for_local_observed_work() {
         );
         {
             let mut loan = view.reborrow();
-            let mut observed = loan.admit_observed(4, 4).unwrap();
-            observed.complete_units(1);
-            assert_eq!(observed.remaining(), 3);
+            {
+                let mut observed = loan.admit_observed(4, 1).unwrap();
+                observed.complete_all();
+            }
+            assert_eq!(
+                (loan.rows[4].state.attempted, loan.rows[4].state.consumed),
+                (1, 1)
+            );
+            let _observed = loan.admit_observed(4, 3).unwrap();
         }
         assert_eq!(
             (view.rows[4].state.attempted, view.rows[4].state.consumed),

@@ -259,9 +259,7 @@ fn final_local_rows_keep_declared_root_and_child_order_after_graph_scratch_drops
         &mut writer,
     )
     .unwrap();
-    assert_eq!(writer.work, shape.build_work());
     assert_eq!(writer.work, 5 * nodes.len() as u64 + roots.len() as u64 + 2);
-    assert_eq!(shape.storage_shape().work().unwrap(), 13);
     assert_eq!(
         actual.roots().unwrap(),
         [StoredNodeIndex(3), StoredNodeIndex(2)]
@@ -316,7 +314,6 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
         )
         .unwrap();
         assert_eq!(shape.semantic_cell_count(), cells);
-        assert_eq!(shape.build_work(), 8);
         work.push(control.work);
     }
     assert_eq!(work[0], work[1]);
@@ -487,7 +484,6 @@ fn writer_preserves_closed_matrix_trs_and_utf8_name_bits() {
         Some("子🙂")
     );
     assert_eq!(control.strings, "子🙂".len() as u64);
-    assert_eq!(control.work, shape.build_work());
     let stored_matrix = actual.nodes[2].transform.authored().unwrap();
     assert!(stored_matrix.has_same_authored_bits(nodes[1].authored_transform()));
     assert!(stored_matrix.authored_trs().is_none());
@@ -915,7 +911,15 @@ fn measurement_control_failures_and_every_write_boundary_release_real_buffers() 
         assert_eq!(allocations.bytes_current, 0);
     }
     let source_spatial = spatial();
-    for stop in 0..shape.build_work() {
+    let mut completed = Control::default();
+    build_nodes(
+        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
+        shape,
+        &source_spatial,
+        &mut completed,
+    )
+    .unwrap();
+    for stop in 0..completed.work {
         let mut control = Control {
             stop: Some(stop),
             ..Control::default()
@@ -978,7 +982,6 @@ fn parent_chains_stars_and_all_root_forests_have_bounded_linear_work() {
             )
             .unwrap();
             assert_eq!(writer.work, 5 * count as u64 + roots.len() as u64 + 2);
-            assert_eq!(writer.work, shape.build_work());
             let expected_roots: Vec<_> = roots
                 .iter()
                 .map(|root| StoredNodeIndex(root.index() + 1))

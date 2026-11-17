@@ -296,7 +296,6 @@ where
             storage
                 .build_inline(
                     plan.metadata.capacities(),
-                    plan.metadata.work().map_err(StoreRuntimeError::Plan)?,
                     plan.metadata.text_bytes() as u64,
                     |control| {
                         plan.metadata
@@ -312,7 +311,6 @@ where
     let state = storage
         .build_inline_prepared(
             plan.state.capacities(),
-            0,
             0,
             |storage| Ok(plan.build_state(input, output_counts, storage.execution())),
             |prepared, _control| prepared.map_err(map_storage_build),

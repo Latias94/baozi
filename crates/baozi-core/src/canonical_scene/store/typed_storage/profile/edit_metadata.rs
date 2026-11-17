@@ -11,7 +11,7 @@ use crate::canonical_scene::store::production::CanonicalMetadataOwner;
 use crate::canonical_scene::store::production::CanonicalProfileOwner;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes,
-    capacity, count_work, finish,
+    capacity, finish,
 };
 
 use super::build::{allocate_text, finish_text, text};
@@ -119,14 +119,6 @@ impl<D: MetadataOwnerEdit> MetadataEditPlan<D> {
     /// These capacities need admission only when `rewrites_payloads` is true.
     pub(in crate::canonical_scene::store) const fn capacities(self) -> [CapacityPlan; 7] {
         self.capacities
-    }
-
-    /// Exact successful `build_payloads` work: every input descriptor, including removed rows,
-    /// plus each surviving text byte, payload byte, and scalar. Planning is charged separately.
-    pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
-        count_work(self.capacities)?
-            .checked_add(u64::from(self.input_entries))
-            .ok_or(StorePlanError::SizeOverflow)
     }
 
     pub(in crate::canonical_scene::store) const fn text_bytes(self) -> usize {

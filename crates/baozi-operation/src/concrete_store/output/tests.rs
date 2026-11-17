@@ -34,7 +34,7 @@ fn build(
     let capacity = CapacityPlan::for_type::<u32>(0, 0, 3).unwrap();
     execution
         .with_output_storage(|storage| {
-            storage.build_shared([capacity], 3, 0, |control| {
+            storage.build_shared([capacity], 0, |control| {
                 let mut values = Vec::with_capacity(capacity.envelope_capacity());
                 for value in [11, 17, 23] {
                     control.run_unit(|| values.push(value))?;
@@ -524,7 +524,7 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
                 |storage| {
                     let capacity = CapacityPlan::for_type::<u8>(0, 0, 3).unwrap();
                     let first = storage
-                        .build_inline([capacity], 3, 0, |control| {
+                        .build_inline([capacity], 0, |control| {
                             let mut values = Vec::<u8>::with_capacity(capacity.desired_capacity());
                             for value in [1, 2, 3] {
                                 control.run_unit(|| values.push(value))?;
@@ -538,7 +538,7 @@ fn actual_capacity_releases_headroom_before_the_next_storage_admission() {
                         )?;
                     let capacity = CapacityPlan::for_type::<u8>(0, 0, 1).unwrap();
                     let second = storage
-                        .build_inline([capacity], 1, 0, |control| {
+                        .build_inline([capacity], 0, |control| {
                             let values = control.run_unit(|| vec![9_u8])?;
                             let bytes = capacity.finish(0, values.capacity()).unwrap();
                             Ok((values, bytes))
@@ -603,7 +603,6 @@ fn invalid_actual_backing_bytes_release_the_original_payload_and_admission() {
                         storage.build_shared(
                             [CapacityPlan::for_type::<u8>(0, 0, 1).unwrap()],
                             0,
-                            0,
                             |_| {
                                 Ok((
                                     Payload {
@@ -649,7 +648,7 @@ fn retained_names_charge_semantic_bytes_once_and_unconfigured_dimension_skips() 
                 let capacity = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
                 let storage = execution
                     .with_output_storage(|storage| {
-                        storage.build_inline([capacity], 4, 4, |control| {
+                        storage.build_inline([capacity], 4, |control| {
                             let mut name = Vec::with_capacity(capacity.envelope_capacity());
                             control.run_string_units(4, || name.extend_from_slice(b"name"))?;
                             let bytes = capacity.finish(0, name.capacity()).unwrap();
@@ -696,7 +695,6 @@ fn retained_names_budget_rejects_before_storage_admission_and_prepare() {
                 .with_output_storage(|storage| {
                     storage.build_inline_prepared(
                         [capacity],
-                        4,
                         4,
                         |_| {
                             prepared = true;

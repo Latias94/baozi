@@ -184,7 +184,6 @@ fn changed_lengths_replace_rows_and_preserve_exact_payload_backing_and_relations
     .unwrap();
     assert!(space.appearance().changes_storage());
     assert_eq!(space.appearance().name_bytes(), 0);
-    assert_eq!(space.appearance().work(), 9);
     let plan = space_profile_facts(input.as_node_scene(), double_lengths());
     let rows = scene_tables(&input).appearance.rows.materials.as_ptr();
     let payload = scene_tables(&input)

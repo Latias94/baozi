@@ -3,8 +3,8 @@
 use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::typed_storage::build::{
-    TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes, capacity,
-    count_work, finish, push,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, backing_bytes, capacity, finish,
+    push,
 };
 use crate::entity::{CameraProjection, LightDefinition};
 
@@ -56,12 +56,6 @@ impl SpatialStorageShape {
 
     pub(in crate::canonical_scene::store) fn light_count(self) -> u32 {
         self.lights.desired_capacity() as u32
-    }
-
-    pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
-        count_work(self.capacities())?
-            .checked_add(1)
-            .ok_or(StorePlanError::SizeOverflow)
     }
 }
 

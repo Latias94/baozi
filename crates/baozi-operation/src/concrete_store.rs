@@ -21,7 +21,6 @@ pub use execution::{
     SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreExtensionResult,
     StoreFailureStorage, StoreImporterBoundary, StoreInvocation, StoreInvocationError,
     StoreInvocationServices, StoreOrdinaryStorage, StoreOutputExecution, StoreOutputStorage,
-    StoreOutputStorageBuildControl,
 };
 pub use output::{StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError};
 pub use terminal::{StorePreparationFailure, StorePreparationFailureClass, StoreTerminalCause};

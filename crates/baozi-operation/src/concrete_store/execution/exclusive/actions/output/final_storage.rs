@@ -183,15 +183,13 @@ impl<
     pub fn build_inline<T, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],
-        work: u64,
         semantic_bytes: u64,
         build: impl FnOnce(
-            &mut StoreOutputStorageBuildControl<'_, D>,
+            &mut StoreOutputExecution<'op, O, PP, U, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<T, StoreOutputStorageBuildError<R, D>> {
         self.build_inline_prepared(
             capacities,
-            work,
             semantic_bytes,
             |_| Ok(()),
             |(), control| build(control),
@@ -201,29 +199,26 @@ impl<
     pub fn build_inline_prepared<Prepared, T, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],
-        work: u64,
         semantic_bytes: u64,
         prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
         build: impl FnOnce(
             Prepared,
-            &mut StoreOutputStorageBuildControl<'_, D>,
+            &mut StoreOutputExecution<'op, O, PP, U, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<T, StoreOutputStorageBuildError<R, D>> {
-        self.build_common(capacities, work, semantic_bytes, Ok(0), prepare, build)
+        self.build_common(capacities, semantic_bytes, Ok(0), prepare, build)
     }
 
     pub fn build_shared<T: Send + Sync + 'static, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],
-        work: u64,
         semantic_bytes: u64,
         build: impl FnOnce(
-            &mut StoreOutputStorageBuildControl<'_, D>,
+            &mut StoreOutputExecution<'op, O, PP, U, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<SharedOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
         self.build_shared_prepared(
             capacities,
-            work,
             semantic_bytes,
             |_| Ok(()),
             |(), control| build(control),
@@ -233,45 +228,33 @@ impl<
     pub fn build_shared_prepared<Prepared, T: Send + Sync + 'static, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],
-        work: u64,
         semantic_bytes: u64,
         prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
         build: impl FnOnce(
             Prepared,
-            &mut StoreOutputStorageBuildControl<'_, D>,
+            &mut StoreOutputExecution<'op, O, PP, U, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<SharedOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
         let header_bytes =
             SharedOutputStorage::<T>::header_bytes().ok_or(StoreRuntimeError::AccountingOverflow);
-        let value = self.build_common(
-            capacities,
-            work,
-            semantic_bytes,
-            header_bytes,
-            prepare,
-            build,
-        )?;
+        let value = self.build_common(capacities, semantic_bytes, header_bytes, prepare, build)?;
         SharedOutputStorage::try_new(value).map_err(|()| StoreRuntimeError::AllocationFailed.into())
     }
 
     fn build_common<Prepared, T, R: Copy, const N: usize>(
         &mut self,
         capacities: [CapacityPlan; N],
-        work: u64,
         semantic_bytes: u64,
         header_bytes: Result<u64, StoreRuntimeError<D>>,
         prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
         build: impl FnOnce(
             Prepared,
-            &mut StoreOutputStorageBuildControl<'_, D>,
+            &mut StoreOutputExecution<'op, O, PP, U, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<T, StoreOutputStorageBuildError<R, D>> {
         self.execution
             .checkpoint()
             .map_err(StoreRuntimeError::from)?;
-        if semantic_bytes > work {
-            return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
-        }
         let header_bytes = header_bytes?;
         let mut envelope = header_bytes;
         for capacity in capacities {
@@ -294,9 +277,22 @@ impl<
         self.resize(total)?;
         let prepared =
             prepare(self).map_err(|cause| StoreRuntimeError::from(self.execution.reject(cause)))?;
-        let result = self
+        if let Some(cause) = &self.execution.sticky {
+            return Err(StoreOutputStorageBuildError::Runtime(cause.clone()));
+        }
+        if self.execution.actions.action_pending.is_some() {
+            return Err(StoreRuntimeError::ObservedWorkOutstanding.into());
+        }
+        let running = self
             .execution
-            .build_admitted_storage(work, semantic_bytes, prepared, build);
+            .actions
+            .context
+            .parts
+            .ordinary
+            .running()
+            .map_err(map_execution_error);
+        self.execution.preserve(running)?;
+        let result = build(prepared, self.execution);
         let (value, backing) = match result {
             Ok(value) => value,
             Err(StoreOutputStorageBuildError::Runtime(cause)) => {

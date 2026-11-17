@@ -28,11 +28,9 @@ where
     let source_plan = construction.source_plan();
     let metadata_plan = construction.metadata_plan();
     let state_plan = construction.state_plan();
-    let plan_error = StoreRuntimeError::<D>::Plan;
     let sources = storage
         .build_inline(
             source_plan.capacities(),
-            source_plan.work().map_err(plan_error)?,
             source_plan.text_bytes() as u64,
             |control| {
                 source_plan
@@ -44,7 +42,6 @@ where
     let metadata = storage
         .build_inline(
             metadata_plan.capacities(),
-            metadata_plan.work().map_err(plan_error)?,
             metadata_plan.text_bytes() as u64,
             |control| {
                 metadata_plan
@@ -56,7 +53,6 @@ where
     let state = storage
         .build_inline_prepared(
             state_plan.capacities(),
-            0,
             0,
             |storage| Ok(state_plan.build_fresh(&construction, &metadata, storage.execution())),
             |prepared, _control| prepared.map_err(map_profile_build),

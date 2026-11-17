@@ -5,7 +5,7 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 use crate::canonical_scene::store::production::input::{NodeAuthoringBatch, Presence};
 use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError, allocate, append_name, backing_bytes,
-    capacity, count_work, finish, push,
+    capacity, finish, push,
 };
 use crate::canonical_scene::store::typed_storage::spatial::{
     SpatialAuthoringSemanticError, SpatialStorage,
@@ -36,7 +36,6 @@ pub(in crate::canonical_scene::store) struct NodeBuildShape {
     pub(super) source_root_count: u32,
     pub(super) reference_count: u64,
     pub(super) semantic_cells: u64,
-    pub(super) build_work: u64,
 }
 
 impl NodeBuildShape {
@@ -68,11 +67,6 @@ impl NodeBuildShape {
 
     pub(in crate::canonical_scene::store) const fn storage_shape(&self) -> NodeStorageShape {
         self.storage
-    }
-
-    /// Actual row, count, prefix, sentinel, placement, slot-check, and text-copy actions.
-    pub(in crate::canonical_scene::store) const fn build_work(&self) -> u64 {
-        self.build_work
     }
 }
 
@@ -116,11 +110,6 @@ impl NodeStorageShape {
 
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {
         self.names.desired_capacity()
-    }
-
-    /// Synthetic row, authored rows, child indices, and actual name-byte copies.
-    pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
-        count_work(self.capacities())
     }
 }
 

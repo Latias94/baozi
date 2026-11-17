@@ -21,8 +21,8 @@ Each owning layer supplies its ordered, dense dimension policies to the original
 Hidden numerical calls use `usize` positions; actual rows retain their domain labels for truthful
 runtime errors. Execution policies contain positions. Root callbacks borrow a scalar
 `ObservedWork<'_>` loan, `Copy` callbacks keep a local host guard, event execution keeps local
-Idle/Begun state and its captured control cost, and a prepared storage factory owns its admitted row
-and forecast. No observed-work state escapes those hosts. `work_counters(position)` returns only
+Idle/Begun state and its captured control cost. Final-storage factories borrow that same output
+executor and admit each actual action or byte span before its effect. No observed-work state escapes those hosts. `work_counters(position)` returns only
 `(attempted, consumed)`. Reservations and private candidate origins retain the original
 `LedgerIdentity`; equal dimension labels or source generations cannot authorize a foreign invocation.
 
@@ -30,8 +30,10 @@ Actual work/count admissions and bounded control govern loops. `CapacityPlan` en
 actual headers and backing before allocation and qualify returned capacities. Each final-output
 factory extends the pending root's original reservation before preparation or allocation, then
 replaces only its own envelope with its checked actual contribution. Nested child contributions
-remain in that same total. The original preparation, semantic-byte charges, work forecasts,
-completed prefixes, bounded control and exact exhaustion remain in force.
+remain in that same total. Preparation, semantic-byte charges, actual action admission,
+completed prefixes and bounded control remain in force. Factories have no predicted work schedule
+or string-exhaustion counter. A work denial stops the next action; it does not suppress an entire
+field's affordable prefix.
 Final-storage writers are closed Core code: they must propagate every control error and let
 action unwinds reach the existing output-root catch. Suppressing an error or catching an action
 unwind and continuing has no recovery or detailed-error replay guarantee.

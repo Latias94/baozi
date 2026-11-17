@@ -229,7 +229,6 @@ where
     let animation = execution
         .build_inline(
             animation.capacities().map_err(StoreRuntimeError::Plan)?,
-            animation.work().map_err(StoreRuntimeError::Plan)?,
             animation.name_bytes() as u64,
             |control| {
                 animation

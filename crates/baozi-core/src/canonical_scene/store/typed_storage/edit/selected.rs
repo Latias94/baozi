@@ -7,7 +7,7 @@ mod storage;
 pub use storage::{SceneGeometryPlanScratch, SceneGeometryPlanStorage};
 
 mod writer;
-use writer::{PayloadProjection, retain_primitive};
+use writer::retain_primitive;
 
 const GENERATED_VECTORS_PER_ACTION: usize = 8;
 
@@ -134,7 +134,6 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     row_capacity: Option<CapacityPlan>,
     reconstructed_primitive_count: usize,
     first_reconstructed: usize,
-    work: u64,
 }
 
 impl<'a> GeometrySelectionPlan<'a> {
@@ -150,7 +149,6 @@ impl<'a> GeometrySelectionPlan<'a> {
         let mut output_attribute_count = source.attribute_count();
         let mut reconstructed_primitive_count = 0_usize;
         let mut first_reconstructed = 0;
-        let mut work = 0_u64;
         for (index, selection) in rows.iter_mut().enumerate() {
             let edit = &selection.replacement;
             let mapping = &mut selection.mapping;
@@ -177,7 +175,7 @@ impl<'a> GeometrySelectionPlan<'a> {
             previous = Some(row);
             validate_local(source, edit, row, control)?;
             let primitive = &source.primitives()[row];
-            let local_work = plan_local(primitive, edit, mapping, control)?;
+            plan_local(primitive, edit, mapping, control)?;
             output_attribute_count = output_attribute_count
                 .checked_sub(mapping.source_count)
                 .and_then(|count| count.checked_add(mapping.output_count))
@@ -189,7 +187,6 @@ impl<'a> GeometrySelectionPlan<'a> {
                 reconstructed_primitive_count = reconstructed_primitive_count
                     .checked_add(1)
                     .ok_or_else(overflow)?;
-                work = work.checked_add(local_work).ok_or_else(overflow)?;
                 capacity::<StoredAttribute, C::Error>(mapping.primary_output_count)?;
                 capacity::<u8, C::Error>(mapping.primary_name_bytes)?;
                 if mapping.project_secondary
@@ -220,34 +217,13 @@ impl<'a> GeometrySelectionPlan<'a> {
                 reconstructed_primitive_count,
             )?)
         };
-        if row_capacity.is_some() {
-            // A complete replacement needs only its final owner table. A strict subset
-            // inspects selections, pushes changed records and applies reversible swaps.
-            work = work
-                .checked_add(u64::try_from(reconstructed_primitive_count).map_err(|_| overflow())?)
-                .ok_or_else(overflow)?;
-            if !full_replacement {
-                for count in [rows.len(), reconstructed_primitive_count] {
-                    work = work
-                        .checked_add(u64::try_from(count).map_err(|_| overflow())?)
-                        .ok_or_else(overflow)?;
-                }
-            }
-        }
         Ok(Self {
             source,
             rows,
             row_capacity,
             reconstructed_primitive_count,
             first_reconstructed,
-            work,
         })
-    }
-
-    /// Sparse batch work includes retention and one preterminal swap per changed row.
-    /// Unchanged, single and complete replacements include retention only.
-    pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
-        self.work
     }
 
     pub(in crate::canonical_scene::store) const fn reconstructed_primitive_count(self) -> usize {
@@ -310,7 +286,6 @@ impl<'a> GeometrySelectionPlan<'a> {
                 .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
                     [capacity],
                     0,
-                    0,
                     |storage| {
                         let mut builder =
                             PrimitiveTableBuilder::allocate(capacity).map_err(map_build)?;
@@ -333,7 +308,6 @@ impl<'a> GeometrySelectionPlan<'a> {
         let rows = storage
             .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
                 [capacity],
-                0,
                 0,
                 |storage| {
                     let mut rows = allocate(capacity).map_err(map_build)?;
@@ -616,7 +590,7 @@ fn plan_local<C: TypedStorageBuildControl>(
     edit: &SceneGeometryReplacement<'_>,
     mapping: &mut LocalMapping,
     control: &mut C,
-) -> EditResult<u64, C::Error> {
+) -> EditResult<(), C::Error> {
     let primary = source.primary();
     let attributes = primary.attributes();
     mapping.source_count = source.attributes().len();
@@ -626,7 +600,6 @@ fn plan_local<C: TypedStorageBuildControl>(
             .map_err(TypedStorageBuildError::Control)??;
     }
     let changed = mapping_changed(edit, *mapping);
-    let mut payload_work = 0_u64;
     for output in AttributeOutputs::new(attributes, edit) {
         let index = u32::try_from(mapping.output_count).map_err(|_| overflow())?;
         control
@@ -655,22 +628,8 @@ fn plan_local<C: TypedStorageBuildControl>(
                 Ok(())
             })
             .map_err(TypedStorageBuildError::Control)??;
-        let work = match output {
-            AttributeOutput::Source(attribute) => {
-                if let Some(origins) = projection_origins(attribute, edit) {
-                    PayloadProjection::try_new(attribute, origins, control)?
-                        .retention_work::<C::Error>()?
-                } else {
-                    0
-                }
-            }
-            AttributeOutput::Normal(_, values) => generated_work(values.len())?,
-            AttributeOutput::Tangent(values) => generated_work(values.len())?,
-        };
-        payload_work = payload_work.checked_add(work).ok_or_else(overflow)?;
     }
     mapping.primary_output_count = mapping.output_count;
-    let mut written_attributes = mapping.primary_output_count;
     if let Some(secondary) = source.secondary() {
         let attributes = secondary.as_ref().attributes();
         mapping.output_count = mapping
@@ -682,48 +641,15 @@ fn plan_local<C: TypedStorageBuildControl>(
                 let origins = control
                     .run_unit(|| projection_origins(attribute, edit))
                     .map_err(TypedStorageBuildError::Control)?;
-                if let Some(origins) = origins {
+                if origins.is_some() {
                     mapping.project_secondary = true;
-                    payload_work = payload_work
-                        .checked_add(
-                            PayloadProjection::try_new(attribute, origins, control)?
-                                .retention_work::<C::Error>()?,
-                        )
-                        .ok_or_else(overflow)?;
+                    break;
                 }
-            }
-            if mapping.project_secondary {
-                written_attributes = written_attributes
-                    .checked_add(attributes.len())
-                    .ok_or_else(overflow)?;
             }
         }
     }
     u32::try_from(mapping.output_count).map_err(|_| overflow())?;
-    if !changed {
-        return Ok(0);
-    }
-    if let Some(origins) = edit.origins {
-        let count = origins
-            .triangles
-            .len()
-            .checked_mul(3)
-            .ok_or_else(overflow)?;
-        payload_work = payload_work
-            .checked_add(u64::try_from(count).map_err(|_| overflow())?)
-            .ok_or_else(overflow)?;
-    }
-    let copied_name_bytes = if mapping.primary_name_bytes == primary.names().len() {
-        0
-    } else {
-        mapping.primary_name_bytes
-    };
-    [written_attributes, copied_name_bytes, 1]
-        .into_iter()
-        .try_fold(payload_work, |work, count| {
-            work.checked_add(u64::try_from(count).map_err(|_| overflow())?)
-                .ok_or_else(overflow)
-        })
+    Ok(())
 }
 
 fn record_dependency<E>(
@@ -796,10 +722,6 @@ fn projection_origins<'a>(
     })
 }
 
-fn generated_work<E>(count: usize) -> EditResult<u64, E> {
-    u64::try_from(count.div_ceil(GENERATED_VECTORS_PER_ACTION)).map_err(|_| overflow())
-}
-
 fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRuntimeError<D> {
     match error {
         TypedStorageBuildError::AllocationFailed => StoreRuntimeError::BatchAllocationFailed,
@@ -813,7 +735,6 @@ impl std::fmt::Debug for GeometrySelectionPlan<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GeometrySelectionPlan")
             .field("targets", &self.len())
-            .field("work", &self.work)
             .finish_non_exhaustive()
     }
 }

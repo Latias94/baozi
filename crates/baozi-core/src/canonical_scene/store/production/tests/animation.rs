@@ -47,7 +47,6 @@ fn descriptor_measurement_borrows_lengths_without_semantic_prepass_or_scratch() 
         );
         assert_eq!(construction.name_bytes(), 4);
         assert_eq!(construction.semantic_cell_count(), 5);
-        assert_eq!(construction.work().unwrap(), 11);
     });
     assert_eq!(allocations.count_total, 0);
     assert_eq!(control.work, 2);
@@ -94,7 +93,6 @@ fn f64_times_cubic_pools_and_capacity_metrics_obey_exact_limits() {
     assert_eq!(construction.reference_count(), 2);
     assert_eq!(construction.semantic_cell_count(), 30);
     assert_eq!(control.work, 2);
-    assert_eq!(construction.work().unwrap(), 38);
     assert_eq!(
         construction
             .capacities()
@@ -157,7 +155,6 @@ fn inline_rates_and_optional_names_preserve_name_lengths_and_work() {
             assert_eq!(construction.row_counts(), [1, 0]);
             assert_eq!(construction.name_bytes(), bytes);
             assert_eq!(construction.semantic_cell_count(), 0);
-            assert_eq!(construction.work().unwrap(), 1 + bytes as u64);
             assert_eq!(control.work, 1);
         }
     }

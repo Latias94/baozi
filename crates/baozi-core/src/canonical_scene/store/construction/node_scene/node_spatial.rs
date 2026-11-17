@@ -46,21 +46,16 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let shape = construction.storage_shape();
-    storage.build_inline(
-        shape.capacities(),
-        shape.work().map_err(StoreRuntimeError::Plan)?,
-        0,
-        |control| {
-            construction.build(control).map_err(|error| match error {
-                SpatialStorageBuildError::Semantic(error) => {
-                    StoreOutputStorageBuildError::Rejected(error)
-                }
-                SpatialStorageBuildError::Storage(error) => {
-                    StoreOutputStorageBuildError::Runtime(map_build(error))
-                }
-            })
-        },
-    )
+    storage.build_inline(shape.capacities(), 0, |control| {
+        construction.build(control).map_err(|error| match error {
+            SpatialStorageBuildError::Semantic(error) => {
+                StoreOutputStorageBuildError::Rejected(error)
+            }
+            SpatialStorageBuildError::Storage(error) => {
+                StoreOutputStorageBuildError::Runtime(map_build(error))
+            }
+        })
+    })
 }
 
 pub(in crate::canonical_scene::store) fn retain_nodes<O, PP, U, D>(
@@ -85,7 +80,6 @@ where
     let nodes = storage
         .build_inline(
             shape.storage_shape().capacities(),
-            shape.build_work(),
             u64::try_from(shape.storage_shape().name_bytes()).map_err(|_| {
                 NodeSceneConstructionRejection::Materialization(
                     StoreRuntimeError::AccountingOverflow,

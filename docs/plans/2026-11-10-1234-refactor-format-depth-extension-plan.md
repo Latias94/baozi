@@ -20,7 +20,26 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current complete implementation — checked appearance construction, 2026-11-18:**
+**Current complete implementation — original final-output actions, 2026-11-18:**
+The [completed shared protocol cut](../reviews/2026-11-18-actual-output-actions.md)
+removes the final-writer forecast/exact-exhaustion controller and all Core work-only
+producers. Every final writer borrows the original executor; byte/header admission,
+actual action ceilings, typed source failures, control and failed-edit rollback
+remain. Selected evidence measures actual retention work. Two discarded sparse
+planning scans are deleted. Whole-field work pre-denial is intentionally withdrawn;
+an affordable read precedes its separately admitted write. No compatibility route
+or global terminal precedence change is introduced.
+Normal `c5337688` passes workspace 2,934/six skips, 29 docs, strict Clippy/fmt,
+Assets 145/one skip, Scene ten, fuzz 16/all binaries and actual package rehearsal:
+ten archives, 616 exact Rust members/ten READMEs, twelve configurations, independent
+format eight and glTF eight/one existing ignore. Both reversed original 32 rounds
+have zero qualifying stable gains/regressions; no speedup is claimed. Both original
+110 rounds pass every oracle, each has 57 faster paths, 43/47 exceed 1.2 and the
+same three exceed 3. Five RSS ratios pass 3, with GLB32 1.602 and STL1024 1.380.
+The 605 runtime inputs match the measured source. This is current qualification;
+parent U9, the original timing goal and the 1.2 aspiration remain open.
+
+**Previous complete implementation — checked appearance construction, 2026-11-18:**
 The [completed invariant cut](../reviews/2026-11-18-checked-appearance-input.md)
 closes both material/binding construction entrances, migrates43 test-only unchecked
 calls and removes equivalent initial-writer checks plus two unreachable semantic

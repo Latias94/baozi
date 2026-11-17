@@ -3,45 +3,14 @@
 use std::fmt::Debug;
 
 use crate::canonical_scene::store::typed_storage::GeometryStorage;
-use crate::canonical_scene::store::typed_storage::build::{
-    TypedStorageBuildControl, TypedStorageBuildError,
-};
+use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildError;
 use crate::canonical_scene::store::typed_storage::geometry::build::{
     GeometryConstruction, GeometryConstructionRejection,
 };
 use baozi_operation::__retained_store_integration::authority::{
-    StoreOutputStorage, StoreOutputStorageBuildControl, StoreOutputStorageBuildError,
+    StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
-
-impl<D> TypedStorageBuildControl for StoreOutputStorageBuildControl<'_, D>
-where
-    D: Copy + Debug + Send + Sync + 'static,
-{
-    type Error = StoreRuntimeError<D>;
-
-    fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
-        StoreOutputStorageBuildControl::run_unit(self, action).map_err(StoreRuntimeError::from)
-    }
-
-    fn run_string_units<R>(
-        &mut self,
-        bytes: u16,
-        action: impl FnOnce() -> R,
-    ) -> Result<R, Self::Error> {
-        StoreOutputStorageBuildControl::run_string_units(self, bytes, action)
-            .map_err(StoreRuntimeError::from)
-    }
-
-    fn run_bounded_unit<R>(
-        &mut self,
-        max_cost: u16,
-        action: impl FnOnce() -> R,
-    ) -> Result<R, Self::Error> {
-        StoreOutputStorageBuildControl::run_bounded(self, max_cost, action)
-            .map_err(StoreRuntimeError::from)
-    }
-}
 
 pub(super) fn retain_geometry<O, PP, U, D, E: Copy>(
     execution: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,

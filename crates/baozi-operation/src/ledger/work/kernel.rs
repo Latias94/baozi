@@ -185,24 +185,14 @@ impl<D: Copy> WorkView<'_, D> {
     }
 }
 
-/// A host-local suffix over its exclusively borrowed completed counter.
-/// Dropping the suffix neither refunds attempts nor claims completion.
+/// A host-local amount over its exclusively borrowed completed counter.
+/// Dropping it neither refunds attempts nor claims completion.
 pub(crate) struct ObservedWork<'loan> {
     consumed: &'loan mut u64,
     remaining: u64,
 }
 
 impl ObservedWork<'_> {
-    pub(crate) fn remaining(&self) -> u64 {
-        self.remaining
-    }
-
-    /// Completes the returned prefix after its host checked this amount against the envelope.
-    pub(crate) fn complete_units(&mut self, amount: u64) {
-        *self.consumed += amount;
-        self.remaining -= amount;
-    }
-
     pub(crate) fn complete_all(&mut self) {
         *self.consumed += self.remaining;
         self.remaining = 0;

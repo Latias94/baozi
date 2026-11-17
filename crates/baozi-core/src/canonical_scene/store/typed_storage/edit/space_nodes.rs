@@ -31,7 +31,6 @@ pub(in crate::canonical_scene::store) struct NodeSpacePlan<'a> {
     source: &'a NodeStorage,
     conversion: SpaceConversion,
     shape: NodeStorageShape,
-    work: u64,
     changes_storage: bool,
 }
 
@@ -42,7 +41,6 @@ impl<'a> NodeSpacePlan<'a> {
         control: &mut C,
     ) -> Result<Self, NodeSpacePlanError<C::Error>> {
         let shape = NodeStorageShape::for_storage(source).map_err(NodeSpacePlanError::Plan)?;
-        let work = shape.work().map_err(NodeSpacePlanError::Plan)?;
         let mut changes_storage = false;
         for (row, node) in source.nodes.iter().enumerate() {
             let changed = control
@@ -71,17 +69,12 @@ impl<'a> NodeSpacePlan<'a> {
             source,
             conversion,
             shape,
-            work,
             changes_storage,
         })
     }
 
     pub(in crate::canonical_scene::store) fn capacities(self) -> [CapacityPlan; 3] {
         self.shape.capacities()
-    }
-
-    pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
-        self.work
     }
 
     pub(in crate::canonical_scene::store) const fn changes_storage(self) -> bool {

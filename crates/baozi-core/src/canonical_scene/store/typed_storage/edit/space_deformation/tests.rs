@@ -337,7 +337,6 @@ fn reflection_units_and_axis_exchange_preserve_all_seventeen_buffers_and_exact_w
     assert_eq!(preflight.completed, 16); // 2 skins + 2 binds + 5 delta rows + 7 xyz tuples.
     assert_eq!(preflight.strings, 0);
     assert!(plan.changes_storage());
-    assert_eq!(plan.work(), 72);
     assert_eq!(plan.name_bytes(), 6);
     assert_eq!(
         plan.capacities().unwrap().map(|p| p.desired_capacity()),
@@ -722,7 +721,9 @@ fn materialization_releases_all_partial_buffers_at_every_cancellation_and_unwind
     let source = fixture();
     let plan =
         DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
-    for before in 0..plan.work() {
+    let mut completed = Control::default();
+    plan.materialize(&mut completed).unwrap();
+    for before in 0..completed.completed {
         let mut control = Control {
             stop: Some(before),
             ..Control::default()
@@ -794,6 +795,8 @@ fn converted_values_are_qualified_inside_real_writes_and_numeric_failures_releas
     let source = fixture();
     let plan =
         DeformationSpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
+    let mut completed = Control::default();
+    plan.materialize(&mut completed).unwrap();
     for &(name, mutate) in cases {
         let mut unqualified = fixture();
         mutate(&mut unqualified);
@@ -814,7 +817,7 @@ fn converted_values_are_qualified_inside_real_writes_and_numeric_failures_releas
             );
         });
         assert!(
-            control.completed > 0 && control.completed <= plan.work(),
+            control.completed > 0 && control.completed <= completed.completed,
             "{name}"
         );
         assert_eq!(allocations.count_current, 0, "{name}");
@@ -850,7 +853,6 @@ fn empty_storage_needs_no_work_or_allocations_and_can_be_shared() {
     let mut control = Control::default();
     let plan = DeformationSpacePlan::try_new(&source, reflected(), &mut control).unwrap();
     assert_eq!(control.completed, 0);
-    assert_eq!(plan.work(), 0);
     assert_eq!(plan.name_bytes(), 0);
     assert!(!plan.changes_storage());
     let allocations = allocation_counter::measure(|| {

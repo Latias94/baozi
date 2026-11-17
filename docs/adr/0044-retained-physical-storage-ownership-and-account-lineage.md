@@ -83,8 +83,9 @@ An allocator result outside the original envelope rejects the complete root. Agg
 ceilings, simultaneous live/peak accounting and coexistence with scratch, IO and evidence remain.
 
 Fresh construction and Selected/Space edits use this same final-output builder. Its original
-preparation, semantic-byte charges, work forecasts, action prefixes, bounded control, output-host
-failure latch and exact exhaustion remain. Closed Core writers propagate control errors and let
+preparation, semantic-byte charges, actual action admission, completed prefixes, bounded control and
+output-host failure latch remain. The original executor admits each real action; there is no separate
+factory work forecast or exact-exhaustion protocol. Closed Core writers propagate control errors and let
 action unwinds reach the output-root catch. The leaf provides no recovery or detailed-error replay
 after a writer suppresses a control failure or catches an action unwind. Shared header allocation stays fallible,
 with its actual layout admitted. Physical allocation-count quotas remain removed; expected capacity,
@@ -255,7 +256,7 @@ footprints spread ownership obligations across plugins. Those alternatives remai
 ## Verification
 
 Required evidence covers invocation byte/work limits, root envelope/actual settlement, nested partial
-cleanup before refund, fallible shared headers, exact work exhaustion, independent candidate roots,
+cleanup before refund, fallible shared headers, exact and one-short action budgets, independent candidate roots,
 late Validate/control rejection, separate evidence/scratch leases and physical sharing after completion.
 Weak ledger lifetime, both Scene/report drop orders and ordinary host unwind remain required.
 Source substitution, foreign candidates, cancellation, first-cause precedence, generation exhaustion

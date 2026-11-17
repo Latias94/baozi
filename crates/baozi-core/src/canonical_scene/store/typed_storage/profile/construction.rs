@@ -139,7 +139,7 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         let entities = sum([rows[0], rows[1]])?;
         let relations = sum([rows[1], origins, entries])?;
         let source_plan = SourceStoragePlan::new(rows).map_err(plan_error)?;
-        let metadata_plan = MetadataStoragePlan::new(pools, entries).map_err(plan_error)?;
+        let metadata_plan = MetadataStoragePlan::new(pools).map_err(plan_error)?;
         let state = ProfileStatePlan::for_output(origins, entries).map_err(plan_error)?;
         for (limit, actual, maximum) in [
             (

@@ -1,7 +1,7 @@
 //! Source-bound spatial conversion of retained animation curves.
 //!
-//! The source is an accepted Scene owner. Capacity, work, and initialized bytes use
-//! the construction writer's seven-length helpers over that exact source; numeric
+//! The source is an accepted Scene owner. Capacity and initialized bytes use
+//! the construction writer's seven-length helper over that exact source; numeric
 //! preflight visits each channel and each F32 scalar under control. A scalar action
 //! may recompute one bounded TRS tuple, never a whole curve or morph-weight tuple.
 //! The host admits both tables and all five pools before `materialize`.
@@ -17,7 +17,7 @@ use crate::math::Quat;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::TableRange;
-use super::super::animation::build::{animation_capacities, animation_work};
+use super::super::animation::build::animation_capacities;
 use super::super::animation::{AnimationStorage, StoredAnimationChannel, StoredAnimationTarget};
 use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append,
@@ -48,7 +48,6 @@ pub(in crate::canonical_scene::store) enum AnimationSpacePlanError<E> {
 pub(in crate::canonical_scene::store) struct AnimationSpacePlan<'a> {
     source: &'a AnimationStorage,
     conversion: SpaceConversion,
-    work: u64,
     changes_storage: bool,
 }
 
@@ -62,7 +61,6 @@ impl<'a> AnimationSpacePlan<'a> {
     ) -> Result<Self, AnimationSpacePlanError<C::Error>> {
         let shape = lengths(source);
         animation_capacities(shape).map_err(AnimationSpacePlanError::Plan)?;
-        let work = animation_work(shape).map_err(AnimationSpacePlanError::Plan)?;
         let mut cursors = [0; 4];
         let mut changes_storage = false;
         for (index, &channel) in source.channels.iter().enumerate() {
@@ -94,7 +92,6 @@ impl<'a> AnimationSpacePlan<'a> {
         Ok(Self {
             source,
             conversion,
-            work,
             changes_storage,
         })
     }
@@ -104,11 +101,6 @@ impl<'a> AnimationSpacePlan<'a> {
         self,
     ) -> Result<[CapacityPlan; 7], StorePlanError> {
         animation_capacities(lengths(self.source))
-    }
-
-    /// One action per initialized row/scalar and one string action per name byte.
-    pub(in crate::canonical_scene::store) const fn work(self) -> u64 {
-        self.work
     }
 
     pub(in crate::canonical_scene::store) fn name_bytes(self) -> usize {

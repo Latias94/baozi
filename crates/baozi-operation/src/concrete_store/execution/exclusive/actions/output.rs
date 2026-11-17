@@ -6,8 +6,6 @@ use crate::concrete_store::StoreWorkError;
 use crate::concrete_store::output::{
     StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError,
 };
-use crate::ledger::ObservedWork;
-use crate::retained::ExecutionActionControl;
 
 fn record_output_failure<D>(
     failure: &Cell<Option<PreparationFailureCode>>,
@@ -44,76 +42,6 @@ pub struct StoreOutputExecution<
     policy: StoreExecutionPolicy,
     sticky: Option<StoreRuntimeError<D>>,
     origin: StoreOutputOrigin,
-}
-
-/// Exact admitted work for one physical typed retained allocation.
-///
-/// Closed Core writers must propagate control errors and let action unwinds reach the output root.
-/// Continuing after suppressing a control error or catching an action unwind is unsupported.
-pub struct StoreOutputStorageBuildControl<'borrow, D: Copy + fmt::Debug + Send + Sync + 'static> {
-    row: Option<ObservedWork<'borrow>>,
-    control: ExecutionActionControl<'borrow>,
-    strings_remaining: u64,
-    dimension: PhantomData<fn() -> D>,
-}
-
-impl<D: Copy + fmt::Debug + Send + Sync + 'static> StoreOutputStorageBuildControl<'_, D> {
-    fn reject(&mut self, cause: StoreRuntimeError<D>) -> StoreWorkError<D> {
-        record_output_failure(self.control.failure, &cause);
-        StoreWorkError::from_runtime(cause)
-    }
-
-    pub fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, StoreWorkError<D>> {
-        self.run_bounded(1, action)
-    }
-
-    /// One bounded action consumes one admitted work unit and its real control cost.
-    pub fn run_bounded<R>(
-        &mut self,
-        max_cost: u16,
-        action: impl FnOnce() -> R,
-    ) -> Result<R, StoreWorkError<D>> {
-        self.run_admitted(1, max_cost, 0, action)
-    }
-
-    fn run_admitted<R>(
-        &mut self,
-        amount: u16,
-        max_cost: u16,
-        string_bytes: u16,
-        action: impl FnOnce() -> R,
-    ) -> Result<R, StoreWorkError<D>> {
-        if self.strings_remaining < u64::from(string_bytes)
-            || self
-                .row
-                .as_ref()
-                .is_none_or(|row| row.remaining() < u64::from(amount))
-        {
-            return Err(self.reject(StoreRuntimeError::ObservedWorkExceedsAdmitted));
-        }
-        if let Err(cause) = self.control.before_action(max_cost) {
-            return Err(self.reject(map_execution_error(cause)));
-        }
-        let value = action();
-        self.row
-            .as_mut()
-            .expect("the factory owns its admitted row throughout the action")
-            .complete_units(u64::from(amount));
-        if let Err(cause) = self.control.completed_action(max_cost) {
-            return Err(self.reject(map_execution_error(cause)));
-        }
-        self.strings_remaining -= u64::from(string_bytes);
-        Ok(value)
-    }
-
-    /// Copies one bounded string span, consuming its actual byte work and string allowance.
-    pub fn run_string_units<R>(
-        &mut self,
-        bytes: u16,
-        action: impl FnOnce() -> R,
-    ) -> Result<R, StoreWorkError<D>> {
-        self.run_admitted(bytes, bytes, bytes, action)
-    }
 }
 
 impl<
@@ -316,70 +244,6 @@ impl<
     ) -> Result<(), StoreWorkError<D>> {
         let result = self.actions.resize(reservation, bytes);
         self.preserve(result)
-    }
-
-    /// Executes the original forecast, action and string protocol for either storage owner.
-    /// The owning host supplies unwind containment and physical cleanup.
-    fn build_admitted_storage<Prepared, T, R: Copy>(
-        &mut self,
-        work: u64,
-        semantic_bytes: u64,
-        prepared: Prepared,
-        build: impl FnOnce(
-            Prepared,
-            &mut StoreOutputStorageBuildControl<'_, D>,
-        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
-    ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>> {
-        if let Some(cause) = &self.sticky {
-            return Err(StoreOutputStorageBuildError::Runtime(cause.clone()));
-        }
-        if self.actions.action_pending.is_some() {
-            return Err(StoreRuntimeError::ObservedWorkOutstanding.into());
-        }
-        let running = self
-            .actions
-            .context
-            .parts
-            .ordinary
-            .running()
-            .map_err(map_execution_error);
-        self.preserve(running)?;
-        let parts = &mut self.actions.context.parts;
-        let row = if work == 0 {
-            None
-        } else {
-            Some(
-                parts
-                    .work
-                    .work
-                    .admit_observed(self.actions.work_position, work)
-                    .map_err(|cause| {
-                        reject_output_work(
-                            parts.ordinary.failure,
-                            &mut self.sticky,
-                            StoreRuntimeError::Ledger(cause),
-                        )
-                    })?,
-            )
-        };
-        let mut control = StoreOutputStorageBuildControl {
-            row,
-            control: parts.ordinary.action_control(),
-            strings_remaining: semantic_bytes,
-            dimension: PhantomData,
-        };
-        let result = build(prepared, &mut control);
-        if result.is_ok()
-            && (control.row.as_ref().is_some_and(|row| row.remaining() != 0)
-                || control.strings_remaining != 0)
-        {
-            let cause = control.reject(StoreRuntimeError::ObservedWorkIncomplete);
-            if let Ok(value) = result {
-                drop(value);
-            }
-            return Err(StoreOutputStorageBuildError::Runtime(cause.into()));
-        }
-        result
     }
 }
 

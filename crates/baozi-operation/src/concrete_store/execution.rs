@@ -7,7 +7,7 @@ pub(super) use exclusive::execute_store_output_parts;
 pub use exclusive::{
     SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreExtensionResult,
     StoreFailureStorage, StoreImporterBoundary, StoreInvocation, StoreInvocationServices,
-    StoreOutputExecution, StoreOutputStorage, StoreOutputStorageBuildControl,
+    StoreOutputExecution, StoreOutputStorage,
 };
 
 /// Ordinary storage and real poll authority, borrowing no numeric work or progress state.

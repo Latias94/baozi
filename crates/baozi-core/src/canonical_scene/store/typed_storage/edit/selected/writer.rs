@@ -35,7 +35,6 @@ where
         .build_shared_prepared::<_, _, std::convert::Infallible, 1>(
             [capacities[0]],
             0,
-            0,
             |storage| {
                 let mut attributes = super::super::allocate(capacities[0]).map_err(map_build)?;
                 let names = if share_names || mapping.primary_name_bytes == 0 {
@@ -59,7 +58,6 @@ where
                         storage
                             .build_shared_prepared::<_, _, std::convert::Infallible, 1>(
                                 [capacities[1]],
-                                0,
                                 0,
                                 |storage| {
                                     storage
@@ -298,7 +296,6 @@ where
         .build_shared_prepared::<_, _, std::convert::Infallible, 1>(
             [plan],
             0,
-            0,
             |storage| {
                 let mut attributes = super::super::allocate(plan).map_err(map_build)?;
                 let mut writer = Writer::new(
@@ -341,9 +338,8 @@ where
         .checked_mul(3)
         .ok_or(StoreRuntimeError::AccountingOverflow)?;
     let plan = capacity::<u32, StoreRuntimeError<D>>(count).map_err(map_build)?;
-    let work = u64::try_from(count).map_err(|_| StoreRuntimeError::AccountingOverflow)?;
     storage
-        .build_shared::<_, std::convert::Infallible, 1>([plan], work, 0, |control| {
+        .build_shared::<_, std::convert::Infallible, 1>([plan], 0, |control| {
             let mut build = || {
                 let mut values = GeometryU32Pool::allocate(plan)?;
                 let indices = values.append_indices(
@@ -380,8 +376,6 @@ pub(super) struct PayloadProjection<'a> {
     origins: SceneTriangleOrigins<'a>,
     count: usize,
     capacities: [CapacityPlan; 3],
-    factory_work: u64,
-    preparation_work: u64,
 }
 
 impl<'a> PayloadProjection<'a> {
@@ -393,7 +387,6 @@ impl<'a> PayloadProjection<'a> {
         let count = projected_count(source.domain, origins)?;
         let lanes = usize::from(source.lanes);
         let scalar_count = count.checked_mul(lanes).ok_or_else(overflow)?;
-        let mut preparation_work = 0_u64;
         let mut entries = 0_usize;
         let mut sparse = false;
         let mut defaults = 0;
@@ -405,11 +398,7 @@ impl<'a> PayloadProjection<'a> {
                 for destination in 0..count {
                     let index =
                         source_element(source.domain, origins, destination, &mut face, control)?;
-                    let (found, work) = lookup($indices, index, control)?;
-                    preparation_work = preparation_work
-                        .checked_add(1)
-                        .and_then(|work_so_far| work_so_far.checked_add(work))
-                        .ok_or_else(overflow)?;
+                    let found = lookup($indices, index, control)?;
                     if found.is_some() {
                         entries = entries.checked_add(1).ok_or_else(overflow)?;
                     }
@@ -453,18 +442,6 @@ impl<'a> PayloadProjection<'a> {
             Payload::DenseU32(_) | Payload::SparseU32 { .. } => scalar_plans!(u32),
             Payload::DenseI32(_) | Payload::SparseI32 { .. } => scalar_plans!(i32),
         };
-        let factory_work = if sparse {
-            preparation_work
-                .checked_mul(2)
-                .and_then(|work| work.checked_add(entries as u64))
-                .and_then(|work| work.checked_add(values as u64))
-                .and_then(|work| work.checked_add(defaults as u64))
-                .ok_or_else(overflow)?
-        } else {
-            (count as u64)
-                .checked_add(values as u64)
-                .ok_or_else(overflow)?
-        };
         Ok(Self {
             source,
             origins,
@@ -474,15 +451,7 @@ impl<'a> PayloadProjection<'a> {
                 value_plan,
                 default_plan,
             ],
-            factory_work,
-            preparation_work,
         })
-    }
-
-    pub(super) fn retention_work<E>(&self) -> EditResult<u64, E> {
-        self.factory_work
-            .checked_add(self.preparation_work)
-            .ok_or_else(overflow)
     }
 
     fn retain<O, PP, U, D>(
@@ -496,15 +465,10 @@ impl<'a> PayloadProjection<'a> {
         D: Copy + Debug + Send + Sync + 'static,
     {
         storage
-            .build_shared::<_, std::convert::Infallible, 3>(
-                self.capacities,
-                self.factory_work,
-                0,
-                |control| {
-                    self.build(control)
-                        .map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
-                },
-            )
+            .build_shared::<_, std::convert::Infallible, 3>(self.capacities, 0, |control| {
+                self.build(control)
+                    .map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
+            })
             .map_err(StoreOutputStorageBuildError::into_runtime)
     }
 
@@ -554,7 +518,7 @@ impl<'a> PayloadProjection<'a> {
                         &mut face,
                         control,
                     )?;
-                    if lookup($source_indices, source, control)?.0.is_some() {
+                    if lookup($source_indices, source, control)?.is_some() {
                         append_selector(
                             &mut indices,
                             index_plan,
@@ -574,7 +538,7 @@ impl<'a> PayloadProjection<'a> {
                         &mut face,
                         control,
                     )?;
-                    if let Some(index) = lookup($source_indices, source, control)?.0 {
+                    if let Some(index) = lookup($source_indices, source, control)? {
                         let start = index.checked_mul(lanes).ok_or_else(overflow)?;
                         for &value in $source_values
                             .get(start..start.checked_add(lanes).ok_or_else(overflow)?)
@@ -727,23 +691,21 @@ fn lookup<C: TypedStorageBuildControl>(
     indices: &[u32],
     index: usize,
     control: &mut C,
-) -> EditResult<(Option<usize>, u64), C::Error> {
+) -> EditResult<Option<usize>, C::Error> {
     let mut first = 0;
     let mut last = indices.len();
-    let mut work = 0;
     while first < last {
         let middle = first + (last - first) / 2;
         let ordering = control
             .run_unit(|| (indices[middle] as usize).cmp(&index))
             .map_err(TypedStorageBuildError::Control)?;
-        work += 1;
         match ordering {
             std::cmp::Ordering::Less => first = middle + 1,
             std::cmp::Ordering::Greater => last = middle,
-            std::cmp::Ordering::Equal => return Ok((Some(middle), work)),
+            std::cmp::Ordering::Equal => return Ok(Some(middle)),
         }
     }
-    Ok((None, work))
+    Ok(None)
 }
 
 fn push_value<T, C: TypedStorageBuildControl>(
@@ -812,13 +774,12 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let work = generated_work(values.len()).map_err(map_build)?;
     match values {
         VectorValues::F32(values) => {
             let plan = capacity::<f32, StoreRuntimeError<D>>(values.as_flattened().len())
                 .map_err(map_build)?;
             storage
-                .build_shared::<_, std::convert::Infallible, 1>([plan], work, 0, |control| {
+                .build_shared::<_, std::convert::Infallible, 1>([plan], 0, |control| {
                     let mut build = || {
                         let mut output = FiniteScalarPool::allocate(plan)?;
                         for batch in values.chunks(GENERATED_VECTORS_PER_ACTION) {
@@ -835,7 +796,7 @@ where
             let plan = capacity::<f64, StoreRuntimeError<D>>(values.as_flattened().len())
                 .map_err(map_build)?;
             storage
-                .build_shared::<_, std::convert::Infallible, 1>([plan], work, 0, |control| {
+                .build_shared::<_, std::convert::Infallible, 1>([plan], 0, |control| {
                     let mut build = || {
                         let mut output = FiniteScalarPool::allocate(plan)?;
                         for batch in values.chunks(GENERATED_VECTORS_PER_ACTION) {

@@ -9,6 +9,8 @@ impl GeometryPreparationReport {
     pub(crate) const fn new(evidence: SceneGeometrySelectionEvidence) -> Self {
         Self { evidence }
     }
+    /// Completed changed-geometry and Profile retention work on the original executor.
+    /// Selection planning and detached report construction are excluded.
     pub fn reconstruction_work_items(&self) -> u64 {
         self.evidence.reconstruction_work_items()
     }

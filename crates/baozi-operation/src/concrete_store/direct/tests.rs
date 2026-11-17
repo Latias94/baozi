@@ -171,7 +171,7 @@ fn output_denial_precedes_generation_and_preserves_the_ledger_cause() {
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution
                 .with_output_storage(|storage| {
-                    storage.build_shared::<_, u8, 0>([], 1, 0, |_control| {
+                    storage.build_shared::<_, u8, 0>([], 0, |_control| {
                         built = true;
                         Ok(((), 0))
                     })
@@ -259,7 +259,7 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution
                 .with_output_storage(|storage| {
-                    storage.build_shared::<_, u8, 0>([], 9, 0, |control| {
+                    storage.build_shared::<_, u8, 0>([], 0, |control| {
                         for _ in 0..9 {
                             let completed = &completed;
                             let cancellation = &cancellation;
@@ -281,7 +281,7 @@ fn retained_copy_actions_count_batches_and_poll_at_the_weighted_source_frontier(
     let after_work = operation.dimension_state(work).unwrap();
     let attempted = after_work.attempted() - initial_work.attempted();
     let consumed = after_work.consumed() - initial_work.consumed();
-    assert_eq!((attempted, consumed), (9, 8));
+    assert_eq!((attempted, consumed), (8, 8));
     assert_eq!(
         operation.dimension_state(retained).unwrap().live_bytes(),
         before
@@ -402,7 +402,7 @@ fn direct_output_outlives_the_ledger_and_keeps_completed_resource_usage() {
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let candidate = execution
                 .with_output_storage(|storage| {
-                    storage.build_shared::<_, Infallible, 0>([], 1, 0, |control| {
+                    storage.build_shared::<_, Infallible, 0>([], 0, |control| {
                         let value = control.run_unit(|| Payload(Arc::clone(&drops)))?;
                         Ok((value, 0))
                     })
@@ -540,7 +540,7 @@ fn independent_output_shares_the_original_storage_without_charging_new_work_or_b
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let storage = execution
                 .with_output_storage(|storage| {
-                    storage.build_shared::<_, Infallible, 0>([], 1, 0, |control| {
+                    storage.build_shared::<_, Infallible, 0>([], 0, |control| {
                         let value = control.run_unit(|| 37_u64)?;
                         Ok((value, 0))
                     })
@@ -834,7 +834,7 @@ fn zero_backing_inline_output_uses_no_storage_admission_or_shared_ledger() {
             .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
                 let value = execution
                     .with_output_storage(|storage| {
-                        storage.build_inline::<_, Infallible, 0>([], 1, 0, |control| {
+                        storage.build_inline::<_, Infallible, 0>([], 0, |control| {
                             Ok((control.run_unit(|| 37_u64)?, 0))
                         })
                     })
@@ -870,7 +870,7 @@ fn zero_inline_envelope_rejects_reported_backing_and_keeps_completed_work() {
         operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution
                 .with_output_storage(|storage| {
-                    storage.build_inline::<_, Infallible, 0>([], 1, 0, |control| {
+                    storage.build_inline::<_, Infallible, 0>([], 0, |control| {
                         let bytes = control.run_unit(|| vec![7_u8])?;
                         let actual = bytes.capacity() as u64;
                         Ok((bytes, actual))
@@ -913,7 +913,7 @@ fn usage_output_observes_original_roles_and_destroys_the_ledger_before_returning
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let candidate = execution
                 .with_output_storage(|storage| {
-                    storage.build_shared::<_, Infallible, 0>([], 1, 0, |control| {
+                    storage.build_shared::<_, Infallible, 0>([], 0, |control| {
                         Ok((control.run_unit(|| 37_u64)?, 0))
                     })
                 })
@@ -956,7 +956,7 @@ fn usage_without_output_keeps_attempted_work_and_the_completed_prefix_of_a_handl
         .with_output_execution::<(), StoreOutputStorageBuildError<u8, TestDimension>>(
             |execution| {
                 execution.with_output_storage(|storage| {
-                    storage.build_shared::<(), u8, 0>([], 5, 0, |control| {
+                    storage.build_shared::<(), u8, 0>([], 0, |control| {
                         control.run_unit(|| ())?;
                         control.run_unit(|| ())?;
                         Err(StoreOutputStorageBuildError::Rejected(41))
@@ -979,7 +979,7 @@ fn usage_without_output_keeps_attempted_work_and_the_completed_prefix_of_a_handl
             if cause.class() == StorePreparationFailureClass::Requested && cause.code() == 41
     ));
     assert_eq!(finished.control_cause, None);
-    assert_eq!(finished.resources.attempted_work(), 5);
+    assert_eq!(finished.resources.attempted_work(), 2);
     assert_eq!(finished.resources.consumed_work(), 2);
     assert_eq!(finished.resources.peak_staging_bytes(), 0);
 }

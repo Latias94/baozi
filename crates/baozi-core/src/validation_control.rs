@@ -50,7 +50,7 @@ impl SceneValidationLimits {
     }
 
     /// Bounds additional work admitted by the original operation at Core construction entry.
-    /// A stricter existing operation limit remains in force; domain forecasts add no second quota.
+    /// A stricter existing operation limit remains in force on the original executor.
     pub const fn with_max_work(mut self, value: u64) -> Self {
         self.max_work = value;
         self

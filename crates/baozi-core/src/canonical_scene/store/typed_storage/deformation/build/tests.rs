@@ -327,7 +327,6 @@ fn build_owns_exact_source_bits_presence_order_and_seventeen_compact_buffers() {
         let plan = construction.shape;
         assert_eq!(plan.row_counts(), [3, 2, 2, 3, 4, 4, 4]);
         assert_eq!(plan.payload_counts(), [2, 2, 9, 5, 3, 3, 3, 4, 12, 1]);
-        assert_eq!(plan.work().unwrap(), 66);
         let mut control = Control::default();
         assert_eq!(authoring.completed, 22);
         assert_eq!(construction.entity_count(), 13);
@@ -627,7 +626,6 @@ fn affine_bind_and_inline_correction_preserve_shear_reflection_and_singular_bits
     )
     .unwrap();
     assert_eq!(construction.semantic_cell_count(), 33);
-    assert_eq!(construction.work().unwrap(), 3);
     let mut control = Control::default();
     let storage = construction.build(&mut control).unwrap().0;
     assert_eq!(control.completed, 3);
@@ -681,7 +679,6 @@ fn empty_deformation_has_seventeen_empty_capacities_and_no_backing() {
                 .map(|capacity| capacity.desired_capacity()),
             [0; 17]
         );
-        assert_eq!(plan.work().unwrap(), 0);
         let mut control = Control::default();
         let (storage, backing) = construction.build(&mut control).unwrap();
         assert!(storage.is_implicit_default());

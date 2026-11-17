@@ -30,9 +30,10 @@ impl SelectionFacts {
         input: &SceneStorage,
         plan: GeometrySelectionPlan<'_>,
         output: &SelectedSceneChanges,
+        reconstruction_work_items: u64,
     ) -> Option<Self> {
         Some(Self {
-            reconstruction_work_items: plan.work(),
+            reconstruction_work_items,
             reconstructed_primitive_count: u32::try_from(plan.reconstructed_primitive_count())
                 .ok()?,
             removed_metadata: u32::try_from(

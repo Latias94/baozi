@@ -178,8 +178,10 @@ direct completion.
 
 Geometry input may borrow slices or a `GeometryValueSource<T, E>`. The latter supplies bounded
 scalar reads to the existing checked writer, avoiding a complete transport-only numerical vector.
-The field factory admits its full read/write work and actual storage envelope before the first read;
-Core keeps final finite, index and relation checks. Byte interpretation and source-specific rules
+The field factory admits its actual storage envelope before preparation. The original executor
+then admits each source-read and final-write action separately before its effect. An affordable read
+can return its typed source error even when a later write would exceed the remaining work budget;
+there is no whole-field work forecast. Core keeps final finite, index and relation checks. Byte interpretation and source-specific rules
 remain in the format. E is Copy at the retained factory boundary and may borrow producer data;
 only the synchronous authoring/construction values carry it. Final tables and candidates carry
 neither E nor reader/input references. Count mismatches are typed geometry errors; a source error
@@ -454,8 +456,8 @@ independent reservation attribution and physical release.
 The original output executor lends one `StoreOutputStorage` builder for the contained candidate.
 Before preparation or allocation, each factory extends that root's original reservation by its own
 envelope. Successful settlement replaces only that envelope with actual backing/header bytes,
-preserving nested child contributions. Preparation, semantic-byte charges, exact work forecasts,
-sticky causes, caught-action-panic ineligibility and capacity reconciliation remain unchanged.
+preserving nested child contributions. Preparation, semantic-byte charges, actual work admission,
+sticky causes, caught-action-panic ineligibility and capacity reconciliation remain.
 Independent path/evidence leases use `reservation.bind_storage` and `RetainedStorage<T>`.
 Selection evidence keeps its separate reservation in `StoreBuiltOutput<SelectionEvidenceBuffers>`
 through final acceptance, then its public handoff unwraps ordinary buffers. No post-completion
@@ -892,8 +894,8 @@ entry monotonically tighten the original operation's work row to the supplied ad
 allowance before planning. That same row governs construction, sizing, scratch initialization and
 relations, retaining non-refundable attempts and real completed prefixes. Domain measurement no
 longer checks a second predicted work total or subtracts it from subsequent domain limits; relation
-sizing and edit completion retain no independent work-ceiling check. Real factory forecasts and
-exact exhaustion remain local to their actual builders. Selected includes its actual writer and new
+sizing and edit completion retain no independent work-ceiling check. Final factories use that same
+executor, without forecast producers or a second exact-exhaustion controller. Selected includes its actual writer and new
 profile closure; Space includes complete source preflight and actual checked writes. Real work
 denial preserves the original typed Ledger cause rather than a removed domain Work category.
 The original Operation ledger still admits every action, including evidence copying and completion;

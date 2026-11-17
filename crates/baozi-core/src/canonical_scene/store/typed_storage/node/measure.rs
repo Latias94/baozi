@@ -177,19 +177,6 @@ pub(in crate::canonical_scene::store) fn measure_nodes<C: CanonicalAuthoringCont
     context.add_relations(u64::from(source_root_count))?;
     let storage = NodeStorageShape::for_shape(canonical_nodes, authored_nodes, name_bytes)
         .map_err(|_| overflow("typed node capacity shape"))?;
-    // Rows and prefixes each visit N + 1 entries. Sentinel initialization, child counting,
-    // and child placement each visit N entries; declared roots have R placement actions.
-    let build_work = canonical_nodes
-        .checked_mul(2)
-        .and_then(|work| {
-            authored_nodes
-                .checked_mul(3)
-                .and_then(|nodes| work.checked_add(nodes))
-        })
-        .and_then(|work| work.checked_add(u64::from(source_root_count)))
-        .and_then(|work| work.checked_add(name_bytes))
-        .ok_or(overflow("node writer work"))?;
-
     validate_graph(input, roots, &mut context)?;
     // validate_graph has already destroyed its payload and then its reservation.
     context
@@ -201,7 +188,6 @@ pub(in crate::canonical_scene::store) fn measure_nodes<C: CanonicalAuthoringCont
         source_root_count,
         reference_count: context.references,
         semantic_cells: context.semantic_cells,
-        build_work,
     })
 }
 

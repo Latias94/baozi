@@ -731,7 +731,6 @@ fn complete_finite_field_uses_bounded_native_copies_and_preserves_literal_bits()
             values: &source,
         };
     let shape = attribute_shape(7, payload).unwrap();
-    assert_eq!(shape.payload_work, 3);
     let plans = payload_capacities(payload, shape).unwrap();
     let mut control = Control::default();
     let (written, _) = write_payload(plans, payload, 7, &mut control).unwrap();
@@ -992,7 +991,7 @@ fn complete_projected_field_keeps_selector_order_and_original_scalar_bits() {
         ]
         .map(f32::to_bits),
     );
-    assert_eq!(control.completed, shape.payload_work);
+    assert_eq!(control.completed, 4);
     assert_eq!(
         bytes,
         (values.capacity() * std::mem::size_of::<f32>()) as u64
@@ -1038,7 +1037,7 @@ fn complete_sparse_field_retains_native_precision_and_all_three_actual_backings(
             .collect::<Vec<_>>(),
         default.map(f64::to_bits),
     );
-    assert_eq!(control.completed, shape.payload_work);
+    assert_eq!(control.completed, 3);
     assert_eq!(
         bytes,
         (indices.capacity() * std::mem::size_of::<u32>()
@@ -1188,7 +1187,7 @@ fn primitive_order_rejection_releases_the_root_and_previous_primitive_fields() {
 }
 
 #[test]
-fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() {
+fn source_factory_admits_each_read_and_write_and_checks_bytes_before_callbacks() {
     use baozi_operation::__retained_store_integration::authority::StoreExecutionPolicy;
     use baozi_operation::{
         CounterClass, DimensionPolicy, FinalProgress, LedgerCause, LedgerLimits, OperationControl,
@@ -1217,11 +1216,10 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
     );
     let payload = attribute.payload();
     let shape = attribute_shape(0, payload).unwrap();
-    assert_eq!(shape.payload_work, 3 + 3);
     let mut operation = fixture_operation();
 
     let result = operation.with_output_execution(|execution| {
-        execution.tighten_remaining_work(shape.payload_work - 1)?;
+        execution.tighten_remaining_work(5)?;
         execution.with_output_storage(|storage| {
             retain_payload(payload, 0, shape, storage).map_err(map_geometry_build)
         })
@@ -1237,7 +1235,7 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
             })
         ))
     ));
-    assert_eq!(reads.get(), 0);
+    assert_eq!(reads.get(), 3);
     let finished = operation
         .finish_without_output(
             None,
@@ -1250,7 +1248,8 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
         .expect("work denial must release its pending storage");
     assert!(finished.output.is_none());
     assert!(finished.control_cause.is_none());
-    assert_eq!(finished.resources.consumed_work(), 0);
+    assert_eq!(finished.resources.attempted_work(), 6);
+    assert_eq!(finished.resources.consumed_work(), 5);
     let required_retained = finished.resources.peak_live_bytes();
     assert!(required_retained > 0);
     assert!(matches!(
@@ -1259,6 +1258,7 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
             if cause.class() == StorePreparationFailureClass::Ledger
     ));
 
+    reads.set(0);
     let allocations = allocation_counter::measure(|| {
         let mut operation = fixture_operation();
         operation
@@ -1375,4 +1375,84 @@ fn source_factory_admits_all_reads_and_final_writes_before_the_first_callback() 
         StoreTerminalCause::Failure(cause)
             if cause.class() == StorePreparationFailureClass::Ledger
     ));
+}
+
+#[test]
+fn source_read_preserves_typed_error_and_next_write_requires_its_own_budget() {
+    use baozi_operation::{CounterClass, FinalProgress, LedgerCause};
+
+    use crate::canonical_scene::store::construction::{
+        SceneConstructionPhase, SceneConstructionUnit,
+    };
+    use crate::canonical_scene::store::typed_storage::geometry::fixtures::Dimension;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct ReadFailure(u32);
+
+    for fail_read in [true, false] {
+        let reads = std::cell::RefCell::new(Vec::new());
+        let source = |offset: usize, destination: &mut [f32]| {
+            reads.borrow_mut().push((offset, destination.len()));
+            destination.fill(f32::NAN);
+            if fail_read {
+                Err(ReadFailure(73))
+            } else {
+                Ok(destination.len())
+            }
+        };
+        let attribute = GeometryAttributeAuthoring::f32_source(
+            AttributeSemantic::Position,
+            AttributeDomain::Vertex,
+            3,
+            1,
+            &source,
+        );
+        let payload = attribute.payload();
+        let shape = attribute_shape(0, payload).unwrap();
+        let mut operation = fixture_operation();
+        let result = operation.with_output_execution(|execution| {
+            execution.tighten_remaining_work(1)?;
+            execution.with_output_storage(|storage| {
+                retain_payload(payload, 0, shape, storage).map_err(map_geometry_build)
+            })
+        });
+        if fail_read {
+            assert!(matches!(
+                result,
+                Err(StoreOutputStorageBuildError::Rejected(
+                    GeometryConstructionRejection::Source(ReadFailure(73))
+                ))
+            ));
+        } else {
+            assert!(matches!(
+                result,
+                Err(StoreOutputStorageBuildError::Runtime(
+                    StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+                        class: CounterClass::Attempted,
+                        dimension: Dimension::Work,
+                        value: 2,
+                        limit: 1,
+                    })
+                ))
+            ));
+        }
+        assert_eq!(&*reads.borrow(), &[(0, 3)]);
+        let finished = operation
+            .finish_without_output(
+                None,
+                FinalProgress::new(
+                    SceneConstructionPhase::Publication,
+                    SceneConstructionUnit::Scene,
+                    1,
+                ),
+            )
+            .unwrap();
+        assert!(finished.output.is_none());
+        assert!(finished.control_cause.is_none());
+        assert_eq!(finished.resources.consumed_work(), 1);
+        assert_eq!(
+            finished.resources.attempted_work(),
+            if fail_read { 1 } else { 2 },
+        );
+    }
 }

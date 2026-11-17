@@ -146,9 +146,9 @@ output string copies borrow their original row for one position and amount. Stri
 unfinished marker through unwind; they do not expose the separate event interface during that loan.
 Ordinary one-unit output callbacks use the shared event admission/completion helpers. `Copy`
 callbacks keep a local host guard; event execution owns the unique work view and local Idle/Begun
-state with the captured control cost; and a storage factory exclusively borrows its actual row and
-owns a local forecast after preparation. Event and factory clients receive only a mutable borrow of
-their host control. No observed-work loan escapes into terminal completion.
+state with the captured control cost. A storage factory borrows the original output executor after
+preparation and admits each actual action or byte span before execution. It owns no separate
+predicted schedule or string counter. No observed-work loan escapes into terminal completion.
 
 An event's successful admission already establishes its fixed row, representable completion and
 attempted headroom. Completion does not repeat those checks. It still checks the current consumed
@@ -156,11 +156,11 @@ limit after recording the physical prefix: failed policy tightening can install 
 returning its error. String-copy callbacks cannot change work policy during their exclusive row loan.
 
 Copy-only Scene names and profile text use bounded contiguous writes with at most the existing
-256-cost control allowance. Logical work and string forecasts remain byte counts; one chunk is not
+256-cost control allowance. Logical string work remains a byte count; one chunk is not
 priced as one unit. Normal return completes the copied byte amount, while a denied or unwound chunk
 claims no completion. `String` writes end at UTF-8 boundaries. Animation and deformation name
 semantics retain their actual per-scalar checks and rejecting-byte completion. Capacity admission,
-exact factory exhaustion, source bytes and final backing checks remain in force.
+per-action work admission, source bytes and final backing checks remain in force.
 
 Storage synchronization guards do not cross allocator entry, extension calls or payload
 destruction. The generic public numerical checkpoint, interim full snapshot, generic numerical
@@ -275,15 +275,16 @@ unfinished-action code. Event policy tightening installs the joint work/storage 
 validates consumed work plus the one locally outstanding unit for the addressed work dimension,
 preserving the existing error order.
 
-After preparation, a retained-storage factory admits its exact work forecast and exclusively loans
-the actual consumed counter to its local build control. Each returned action transfers one remaining
-unit to consumed work. Error or escaping unwind discards only the outstanding eligibility, preserving
-attempts and the completed prefix. Successful return requires exact exhaustion of both work and
-semantic-string forecasts. Closed Core writers propagate control failures and let action unwinds
-reach the existing output-root catch. The leaf has no pending-action marker or detailed-error replay
-contract for a writer that suppresses these failures. Immediate global failure recording and the
-output host's original error latch remain. Returned capacities still reconcile against the original
-admitted byte envelope.
+After preparation, a retained-storage factory lends its final writer the original output executor.
+Every returned action completes its actual admitted amount; an escaping unwind retains the attempt
+without inventing completion. String spans charge their real byte amounts. There is no separate
+forecast admission or success-time work/string exhaustion check. A partially affordable field can
+execute its affordable source reads before a later action denies. The original typed first error
+and completed prefix remain authoritative under this schedule.
+Closed Core writers propagate control failures and let action unwinds reach the existing output-root
+catch. Immediate global failure recording, the output host's original error latch and unfinished
+event checks remain. Continuing after suppressed control failure or a caught action unwind has no
+recovery guarantee. Returned capacities still reconcile against the original admitted byte envelope.
 
 Asset snapshot byte admission grants reusable payload capacity within the operation. Legal short
 reads consume only observed bytes and carry unused admitted capacity into later reads without
@@ -341,8 +342,8 @@ Each final-field factory extends the root's original reservation by its own `Cap
 before preparation or allocation. Success substitutes checked actual backing/header bytes for only
 that envelope, preserving nested child contributions to the same total. Real live/peak values and
 aggregate/dimension ceilings include overlap with independent scratch, IO and evidence. The original
-semantic-byte charges, source preparation, admitted work forecasts, action prefixes, bounded control,
-output-host failure latch and exact exhaustion remain in the common factory body. Closed Core writers
+semantic-byte charges, source preparation, actual action admission, completed prefixes, bounded control
+and output-host failure latch remain in the common factory body. Closed Core writers
 propagate errors and let action unwinds reach the existing root catch; leaf-level continuation after
 suppressing a control error or catching an action unwind has no recovery guarantee.
 
@@ -637,9 +638,9 @@ Sparse F64 magnitude collection visits K explicit tuples plus one default only w
 domain uses it, in bounded chunks of at most 64 tuples. It does not replay implicit defaults across
 N logical rows or charge deleted binary lookups. Face reads retain their real sparse lookup costs.
 Explicit selection resolution/duplicates, complex topology and changing requests retain their work.
-Work totals and exact exhaustion boundaries describe this smaller vocabulary without replacement
-charges. Each path keeps its admitted row and completion state local to the callback, event host,
-or prepared factory. Parent directory admission precedes child preparation; its contribution excludes
+Work totals describe this smaller vocabulary without replacement charges or predicted schedules.
+Each path keeps completion local to its actual callback or event host; final factories use the same
+output executor. Parent directory admission precedes child preparation; its contribution excludes
 child backings whose own envelopes join the same root. Exact work/byte boundaries describe
 this real representation, without synthetic charges for removed pools or copies. The earlier
 label-translation deletion did not itself change the action vocabulary.
@@ -741,7 +742,7 @@ Negative:
 | Item limits are bypassed by repeated admissions | High | bind item limits to the actual logical item and keep each dimension's enforced limit |
 | Allocation occurs before budget admission | Critical | reserve and validate ownership before allocation/growth |
 | A container retains the executor or grows through a foreign session | High | retain an independent issuer/latch and require a matching explicit execution for growth |
-| A host returns with an unfinished action or forecast | Critical | retain host-owned mutable loans and check local event state and factory exhaustion before success |
+| A host returns with an unfinished action | Critical | retain host-owned mutable loans and check the local event state before success |
 | Pending output bytes are refunded while partial fields remain reachable | Critical | contain all new fields in one root and destroy its complete partial payload before refund |
 | Shared retained storage is charged once per Scene | High | separate operation attribution from ADR 0044 physical ownership |
 | Failure reporting allocates after exhausted work | High | admit actual bounded error backing before callbacks and move scalar facts at finish |
@@ -756,9 +757,9 @@ Negative:
 | Cancellation prefix | last completed chunk is retained and next action is not run | chunk-boundary cancellation tests |
 | Live release | private live and reservation state permits reuse only after actual owner destruction | allocation/drop-order tests |
 | Peak accuracy | peak equals the greatest simultaneously owned admitted capacity | staged allocation tests |
-| Semantic envelope | actual consumed work equals the sealed description on success | canonical construction/validation tests |
+| Actual work | the original row records admitted attempts and normally returned completion without forecast suffixes | construction/validation and exact-action budget tests |
 | Region ownership | work/control cannot escape or cross threads; session-bound containers can leave a region | compile-fail and compile-pass capability tests |
-| Observed host completion | unmatched events and unexhausted forecasts cannot yield success; closed writers propagate failures to the root | event, factory, root cleanup and finalization tests |
+| Observed host completion | unmatched events cannot yield success; closed writers propagate failures to the root | event, factory, root cleanup and finalization tests |
 | Container lifetime | same-session growth remains admitted; foreign-session growth has no allocation side effects; payload drops before reservation | metered-storage identity, growth, and drop tests |
 | Ownership/evidence separation | each candidate keeps one root attribution; ordinary completed fields and independent evidence keep their real lifetimes | root-cleanup, independent-lease and multi-generation tests |
 | Terminal availability | every finalizable operation returns original scalar observations; local completion failures retain their exact cause | exact-limit, cancellation and local completion tests |

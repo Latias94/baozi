@@ -46,8 +46,7 @@ impl<E> From<AppearanceAuthoringSemanticError> for AppearanceStorageBuildError<E
 pub(in crate::canonical_scene::store) type AppearanceBuildResult<T, E> =
     Result<T, AppearanceStorageBuildError<E>>;
 
-/// Only initialized row/pool counts persist. Capacity envelopes and work are
-/// rebuilt on demand rather than carried as redundant Scene facts.
+/// Only initialized row/pool counts persist; capacity envelopes are rebuilt on demand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct AppearanceStoragePlan {
     rows: [u32; 5],
@@ -127,37 +126,6 @@ impl AppearanceStoragePlan {
 
     pub(in crate::canonical_scene::store) const fn name_bytes(self) -> usize {
         self.payloads[1]
-    }
-
-    /// One action per row, including constant-time payload/text range construction.
-    /// This phase copies no bytes and performs no string work.
-    pub(in crate::canonical_scene::store) fn rows_work(self) -> Result<u64, StorePlanError> {
-        self.row_counts().into_iter().try_fold(0_u64, |sum, count| {
-            sum.checked_add(count).ok_or(StorePlanError::SizeOverflow)
-        })
-    }
-
-    /// One descriptor action per image, binding, and material, one action per image
-    /// byte, and one string action per text byte, including absent/empty descriptors.
-    pub(in crate::canonical_scene::store) fn payload_work(self) -> Result<u64, StorePlanError> {
-        self.payload_counts()
-            .into_iter()
-            .chain([self.descriptor_work()])
-            .try_fold(0_u64, |sum, count| {
-                sum.checked_add(count).ok_or(StorePlanError::SizeOverflow)
-            })
-    }
-
-    pub(super) fn descriptor_work(self) -> u64 {
-        let rows = self.row_counts();
-        rows[IMAGES] + rows[BINDINGS] + rows[MATERIALS]
-    }
-
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) fn work(self) -> Result<u64, StorePlanError> {
-        self.rows_work()?
-            .checked_add(self.payload_work()?)
-            .ok_or(StorePlanError::SizeOverflow)
     }
 }
 

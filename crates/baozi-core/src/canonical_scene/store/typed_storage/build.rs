@@ -80,17 +80,6 @@ pub(in crate::canonical_scene::store) fn capacity<T>(
     .map_err(StorePlanError::Capacity)
 }
 
-pub(in crate::canonical_scene::store) fn count_work<const N: usize>(
-    plans: [CapacityPlan; N],
-) -> Result<u64, StorePlanError> {
-    plans.into_iter().try_fold(0_u64, |sum, plan| {
-        sum.checked_add(
-            u64::try_from(plan.desired_capacity()).map_err(|_| StorePlanError::SizeOverflow)?,
-        )
-        .ok_or(StorePlanError::SizeOverflow)
-    })
-}
-
 pub(in crate::canonical_scene::store) fn allocate<T, E>(
     plan: CapacityPlan,
 ) -> BuildResult<Vec<T>, E> {
