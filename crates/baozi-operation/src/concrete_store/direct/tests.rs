@@ -375,18 +375,16 @@ fn direct_storage_survives_the_execution_and_operation_owners() {
     let (mut operation, bytes, _) = operation(OperationControl::default());
     let storage = operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            execution.allocate_bytes(bytes, 4)
+            Ok(execution
+                .ordinary_storage()
+                .reserve(bytes, 4)?
+                .bind_storage([0_u8; 4]))
         })
         .unwrap();
-    assert!(storage.as_ref().is_empty());
-    let capacity = storage.as_ref().capacity();
-    assert!(capacity >= 4);
-    assert!(
-        operation.dimension_state(bytes).unwrap().live_bytes() >= u64::try_from(capacity).unwrap()
-    );
+    assert_eq!(storage.as_ref(), &[0; 4]);
+    assert_eq!(operation.dimension_state(bytes).unwrap().live_bytes(), 4);
     drop(operation);
-    assert_eq!(storage.as_ref().capacity(), capacity);
-    assert!(storage.as_ref().is_empty());
+    assert_eq!(storage.as_ref(), &[0; 4]);
 }
 
 #[test]
@@ -455,13 +453,15 @@ fn consuming_failure_preserves_escaped_scratch_until_its_owner_drops() {
                 Ok(execution.origin())
             })
             .unwrap();
+        let scratch_bytes = 4;
         let scratch = operation
             .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-                execution.allocate_bytes(bytes, 4)
+                Ok(execution
+                    .ordinary_storage()
+                    .reserve(bytes, scratch_bytes)?
+                    .bind_storage([0_u8; 4]))
             })
             .unwrap();
-        let scratch_bytes = u64::try_from(scratch.as_ref().capacity()).unwrap();
-        assert!(scratch_bytes >= 4);
         let probe = operation.test_shared_probe();
         let generations = AtomicUsize::new(0);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -490,10 +490,7 @@ fn consuming_failure_preserves_escaped_scratch_until_its_owner_drops() {
             }
         }
         drop(result);
-        assert_eq!(
-            u64::try_from(scratch.as_ref().capacity()).unwrap(),
-            scratch_bytes
-        );
+        assert_eq!(scratch.as_ref(), &[0; 4]);
         assert!(probe.is_available());
         assert_eq!(probe.current_live_bytes(), scratch_bytes);
         drop(scratch);
@@ -905,10 +902,13 @@ fn usage_output_observes_original_roles_and_destroys_the_ledger_before_returning
     let scratch = operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             execution.charge_observed([bytes], [3])?;
-            execution.allocate_bytes(bytes, 64)
+            Ok(execution
+                .ordinary_storage()
+                .reserve(bytes, 64)?
+                .bind_storage([0_u8; 64]))
         })
         .unwrap();
-    assert_eq!(scratch.as_ref().capacity(), 64);
+    assert_eq!(scratch.as_ref(), &[0; 64]);
     let (candidate, origin) = operation
         .with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
             let candidate = execution

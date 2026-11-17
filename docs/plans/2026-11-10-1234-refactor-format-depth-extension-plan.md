@@ -20,6 +20,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent implementation — unused Operation capabilities, 2026-11-17:**
+The [complete deletion cut](../reviews/2026-11-17-unused-operation-capabilities.md)
+removes the unused borrowed storage-observation tokens and executor byte
+allocation factory. Existing scalar queries and reservations preserve the
+destructor, failure/unwind, exact-budget, cancellation and edit-rollback
+canaries without replacement public machinery. Workspace2,917/six skips,
+29docs, strict all-target/all-feature lint, fmt and diff checks pass.
+Runtime tests precede one final unused-import deletion; the report keeps
+their source identity separate from final strict verification.
+This closes two R11 leftovers, claims no performance gain, and leaves the
+complete timing/RSS/archive authority and parent goal unchanged.
+
 **Subsequent bounded experiment — inline Import state, 2026-11-17:**
 The [three-file trial](../reviews/2026-11-17-inline-import-state.md) removes the
 unique session state's actual heap cell/admission/drop. Two reversed original

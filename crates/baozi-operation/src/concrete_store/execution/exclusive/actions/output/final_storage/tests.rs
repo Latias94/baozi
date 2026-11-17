@@ -241,12 +241,15 @@ fn incremental_dimension_and_aggregate_limits_accept_exact_and_deny_one_short_be
             let mut operation =
                 TestOperation::try_new(OperationControl::default(), limits, execution_policy(keys))
                     .unwrap();
+            let scratch_bytes = 8;
             let scratch = operation
                 .with_exclusive_execution::<_, RuntimeError>(|execution| {
-                    execution.allocate_bytes(keys.dimension, 8)
+                    Ok(execution
+                        .ordinary_storage()
+                        .reserve(keys.dimension, scratch_bytes)?
+                        .bind_storage([0_u8; 8]))
                 })
                 .unwrap();
-            let scratch_bytes = scratch.as_ref().capacity() as u64;
             let ledger = operation.test_shared_probe();
             let mut prepared = false;
             let mut built = false;

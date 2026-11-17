@@ -134,12 +134,15 @@ fn late_scene_attachment_keeps_original_work_and_live_scratch() {
             Ok(target)
         })
         .unwrap();
+    let bytes = 64;
     let scratch = original
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            execution.allocate_bytes(policy.scratch_dimension, 64)
+            Ok(execution
+                .ordinary_storage()
+                .reserve(policy.scratch_dimension, bytes)?
+                .bind_storage([0_u8; 64]))
         })
         .unwrap();
-    let bytes = scratch.as_ref().capacity() as u64;
     let mut transaction = EditOperation::from_operation(&mut input, original);
     transaction
         .operation
@@ -419,13 +422,16 @@ fn final_ledger_failure_releases_staged_domains_and_preserves_source_and_generat
             direct_scene_edit_operation(&mut input, OperationControl::default());
         let selected = geometry.then(|| build_geometry(&mut operation, evidence_dimension));
         let space = (!geometry).then(|| build_space(&mut operation));
+        let scratch_bytes = 4;
         let scratch = operation
             .operation
             .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-                execution.allocate_bytes(policy.scratch_dimension, 4)
+                Ok(execution
+                    .ordinary_storage()
+                    .reserve(policy.scratch_dimension, scratch_bytes)?
+                    .bind_storage([0_u8; 4]))
             })
             .unwrap();
-        let scratch_bytes = scratch.as_ref().capacity() as u64;
         let failure = if let Some(candidate) = selected {
             operation
                 .complete_geometry_with_generation_source(candidate, final_progress(), || {

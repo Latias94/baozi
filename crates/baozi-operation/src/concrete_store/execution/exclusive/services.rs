@@ -15,28 +15,6 @@ impl<
     D: Copy + fmt::Debug + Send + Sync + 'static,
 > StoreInvocation<'op, O, PP, U, D>
 {
-    pub(in crate::concrete_store) fn observation_live_bytes(
-        &self,
-        observation: crate::ledger::LedgerStorageObservation<'op, D>,
-    ) -> u64 {
-        self.parts
-            .ordinary
-            .storage
-            .observation_live_bytes(observation)
-    }
-
-    /// Borrows shared release evidence without lending any numeric work authority.
-    pub fn storage_observation(
-        &self,
-        dimension: usize,
-    ) -> Result<StoreStorageObservation<'op, D>, StoreInvocationError<D>> {
-        runtime_ledger(
-            self.parts.ordinary.failure,
-            self.parts.ordinary.storage.storage_observation(dimension),
-        )
-        .map(|raw| StoreStorageObservation { raw })
-    }
-
     pub fn services(&mut self) -> StoreInvocationServices<'_, 'op, O, PP, U, D> {
         StoreInvocationServices { context: self }
     }

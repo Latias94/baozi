@@ -699,8 +699,9 @@ mod tests {
             store
                 .owner
                 .with_root_execution(|exec| {
-                    let storage = exec.storage_observation(ImportDimension::ScratchBytes);
-                    let baseline = exec.observation_live_bytes(&storage);
+                    let baseline = exec
+                        .dimension_state(ImportDimension::ScratchBytes)?
+                        .live_bytes();
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(1, "drop-order", |bytes| {
@@ -713,10 +714,15 @@ mod tests {
                             .unwrap();
                     assert_eq!(values.capacity_bytes(), capacity_bytes);
                     assert_eq!(
-                        exec.observation_live_bytes(&storage),
+                        exec.dimension_state(ImportDimension::ScratchBytes)?
+                            .live_bytes(),
                         baseline + capacity_bytes
                     );
-                    let observe_live_bytes = || exec.observation_live_bytes(&storage);
+                    let observe_live_bytes = || {
+                        exec.dimension_state(ImportDimension::ScratchBytes)
+                            .expect("the scratch dimension remains observable")
+                            .live_bytes()
+                    };
                     let mut values = values;
                     values
                         .try_push_reserved(DropProbe {
@@ -725,7 +731,11 @@ mod tests {
                         })
                         .unwrap_or_else(|_| panic!("reserved slot must accept the probe"));
                     drop(values);
-                    assert_eq!(exec.observation_live_bytes(&storage), baseline);
+                    assert_eq!(
+                        exec.dimension_state(ImportDimension::ScratchBytes)?
+                            .live_bytes(),
+                        baseline
+                    );
                     Ok::<_, ImportStoreHostError>(())
                 })
                 .unwrap();
@@ -738,8 +748,9 @@ mod tests {
             store
                 .owner
                 .with_root_execution(|exec| {
-                    let storage = exec.storage_observation(ImportDimension::ScratchBytes);
-                    let baseline = exec.observation_live_bytes(&storage);
+                    let baseline = exec
+                        .dimension_state(ImportDimension::ScratchBytes)?
+                        .live_bytes();
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(2, "into-iter-drop-order", |bytes| {
@@ -752,7 +763,11 @@ mod tests {
                             .unwrap();
                     assert_eq!(values.capacity_bytes(), capacity_bytes);
                     let expected_live_bytes = baseline + capacity_bytes;
-                    let observe_live_bytes = || exec.observation_live_bytes(&storage);
+                    let observe_live_bytes = || {
+                        exec.dimension_state(ImportDimension::ScratchBytes)
+                            .expect("the scratch dimension remains observable")
+                            .live_bytes()
+                    };
                     let mut values = values;
                     for _ in 0..2 {
                         values
@@ -764,64 +779,20 @@ mod tests {
                     }
                     let mut values = values.into_iter();
                     drop(values.next());
-                    assert_eq!(exec.observation_live_bytes(&storage), expected_live_bytes);
+                    assert_eq!(
+                        exec.dimension_state(ImportDimension::ScratchBytes)?
+                            .live_bytes(),
+                        expected_live_bytes
+                    );
                     drop(values);
-                    assert_eq!(exec.observation_live_bytes(&storage), baseline);
+                    assert_eq!(
+                        exec.dimension_state(ImportDimension::ScratchBytes)?
+                            .live_bytes(),
+                        baseline
+                    );
                     Ok::<_, ImportStoreHostError>(())
                 })
                 .unwrap();
-        });
-    }
-
-    #[test]
-    fn metered_vector_drops_elements_before_releasing_its_complete_token() {
-        with_store_body(|store| {
-            let baseline = store.live_bytes(ImportDimension::CanonicalOutputBytes);
-            crate::scope::testing::with_context(&mut store.owner, |context| {
-                context
-                    .with_operation(|exec| -> crate::ParseResult<_> {
-                        let storage = crate::scope::testing::storage_observation(
-                            exec,
-                            ImportDimension::CanonicalOutputBytes,
-                        );
-                        let mut values = exec.services()?.metered_vec(
-                            ImportStorageClass::SceneConstruction,
-                            "metered-drop-order",
-                        );
-                        values.try_reserve(&mut exec.services()?, 1)?;
-                        let expected =
-                            u64::try_from(values.capacity() * std::mem::size_of::<DropProbe<'_>>())
-                                .unwrap();
-                        assert_eq!(
-                            values.capacity.as_ref().map(ImportStoreReservation::bytes),
-                            Some(expected)
-                        );
-                        let retained = exec
-                            .services()?
-                            .reserve_retained_storage_cause(values.class, expected)
-                            .unwrap();
-                        drop(values.capacity.replace(retained));
-                        assert_eq!(
-                            crate::scope::testing::observation_live_bytes(exec, &storage),
-                            baseline + expected
-                        );
-                        let observe_live_bytes =
-                            || crate::scope::testing::observation_live_bytes(exec, &storage);
-                        let mut values = values;
-                        assert!(values.len() < values.capacity());
-                        values.values.push(DropProbe {
-                            observe_live_bytes: &observe_live_bytes,
-                            expected_live_bytes: baseline + expected,
-                        });
-                        drop(values);
-                        assert_eq!(
-                            crate::scope::testing::observation_live_bytes(exec, &storage),
-                            baseline
-                        );
-                        Ok(())
-                    })
-                    .unwrap();
-            });
         });
     }
 
@@ -831,8 +802,9 @@ mod tests {
             store
                 .owner
                 .with_root_execution(|exec| {
-                    let storage = exec.storage_observation(ImportDimension::ScratchBytes);
-                    let baseline = exec.observation_live_bytes(&storage);
+                    let baseline = exec
+                        .dimension_state(ImportDimension::ScratchBytes)?
+                        .live_bytes();
                     let mut values = AccountedVec::new();
                     values
                         .try_reserve(1, "early-refund-witness", |bytes| {
@@ -844,7 +816,11 @@ mod tests {
                         u64::try_from(values.capacity() * std::mem::size_of::<DropProbe<'_>>())
                             .unwrap();
                     assert_eq!(values.capacity_bytes(), capacity_bytes);
-                    let observe_live_bytes = || exec.observation_live_bytes(&storage);
+                    let observe_live_bytes = || {
+                        exec.dimension_state(ImportDimension::ScratchBytes)
+                            .expect("the scratch dimension remains observable")
+                            .live_bytes()
+                    };
                     let mut values = values;
                     values
                         .try_push_reserved(DropProbe {
@@ -863,7 +839,11 @@ mod tests {
                             "element storage must drop before its capacity attribution is refunded",
                         )
                     }));
-                    assert_eq!(exec.observation_live_bytes(&storage), baseline);
+                    assert_eq!(
+                        exec.dimension_state(ImportDimension::ScratchBytes)?
+                            .live_bytes(),
+                        baseline
+                    );
                     Ok::<_, ImportStoreHostError>(())
                 })
                 .unwrap();

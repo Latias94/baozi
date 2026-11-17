@@ -1,8 +1,6 @@
 //! Root-only IO/cache/graph work over a short loan of the actual numeric invocation.
 use super::*;
 use baozi_operation::__retained_store_integration::authority::StoreInvocation;
-#[cfg(test)]
-use baozi_operation::__retained_store_integration::authority::StoreStorageObservation;
 
 type Numeric<'op> = StoreInvocation<
     'op,
@@ -117,24 +115,6 @@ impl<'loan, 'op> ImportRootExecution<'loan, 'op> {
         self.raw
             .dimension_state(dimension as usize)
             .map_err(ImportStoreHostError::from)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn observation_live_bytes(
-        &self,
-        observation: &StoreStorageObservation<'op, ImportDimension>,
-    ) -> u64 {
-        observation.live_bytes(self.raw)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn storage_observation(
-        &self,
-        dimension: ImportDimension,
-    ) -> StoreStorageObservation<'op, ImportDimension> {
-        self.raw
-            .storage_observation(dimension as usize)
-            .expect("the test observes an admitted storage dimension")
     }
 
     pub(crate) fn tighten_dimension_policy(

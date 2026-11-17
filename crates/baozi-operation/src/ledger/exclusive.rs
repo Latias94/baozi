@@ -171,24 +171,6 @@ impl<D: Copy + fmt::Debug> ExclusiveWork<'_, D> {
 }
 
 impl<'op, O: OperationOwner, D: Copy + fmt::Debug> ExclusiveStorage<'op, O, D> {
-    pub(crate) fn storage_observation(
-        &self,
-        position: usize,
-    ) -> Result<LedgerStorageObservation<'op, D>, LedgerCause<D>> {
-        self.validate_position(position)?;
-        Ok(LedgerStorageObservation {
-            position,
-            local: PhantomData,
-        })
-    }
-    pub(crate) fn observation_live_bytes(
-        &self,
-        observation: LedgerStorageObservation<'_, D>,
-    ) -> u64 {
-        self.state.read().view().dimensions[observation.position]
-            .state
-            .current_live_bytes
-    }
     pub(crate) fn validate_live_owner(
         &self,
         reservation: &LiveReservation<O, D>,

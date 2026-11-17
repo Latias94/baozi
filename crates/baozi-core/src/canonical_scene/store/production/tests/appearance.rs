@@ -1801,10 +1801,13 @@ fn retained_combined_admission_is_exact_and_rejects_before_allocation() {
                 retained_operation(OperationControl::default(), [work, 8, retained, text]);
             let existing = operation
                 .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(|execution| {
-                    execution.allocate_bytes(RetainedDimension::Scratch as usize, 8)
+                    Ok(execution
+                        .ordinary_storage()
+                        .reserve(RetainedDimension::Scratch as usize, 8)?
+                        .bind_storage([0_u8; 8]))
                 })
                 .unwrap();
-            assert_eq!(existing.as_ref().capacity(), 8);
+            assert_eq!(existing.as_ref(), &[0; 8]);
             let mut completed = u64::MAX;
             let mut requested = None;
             let allocations = allocation_counter::measure(|| {
@@ -1881,7 +1884,7 @@ fn retained_combined_admission_is_exact_and_rejects_before_allocation() {
             }
             assert_eq!(allocations.count_current, 0);
             assert_eq!(allocations.bytes_current, 0);
-            assert_eq!(existing.as_ref().capacity(), 8);
+            assert_eq!(existing.as_ref(), &[0; 8]);
             drop(existing);
             let finished = operation
                 .finish_without_output(
@@ -2003,10 +2006,15 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
                     retained_operation(OperationControl::default(), [16, scratch, ceiling, 4]);
                 let existing = operation
                     .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(
-                        |execution| execution.allocate_bytes(existing_dimension as usize, 8),
+                        |execution| {
+                            Ok(execution
+                                .ordinary_storage()
+                                .reserve(existing_dimension as usize, 8)?
+                                .bind_storage([0_u8; 8]))
+                        },
                     )
                     .unwrap();
-                assert_eq!(existing.as_ref().capacity(), 8);
+                assert_eq!(existing.as_ref(), &[0; 8]);
                 let mut completed = u64::MAX;
                 let mut requested = None;
                 let allocations = allocation_counter::measure(|| {
@@ -2065,7 +2073,7 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
                 );
                 assert_eq!(allocations.count_current, 0);
                 assert_eq!(allocations.bytes_current, 0);
-                assert_eq!(existing.as_ref().capacity(), 8);
+                assert_eq!(existing.as_ref(), &[0; 8]);
                 drop(existing);
                 let finished = operation
                     .finish_without_output(
@@ -2134,7 +2142,10 @@ fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitt
                 retained_operation(OperationControl::default(), [work, 8, u64::MAX, text]);
             let existing = operation
                 .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(|execution| {
-                    execution.allocate_bytes(RetainedDimension::Scratch as usize, 8)
+                    Ok(execution
+                        .ordinary_storage()
+                        .reserve(RetainedDimension::Scratch as usize, 8)?
+                        .bind_storage([0_u8; 8]))
                 })
                 .unwrap();
             let mut completed = u64::MAX;
@@ -2188,7 +2199,7 @@ fn retained_payload_budget_denial_precedes_invalid_rows_and_preserves_the_admitt
             }
             assert_eq!(allocations.count_current, 0);
             assert_eq!(allocations.bytes_current, 0);
-            assert_eq!(existing.as_ref().capacity(), 8);
+            assert_eq!(existing.as_ref(), &[0; 8]);
             drop(existing);
             let finished = operation
                 .finish_output::<(), u64>(
@@ -2300,7 +2311,10 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
                 let existing = operation
                     .with_exclusive_execution::<_, StoreRuntimeError<RetainedDimension>>(
                         |execution| {
-                            execution.allocate_bytes(RetainedDimension::Scratch as usize, 8)
+                            Ok(execution
+                                .ordinary_storage()
+                                .reserve(RetainedDimension::Scratch as usize, 8)?
+                                .bind_storage([0_u8; 8]))
                         },
                     )
                     .unwrap();
@@ -2334,7 +2348,7 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
                     baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64,
                     "two admission checkpoints precede the first payload work checkpoint"
                 );
-                assert_eq!(existing.as_ref().capacity(), 8);
+                assert_eq!(existing.as_ref(), &[0; 8]);
                 drop(existing);
                 let finished = operation
                     .finish_output::<(), u64>(

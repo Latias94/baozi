@@ -274,7 +274,10 @@ fn sparse_final_scratch_rejection_restores_all_applied_rows() {
     let scratch = transaction
         .operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-            execution.allocate_bytes(policy.scratch_dimension, 4)
+            Ok(execution
+                .ordinary_storage()
+                .reserve(policy.scratch_dimension, 4)?
+                .bind_storage([0_u8; 4]))
         })
         .unwrap();
     let failure = transaction

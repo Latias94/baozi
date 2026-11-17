@@ -410,24 +410,29 @@ fn importer_return_settles_the_original_caught_unwind_without_polling() {
 }
 
 #[test]
-fn borrowed_storage_observations_follow_resize_and_actual_token_release() {
+fn dimension_state_tracks_resize_and_storage_release() {
     with_operation(|operation, _key, _polls, keys| {
         let storage_key = keys.dimension;
         operation
             .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
-                let observation = context.storage_observation(storage_key)?;
-                let baseline = observation.live_bytes(context);
+                let baseline = context.dimension_state(storage_key)?.live_bytes();
                 let mut reservation = context.ordinary_storage().reserve(storage_key, 8)?;
-                assert_eq!(observation.live_bytes(context), baseline + 8);
+                assert_eq!(
+                    context.dimension_state(storage_key)?.live_bytes(),
+                    baseline + 8
+                );
                 {
                     let services = context.services();
                     services.validate_live_owner(&reservation)?;
                     services.resize(&mut reservation, 4)?;
                 }
                 assert_eq!(reservation.raw.bytes(), 4);
-                assert_eq!(observation.live_bytes(context), baseline + 4);
+                assert_eq!(
+                    context.dimension_state(storage_key)?.live_bytes(),
+                    baseline + 4
+                );
                 reservation.release_storage([0_u8; 4]);
-                assert_eq!(observation.live_bytes(context), baseline);
+                assert_eq!(context.dimension_state(storage_key)?.live_bytes(), baseline);
                 Ok(())
             })
             .unwrap();
@@ -440,10 +445,12 @@ fn retained_storage_cannot_grow_above_its_current_admitted_shape() {
         with_operation(|operation, key, _polls, keys| {
             let result = operation
                 .with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(|context| {
-                    let observation = context.storage_observation(keys.dimension)?;
-                    let baseline = observation.live_bytes(context);
+                    let baseline = context.dimension_state(keys.dimension)?.live_bytes();
                     let mut reservation = context.services().reserve_retained(keys.dimension, 8)?;
-                    assert_eq!(observation.live_bytes(context), baseline + 8);
+                    assert_eq!(
+                        context.dimension_state(keys.dimension)?.live_bytes(),
+                        baseline + 8
+                    );
                     let admitted = if shrink_first {
                         context.services().resize(&mut reservation, 4)?;
                         4
@@ -457,10 +464,16 @@ fn retained_storage_cannot_grow_above_its_current_admitted_shape() {
                         Err(StoreRuntimeError::ConstructionInvariantUnverified)
                     );
                     assert_eq!(reservation.raw.bytes(), admitted);
-                    assert_eq!(observation.live_bytes(context), baseline + admitted);
+                    assert_eq!(
+                        context.dimension_state(keys.dimension)?.live_bytes(),
+                        baseline + admitted
+                    );
                     assert_eq!(context.work_counters(key)?, (0, 0));
                     reservation.release_storage(());
-                    assert_eq!(observation.live_bytes(context), baseline);
+                    assert_eq!(
+                        context.dimension_state(keys.dimension)?.live_bytes(),
+                        baseline
+                    );
                     rejected
                 });
             assert_eq!(
@@ -479,14 +492,16 @@ fn invalid_service_storage_position_fails_before_side_effects() {
             StoreRuntimeError::Ledger(LedgerCause::UnknownPosition { position: invalid });
         let result = operation.with_exclusive_execution::<_, StoreInvocationError<TestDimension>>(
             |context| {
-                let observation = context.storage_observation(keys.dimension)?;
-                let before_live = observation.live_bytes(context);
+                let before_live = context.dimension_state(keys.dimension)?.live_bytes();
                 let before_work = context.work_counters(key)?;
                 let before_debt = context.parts.ordinary.debt.get();
                 let before_polls = polls.load(Ordering::SeqCst);
                 let result = context.services().reserve_retained(invalid, 8);
                 assert_eq!(result.as_ref().err(), Some(&expected));
-                assert_eq!(observation.live_bytes(context), before_live);
+                assert_eq!(
+                    context.dimension_state(keys.dimension)?.live_bytes(),
+                    before_live
+                );
                 assert_eq!(context.work_counters(key)?, before_work);
                 assert_eq!(context.parts.ordinary.debt.get(), before_debt);
                 assert_eq!(polls.load(Ordering::SeqCst), before_polls);

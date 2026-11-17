@@ -617,22 +617,6 @@ pub(crate) struct Ledger<O, D> {
     operation_owner: PhantomData<fn() -> O>,
 }
 
-/// Allocation-free scalar observation used only to prove scoped planning cleanup.
-/// Read-only storage evidence borrowed from one local invocation, with no shared ownership.
-#[derive(Clone, Copy)]
-pub(crate) struct LedgerStorageObservation<'op, D> {
-    position: usize,
-    #[expect(
-        clippy::type_complexity,
-        reason = "the zero-size marker combines an invariant invocation brand with local-only and key variance constraints"
-    )]
-    local: PhantomData<(
-        &'op std::cell::Cell<()>,
-        fn(&'op mut ()) -> &'op mut (),
-        fn(D) -> D,
-    )>,
-}
-
 /// Test-only scalar observation of one ledger's live reservation state.
 #[cfg(test)]
 pub(crate) struct LedgerTestProbe<D> {

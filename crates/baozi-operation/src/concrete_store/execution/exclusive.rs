@@ -187,14 +187,6 @@ impl<
         .map_err(map_execution_error)
     }
 
-    fn reject(&self, cause: StoreRuntimeError<D>) -> StoreInvocationError<D> {
-        record(
-            self.parts.ordinary.failure,
-            PreparationFailureCode::ledger(),
-        );
-        cause
-    }
-
     /// Real cancellation/deadline checkpoint; resets only this invocation's qualified debt.
     pub fn checkpoint(&mut self) -> Result<(), StoreInvocationError<D>> {
         self.running()?;
@@ -322,64 +314,6 @@ impl<
         )
     }
 
-    /// Actual Vec allocation with admission on the original invocation.
-    /// The returned owner remains live scratch; this method never classifies it as output.
-    pub fn allocate_bytes(
-        &mut self,
-
-        dimension: usize,
-        count: usize,
-    ) -> Result<crate::retained::RetainedStorage<Vec<u8>>, StoreInvocationError<D>> {
-        self.running()?;
-        runtime_ledger(
-            self.parts.ordinary.failure,
-            self.parts.ordinary.storage.validate_position(dimension),
-        )?;
-        let plan = CapacityPlan::for_type::<u8>(0, 0, count)
-            .map_err(|cause| self.reject(StoreRuntimeError::Plan(cause.into())))?;
-        let bytes = plan
-            .envelope_delta_bytes()
-            .map_err(|_| self.reject(StoreRuntimeError::AccountingOverflow))?;
-        self.checkpoint()?;
-        let mut reservation = self.reserve_backing(dimension, bytes)?;
-        let failure = self.parts.ordinary.failure;
-        let mut values = Vec::new();
-        if values
-            .try_reserve_exact(plan.allocator_additional())
-            .is_err()
-        {
-            record(failure, PreparationFailureCode::domain(0x414c_4c4f));
-            reservation.release_storage(values);
-            return Err(StoreRuntimeError::AllocationFailed);
-        }
-        let actual_bytes = match plan.finish(values.len(), values.capacity()) {
-            Ok(bytes) => bytes,
-            Err(cause) => {
-                record(failure, PreparationFailureCode::domain(0x414c_4c4f));
-                reservation.release_storage(values);
-                return Err(StoreRuntimeError::Plan(cause.into()));
-            }
-        };
-        let resize = resize_store_reservation(
-            &self.parts.ordinary.storage,
-            failure,
-            &mut reservation,
-            actual_bytes,
-        );
-        if let Err(cause) = resize {
-            record(failure, PreparationFailureCode::ledger());
-            reservation.release_storage(values);
-            return Err(cause);
-        }
-        // Allocation is an explicit control frontier on both sides. The actual payload is
-        // still uniquely coupled to these admissions, so rejection has verified cleanup.
-        if let Err(cause) = self.checkpoint() {
-            reservation.release_storage(values);
-            return Err(cause);
-        }
-        Ok(reservation.bind_storage(values))
-    }
-
     fn reserve_backing(
         &mut self,
 
@@ -395,7 +329,6 @@ impl<
     }
 
     /// Trusted error construction retains its original storage and control authority.
-    /// This is the existing retained reserve sequence, not allocate_bytes' extra allocation polls.
     pub fn reserve_failure_storage(
         &mut self,
 

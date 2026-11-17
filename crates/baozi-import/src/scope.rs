@@ -4816,6 +4816,94 @@ mod tests {
     }
 
     #[test]
+    fn metered_vector_drops_elements_before_releasing_its_complete_token() {
+        with_store_body(
+            ResourceLimits::default(),
+            ImportOperationControl::default(),
+            |store| {
+                let initial_live_bytes = ImportDimension::ALL.map(|dimension| {
+                    store
+                        .owner
+                        .with_root_execution(|exec| exec.dimension_state(dimension))
+                        .unwrap()
+                        .live_bytes()
+                });
+                let baseline = store
+                    .owner
+                    .with_root_execution(|exec| {
+                        exec.dimension_state(ImportDimension::CanonicalOutputBytes)
+                    })
+                    .unwrap()
+                    .live_bytes();
+                testing::with_context(&mut store.owner, |context| {
+                    let observations = RefCell::new(Vec::new());
+                    context
+                        .with_operation(|exec| -> ParseResult<_> {
+                            let mut values = exec.services()?.metered_vec(
+                                ImportStorageClass::SceneConstruction,
+                                "metered-drop-order",
+                            );
+                            values.try_reserve(&mut exec.services()?, 1)?;
+                            let expected = u64::try_from(
+                                values.capacity() * size_of::<OwnedIterationDropProbe<'_>>(),
+                            )
+                            .unwrap();
+                            assert_eq!(
+                                values.capacity.as_ref().map(ImportStoreReservation::bytes),
+                                Some(expected)
+                            );
+                            let retained = exec
+                                .services()?
+                                .reserve_retained_storage_cause(values.class, expected)
+                                .unwrap();
+                            drop(values.capacity.replace(retained));
+                            assert_eq!(
+                                exec.store
+                                    .dimension_state(ImportDimension::CanonicalOutputBytes)
+                                    .unwrap()
+                                    .live_bytes(),
+                                baseline + expected
+                            );
+                            let observe_live_bytes = || {
+                                exec.store
+                                    .dimension_state(ImportDimension::CanonicalOutputBytes)
+                                    .expect("the canonical output dimension remains observable")
+                                    .live_bytes()
+                            };
+                            let mut values = values;
+                            assert!(values.len() < values.capacity());
+                            values.values.push(OwnedIterationDropProbe {
+                                id: 0,
+                                observe_live_bytes: &observe_live_bytes,
+                                expected_live_bytes: baseline + expected,
+                                observations: &observations,
+                            });
+                            drop(values);
+                            assert_eq!(*observations.borrow(), [(0, baseline + expected)]);
+                            assert_eq!(
+                                exec.store
+                                    .dimension_state(ImportDimension::CanonicalOutputBytes)
+                                    .unwrap()
+                                    .live_bytes(),
+                                baseline
+                            );
+                            Ok(())
+                        })
+                        .unwrap();
+                });
+                let after = ImportDimension::ALL.map(|dimension| {
+                    store
+                        .owner
+                        .with_root_execution(|exec| exec.dimension_state(dimension))
+                        .unwrap()
+                        .live_bytes()
+                });
+                assert_eq!(after, initial_live_bytes);
+            },
+        );
+    }
+
+    #[test]
     fn owned_iteration_error_drops_current_and_remaining_elements_before_capacity() {
         with_store_body(
             ResourceLimits::default(),
@@ -4825,11 +4913,9 @@ mod tests {
                     let observations = RefCell::new(Vec::new());
                     context
                         .with_operation(|exec| -> ParseResult<_> {
-                            let baseline = exec
-                                .store
-                                .dimension_state(ImportDimension::CanonicalOutputBytes)
-                                .unwrap()
-                                .live_bytes();
+                            let dimension = ImportDimension::CanonicalOutputBytes;
+                            let baseline =
+                                exec.store.dimension_state(dimension).unwrap().live_bytes();
                             let mut values = exec.services()?.metered_vec(
                                 ImportStorageClass::SceneConstruction,
                                 "owned-iteration-error",
@@ -4846,16 +4932,12 @@ mod tests {
                                 .unwrap();
                             drop(values.capacity.replace(retained));
                             let expected_live_bytes = baseline + capacity_bytes;
-                            let storage = testing::storage_observation(
-                                exec,
-                                ImportDimension::CanonicalOutputBytes,
-                            );
                             assert_eq!(
-                                testing::observation_live_bytes(exec, &storage),
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
                                 baseline + capacity_bytes
                             );
                             let observe_live_bytes =
-                                || testing::observation_live_bytes(exec, &storage);
+                                || exec.store.dimension_state(dimension).unwrap().live_bytes();
                             let mut values = values;
                             for id in 0..3 {
                                 assert!(values.len() < values.capacity());
@@ -4874,7 +4956,7 @@ mod tests {
                             assert_owned_iteration_drop_observations(
                                 &observations,
                                 expected_live_bytes,
-                                testing::observation_live_bytes(exec, &storage),
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
                                 baseline,
                             );
                             Ok(())
@@ -4895,11 +4977,9 @@ mod tests {
                     let observations = RefCell::new(Vec::new());
                     context
                         .with_operation(|exec| -> ParseResult<_> {
-                            let baseline = exec
-                                .store
-                                .dimension_state(ImportDimension::CanonicalOutputBytes)
-                                .unwrap()
-                                .live_bytes();
+                            let dimension = ImportDimension::CanonicalOutputBytes;
+                            let baseline =
+                                exec.store.dimension_state(dimension).unwrap().live_bytes();
                             let mut values = exec.services()?.metered_vec(
                                 ImportStorageClass::SceneConstruction,
                                 "owned-iteration-panic",
@@ -4916,16 +4996,12 @@ mod tests {
                                 .unwrap();
                             drop(values.capacity.replace(retained));
                             let expected_live_bytes = baseline + capacity_bytes;
-                            let storage = testing::storage_observation(
-                                exec,
-                                ImportDimension::CanonicalOutputBytes,
-                            );
                             assert_eq!(
-                                testing::observation_live_bytes(exec, &storage),
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
                                 baseline + capacity_bytes
                             );
                             let observe_live_bytes =
-                                || testing::observation_live_bytes(exec, &storage);
+                                || exec.store.dimension_state(dimension).unwrap().live_bytes();
                             let mut values = values;
                             for id in 0..3 {
                                 assert!(values.len() < values.capacity());
@@ -4946,7 +5022,7 @@ mod tests {
                             assert_owned_iteration_drop_observations(
                                 &observations,
                                 expected_live_bytes,
-                                testing::observation_live_bytes(exec, &storage),
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
                                 baseline,
                             );
                             Ok(())
@@ -5080,9 +5156,8 @@ mod tests {
                 let drops = Cell::new(0);
                 context
                     .with_operation(|exec| -> ParseResult<()> {
-                        let observed =
-                            testing::storage_observation(exec, ImportDimension::ScratchBytes);
-                        let baseline = testing::observation_live_bytes(exec, &observed);
+                        let dimension = ImportDimension::ScratchBytes;
+                        let baseline = exec.store.dimension_state(dimension).unwrap().live_bytes();
                         let mut values = exec.storage()?.metered_vec(
                             ImportStorageClass::FormatNormalization,
                             "prepared-vector",
@@ -5100,14 +5175,17 @@ mod tests {
                                 values.capacity(),
                                 values.capacity.as_ref().map(ImportStoreReservation::bytes),
                             );
-                            let live = testing::observation_live_bytes(exec, &observed);
+                            let live = exec.store.dimension_state(dimension).unwrap().live_bytes();
                             let spare = values.capacity() - values.len();
                             assert!(
                                 exec.storage()?
                                     .prepare_vec_replacement(&values, spare)?
                                     .is_none()
                             );
-                            assert_eq!(testing::observation_live_bytes(exec, &observed), live);
+                            assert_eq!(
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                                live
+                            );
                             let additional = values.capacity() + 1;
                             let candidate = exec
                                 .storage()?
@@ -5131,7 +5209,7 @@ mod tests {
                                 (candidate.capacity() * size_of::<DropElement<'_>>()) as u64
                             );
                             assert_eq!(
-                                testing::observation_live_bytes(exec, &observed),
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
                                 live + bytes
                             );
                             assert_eq!(
@@ -5144,7 +5222,10 @@ mod tests {
                                 )
                             );
                             drop(candidate);
-                            assert_eq!(testing::observation_live_bytes(exec, &observed), live);
+                            assert_eq!(
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                                live
+                            );
                             assert_eq!(drops.get(), 0);
                         }
                         let additional = values.capacity() + 1;
@@ -5156,7 +5237,10 @@ mod tests {
                         assert_eq!(drops.get(), 0);
                         drop(values);
                         assert_eq!(drops.get(), 1);
-                        assert_eq!(testing::observation_live_bytes(exec, &observed), baseline);
+                        assert_eq!(
+                            exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                            baseline
+                        );
                         Ok::<_, ParseFailure>(())
                     })
                     .unwrap();
@@ -5170,9 +5254,8 @@ mod tests {
             testing::with_context(&mut store.owner, |context| {
                 context
                     .with_operation(|exec| -> ParseResult<()> {
-                        let observed =
-                            testing::storage_observation(exec, ImportDimension::ScratchBytes);
-                        let baseline = testing::observation_live_bytes(exec, &observed);
+                        let dimension = ImportDimension::ScratchBytes;
+                        let baseline = exec.store.dimension_state(dimension).unwrap().live_bytes();
                         let mut text = exec.storage()?.metered_string(
                             ImportStorageClass::FormatNormalization,
                             "prepared-string",
@@ -5189,14 +5272,17 @@ mod tests {
                                 text.capacity(),
                                 text.capacity.as_ref().map(ImportStoreReservation::bytes),
                             );
-                            let live = testing::observation_live_bytes(exec, &observed);
+                            let live = exec.store.dimension_state(dimension).unwrap().live_bytes();
                             let spare = text.capacity() - text.len();
                             assert!(
                                 exec.storage()?
                                     .prepare_string_replacement(&text, spare)?
                                     .is_none()
                             );
-                            assert_eq!(testing::observation_live_bytes(exec, &observed), live);
+                            assert_eq!(
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                                live
+                            );
                             let additional = text.capacity() + 1;
                             let candidate = exec
                                 .storage()?
@@ -5217,7 +5303,7 @@ mod tests {
                             let bytes = candidate.capacity.as_ref().unwrap().bytes();
                             assert_eq!(bytes, candidate.capacity() as u64);
                             assert_eq!(
-                                testing::observation_live_bytes(exec, &observed),
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
                                 live + bytes
                             );
                             assert_eq!(text.as_str(), if populated { "aé" } else { "" });
@@ -5231,10 +5317,16 @@ mod tests {
                                 )
                             );
                             drop(candidate);
-                            assert_eq!(testing::observation_live_bytes(exec, &observed), live);
+                            assert_eq!(
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                                live
+                            );
                         }
                         drop(text);
-                        assert_eq!(testing::observation_live_bytes(exec, &observed), baseline);
+                        assert_eq!(
+                            exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                            baseline
+                        );
                         Ok::<_, ParseFailure>(())
                     })
                     .unwrap();
@@ -5251,11 +5343,9 @@ mod tests {
                     assert!(
                         context
                             .with_operation(|exec| -> ParseResult<()> {
-                                let observed = testing::storage_observation(
-                                    exec,
-                                    ImportDimension::ScratchBytes,
-                                );
-                                let baseline = testing::observation_live_bytes(exec, &observed);
+                                let dimension = ImportDimension::ScratchBytes;
+                                let baseline =
+                                    exec.store.dimension_state(dimension).unwrap().live_bytes();
                                 let mut values = exec.storage()?.metered_vec(
                                     ImportStorageClass::FormatNormalization,
                                     "prepared-vector-fault",
@@ -5274,7 +5364,8 @@ mod tests {
                                     text.capacity(),
                                     text.capacity.as_ref().unwrap().bytes(),
                                 );
-                                let live = testing::observation_live_bytes(exec, &observed);
+                                let live =
+                                    exec.store.dimension_state(dimension).unwrap().live_bytes();
                                 if qualification {
                                     FAIL_NEXT_METERED_QUALIFICATION.with(|fault| fault.set(true));
                                 } else {
@@ -5314,10 +5405,13 @@ mod tests {
                                         text.capacity.as_ref().unwrap().bytes()
                                     )
                                 );
-                                assert_eq!(testing::observation_live_bytes(exec, &observed), live);
+                                assert_eq!(
+                                    exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                                    live
+                                );
                                 drop((values, text));
                                 assert_eq!(
-                                    testing::observation_live_bytes(exec, &observed),
+                                    exec.store.dimension_state(dimension).unwrap().live_bytes(),
                                     baseline
                                 );
                                 let resource = if string {
@@ -5350,8 +5444,9 @@ mod tests {
                     testing::with_context(&mut store.owner, |context| {
                         let terminal = context.terminal;
                         let result = context.with_operation(|exec| -> ParseResult<()> {
-                            let observed = testing::storage_observation(exec, ImportDimension::ScratchBytes);
-                            let baseline = testing::observation_live_bytes(exec, &observed);
+                            let dimension = ImportDimension::ScratchBytes;
+                            let baseline =
+                                exec.store.dimension_state(dimension).unwrap().live_bytes();
                             let mut values = exec.storage()?.metered_vec::<u32>(
                                 ImportStorageClass::FormatNormalization, "prepared-overlap",
                             );
@@ -5375,7 +5470,7 @@ mod tests {
                                 metered_vec_replacement_plan::<u32>(len, capacity, len + additional)
                             }.unwrap();
                             let admitted = replacement.envelope_delta_bytes().unwrap();
-                            let live = testing::observation_live_bytes(exec, &observed);
+                            let live = exec.store.dimension_state(dimension).unwrap().live_bytes();
                             assert_eq!(live, baseline + old_bytes);
                             let limit = live + admitted - shortfall;
                             exec.store.tighten_dimension_policy(
@@ -5394,10 +5489,16 @@ mod tests {
                                     .or_else(|| string.as_ref().and_then(|value| value.capacity.as_ref()))
                                     .unwrap();
                                 assert_eq!(token.bytes(), admitted);
-                                assert_eq!(testing::observation_live_bytes(exec, &observed), live + token.bytes());
+                                assert_eq!(
+                                    exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                                    live + token.bytes()
+                                );
                                 drop((vector, string));
                             });
-                            assert_eq!(testing::observation_live_bytes(exec, &observed), live);
+                            assert_eq!(
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                                live
+                            );
                             if shortfall != 0 {
                                 assert!(matches!(terminal.borrow().as_ref(),
                                     Some(ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
@@ -5406,7 +5507,10 @@ mod tests {
                                     })) if *value == live + admitted && *actual_limit == limit));
                             }
                             drop((values, text));
-                            assert_eq!(testing::observation_live_bytes(exec, &observed), baseline);
+                            assert_eq!(
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                                baseline
+                            );
                             result
                         });
                         assert_eq!(result.is_ok(), shortfall == 0);
@@ -5424,9 +5528,9 @@ mod tests {
                 assert!(
                     context
                         .with_operation(|exec| -> ParseResult<()> {
-                            let observed =
-                                testing::storage_observation(exec, ImportDimension::ScratchBytes);
-                            let baseline = testing::observation_live_bytes(exec, &observed);
+                            let dimension = ImportDimension::ScratchBytes;
+                            let baseline =
+                                exec.store.dimension_state(dimension).unwrap().live_bytes();
                             let mut values = exec.storage()?.metered_vec::<()>(
                                 ImportStorageClass::FormatNormalization,
                                 "prepared-zst",
@@ -5452,7 +5556,10 @@ mod tests {
                             assert_eq!(values.as_slice().as_ptr(), pointer);
                             assert_eq!(values.capacity(), usize::MAX);
                             assert!(values.capacity.is_none());
-                            assert_eq!(testing::observation_live_bytes(exec, &observed), baseline);
+                            assert_eq!(
+                                exec.store.dimension_state(dimension).unwrap().live_bytes(),
+                                baseline
+                            );
                             assert!(matches!(
                                 terminal.borrow().as_ref(),
                                 Some(ScopeAbortCause::Allocation {

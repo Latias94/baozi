@@ -37,7 +37,6 @@ pub mod __retained_store_integration {
             StoreInvocation, StoreInvocationError, StoreInvocationServices, StoreOrdinaryStorage,
             StoreOutputExecution, StoreOutputOrigin, StoreOutputStorage,
             StoreOutputStorageBuildControl, StoreOutputStorageBuildError, StoreResourceUsage,
-            StoreStorageObservation,
         };
         pub use crate::retained::RetainedStorage;
     }

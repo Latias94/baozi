@@ -446,14 +446,19 @@ fn conservative_copy_cost_counts_one_action_and_ordinary_scratch_can_grow() {
         .unwrap();
     operation
         .with_exclusive_execution::<_, StoreRuntimeError<TestDimension>>(|context| {
-            let observation = context.storage_observation(keys.dimension)?;
-            let baseline = observation.live_bytes(context);
+            let baseline = context.dimension_state(keys.dimension)?.live_bytes();
             let mut scratch = context.ordinary_storage().reserve(keys.dimension, 4)?;
             context.services().validate_live_owner(&scratch)?;
             context.services().resize(&mut scratch, 128)?;
-            assert_eq!(observation.live_bytes(context), baseline + 128);
+            assert_eq!(
+                context.dimension_state(keys.dimension)?.live_bytes(),
+                baseline + 128
+            );
             drop(scratch);
-            assert_eq!(observation.live_bytes(context), baseline);
+            assert_eq!(
+                context.dimension_state(keys.dimension)?.live_bytes(),
+                baseline
+            );
             Ok(())
         })
         .unwrap();

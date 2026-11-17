@@ -3,7 +3,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use crate::capacity::{CapacityPlan, CapacityPlanError};
+use crate::capacity::CapacityPlanError;
 use crate::control::{ControlCause, OperationControl, ProgressPhase, ProgressUnit};
 use crate::coordinator::FinalProgress;
 pub use crate::ledger::StoreResourceUsage;
@@ -76,22 +76,6 @@ where
 {
     raw: LiveReservation<O, D>,
     capacity_ceiling: Option<u64>,
-}
-
-/// Borrowed positional storage observation on the original invocation.
-#[derive(Clone, Copy)]
-pub struct StoreStorageObservation<'op, D> {
-    raw: crate::ledger::LedgerStorageObservation<'op, D>,
-}
-
-impl<'op, D: Copy + fmt::Debug + Send + Sync + 'static> StoreStorageObservation<'op, D> {
-    /// Returns the issuing dimension's logical live bytes within this execution region.
-    pub fn live_bytes<O: OperationOwner, PP: ProgressPhase, U: ProgressUnit>(
-        &self,
-        context: &StoreInvocation<'op, O, PP, U, D>,
-    ) -> u64 {
-        context.observation_live_bytes(self.raw)
-    }
 }
 
 impl<O: OperationOwner, D: Copy> RetainedStoreReservation<O, D> {

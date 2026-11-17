@@ -185,11 +185,11 @@ fn output_reservations_cannot_grow_above_their_current_admitted_shape() {
         let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
         let result =
             operation.with_output_execution::<_, StoreRuntimeError<TestDimension>>(|execution| {
-                let observation = execution
+                let baseline = execution
                     .actions
                     .context
-                    .storage_observation(keys.dimension)?;
-                let baseline = observation.live_bytes(&execution.actions.context);
+                    .dimension_state(keys.dimension)?
+                    .live_bytes();
                 let mut reservation = execution.reserve(8)?;
                 let admitted = if shrink_first {
                     execution.resize(&mut reservation, 4)?;
@@ -207,11 +207,22 @@ fn output_reservations_cannot_grow_above_their_current_admitted_shape() {
                 );
                 assert_eq!(reservation.raw.bytes(), admitted);
                 assert_eq!(
-                    observation.live_bytes(&execution.actions.context),
+                    execution
+                        .actions
+                        .context
+                        .dimension_state(keys.dimension)?
+                        .live_bytes(),
                     baseline + admitted
                 );
                 reservation.release_storage(());
-                assert_eq!(observation.live_bytes(&execution.actions.context), baseline);
+                assert_eq!(
+                    execution
+                        .actions
+                        .context
+                        .dimension_state(keys.dimension)?
+                        .live_bytes(),
+                    baseline
+                );
                 rejected
             });
         assert_eq!(
