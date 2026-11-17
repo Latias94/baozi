@@ -83,6 +83,30 @@ impl SceneTableChanges {
     }
 }
 
+pub(in crate::canonical_scene::store) struct SelectedSceneChanges {
+    pub(in crate::canonical_scene::store) geometry: GeometryChanges,
+    pub(in crate::canonical_scene::store) profile: profile::ProfileChanges,
+}
+
+impl SelectedSceneChanges {
+    #[must_use]
+    pub(in crate::canonical_scene::store) fn commit(self, tables: &mut SceneTables) -> Self {
+        Self {
+            geometry: self.geometry.commit(&mut tables.geometry),
+            profile: profile::ProfileChanges {
+                state: self
+                    .profile
+                    .state
+                    .map(|owner| std::mem::replace(&mut tables.profile.state, owner)),
+                metadata: self
+                    .profile
+                    .metadata
+                    .map(|owner| std::mem::replace(&mut tables.profile.metadata, owner)),
+            },
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::canonical_scene::store) enum GeometryChanges {
     #[default]

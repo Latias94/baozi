@@ -18,7 +18,7 @@ pub(super) fn plan<'a, 'input: 'a, D, C: TypedStorageBuildControl<Error = StoreR
     input: &'a ValidatedScene,
     scratch: SceneGeometryPlanScratch<'a, 'input>,
     control: &mut C,
-) -> Result<(EditStoragePlan<'a>, BoundPendingNodeSceneEdit<'a>), SceneEditRejection<D>> {
+) -> Result<BoundSelectedGeometryEdit<'a>, SceneEditRejection<D>> {
     if scratch.len() == 0 {
         return Err(SceneEditCompileError::InvalidTarget.into());
     }
@@ -154,13 +154,12 @@ pub(super) fn plan<'a, 'input: 'a, D, C: TypedStorageBuildControl<Error = StoreR
     }
     let geometry = GeometrySelectionPlan::try_new(source.read_geometry(), scratch, control)
         .map_err(map_build)?;
-    let pending = BoundPendingNodeSceneEdit::try_selected_geometry(source, geometry, &mut || {
+    BoundSelectedGeometryEdit::try_new(source, geometry, &mut || {
         control
             .run_unit(|| ())
             .map_err(NodeSceneEditPlanError::from)
     })
-    .map_err(map_plan)?;
-    Ok((EditStoragePlan::Selection(geometry), pending))
+    .map_err(map_plan)
 }
 
 fn checked_counts<D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(

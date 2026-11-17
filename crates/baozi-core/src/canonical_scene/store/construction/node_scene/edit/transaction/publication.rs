@@ -11,7 +11,7 @@ mod lifecycle_tests;
 mod tests;
 
 mod pending;
-use pending::PendingSceneEdit;
+use pending::PendingGeometryEdit;
 
 use std::fmt::Debug;
 
@@ -19,9 +19,7 @@ use super::evidence::{
     SelectionEvidenceBuffers, SelectionEvidenceDraft, SpaceConversionEvidenceDraft,
 };
 use super::selected::SceneGeometryTargetRow;
-use super::{
-    SceneEditTransaction, SceneGeometryEditCandidate, SceneSpaceEditCandidate, StagedSceneEdit,
-};
+use super::{SceneEditTransaction, SceneGeometryEditCandidate, SceneSpaceEditCandidate};
 use crate::identity::{
     AttributeId, PrimitiveId, ReservedSceneGeneration, SceneGenerationError, SceneGenerationId,
 };
@@ -60,31 +58,7 @@ where
         reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
     ) -> Result<SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>, StoreCompletionError<D>>
     {
-        self.complete_staged(candidate.0, progress, reserve, handoff_selection_evidence)
-    }
-
-    pub fn complete_space(
-        self,
-        candidate: SceneSpaceEditCandidate,
-        progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, StoreCompletionError<D>>
-    {
-        self.complete_staged(
-            candidate.0,
-            progress,
-            SceneGenerationId::reserve,
-            handoff_space_evidence,
-        )
-    }
-
-    fn complete_staged<E, Published>(
-        self,
-        candidate: StagedSceneEdit<E>,
-        progress: FinalProgress<PP, U>,
-        reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
-        handoff: impl FnOnce(E, SceneGenerationId) -> Published,
-    ) -> Result<SceneEditDirectCompletion<D, Published>, StoreCompletionError<D>> {
-        let StagedSceneEdit {
+        let SceneGeometryEditCandidate {
             changes,
             origin,
             evidence,
@@ -93,7 +67,7 @@ where
             input,
             mut operation,
         } = self;
-        let mut pending = PendingSceneEdit::new(input, changes);
+        let mut pending = PendingGeometryEdit::new(input, changes);
         let runtime_cause = if pending.has_sparse_rows() && operation.owns_output_origin(&origin) {
             operation
                 .with_action_execution(|execution| pending.apply(execution))
@@ -121,8 +95,42 @@ where
             })?;
         let evidence = finished.output.map(|((pending, evidence), generation)| {
             let generation = generation.into_id();
-            let evidence = handoff(evidence, generation);
+            let evidence = handoff_selection_evidence(evidence, generation);
             pending.commit(generation);
+            evidence
+        });
+        Ok(SceneEditDirectCompletion {
+            evidence,
+            resources: finished.resources,
+            terminal_cause: finished.terminal_cause,
+            control_cause: finished.control_cause,
+            runtime_cause: None,
+        })
+    }
+
+    pub fn complete_space(
+        self,
+        candidate: SceneSpaceEditCandidate,
+        progress: FinalProgress<PP, U>,
+    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, StoreCompletionError<D>>
+    {
+        let SceneSpaceEditCandidate {
+            changes,
+            origin,
+            evidence,
+        } = candidate;
+        let Self { input, operation } = self;
+        let finished =
+            operation.finish_output(Some((origin, (changes, evidence))), None, progress, || {
+                SceneGenerationId::reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
+            })?;
+        let evidence = finished.output.map(|((changes, evidence), generation)| {
+            let generation = generation.into_id();
+            let evidence = handoff_space_evidence(evidence, generation);
+            let input = input.as_node_scene_mut();
+            let retired = changes.into_inner().commit(&mut input.tables);
+            input.generation = generation;
+            drop(retired);
             evidence
         });
         Ok(SceneEditDirectCompletion {

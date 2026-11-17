@@ -255,11 +255,14 @@ private to that short source borrow. No detached public `ResolvedSceneSpaceConve
 pointer source check, `BoundSourceSeal` or separate `SceneSpacePlan.source` proof participates.
 Generation-qualified targets and actual geometry/domain relationships remain checked.
 
-`SceneGeometryEditCandidate` and `SceneSpaceEditCandidate` each own changed domain storage in one
-`StoreBuiltOutput<SceneTableChanges>`, their original operation origin and complete evidence without
-source, request or scratch borrows. The root stays charged during evidence creation and final control;
-independent evidence buffers keep their own reservations. Each candidate has its own root rather
-than sharing a transaction-global reservation.
+`SceneGeometryEditCandidate` owns one `StoreBuiltOutput<SelectedSceneChanges>` containing Geometry
+and actual Profile changes. That concrete root stays narrow through construction, sparse rollback,
+completion, commit and retirement. It has no replacement slots for preserved node/spatial,
+appearance, deformation or animation domains. `SceneSpaceEditCandidate` owns the actual broader
+`StoreBuiltOutput<SceneTableChanges>`. Both keep their original operation origin and complete
+evidence without source, request or scratch borrows. Each root stays charged during evidence
+creation and final control; independent evidence buffers keep their own reservations. Each
+candidate has its own root rather than sharing a transaction-global reservation.
 `complete_geometry(candidate, progress)` and `complete_space(candidate, progress)` accept their
 respective candidate types and return `SceneEditDirectCompletion<D, SceneGeometrySelectionEvidence>`
 and `SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>`. `finish_without_output(requested,
@@ -268,7 +271,7 @@ progress)` consumes the transaction with no evidence or generation. The private 
 the same source generation. No freely pairable build function, raw-operation
 accessor, replacement source token or retained lineage receipt participates in this interface.
 
-The private `graph::construct_scene_edit` constructor owns the actual `GeometrySelectionPlan`
+The private `graph::construct_selected_edit` constructor owns the actual `GeometrySelectionPlan`
 writes for every multi-target Selected topology, Normal and Tangent edit. It preserves mesh
 ownership, material assignments and instance links, leaving node/spatial, appearance, deformation
 and animation owners in the actual Scene. Its target checks and writer retain geometry
@@ -329,13 +332,17 @@ Complete fields beneath those descriptors use the same fallibly allocated ordina
 with independent physical lifetime and no per-field ledger attribution.
 Fresh construction builds all actual domains.
 
-An edit candidate owns `SceneTableChanges`. Optional owners cover changed node, spatial,
-deformation, animation, appearance-row and profile-state/metadata domains. Geometry carries
-either one prepared primitive replacement or a complete prepared primitive-handle table.
+Geometry edits own `SelectedSceneChanges`: their actual Geometry changes and the existing
+`ProfileChanges` state/metadata owners. Space edits own `SceneTableChanges`, whose optional owners
+cover changed node, spatial, deformation, animation, appearance-row and profile-state/metadata
+domains. Geometry carries one primitive replacement, admitted sparse changed rows, a complete
+prepared primitive-handle table, or no replacement.
 Appearance payloads, profile sources and the mesh directory stay in the Scene; current edits
-do not replace them. Commit swaps one existing child slot or the prepared table and returns
-retired owners, then Core assigns generation before dropping them. All allocations and
-fallible or cancellable traversal finish before this fixed commit.
+do not replace them. The selected rollback guard owns reversible sparse row swaps; Space stages
+its Unchanged/Bulk geometry until acceptance. Each concrete commit swaps the remaining existing
+child slots or prepared table and returns its own retired-owner type, then Core assigns generation
+before dropping retired owners. All allocations and fallible or cancellable traversal finish
+before this fixed commit.
 
 Node rows retain an explicit synthetic/Matrix/TRS transform, ordered child ranges, optional name
 ranges, and optional spatial attachments.

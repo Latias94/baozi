@@ -13,7 +13,9 @@ use std::sync::atomic::AtomicU64;
 use baozi_operation::{OperationControl, StoreRuntimeError};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
-use crate::canonical_scene::store::construction::node_scene::edit::plan::BoundPendingNodeSceneEdit;
+use crate::canonical_scene::store::construction::node_scene::edit::plan::{
+    BoundSelectedGeometryEdit, BoundSpaceEdit,
+};
 use crate::canonical_scene::store::construction::node_scene::tests::{
     single_trs_batch, successful_parts, test_limits,
 };
@@ -312,13 +314,9 @@ fn selected_profile_plan<'input>(
     )
     .unwrap();
     ProfileValidationFacts::from(
-        BoundPendingNodeSceneEdit::try_selected_geometry::<TestDimension>(
-            input,
-            geometry,
-            &mut || Ok(()),
-        )
-        .unwrap()
-        .profile,
+        BoundSelectedGeometryEdit::try_new::<TestDimension>(input, geometry, &mut || Ok(()))
+            .unwrap()
+            .profile,
     )
 }
 
@@ -406,11 +404,9 @@ fn space_profile_facts(
     )
     .unwrap();
     ProfileValidationFacts::from(
-        BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(input, space, &mut || {
-            Ok(())
-        })
-        .unwrap()
-        .profile,
+        BoundSpaceEdit::try_new::<TestDimension>(input, space, &mut || Ok(()))
+            .unwrap()
+            .profile,
     )
 }
 
@@ -1194,12 +1190,9 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     )
     .unwrap();
 
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-        input.as_node_scene(),
-        space,
-        &mut || Ok(()),
-    )
-    .unwrap();
+    let pending =
+        BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
+            .unwrap();
     let plan = ProfileValidationFacts::from(pending.profile);
     let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
@@ -1272,12 +1265,9 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
         &mut Control::default(),
     )
     .unwrap();
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-        input.as_node_scene(),
-        space,
-        &mut || Ok(()),
-    )
-    .unwrap();
+    let pending =
+        BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
+            .unwrap();
     let plan = ProfileValidationFacts::from(pending.profile);
 
     let directory_before = scene_tables(&input).geometry.logical_meshes().as_ptr();
@@ -1356,12 +1346,9 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
     assert!(space.deformation().changes_storage());
     assert!(space.animation().changes_storage());
 
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-        input.as_node_scene(),
-        space,
-        &mut || Ok(()),
-    )
-    .unwrap();
+    let pending =
+        BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
+            .unwrap();
     let plan = ProfileValidationFacts::from(pending.profile);
     // 1 skin + 2 bind matrices + 4 deltas + 8 xyz tuples;
     // 3 channels + 18 values + 4 in derivatives + 4 out derivatives.
@@ -1447,12 +1434,9 @@ fn winding_and_declaration_edits_preserve_populated_deformation_and_animation_wi
         .unwrap();
         assert!(!space.deformation().changes_storage());
         assert!(!space.animation().changes_storage());
-        let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-            input.as_node_scene(),
-            space,
-            &mut || Ok(()),
-        )
-        .unwrap();
+        let pending =
+            BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
+                .unwrap();
         let plan = ProfileValidationFacts::from(pending.profile);
 
         let numeric_before = numeric_payload_bits(&input);
@@ -1619,12 +1603,9 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
         &mut Control::default(),
     )
     .unwrap();
-    let pending = BoundPendingNodeSceneEdit::try_space_conversion::<TestDimension>(
-        input.as_node_scene(),
-        space,
-        &mut || Ok(()),
-    )
-    .unwrap();
+    let pending =
+        BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
+            .unwrap();
     let plan = ProfileValidationFacts::from(pending.profile);
 
     let node_correspondence: Vec<_> = input

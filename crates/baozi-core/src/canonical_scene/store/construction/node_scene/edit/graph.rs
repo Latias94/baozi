@@ -6,14 +6,28 @@ use baozi_operation::__retained_store_integration::authority::{
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 use super::super::geometry::map_storage_build;
-use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditProgram};
+use super::plan::{BoundSelectedGeometryEdit, BoundSpaceEdit};
 use super::profile::retain_edited_profile;
-use crate::canonical_scene::store::typed_storage::SceneTableChanges;
+use crate::canonical_scene::store::typed_storage::{SceneTableChanges, SelectedSceneChanges};
 
-/// Closes the destination owned by the actual source-bound edit program.
-pub(super) fn construct_scene_edit<O, PP, U, D>(
+pub(super) fn construct_selected_edit<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    pending: &BoundPendingNodeSceneEdit<'_>,
+    pending: &BoundSelectedGeometryEdit<'_>,
+) -> Result<SelectedSceneChanges, StoreRuntimeError<D>>
+where
+    O: OperationOwner,
+    PP: ProgressPhase,
+    U: ProgressUnit,
+    D: Copy + Debug + Send + Sync + 'static,
+{
+    let geometry = pending.geometry.retain(storage)?;
+    let profile = retain_edited_profile(storage, pending.input, pending.profile)?;
+    Ok(SelectedSceneChanges { geometry, profile })
+}
+
+pub(super) fn construct_space_edit<O, PP, U, D>(
+    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
+    pending: &BoundSpaceEdit<'_>,
 ) -> Result<SceneTableChanges, StoreRuntimeError<D>>
 where
     O: OperationOwner,
@@ -22,49 +36,40 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let mut changes = SceneTableChanges::default();
-    let geometry = match &pending.program {
-        NodeSceneEditProgram::SelectedGeometry(plan) => plan.retain(storage)?,
-        NodeSceneEditProgram::ConvertSpace(plan) => {
-            let nodes = plan.nodes();
-            if nodes.changes_storage() {
-                changes.nodes = Some(
-                    storage
-                        .build_inline(
-                            nodes.capacities(),
-                            nodes.work(),
-                            nodes.name_bytes() as u64,
-                            |control| nodes.materialize(control).map_err(map_storage_build),
-                        )
-                        .map_err(StoreOutputStorageBuildError::into_runtime)?,
-                );
-            }
-            plan.geometry().retain(storage)?
-        }
-    };
-    changes.geometry = geometry;
-    if let NodeSceneEditProgram::ConvertSpace(plan) = &pending.program {
-        let space = &pending.input.tables.spatial.space;
-        let target = plan.conversion().target();
-        if space.handedness != target.handedness()
-            || space.up_axis != target.up_axis()
-            || space.front_axis != target.front_axis()
-            || space.unit_scale_to_meters.map(f64::to_bits)
-                != Some(target.unit_scale_to_meters().to_bits())
-            || space.front_face_winding != target.front_face_winding()
-        {
-            let spatial = plan.spatial();
-            changes.spatial = Some(
-                storage
-                    .build_inline(spatial.capacities(), spatial.work(), 0, |control| {
-                        spatial.materialize(control).map_err(map_storage_build)
-                    })
-                    .map_err(StoreOutputStorageBuildError::into_runtime)?,
-            );
-        }
+    let plan = &pending.space;
+    let nodes = plan.nodes();
+    if nodes.changes_storage() {
+        changes.nodes = Some(
+            storage
+                .build_inline(
+                    nodes.capacities(),
+                    nodes.work(),
+                    nodes.name_bytes() as u64,
+                    |control| nodes.materialize(control).map_err(map_storage_build),
+                )
+                .map_err(StoreOutputStorageBuildError::into_runtime)?,
+        );
     }
-    if let NodeSceneEditProgram::ConvertSpace(plan) = &pending.program
-        && plan.appearance().changes_storage()
+    changes.geometry = plan.geometry().retain(storage)?;
+    let space = &pending.input.tables.spatial.space;
+    let target = plan.conversion().target();
+    if space.handedness != target.handedness()
+        || space.up_axis != target.up_axis()
+        || space.front_axis != target.front_axis()
+        || space.unit_scale_to_meters.map(f64::to_bits)
+            != Some(target.unit_scale_to_meters().to_bits())
+        || space.front_face_winding != target.front_face_winding()
     {
+        let spatial = plan.spatial();
+        changes.spatial = Some(
+            storage
+                .build_inline(spatial.capacities(), spatial.work(), 0, |control| {
+                    spatial.materialize(control).map_err(map_storage_build)
+                })
+                .map_err(StoreOutputStorageBuildError::into_runtime)?,
+        );
+    }
+    if plan.appearance().changes_storage() {
         let appearance = plan.appearance();
         changes.appearance_rows = Some(
             storage
@@ -77,9 +82,7 @@ where
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
     }
-    if let NodeSceneEditProgram::ConvertSpace(plan) = &pending.program
-        && plan.deformation().changes_storage()
-    {
+    if plan.deformation().changes_storage() {
         let deformation = plan.deformation();
         changes.deformation = Some(
             storage
@@ -92,9 +95,7 @@ where
                 .map_err(StoreOutputStorageBuildError::into_runtime)?,
         );
     }
-    if let NodeSceneEditProgram::ConvertSpace(plan) = &pending.program
-        && plan.animation().changes_storage()
-    {
+    if plan.animation().changes_storage() {
         let animation = plan.animation();
         changes.animation = Some(
             storage

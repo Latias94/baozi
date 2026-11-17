@@ -6,16 +6,16 @@ use crate::canonical_scene::store::typed_storage::GeometryChanges;
 #[cfg(test)]
 mod tests;
 
-pub(super) struct PendingSceneEdit<'scene> {
+pub(super) struct PendingGeometryEdit<'scene> {
     input: &'scene mut ValidatedScene,
-    changes: Option<StoreBuiltOutput<SceneTableChanges>>,
+    changes: Option<StoreBuiltOutput<SelectedSceneChanges>>,
     applied: usize,
 }
 
-impl<'scene> PendingSceneEdit<'scene> {
+impl<'scene> PendingGeometryEdit<'scene> {
     pub(super) fn new(
         input: &'scene mut ValidatedScene,
-        changes: StoreBuiltOutput<SceneTableChanges>,
+        changes: StoreBuiltOutput<SelectedSceneChanges>,
     ) -> Self {
         Self {
             input,
@@ -77,7 +77,7 @@ impl<'scene> PendingSceneEdit<'scene> {
     }
 }
 
-impl Drop for PendingSceneEdit<'_> {
+impl Drop for PendingGeometryEdit<'_> {
     fn drop(&mut self) {
         let Some(changes) = &mut self.changes else {
             return;

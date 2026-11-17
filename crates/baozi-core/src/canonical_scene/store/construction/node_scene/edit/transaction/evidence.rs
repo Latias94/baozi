@@ -14,6 +14,8 @@ use crate::space_conversion::TargetSpace;
 
 use super::SceneEditRejection;
 use super::selected::SceneGeometryTargetRow;
+use crate::canonical_scene::store::construction::node_scene::SceneStorage;
+use crate::canonical_scene::store::typed_storage::SelectedSceneChanges;
 use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
 
 #[derive(Clone, Copy)]
@@ -21,6 +23,37 @@ pub(super) struct SelectionFacts {
     pub(super) reconstruction_work_items: u64,
     pub(super) reconstructed_primitive_count: u32,
     pub(super) removed_metadata: u32,
+}
+
+impl SelectionFacts {
+    pub(super) fn from_changes(
+        input: &SceneStorage,
+        plan: GeometrySelectionPlan<'_>,
+        output: &SelectedSceneChanges,
+    ) -> Option<Self> {
+        Some(Self {
+            reconstruction_work_items: plan.work(),
+            reconstructed_primitive_count: u32::try_from(plan.reconstructed_primitive_count())
+                .ok()?,
+            removed_metadata: u32::try_from(
+                input
+                    .tables
+                    .profile
+                    .state
+                    .metadata_entries
+                    .len()
+                    .checked_sub(
+                        output
+                            .profile
+                            .state
+                            .as_ref()
+                            .map(|state| state.metadata_entries.len())
+                            .unwrap_or_else(|| input.tables.profile.state.metadata_entries.len()),
+                    )?,
+            )
+            .ok()?,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -31,20 +64,14 @@ pub(super) struct SpaceConversionFacts {
     pub(super) reverse_winding: bool,
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum SceneEditFacts {
-    Selection(SelectionFacts),
-    SpaceConversion(SpaceConversionFacts),
-}
-
-impl SceneEditFacts {
-    pub(super) fn space(resolved: super::ResolvedSceneSpaceConversion<'_>) -> Self {
-        Self::SpaceConversion(SpaceConversionFacts {
+impl SpaceConversionFacts {
+    pub(super) fn from_resolved(resolved: super::ResolvedSceneSpaceConversion<'_>) -> Self {
+        Self {
             source: resolved.source(),
             target: resolved.target(),
             assumed_mask: resolved.assumed_fields_mask(),
             reverse_winding: resolved.reverses_winding(),
-        })
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 //! Exercise shared request composition and dependency refusal through the real core transaction.
 
-use super::super::{EditRequest, SceneGeometrySelectionEvidence, materialize_request};
+use super::super::{SceneGeometrySelectionEvidence, materialize_geometry};
 use super::*;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::edit::tests::direct_scene_edit_operation;
@@ -497,12 +497,7 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
         let built = operation
             .operation
             .with_output_execution(|execution| {
-                materialize_request(
-                    source_input,
-                    EditRequest::Selection,
-                    Some(mappings.scratch()),
-                    execution,
-                )
+                materialize_geometry(source_input, mappings.scratch(), execution)
             })
             .unwrap();
         let before_work = operation
@@ -515,17 +510,11 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
         if cancelled {
             at.store(cancellation_at, Ordering::Relaxed);
         }
-        let super::super::EditStoragePlan::Selection(plan) = built.storage else {
-            panic!("selection plan")
-        };
-        let evidence::SceneEditFacts::Selection(facts) = built.facts else {
-            panic!("selection facts")
-        };
         let result = operation.operation.with_action_execution(|execution| {
             evidence::build_selection_evidence(
                 execution,
-                plan,
-                facts,
+                built.plan,
+                built.facts,
                 built.source_generation,
                 evidence_dimension,
             )

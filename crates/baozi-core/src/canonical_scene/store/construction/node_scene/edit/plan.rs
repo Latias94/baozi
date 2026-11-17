@@ -3,35 +3,15 @@ use thiserror::Error;
 
 use super::super::{SceneEvidenceCounts, SceneStorage};
 use super::profile::{NodeSceneEditProfilePlan, ProfileEditTargets};
+use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 
-/// The exact authored mutation consumed by one retained node-Scene edit transaction.
-///
-/// Keeping the program concrete and closed makes every new edit kind update planning,
-/// materialization, validation and remapping together. It deliberately does not use
-/// a backend trait or an arbitrary payload.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "the closed source-bound program retains its typed plans inline"
-)]
-pub(super) enum NodeSceneEditProgram<'scene> {
-    SelectedGeometry(
-        crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<'scene>,
-    ),
-    ConvertSpace(SceneSpacePlan<'scene>),
-}
-
 /// Every immutable cardinality needed to plan later operation-owned materialization.
-///
 fn profile_plan<'scene, D>(
     input: &SceneStorage,
-    program: &NodeSceneEditProgram<'scene>,
+    targets: ProfileEditTargets<'scene>,
     poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
 ) -> Result<NodeSceneEditProfilePlan<'scene>, NodeSceneEditPlanError<D>> {
-    let targets = match program {
-        NodeSceneEditProgram::SelectedGeometry(plan) => ProfileEditTargets::Selection(*plan),
-        NodeSceneEditProgram::ConvertSpace(_) => ProfileEditTargets::Space,
-    };
     let output = SceneEvidenceCounts::from_tables(&input.tables).ok_or(
         NodeSceneEditPlanError::InvalidSource {
             reason: "source Scene lengths exceed the canonical count domain",
@@ -40,38 +20,43 @@ fn profile_plan<'scene, D>(
     NodeSceneEditProfilePlan::try_new(input, targets, output, poll)
 }
 
-/// Execution-local pairing of a sealed edit plan with its exact retained source.
-pub(super) struct BoundPendingNodeSceneEdit<'scene> {
+pub(super) struct BoundSelectedGeometryEdit<'scene> {
     pub(super) input: &'scene SceneStorage,
-    pub(super) program: NodeSceneEditProgram<'scene>,
+    pub(super) geometry: GeometrySelectionPlan<'scene>,
     pub(super) profile: NodeSceneEditProfilePlan<'scene>,
 }
 
-impl<'scene> BoundPendingNodeSceneEdit<'scene> {
-    pub(super) fn try_selected_geometry<D>(
+impl<'scene> BoundSelectedGeometryEdit<'scene> {
+    pub(super) fn try_new<D>(
         input: &'scene SceneStorage,
-        geometry: crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<'scene>,
+        geometry: GeometrySelectionPlan<'scene>,
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
     ) -> Result<Self, NodeSceneEditPlanError<D>> {
-        let program = NodeSceneEditProgram::SelectedGeometry(geometry);
-        let profile = profile_plan(input, &program, poll)?;
+        let profile = profile_plan(input, ProfileEditTargets::Selection(geometry), poll)?;
         Ok(Self {
             input,
-            program,
+            geometry,
             profile,
         })
     }
+}
 
-    pub(super) fn try_space_conversion<D>(
+pub(super) struct BoundSpaceEdit<'scene> {
+    pub(super) input: &'scene SceneStorage,
+    pub(super) space: SceneSpacePlan<'scene>,
+    pub(super) profile: NodeSceneEditProfilePlan<'scene>,
+}
+
+impl<'scene> BoundSpaceEdit<'scene> {
+    pub(super) fn try_new<D>(
         input: &'scene SceneStorage,
-        plan: SceneSpacePlan<'scene>,
+        space: SceneSpacePlan<'scene>,
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
     ) -> Result<Self, NodeSceneEditPlanError<D>> {
-        let program = NodeSceneEditProgram::ConvertSpace(plan);
-        let profile = profile_plan(input, &program, poll)?;
+        let profile = profile_plan(input, ProfileEditTargets::Space, poll)?;
         Ok(Self {
             input,
-            program,
+            space,
             profile,
         })
     }

@@ -121,8 +121,9 @@ need only target-ID backfill; they do not replay field discovery. Summary and
 all-unchanged requests still create no canonical operation.
 
 All multi-target topology, Normal and Tangent preparation uses the same source-bound private
-`graph::construct_scene_edit` constructor. It owns the `GeometrySelectionPlan` writes, leaves
-unchanged domain owners in the actual Scene and carries direct Attribute origins with their descriptors.
+`graph::construct_selected_edit` constructor. Its concrete changed-owner root contains Geometry
+and the actual Profile changes. It owns the `GeometrySelectionPlan` writes, leaves unchanged
+domain owners in the actual Scene and carries direct Attribute origins with their descriptors.
 Generated fields have no origin. Other origin domains and source inventories remain unchanged;
 if metadata owners require a profile-state rewrite, only its actual metadata references close
 against the destination. Geometry checks, morph/base dependencies, source precision,
@@ -148,13 +149,15 @@ not retained through an ancestor geometry root. Import and Space use the same fi
 ordinary typed slices.
 
 Scene domain headers are ordinary inline values; immutable fields use fallible
-`SharedOutputStorage<T>` backed by `Arc<T>`. Each changed candidate keeps one
-`StoreBuiltOutput<SceneTableChanges>` root through construction, evidence creation and final control.
+`SharedOutputStorage<T>` backed by `Arc<T>`. A geometry candidate keeps one
+`StoreBuiltOutput<SelectedSceneChanges>` root through construction, evidence creation,
+rollback, final control and retirement. It carries Geometry and optional Profile state/metadata
+owners, without slots for other domains. Space conversion keeps its broader
+`StoreBuiltOutput<SceneTableChanges>` root and its own concrete construction/completion path.
 Its factories extend the original reservation before effects and settle their own actual
 contributions while preserving nested child contributions. Candidates stage only
-actually changed owners in nine optional domain slots. Appearance payloads and profile sources
-remain in the Scene and have no edit slots. No complete replacement Scene or shared unchanged
-domain headers are constructed.
+actually changed owners. Appearance payloads and profile sources remain in the Scene and have
+no edit slots. No complete replacement Scene or shared unchanged domain headers are constructed.
 
 Canonical execution uses one `SceneEditTransaction` that owns the actual `&mut ValidatedScene` and
 its original operation for construction, evidence copying and consuming completion. Action callbacks
