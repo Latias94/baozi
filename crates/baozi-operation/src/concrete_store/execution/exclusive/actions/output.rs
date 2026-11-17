@@ -7,7 +7,7 @@ use crate::concrete_store::output::{
     StoreExecutionPolicy, StoreOutputOrigin, StoreOutputStorageBuildError,
 };
 use crate::ledger::ObservedWork;
-use crate::retained::ExecutionOrdinaryStorage;
+use crate::retained::ExecutionActionControl;
 
 fn record_output_failure<D>(
     failure: &Cell<Option<PreparationFailureCode>>,
@@ -50,28 +50,16 @@ pub struct StoreOutputExecution<
 ///
 /// Closed Core writers must propagate control errors and let action unwinds reach the output root.
 /// Continuing after suppressing a control error or catching an action unwind is unsupported.
-pub struct StoreOutputStorageBuildControl<
-    'borrow,
-    'op,
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + fmt::Debug + Send + Sync + 'static,
-> {
+pub struct StoreOutputStorageBuildControl<'borrow, D: Copy + fmt::Debug + Send + Sync + 'static> {
     row: Option<ObservedWork<'borrow>>,
-    ordinary: &'borrow mut ExecutionOrdinaryStorage<'op, O, PP, U, D>,
+    control: ExecutionActionControl<'borrow>,
     strings_remaining: u64,
+    dimension: PhantomData<fn() -> D>,
 }
 
-impl<
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + fmt::Debug + Send + Sync + 'static,
-> StoreOutputStorageBuildControl<'_, '_, O, PP, U, D>
-{
+impl<D: Copy + fmt::Debug + Send + Sync + 'static> StoreOutputStorageBuildControl<'_, D> {
     fn reject(&mut self, cause: StoreRuntimeError<D>) -> StoreWorkError<D> {
-        record_output_failure(self.ordinary.failure, &cause);
+        record_output_failure(self.control.failure, &cause);
         StoreWorkError::from_runtime(cause)
     }
 
@@ -103,7 +91,7 @@ impl<
         {
             return Err(self.reject(StoreRuntimeError::ObservedWorkExceedsAdmitted));
         }
-        if let Err(cause) = self.ordinary.before_action(max_cost) {
+        if let Err(cause) = self.control.before_action(max_cost) {
             return Err(self.reject(map_execution_error(cause)));
         }
         let value = action();
@@ -111,7 +99,7 @@ impl<
             .as_mut()
             .expect("the factory owns its admitted row throughout the action")
             .complete_units(u64::from(amount));
-        if let Err(cause) = self.ordinary.completed_action(max_cost) {
+        if let Err(cause) = self.control.completed_action(max_cost) {
             return Err(self.reject(map_execution_error(cause)));
         }
         self.strings_remaining -= u64::from(string_bytes);
@@ -339,7 +327,7 @@ impl<
         prepared: Prepared,
         build: impl FnOnce(
             Prepared,
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
+            &mut StoreOutputStorageBuildControl<'_, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>> {
         if let Some(cause) = &self.sticky {
@@ -376,8 +364,9 @@ impl<
         };
         let mut control = StoreOutputStorageBuildControl {
             row,
-            ordinary: &mut parts.ordinary,
+            control: parts.ordinary.action_control(),
             strings_remaining: semantic_bytes,
+            dimension: PhantomData,
         };
         let result = build(prepared, &mut control);
         if result.is_ok()

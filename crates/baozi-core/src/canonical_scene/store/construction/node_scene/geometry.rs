@@ -14,11 +14,8 @@ use baozi_operation::__retained_store_integration::authority::{
 };
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
-impl<O, PP, U, D> TypedStorageBuildControl for StoreOutputStorageBuildControl<'_, '_, O, PP, U, D>
+impl<D> TypedStorageBuildControl for StoreOutputStorageBuildControl<'_, D>
 where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
     type Error = StoreRuntimeError<D>;

@@ -11,8 +11,8 @@ pub use exclusive::{
 };
 
 /// Ordinary storage and real poll authority, borrowing no numeric work or progress state.
-pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, PP, U, D> {
-    raw: &'b mut ExecutionOrdinaryStorage<'op, O, PP, U, D>,
+pub struct StoreOrdinaryStorage<'b, 'op: 'b, O, D> {
+    raw: &'b mut ExecutionOrdinaryStorage<'op, O, D>,
 }
 
 /// Runtime failures used by host service and action boundaries.
@@ -57,16 +57,11 @@ fn resize_store_reservation<O: OperationOwner, D: Copy + fmt::Debug + Send + Syn
     Ok(())
 }
 
-impl<
-    'op,
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + fmt::Debug + Send + Sync + 'static,
-> StoreOrdinaryStorage<'_, 'op, O, PP, U, D>
+impl<'op, O: OperationOwner, D: Copy + fmt::Debug + Send + Sync + 'static>
+    StoreOrdinaryStorage<'_, 'op, O, D>
 {
     /// Shortens only storage/poll fields for a local compound service.
-    pub fn reborrow(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U, D> {
+    pub fn reborrow(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, D> {
         StoreOrdinaryStorage {
             raw: &mut *self.raw,
         }

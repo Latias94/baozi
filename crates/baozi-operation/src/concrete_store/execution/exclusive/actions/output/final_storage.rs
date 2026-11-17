@@ -186,7 +186,7 @@ impl<
         work: u64,
         semantic_bytes: u64,
         build: impl FnOnce(
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
+            &mut StoreOutputStorageBuildControl<'_, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<T, StoreOutputStorageBuildError<R, D>> {
         self.build_inline_prepared(
@@ -206,7 +206,7 @@ impl<
         prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
         build: impl FnOnce(
             Prepared,
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
+            &mut StoreOutputStorageBuildControl<'_, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<T, StoreOutputStorageBuildError<R, D>> {
         self.build_common(capacities, work, semantic_bytes, Ok(0), prepare, build)
@@ -218,7 +218,7 @@ impl<
         work: u64,
         semantic_bytes: u64,
         build: impl FnOnce(
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
+            &mut StoreOutputStorageBuildControl<'_, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<SharedOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
         self.build_shared_prepared(
@@ -238,7 +238,7 @@ impl<
         prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
         build: impl FnOnce(
             Prepared,
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
+            &mut StoreOutputStorageBuildControl<'_, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<SharedOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
         let header_bytes =
@@ -263,7 +263,7 @@ impl<
         prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
         build: impl FnOnce(
             Prepared,
-            &mut StoreOutputStorageBuildControl<'_, 'op, O, PP, U, D>,
+            &mut StoreOutputStorageBuildControl<'_, D>,
         ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
     ) -> Result<T, StoreOutputStorageBuildError<R, D>> {
         self.execution

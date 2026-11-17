@@ -232,7 +232,7 @@ impl<
     }
 
     /// Borrows ordinary storage and poll fields, excluding work and progress.
-    pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U, D> {
+    pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, D> {
         StoreOrdinaryStorage {
             raw: &mut self.parts.ordinary,
         }

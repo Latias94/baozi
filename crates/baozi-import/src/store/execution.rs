@@ -144,25 +144,11 @@ impl<'loan, 'op> ImportStoreServices<'loan, 'op> {
 }
 
 pub(crate) struct ImportOrdinaryStorage<'b, 'op: 'b> {
-    raw: StoreOrdinaryStorage<
-        'b,
-        'op,
-        ImportOperationOwner,
-        ImportProgressPhase,
-        ImportProgressUnit,
-        ImportDimension,
-    >,
+    raw: StoreOrdinaryStorage<'b, 'op, ImportOperationOwner, ImportDimension>,
 }
 impl<'b, 'op: 'b> ImportOrdinaryStorage<'b, 'op> {
     pub(crate) fn new(
-        raw: StoreOrdinaryStorage<
-            'b,
-            'op,
-            ImportOperationOwner,
-            ImportProgressPhase,
-            ImportProgressUnit,
-            ImportDimension,
-        >,
+        raw: StoreOrdinaryStorage<'b, 'op, ImportOperationOwner, ImportDimension>,
     ) -> Self {
         Self { raw }
     }

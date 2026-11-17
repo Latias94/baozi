@@ -106,7 +106,7 @@ impl<
         self.context.report_progress(phase, unit, completed, total)
     }
 
-    pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, PP, U, D> {
+    pub fn ordinary_storage(&mut self) -> StoreOrdinaryStorage<'_, 'op, O, D> {
         self.context.ordinary_storage()
     }
 

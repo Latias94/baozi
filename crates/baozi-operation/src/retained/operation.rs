@@ -9,8 +9,8 @@ use std::fmt;
 
 mod execution;
 pub(crate) use execution::{
-    ExecutionError, ExecutionOrdinaryStorage, check_execution_state, check_failure_storage_state,
-    check_service_state, poll_execution,
+    ExecutionActionControl, ExecutionError, ExecutionOrdinaryStorage, check_execution_state,
+    check_failure_storage_state, check_service_state, poll_execution,
 };
 mod invocation;
 pub(crate) use invocation::{InvocationLifecycle, OperationInvocationView};
@@ -47,7 +47,7 @@ impl StoreExecutionState {
 
 pub(crate) struct ExclusiveOperationParts<'op, O, PP, U, D> {
     pub(crate) work: crate::ledger::ExclusiveWork<'op, D>,
-    pub(crate) ordinary: ExecutionOrdinaryStorage<'op, O, PP, U, D>,
+    pub(crate) ordinary: ExecutionOrdinaryStorage<'op, O, D>,
     pub(crate) progress: crate::coordinator::OperationProgressFields<'op, PP, U>,
 }
 

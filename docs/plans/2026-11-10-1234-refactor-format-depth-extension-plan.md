@@ -20,6 +20,19 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent implementation — concrete polling and admitted writer capabilities, 2026-11-17:**
+The [completed capability cut](../reviews/2026-11-17-poll-and-writer-control.md)
+separates actual polling from observer delivery and removes owner/progress types
+from exact writers, with original debt, causes and typed storage hosts retained.
+Integrated workspace2,918/six skips,29docs, strict workspace, Assets145/one skip,
+Scene10, fuzz16/bins and formatting pass. The scoped review has zero findings;
+both reversed original32 comparisons pass all oracles with zero stable gains or
+regressions. Keep the responsibility correction without a latency claim.
+Final current-source complete110/RSS/archive qualification and the parent goal
+remain open. The same completion audit also reconciles the package OBJ/PLY
+profiles, support-matrix summaries and the material ADR's stale Height prohibition
+with the implemented source; it does not change maturity or external versions.
+
 **Subsequent implementation — primary-only authoring, 2026-11-17:**
 The [host/STL migration](../reviews/2026-11-17-primary-only-authoring.md)
 uses the selected registered FormatId and the existing resource-completion

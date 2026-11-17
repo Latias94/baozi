@@ -1,7 +1,8 @@
 use crate::OperationOwner;
 use crate::control::{
-    CancellationOrigin, ControlCause, OperationControl, ProgressDecision, ProgressEvent,
-    ProgressPhase, ProgressStorageError, ProgressUnit, ProgressViolation, deliver_progress,
+    CancellationOrigin, ControlCause, OperationControl, OperationPollControl, OwnedExtension,
+    ProgressDecision, ProgressDeliveryLimits, ProgressEvent, ProgressObserver, ProgressPhase,
+    ProgressStorageError, ProgressUnit, ProgressViolation, deliver_progress,
     discard_untrusted_panic_payload,
 };
 use crate::ledger::{
@@ -122,12 +123,19 @@ struct ProgressDeliveryState {
 /// Retained construction uses this private checkpoint while the same coordinator's ledger is
 /// borrowed independently for accounting. It deliberately excludes progress, reservation, and
 /// publication authority.
-pub(crate) struct OperationPollCheckpoint<'a, PP, U> {
-    control: &'a mut OperationControl<PP, U>,
+pub(crate) struct OperationPollCheckpoint<'a> {
+    control: &'a mut OperationPollControl,
     terminal: &'a mut Option<ControlCause>,
 }
 
-impl<PP, U> OperationPollCheckpoint<'_, PP, U> {
+impl OperationPollCheckpoint<'_> {
+    pub(crate) fn reborrow(&mut self) -> OperationPollCheckpoint<'_> {
+        OperationPollCheckpoint {
+            control: self.control,
+            terminal: self.terminal,
+        }
+    }
+
     pub(crate) fn recorded_control_cause(&self) -> Option<ControlCause> {
         self.terminal.clone()
     }
@@ -144,6 +152,8 @@ impl<PP, U> OperationPollCheckpoint<'_, PP, U> {
 pub(crate) struct OperationProgressFields<'a, PP, U> {
     progress: ProgressRows<'a, PP, U>,
     delivery: &'a mut ProgressDeliveryState,
+    observer: &'a mut Option<OwnedExtension<Box<dyn ProgressObserver<PP, U>>>>,
+    limits: ProgressDeliveryLimits,
 }
 
 impl<PP, U> OperationProgressFields<'_, PP, U>
@@ -153,7 +163,7 @@ where
 {
     pub(crate) fn report_progress<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
-        poll: &mut OperationPollCheckpoint<'_, PP, U>,
+        poll: &mut OperationPollCheckpoint<'_>,
         storage: &mut ExclusiveStorage<'_, O, D>,
         phase: PP,
         unit: U,
@@ -177,7 +187,7 @@ where
     )]
     fn report_progress_with_delivery<O: OperationOwner, D: Copy + fmt::Debug>(
         &mut self,
-        poll: &mut OperationPollCheckpoint<'_, PP, U>,
+        poll: &mut OperationPollCheckpoint<'_>,
         storage: &mut ExclusiveStorage<'_, O, D>,
         phase: PP,
         unit: U,
@@ -186,7 +196,7 @@ where
         delivery: ProgressDelivery,
     ) -> Result<(), ControlCause> {
         poll.poll()?;
-        if poll.control.observer.is_none() {
+        if self.observer.is_none() {
             return Ok(());
         }
         if total.is_some_and(|total| completed > total) {
@@ -244,8 +254,7 @@ where
             ProgressDelivery::Transient => {
                 !unchanged
                     && previous_delivery.is_none_or(|previous| {
-                        completed.saturating_sub(previous)
-                            >= poll.control.progress_limits.min_work_delta()
+                        completed.saturating_sub(previous) >= self.limits.min_work_delta()
                             || total == Some(completed)
                     })
             }
@@ -268,7 +277,7 @@ where
                     position,
                     key,
                     progress_state,
-                    poll.control.progress_limits.max_states(),
+                    self.limits.max_states(),
                 ) {
                     return self.fail(poll, ControlCause::ProgressStorage { cause });
                 }
@@ -282,12 +291,12 @@ where
         }
         let encoded_bytes = match delivery {
             ProgressDelivery::Transient => {
-                if self.delivery.delivered_events >= poll.control.progress_limits.max_events() {
+                if self.delivery.delivered_events >= self.limits.max_events() {
                     return Ok(());
                 }
                 let encoded_bytes = estimated_event_bytes(phase, unit);
                 if self.delivery.delivered_bytes.saturating_add(encoded_bytes)
-                    > poll.control.progress_limits.max_encoded_bytes()
+                    > self.limits.max_encoded_bytes()
                 {
                     return Ok(());
                 }
@@ -297,7 +306,7 @@ where
         };
 
         let event = ProgressEvent::new(phase, unit, completed, total, self.delivery.next_sequence);
-        let decision = match deliver_progress(poll.control, event) {
+        let decision = match deliver_progress(self.observer, event) {
             Ok(decision) => decision,
             Err(cause) => return self.fail(poll, cause),
         };
@@ -331,7 +340,7 @@ where
 
     fn fail(
         &mut self,
-        poll: &mut OperationPollCheckpoint<'_, PP, U>,
+        poll: &mut OperationPollCheckpoint<'_>,
         cause: ControlCause,
     ) -> Result<(), ControlCause> {
         *poll.terminal = Some(cause.clone());
@@ -359,24 +368,26 @@ impl<PP: ProgressPhase, U: ProgressUnit> CoordinatorControlState<PP, U> {
     }
 
     fn poll(&mut self) -> Result<(), ControlCause> {
-        poll_operation_control(&mut self.control, &mut self.terminal)
+        poll_operation_control(&mut self.control.poll, &mut self.terminal)
     }
 
     fn split_progress<'a>(
         &'a mut self,
         progress: ProgressRows<'a, PP, U>,
     ) -> (
-        OperationPollCheckpoint<'a, PP, U>,
+        OperationPollCheckpoint<'a>,
         OperationProgressFields<'a, PP, U>,
     ) {
         (
             OperationPollCheckpoint {
-                control: &mut self.control,
+                control: &mut self.control.poll,
                 terminal: &mut self.terminal,
             },
             OperationProgressFields {
                 progress,
                 delivery: &mut self.delivery,
+                observer: &mut self.control.observer,
+                limits: self.control.progress_limits,
             },
         )
     }
@@ -509,8 +520,8 @@ where
 }
 
 #[inline(always)]
-pub(crate) fn poll_operation_control<PP, U>(
-    control: &mut OperationControl<PP, U>,
+pub(crate) fn poll_operation_control(
+    control: &mut OperationPollControl,
     terminal: &mut Option<ControlCause>,
 ) -> Result<(), ControlCause> {
     if let Some(cause) = terminal.clone() {

@@ -92,6 +92,12 @@ observations and candidates across sessions with equal positions. Typed dimensio
 errors and execution capabilities; published Scene tables and semantic plans carry no accounting
 parameters.
 
+Cancellation and deadline polling borrow the non-generic control fields, independently of
+observer delivery and progress limits. Ordinary storage retains its actual owner/dimension
+types. An exact admitted writer borrows only the original row, action control, failure slot and
+string remainder; it carries no storage owner or progress types. Both action paths use the same
+weighted debt and terminal state, without dynamic dispatch or a second runtime-error authority.
+
 ### Invocation Work and Independent Storage
 
 One invocation owns attempted, consumed, work-policy and execution state. Its `WorkState` lends

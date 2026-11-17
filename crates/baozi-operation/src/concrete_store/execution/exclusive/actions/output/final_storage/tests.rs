@@ -49,20 +49,21 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
     let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
-                .build_shared::<_, Infallible, 0>([], 1, 0, |control| {
-                    let ledger = control
-                        .ordinary
-                        .storage
-                        .test_shared_probe()
-                        .expect("shared header admission creates the original storage owner");
-                    let value = control.run_unit(|| Payload {
-                        tag: 9,
-                        bytes: Vec::new(),
-                        ledger,
-                        drops: StdArc::clone(&drops),
-                    })?;
-                    Ok((value, 0))
-                })
+                .build_shared_prepared::<_, _, Infallible, 0>(
+                    [],
+                    1,
+                    0,
+                    |storage| Ok(ledger_probe(storage.execution())),
+                    |ledger, control| {
+                        let value = control.run_unit(|| Payload {
+                            tag: 9,
+                            bytes: Vec::new(),
+                            ledger,
+                            drops: StdArc::clone(&drops),
+                        })?;
+                        Ok((value, 0))
+                    },
+                )
                 .map_err(StoreOutputStorageBuildError::into_runtime)
         })
     });

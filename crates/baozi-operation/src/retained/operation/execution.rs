@@ -15,12 +15,19 @@ pub(crate) enum ExecutionError<D> {
     Stopped,
 }
 
-pub(crate) struct ExecutionOrdinaryStorage<'b, O, PP, U, D> {
+pub(crate) struct ExecutionOrdinaryStorage<'b, O, D> {
     pub(crate) storage: ExclusiveStorage<'b, O, D>,
-    pub(crate) poll: OperationPollCheckpoint<'b, PP, U>,
+    pub(crate) poll: OperationPollCheckpoint<'b>,
     pub(crate) failure: &'b Cell<Option<PreparationFailureCode>>,
     pub(crate) debt: &'b Cell<u16>,
     pub(crate) execution_state: &'b Cell<StoreExecutionState>,
+}
+
+pub(crate) struct ExecutionActionControl<'b> {
+    poll: OperationPollCheckpoint<'b>,
+    pub(crate) failure: &'b Cell<Option<PreparationFailureCode>>,
+    debt: &'b Cell<u16>,
+    execution_state: &'b Cell<StoreExecutionState>,
 }
 
 fn preserve_ledger<T, D>(
@@ -80,8 +87,8 @@ pub(crate) fn check_failure_storage_state<D>(
     Ok(())
 }
 
-pub(crate) fn poll_execution<PP, U, D>(
-    poll: &mut OperationPollCheckpoint<'_, PP, U>,
+pub(crate) fn poll_execution<D>(
+    poll: &mut OperationPollCheckpoint<'_>,
     failure: &Cell<Option<PreparationFailureCode>>,
     debt: &Cell<u16>,
 ) -> Result<(), ExecutionError<D>> {
@@ -101,10 +108,18 @@ pub(crate) fn poll_execution<PP, U, D>(
     Ok(())
 }
 
-impl<O: OperationOwner, PP, U, D: Copy + fmt::Debug> ExecutionOrdinaryStorage<'_, O, PP, U, D> {
+impl<'op, O: OperationOwner, D: Copy + fmt::Debug> ExecutionOrdinaryStorage<'op, O, D> {
+    pub(crate) fn action_control(&mut self) -> ExecutionActionControl<'_> {
+        ExecutionActionControl {
+            poll: self.poll.reborrow(),
+            failure: self.failure,
+            debt: self.debt,
+            execution_state: self.execution_state,
+        }
+    }
+
     pub(crate) fn checkpoint(&mut self) -> Result<(), ExecutionError<D>> {
-        self.running()?;
-        poll_execution(&mut self.poll, self.failure, self.debt)
+        self.action_control().checkpoint()
     }
     pub(crate) fn running(&self) -> Result<(), ExecutionError<D>> {
         check_execution_state(self.failure, self.execution_state, || {
@@ -112,6 +127,31 @@ impl<O: OperationOwner, PP, U, D: Copy + fmt::Debug> ExecutionOrdinaryStorage<'_
         })
     }
     pub(crate) fn before_action(&mut self, max_cost: u16) -> Result<(), ExecutionError<D>> {
+        self.action_control().before_action(max_cost)
+    }
+    pub(crate) fn completed_action(&mut self, max_cost: u16) -> Result<(), ExecutionError<D>> {
+        self.action_control().completed_action(max_cost)
+    }
+    pub(crate) fn reserve(
+        &mut self,
+
+        dimension: usize,
+        bytes: u64,
+    ) -> Result<LiveReservation<O, D>, ExecutionError<D>> {
+        self.checkpoint()?;
+        preserve_ledger(self.failure, self.storage.reserve(dimension, bytes))
+    }
+}
+
+impl ExecutionActionControl<'_> {
+    pub(crate) fn checkpoint<D>(&mut self) -> Result<(), ExecutionError<D>> {
+        check_execution_state(self.failure, self.execution_state, || {
+            self.poll.recorded_control_cause()
+        })?;
+        poll_execution(&mut self.poll, self.failure, self.debt)
+    }
+
+    pub(crate) fn before_action<D>(&mut self, max_cost: u16) -> Result<(), ExecutionError<D>> {
         if self.failure.get().is_some() {
             return Err(self
                 .poll
@@ -126,7 +166,7 @@ impl<O: OperationOwner, PP, U, D: Copy + fmt::Debug> ExecutionOrdinaryStorage<'_
         }
         Ok(())
     }
-    pub(crate) fn completed_action(&mut self, max_cost: u16) -> Result<(), ExecutionError<D>> {
+    pub(crate) fn completed_action<D>(&mut self, max_cost: u16) -> Result<(), ExecutionError<D>> {
         match checked_action_debt(self.debt.get(), max_cost) {
             Ok(Some(next)) => {
                 self.debt.set(next);
@@ -135,20 +175,11 @@ impl<O: OperationOwner, PP, U, D: Copy + fmt::Debug> ExecutionOrdinaryStorage<'_
             Err(()) | Ok(None) => self.reject_action_cost(),
         }
     }
-    fn reject_action_cost(&self) -> Result<(), ExecutionError<D>> {
+    fn reject_action_cost<D>(&self) -> Result<(), ExecutionError<D>> {
         record_terminal_cause_with_precedence(
             self.failure,
             PreparationFailureCode::product_graph(0x4143_4f53),
         );
         Err(ExecutionError::Stopped)
-    }
-    pub(crate) fn reserve(
-        &mut self,
-
-        dimension: usize,
-        bytes: u64,
-    ) -> Result<LiveReservation<O, D>, ExecutionError<D>> {
-        self.checkpoint()?;
-        preserve_ledger(self.failure, self.storage.reserve(dimension, bytes))
     }
 }

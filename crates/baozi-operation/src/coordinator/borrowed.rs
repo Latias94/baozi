@@ -16,7 +16,7 @@ pub(crate) struct CoordinatorView<'op, O, PP, U, D> {
 }
 
 type CoordinatorParts<'op, O, PP, U, D> = (
-    OperationPollCheckpoint<'op, PP, U>,
+    OperationPollCheckpoint<'op>,
     OperationProgressFields<'op, PP, U>,
     LedgerView<'op, O, D>,
 );
