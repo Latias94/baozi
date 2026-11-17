@@ -36,6 +36,14 @@ execute, independent format eight and direct glTF eight/one skip pass. All
 ownership is not the principal small-call performance repair; U9 and the
 parent timing goal remain active. Baozi-owned prerelease contracts stay v1.
 
+The [current terminal locating measurement](../reviews/2026-11-17-current-terminal-cost.md)
+passes 46 diagnostic calls and four normal controls with identical non-time
+outputs. In its own executable, STL1 `finish_scene` is 1.2085 microseconds and
+report composition 0.3750; GLB32 is 1.2500 / 0.4170. These are not ordinary
+prices or removable savings. Defer the broader borrowed-candidate migration;
+locate earlier parsing/construction instead. A bounded current native attempt
+fails recording finalization and supplies no qualified new native data.
+
 **Current unpublished-contract cleanup, 2026-11-17:** The user explicitly
 requires Baozi-owned prerelease contracts to remain v1. The
 [v1 execution plan](2026-11-17-unpublished-v1-contracts-plan.md) migrates current
