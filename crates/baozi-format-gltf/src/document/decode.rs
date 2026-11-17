@@ -1208,22 +1208,19 @@ impl<'scope> Decoder<'scope> {
             attributes.try_push_reserved((semantic, index))?;
             Ok(())
         })?;
-        let mut comparisons = 0usize;
         attributes.try_sort_unstable_by(|a, b| -> ParseResult<_> {
-            if comparisons.is_multiple_of(baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS) {
-                ctx.poll()?;
-            }
             ctx.charge(ImportWorkClass::WorkUnits, 1)?;
-            comparisons += 1;
             Ok(a.0.cmp(&b.0))
         })?;
-        for (ordinal, pair) in attributes.as_slice().windows(2).enumerate() {
-            if ordinal.is_multiple_of(baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS) {
-                ctx.poll()?;
-            }
+        #[cfg(test)]
+        let mut completed_pairs = 0;
+        for pair in attributes.as_slice().windows(2) {
             ctx.charge(ImportWorkClass::WorkUnits, 1)?;
             #[cfg(test)]
-            crate::control_tests::semantic_pair_completed(ordinal + 1);
+            {
+                completed_pairs += 1;
+                crate::control_tests::semantic_pair_completed(completed_pairs);
+            }
             if pair[0].0 == pair[1].0 {
                 return Err(DecodeError::invalid("duplicate glTF attribute semantic"));
             }
