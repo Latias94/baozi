@@ -473,7 +473,11 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
     // assuming either source-file or library storage numbering in this consumer.
     let roots = integers(&expected["scene_roots"]);
     assert_eq!(roots.len(), asset.roots.len());
-    let mut correspondence: Vec<_> = roots.iter().copied().zip(asset.roots.iter().copied()).collect();
+    let mut correspondence: Vec<_> = roots
+        .iter()
+        .copied()
+        .zip(asset.roots.iter().copied())
+        .collect();
     let mut source_order = vec![usize::MAX; asset.nodes.len()];
     let mut node_indices = vec![usize::MAX; source.document["nodes"].as_array().unwrap().len()];
     let mut next = 0;
@@ -483,10 +487,16 @@ fn cesium_man_binds_keys_influences_and_image_survive_scene_drop() -> Result<()>
         assert_eq!(source_order[actual], usize::MAX);
         node_indices[authored] = actual;
         source_order[actual] = authored;
-        let children = source.document["nodes"][authored].get("children")
-            .map(integers).unwrap_or_default();
+        let children = source.document["nodes"][authored]
+            .get("children")
+            .map(integers)
+            .unwrap_or_default();
         assert_eq!(children.len(), asset.nodes[actual].children.len());
-        correspondence.extend(children.into_iter().zip(asset.nodes[actual].children.iter().copied()));
+        correspondence.extend(
+            children
+                .into_iter()
+                .zip(asset.nodes[actual].children.iter().copied()),
+        );
         assert!(correspondence.len() <= asset.nodes.len());
     }
     assert_eq!(correspondence.len(), asset.nodes.len());
