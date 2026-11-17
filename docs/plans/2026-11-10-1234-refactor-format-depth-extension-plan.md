@@ -20,6 +20,19 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Current complete source authority — concrete polling/writer ownership, 2026-11-17:**
+Runtime `9db5d290`, normal `230cc8fb`, owns the
+[current complete qualification](../reviews/2026-11-17-current-runtime-qualification.md).
+Workspace2,918/six skips,29docs, strict workspace, Assets145/one skip,Scene10,
+fuzz16/bins and formatting pass. Both original110 rounds pass every oracle;
+each has66 paths at/below1.2 and44 above. The same three paths exceed3 in both:
+OBJ1 Prepare file/memory and STL1 memory Import. All five RSS pass3, with GLB32
+1.586 and STL1024 1.331. Ten actual archives match443 Rust members and all ten
+README bytes; twelve feature configurations, independent-format8 and glTF8/one
+skip execute. The union of1,013 ordinary/1,070 qualification inputs is1,070
+accepted Git files. The final evidence is current; the original timing gate,
+1.2 aspiration and parent goal remain unfinished.
+
 **Subsequent implementation — concrete polling and admitted writer capabilities, 2026-11-17:**
 The [completed capability cut](../reviews/2026-11-17-poll-and-writer-control.md)
 separates actual polling from observer delivery and removes owner/progress types
