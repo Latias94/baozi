@@ -20,6 +20,16 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent bounded experiment — inline Import state, 2026-11-17:**
+The [three-file trial](../reviews/2026-11-17-inline-import-state.md) removes the
+unique session state's actual heap cell/admission/drop. Two reversed original
+32-memory-path comparisons pass every oracle and establish zero stable gains
+or regressions. Retire the candidate at its declared gate and verify all three
+exact originals and 1,013 ordinary inputs. No full behavior/stack/native or
+complete110/RSS/package campaign is claimed for the failed trial.
+The accepted product source remains `3adb4e2d`; complete authority below is
+unchanged, with the small-call differences and parent goal still open.
+
 **Subsequent scoped implementation — opaque JSON, 2026-11-17:**
 The [completed format change](../reviews/2026-11-17-opaque-json-admission.md)
 keeps key admission at interpreted objects and removes unused opaque key
