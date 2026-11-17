@@ -4,16 +4,20 @@ Baozi-owned Wavefront OBJ/MTL importer backend. Applications normally use the
 [baozi facade](https://github.com/Latias94/baozi/blob/main/crates/baozi/README.md)'s `format-obj` feature, included in
 `default-formats`; custom importer registries use the experimental extension API.
 
-The profile covers static face meshes, triangles and preserved polygons,
+The profile covers points, independent polylines, triangles and preserved polygons,
 independent Corner UV/normal indices, negative indices, smoothing groups, and
-object/group/material segments. MTL support maps a bounded subset of material
-fields. MTL sidecars and `map_Kd` diffuse image bytes are acquired through the
-session dependency resolver; image payloads remain encoded without pixel decoding.
+RGB/RGBA vertex colors. Each source object retains one logical mesh with ordered
+topology/material/channel partitions; groups remain membership metadata.
+MTL support maps a bounded subset of material fields, including `map_Kd` diffuse,
+`map_Ks` specular, `map_d` opacity and `bump`/`map_bump` scalar-height bindings.
+Sidecars and image bytes are acquired through the session dependency resolver,
+relative to their declaring resource; repeated resource identities share encoded
+image content without pixel decoding.
 Byte-only imports deny dependencies. Optional-dependency omissions require explicit
 loss-policy permission.
 
 Text is UTF-8 and strict by default; the narrowly gated recovery mode is documented
-in the [OBJ/MTL profile](https://github.com/Latias94/baozi/blob/main/docs/formats/obj.md). Points, polylines, free-form
+in the [OBJ/MTL profile](https://github.com/Latias94/baozi/blob/main/docs/formats/obj.md). Free-form
 surfaces, cameras, lights, skinning, morphs, animation, and export are outside this
 profile. Raw import preserves coordinates and winding without inferring units or
 generating normals; triangulation is an explicit postprocess operation.

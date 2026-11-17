@@ -180,10 +180,11 @@ binding readers expose all retained values, so a consumer first selects the shad
 evaluating roles. This format-owned base-color guarantee does not impose an MR factor group on every
 cross-format Unlit material or introduce a second factor authority.
 
-`Height` and `Lightmap` are not canonical v1 roles. `Height` lacks a format-independent zero, unit,
-and direction; `Lightmap` conflates irradiance color, ambient occlusion, shadow masks, and
-engine-specific baking products. A format maps the actual semantic to a precise role or reports
-unsupported/loss. Historical slot names are never behavioral authority.
+`Height` represents scalar bump height under the dimensionless contract above; it does not
+implicitly define displacement distance, a surface direction, or a normal reconstruction.
+`Lightmap` is not a canonical v1 role because it conflates irradiance color, ambient occlusion,
+shadow masks, and engine-specific baking products. A format maps the actual semantic to a precise
+role or reports unsupported/loss. Historical slot names are never behavioral authority.
 
 PBR base/diffuse/specular colors, metallic, roughness, glossiness, opacity, and alpha cutoff use the
 closed unit interval. Emissive and legacy ambient/diffuse/specular/emissive values are finite and
@@ -330,9 +331,11 @@ Rejected.
 - Separate decode/evaluation fixtures cover role-specific sample finiteness and ranges; invalid
   decoded samples produce typed failure and never retroactively turn encoded-image import into a
   decode requirement.
-- Source `Height` and `Lightmap` slots cannot enter as generic canonical roles: precise displacement,
-  irradiance, occlusion, and other known uses become precise roles or admitted schemas, while unknown
-  uses produce explicit unsupported/loss evidence.
+- Scalar bump-height fixtures preserve one finite data lane and finite signed dimensionless
+  strength, including zero, without implicit normal reconstruction or Scene-unit scaling.
+- A source `Lightmap` slot cannot enter as a generic canonical role: precise irradiance, occlusion,
+  and other known uses become precise roles or admitted schemas, while unknown uses produce explicit
+  unsupported/loss evidence. Length-valued displacement uses the distinct Displacement contract.
 - An unknown source texture behavior produces explicit unsupported/loss evidence until a complete
   typed descriptor is admitted; metadata-only preservation fails the contract.
 - Every texture, image, sampler, and binding reference is range-validated and resource-bounded.
