@@ -20,6 +20,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent bounded experiment — direct empty motion domains, 2026-11-18:**
+The [common seven-empty-input trial](../reviews/2026-11-18-empty-motion-tail.md)
+skips both zero-payload measure/capacity/build/settlement programs under the current
+single output owner, preserving actual control observations and real validation.
+Core153,Import/STL/OBJ/PLY863,strict Core lint/format and all original32 comparison
+oracles pass. Both reversed rounds establish zero stable gains or regressions.
+Reject the performance-only extra branch and precisely reverse its three
+production/one test paths; all605 runtime/1,070 qualification inputs match
+`c15490b6` again. The complete authority below remains current, with its three
+major timing breaches and active parent goal. No candidate full110/RSS/package
+qualification or stable speedup is claimed.
+
 **Current complete source authority — single-node world query, 2026-11-18:**
 Runtime `c15490b6`, normal `50bdd194`, owns the
 [complete current qualification](../reviews/2026-11-18-single-node-world-query.md#complete-current-source-qualification).
