@@ -20,9 +20,29 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current complete source authority — actual primary input, 2026-11-17:**
+**Current complete source authority — glTF semantic owners, 2026-11-17:**
+Runtime `b5ab4949`, normal `884510c4`, owns the
+[current complete qualification](../reviews/2026-11-17-semantic-attributes-qualification.md).
+It integrates text-location ownership, duplicate-checkpoint deletion, flat
+normalized geometry and fixed P/N/T declaration slots with one shared variable
+tail. The redundant attribute semantic duplicate pass and its artificial test
+hook are removed; real JSON identity, numeric ordering, origins, budget and
+control behavior remain. All541 format tests, strict format checks,145 asset
+tests/one skip,16 fuzz tests/bins and fmt pass; a scoped correctness review finds
+no confirmed defect. The two ordinary32 comparisons retain zero stable gains
+or regressions despite small repeated-call diagnostic gains. Both full110
+rounds pass every oracle;46/42 paths exceed1.2 and5/3 exceed3, with the same
+three repeating identities. Current memory Import medians are278.3745/284.604us
+versus155.0415/172.0625 for GLB32 and68.3335/64.875 versus15.5/15.3335 for STL1.
+OBJ1 memory Prepare is33.5/33.479 versus5.0415/5.312us. All five RSS ratios
+pass3. Ten archives match443 Rust members; twelve feature configurations,
+independent format eight and glTF eight/one skip execute successfully.
+All1069 distinct ordinary/verification inputs match accepted Git bytes.
+All Baozi-owned contracts remainv1. U9 and the original timing goal remain open.
+
+**Previous complete source authority — actual primary input, 2026-11-17:**
 Runtime `4cf352e0`, normal `513bb3d4`, owns the
-[current complete qualification](../reviews/2026-11-17-real-primary-binding.md).
+[then-complete qualification](../reviews/2026-11-17-real-primary-binding.md).
 Asset input retains its actual backend/snapshot; borrowed input retains its
 caller slice and label. Delete the fabricated direct-byte provider/domain,
 duplicate orchestration and independent primary fields. Migrate failure-origin,
