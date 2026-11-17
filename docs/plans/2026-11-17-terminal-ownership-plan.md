@@ -4,7 +4,7 @@ type: refactor
 date: 2026-11-17
 parent: docs/plans/2026-11-10-1234-refactor-format-depth-extension-plan.md
 baseline: ab0e52e8420046373a81ce824334f309d7762db7
-status: in_progress
+status: complete
 ---
 
 # Narrow terminal ownership
@@ -86,6 +86,9 @@ compiler/lint failures and their corrections.
 Final normal `9ba20096` is rebuilt after the unused re-export cleanup.
 Its new reversed original32 comparison has zero qualifying gains/regressions.
 Both original110 rounds pass all oracles, with the same three repeated timing
-failures; five same-method RSS cases pass 3x. Actual archive rehearsal and
-committed-source byte association remain pending. The ownership simplification
-is not presented as the principal remaining performance repair.
+failures; five same-method RSS cases pass 3x. Accepted runtime `5a153ec6` also
+passes actual archive rehearsal: ten archives, 442 exact Rust members, twelve
+executed feature configurations, independent format eight and direct glTF
+eight/one skip. All 1,068 distinct ordinary/verification inputs match committed
+Git bytes. The ownership simplification is not presented as the principal
+remaining performance repair; the parent goal remains active.

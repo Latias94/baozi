@@ -20,6 +20,22 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Current complete source authority — terminal consumers, 2026-11-17:**
+Runtime `5a153ec6`, normal `9ba20096`, owns the
+[current complete qualification](../reviews/2026-11-17-terminal-ownership.md).
+Import terminal composition receives four actual fields; shared completion
+removes its second control-owner disposal/result replay. Workspace 2,908/six
+skips, current Import 477, 29 docs and strict/consumer/fuzz/fmt checks pass.
+The final reversed original32 comparison has zero qualifying gains/regressions.
+Both original110 rounds pass every oracle, with three timing breaches in each:
+OBJ1 Prepare file/memory and STL1 memory Import. Above 1.2x there are 42/41
+paths, forty repeating. Five unchanged whole-child RSS ratios range
+0.582–1.578. Ten archives match 442 Rust members; twelve feature configurations
+execute, independent format eight and direct glTF eight/one skip pass. All
+1,068 distinct build/check inputs match committed Git bytes. The narrower
+ownership is not the principal small-call performance repair; U9 and the
+parent timing goal remain active. Baozi-owned prerelease contracts stay v1.
+
 **Current unpublished-contract cleanup, 2026-11-17:** The user explicitly
 requires Baozi-owned prerelease contracts to remain v1. The
 [v1 execution plan](2026-11-17-unpublished-v1-contracts-plan.md) migrates current

@@ -167,8 +167,14 @@ OBJ16384 15,630,336 / 26,869,760, Grid128 25,395,200 / 38,060,032, GLB32
 GLB32 and STL1024 remain above 1.2x. These are complete child-process peaks,
 not isolated scene allocations.
 
-Actual current-source archive consumers remain pending. No old measurement is
-relabelled as the final cleanup's source. Machine-local
+Accepted runtime `5a153ec64fdd4db7e976eff00004cdd1ffae8fe6` passes actual
+offline archive rehearsal. **Ten archives** match **442 Rust members**
+byte-for-byte; **twelve feature configurations** build and execute. Independent
+format **eight** and direct glTF **eight / one skip** pass against the actual
+packaged dependencies. All **1,068 distinct ordinary/verification inputs**
+match committed Git bytes and the unchanged checkout.
+
+No old measurement is relabelled as the final cleanup's source. Machine-local
 `terminal-ownership-20261117-*` retains checks, failures, freezes, linked gate and
 pre-cleanup comparisons; `terminal-ownership-clean-20261117-*` retains the final
 build/restoration, four reversed comparison arms, two complete rounds and RSS.
