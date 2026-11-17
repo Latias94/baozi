@@ -2113,3 +2113,32 @@ or current-source complete110/RSS/archive substitution follows. The independentl
 rebuilt formatted baseline is 93c90330. Appearance has a separate complete
 coalescing candidate; Profile's ordinary state traversal remains a real boundary.
 U9 and the original timing requirement stay active.
+
+## 2026-11-17 explicit geometry sharing and current qualification
+
+The [ordinary authoring change](2026-11-17-explicit-geometry-sharing-plan.md),
+committed as `dfa6373c`, lets a producer explicitly share an earlier immutable
+geometry payload without retaining construction IDs or readers in the Scene.
+glTF uses existing accessor/role binding rows; GLB32 emits three definitions and
+93 references instead of constructing 96 numeric bodies. Actual logical fields,
+source semantics, budgets, failure detail and owner lifetimes remain. There is no
+new payload pool, compatibility mode or operation framework. Baozi-owned contracts
+remain the unpublished v1.
+
+The [current-source report](../reviews/2026-11-17-explicit-geometry-sharing.md)
+records 2,930 workspace tests/six skips, 29 doctests, strict lint/format, public
+consumers, ten actual archives with 616 exact Rust members, twelve package
+configurations and the independent format. The paired original32 treatment finds
+zero stable gains/regressions. Both full original110 rounds pass all numerical
+oracles: 66 paths meet 1.2x in each round, with 44 above. Four/three paths exceed
+3x, with the same three repeated OBJ1 Prepare file/memory and STL1 memory Import
+identities. Five same-method RSS cases pass the original 3x requirement. Keep
+absolute values and the unrounded ratios in the report; sharing establishes no
+measured whole-process memory saving or principal latency repair.
+
+The exact current OBJ1 Prepare native recording is successful and gap-free.
+Partial selection-evidence callsite attribution locates 1,655 of 36,593 instructions;
+unisolated inline/transport/drop work prevents treating that as the complete cost.
+No further implementation is selected from that allocation count. Current-source
+qualification is complete, while U9's original timing requirement and the parent
+goal remain active. The remaining first-call cause still needs causal evidence.

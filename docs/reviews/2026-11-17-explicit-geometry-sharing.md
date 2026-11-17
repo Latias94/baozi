@@ -12,8 +12,10 @@ The new ordinary executable SHA-256 is
 `f5b340dcc48fd5cc0aac6327382aeb80aae17680bc1d2753b3108a8dae86f787`.
 The [bounded plan](../plans/2026-11-17-explicit-geometry-sharing-plan.md)
 owns this change. The [preceding complete qualification](2026-11-17-current-runtime-qualification.md)
-continues to own the latest full 110-path evidence; it is not relabeled as full
-timing qualification of this new executable. Current package evidence is recorded below.
+qualifies the baseline. After committing the new implementation as `dfa6373c`,
+two complete original 110-path rounds also qualify this executable, as recorded
+below. The original timing requirement remains unmet. Current package evidence
+is recorded below.
 
 ## One optional input reference
 
@@ -147,7 +149,67 @@ These are complete process peaks, not isolated Scene capacity. They establish no
 measured whole-process memory saving from the smaller attribute bodies. The
 [RSS CSV](2026-11-17-explicit-geometry-sharing-rss.csv) preserves the original bytes.
 
+## Complete current-source qualification and remaining gap
+
+After the implementation commit and the bounded native recording below, all
+recorders, agents, builds and tests end before two full ordinary rounds. The
+original fourteen cases produce 110 paths in each round, with twenty successful
+fresh children per engine after three excluded warmup pairs. Source hashes match
+before and after both rounds. All model and precision oracles pass. These runs
+qualify the same ordinary executable; native observations supply no timing samples.
+
+Microseconds, round one / round two:
+
+| Original endpoint | Baozi | Assimp | Baozi / Assimp |
+| --- | ---: | ---: | ---: |
+| OBJ1 Prepare, file | 33.3125 / 31.0000 | 4.8335 / 5.2295 | 6.892 / 5.928 |
+| OBJ1 Prepare, memory | 34.7500 / 32.8960 | 5.1875 / 4.5415 | 6.699 / 7.243 |
+| STL1 Import, memory | 62.0420 / 70.4580 | 14.2920 / 18.0835 | 4.341 / 3.896 |
+| STL1 Extract, memory | 1.4580 / 1.5835 | 0.4790 / 0.5625 | 3.044 / 2.815 |
+| STL1024 Import, memory | 74.3335 / 87.8545 | 36.9165 / 40.3540 | 2.014 / 2.177 |
+| GLB1 Import, memory | 169.6875 / 181.3130 | 117.3955 / 132.2080 | 1.445 / 1.371 |
+| GLB32 Import, memory | 262.5210 / 266.7085 | 158.3955 / 156.5630 | 1.657 / 1.704 |
+| Grid128 Pipeline, memory | 10,307.0625 / 9,751.7295 | 8,483.6455 / 8,124.3955 | 1.215 / 1.200 |
+| OBJ16384 Extract, memory | 41.8330 / 40.0625 | 177.1465 / 163.2920 | 0.236 / 0.245 |
+
+Each round has **66 paths at or below 1.2x and 44 above**; 43 identities repeat
+above 1.2x. Baozi is faster on 58/59 paths. Four/three paths exceed 3x; the three
+repeated identities remain OBJ1 Prepare file/memory and STL1 memory Import.
+STL1 memory Extract exceeds 3x only in round one. Grid128's round-two ratio is
+1.200302, so its rounded table value must not be counted as meeting 1.2x.
+The [220-row complete CSV](2026-11-17-explicit-geometry-sharing-complete-lanes.csv)
+preserves all medians, IQRs and ratios. This is qualification of current absolute
+performance, not a new matched attribution of gains to sharing. The separate
+32-path reversed treatment above still establishes no stable gain or regression.
+
+## Current OBJ1 Prepare responsibility
+
+One Processor Trace recording uses the exact committed ordinary binary and
+original complete OBJ1 memory Prepare endpoint, including report destruction.
+The worker exits successfully, the original numerical oracle passes, image UUID
+matches, and the endpoint contains zero trace gaps. Its 36,593 executed
+instructions include normal generation (3,804 inclusive instructions) and final
+materialization (10,703 inclusive instructions). These subtrees overlap their
+ancestors and are not additive removable costs.
+
+The selection-evidence builder is partly inlined into `run_prepared`. Actual
+Mach-O function starts, the current disassembly and caller PCs identify three
+nonoverlapping descendant groups: evidence counts, 20 instructions; reservation,
+551; buffer construction closure, 1,084. Together these located calls account for
+1,655 instructions, or 4.523% of the endpoint. The closure includes real allocation,
+row data and control work. Inlined parent instructions, binding, transport and
+report-time target deallocation remain outside this partial attribution. It is
+neither a complete evidence cost nor a microsecond or deletable-work estimate.
+
+A private inline-one-target representation remains a possible small ownership
+simplification. This recording does not establish it as the principal first-call
+gap; no implementation is selected from its allocation count. The complete current
+remaining latency cause is still unresolved. Registry/import initialization is
+outside this Prepare clock. No missing-thread or Rust-versus-C++ explanation follows.
+
 Machine-local `explicit-geometry-sharing-20261117-*` retains the exact build and
-source associations, first failure, final checks, four original ordinary reports,
-work observations and RSS result. The implementation does not close the original
-full-matrix timing requirement or the 1.2x aspiration. No upload, push or PR occurs.
+source associations, first failure, final checks, four paired ordinary reports,
+both full reports, work observations and RSS result. `current-obj-evidence-20261117-*`
+retains the native receipt, current function starts, disassembly and partial callsite
+attribution. The implementation does not close the original timing requirement or
+the 1.2x aspiration. No upload, push or PR occurs.
