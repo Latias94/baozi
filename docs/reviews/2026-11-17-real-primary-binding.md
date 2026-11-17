@@ -166,8 +166,47 @@ claims. The [five rows](2026-11-17-real-primary-binding-rss.csv) retain bytes:
 The collection process has ended; the seven reports, executable identity and
 both source input sets are independently rechecked in
 `target/review/format-depth-execution/real-primary-binding-20261117-verified-collection.json`.
-Actual package/archive qualification for this source follows the scoped runtime
-commit. Earlier source's archive receipts do not qualify this replacement.
+## Actual package qualification
+
+Accepted runtime `4cf352e089547f5c706298d5b733f83d860eced0` passes
+`scripts/check_packages.py --toolchain 1.95.0 --offline --gltf-conformance`.
+All ten actual archives match the complete set and bytes of **443 Rust source
+members**, including the new primary module. Twelve registry-only feature
+configurations build and execute; the independent third-party format passes
+eight tests, and the direct glTF conformance consumer passes eight with its
+existing one skip.
+
+The union of 945 verification inputs and 1013 ordinary-build inputs is **1069
+distinct paths**. Every path matches both the accepted Git blob and checkout
+bytes; shared paths have identical hashes. No runtime statement changed after
+the frozen behavioral verification. The ordinary manifest truthfully retains
+its baseline revision and dirty-build status; a separate committed-source
+association qualifies those exact inputs without rewriting that manifest.
+
+Machine-local `real-primary-binding-20261117-package-verification.json`,
+`-archive-source-verification.json` and `-committed-source-association.json`
+retain execution, archive hashes and byte associations under
+`target/review/format-depth-execution/`. This closes this input migration's
+behavior, extension, package, timing and memory evidence. It does not satisfy
+the parent's remaining timing requirement. There is no package upload, push
+or PR.
+
+## Prerelease version cleanup
+
+The earlier `9ab19e50` cut consolidates Baozi-owned unpublished contracts at v1;
+the former v38 was an internal contract iteration, not a released library.
+This migration follows that policy without adding another version or adapter.
+A separate bounded source/consumer audit of current `crates/`, `scripts/` and
+`tools/` finds zero complete remaining deletion candidates for old Baozi
+version dispatch, compatibility adapters, deprecated aliases or parallel
+old/new implementations.
+
+That result is a source audit, not exhaustive certification. Actual schema
+mismatch rejection, third-party file-format versions, generation/revision
+counters and authored OBJ/MTL legacy lighting still have real consumers.
+Two current type aliases and the Baozi/Assimp diagnostic-field difference
+are not demonstrated old-version implementations. The auditor runs no
+toolchain or measurement and is closed after its full report is read.
 
 The retry passes Import and complete workspace all-target/all-feature checks.
 Current Import/facade nextest passes **562 tests**. After that run, only the

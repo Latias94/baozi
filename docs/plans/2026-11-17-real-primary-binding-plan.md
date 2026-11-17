@@ -4,7 +4,7 @@ type: refactor
 date: 2026-11-17
 parent: docs/plans/2026-11-10-1234-refactor-format-depth-extension-plan.md
 baseline: d69b9949
-status: in_progress
+status: complete
 ---
 
 # Actual primary input ownership
@@ -174,6 +174,9 @@ above1.2 and three above3 each. All five same-method RSS medians are below3.
 The parent performance objective remains unmet and active.
 
 The [report](../reviews/2026-11-17-real-primary-binding.md) and 64/220/5-row
-CSV files retain actual medians, IQRs and byte values. The next acceptance step
-is current-source actual packages, archive member/byte comparison, registry-only
-consumers and independent formats after the scoped implementation commit.
+CSV files retain actual medians, IQRs and byte values. Accepted implementation
+`4cf352e0` passes actual packages: ten archives match all443 Rust members,
+twelve registry-only feature configurations build/execute, independent format
+eight and direct glTF eight/one skip pass. All1069 distinct ordinary/verification
+inputs match accepted Git blobs and checkout bytes. This bounded unit is
+complete; the parent's three repeated timing failures remain open.

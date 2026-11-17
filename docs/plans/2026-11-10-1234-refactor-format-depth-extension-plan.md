@@ -20,19 +20,39 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Subsequent bounded cleanup — registration health, 2026-11-17:** The
+**Current complete source authority — actual primary input, 2026-11-17:**
+Runtime `4cf352e0`, normal `513bb3d4`, owns the
+[current complete qualification](../reviews/2026-11-17-real-primary-binding.md).
+Asset input retains its actual backend/snapshot; borrowed input retains its
+caller slice and label. Delete the fabricated direct-byte provider/domain,
+duplicate orchestration and independent primary fields. Migrate failure-origin,
+diagnostic and graph consumers directly, with no compatibility adapter and
+all Baozi-owned protocols v1. Workspace2912/six skips,29docs, strict and
+consumer/fuzz/fmt checks pass. Both reversed original32 comparisons pass all
+oracles with zero qualifying gains/regressions. Both original110 rounds pass
+all oracles, retaining41/41 paths above1.2 and the same three above3: OBJ1
+Prepare file/memory and STL1 memory Import. Current memory medians are
+35.146/35.979us versus5.2295/5.0205 for OBJ1 Prepare,
+62.9375/63.25 versus16.084/13.8745 for STL1 Import, and
+306.229/299.25 versus171.4585/163.813 for GLB32 Import.
+Five unchanged whole-child RSS ratios range0.582–1.608, all below3.
+Ten archives match443 Rust members; twelve feature configurations execute,
+independent format eight and glTF eight/one skip pass. All1069 distinct
+ordinary/verification inputs match accepted Git bytes. This is a complete
+input-contract simplification, without a measured stable speedup. U9 and the
+parent timing goal remain active.
+
+**Preceding bounded cleanup — registration health, 2026-11-17:** The
 [private counter deletion](../reviews/2026-11-17-registration-health-count.md)
 keeps the atomic admission/poison state and removes the unconsumed active count,
 permit and per-callback Arc clone. Current Import 477, strict Import checks and
 fmt pass; an independent bounded concurrency review finds no additional defect.
 Both reversed original32 comparisons pass every oracle with zero qualifying
 gains/regressions. This is a responsibility simplification, not the principal
-latency repair. The complete-source authority below retains its actual runtime.
-The [next source-binding plan](2026-11-17-real-primary-binding-plan.md) replaces
-borrowed input's fabricated backend with the actual input kind, including the
-complete public failure-origin and diagnostic/graph consumer migration.
+latency repair. The subsequent actual-primary-input authority above qualifies
+its integration and the complete failure-origin/diagnostic/graph migration.
 
-**Current complete source authority — terminal consumers, 2026-11-17:**
+**Previous complete source authority — terminal consumers, 2026-11-17:**
 Runtime `5a153ec6`, normal `9ba20096`, owns the
 [current complete qualification](../reviews/2026-11-17-terminal-ownership.md).
 Import terminal composition receives four actual fields; shared completion
