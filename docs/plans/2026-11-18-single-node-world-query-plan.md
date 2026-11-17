@@ -90,4 +90,10 @@ risk; claim no stable latency gain. The [result report](../reviews/2026-11-18-si
 and 64-row CSV preserve the values and qualification boundaries. Complete
 110/RSS/archive evidence still belongs to reference `a62cb7bd`; the final parent
 qualification and remaining performance work are not repeated or closed by this
-bounded unit.
+bounded unit. The later [complete current-source qualification](../reviews/2026-11-18-single-node-world-query.md#complete-current-source-qualification)
+now supplies workspace2,930/six skips, ten archives with616 exact Rust members
+and ten README files, twelve executed feature configurations, independent-format8
+and glTF8/one skip. Two complete original110 rounds pass all oracles but retain
+the same three major timing breaches; all five RSS ratios pass3. This supersedes
+the reference for current qualification, without changing the paired neutral
+conclusion or completing the original parent timing goal.

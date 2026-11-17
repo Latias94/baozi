@@ -130,11 +130,68 @@ closed by the completed checks above, without rewriting the historical receipt.
 The parent separately inspects this new plan, report and complete 64-row paired
 CSV. No production or test bytes changed after the reviewed source freeze.
 
-The accepted reference `a62cb7bd` still owns the latest complete 110-path, RSS and
-actual-package qualification in the [ownership report](2026-11-18-selected-change-ownership.md).
-Those results are not relabeled as executions of this query implementation.
-This internal representation change has affected-suite, workspace compile/lint,
-documentation and public-consumer evidence; no new complete workspace nextest,
-archive rehearsal, 110-path or RSS campaign is claimed here. Final integrated
-qualification remains with the unfinished parent scope. Its four repeated timing
-breaches, the 1.2x aspiration and the original goal remain open.
+The implementation is committed as `c15490b6`. Its 605 ordinary runtime inputs
+and all 1,070 qualification inputs match accepted Git bytes. The initial bounded
+acceptance above did not relabel the reference's complete executions. The later
+current-source qualification below supplies the missing broad evidence.
+
+## Complete current-source qualification
+
+The unchanged committed source subsequently passes workspace all-features nextest:
+**2,930 passed, six existing skips**. The actual offline package rehearsal also
+passes. Ten archives contain exactly 616 matching Rust members, including 443
+source and 173 integration-test/example/benchmark members, and ten matching
+README files. Twelve extracted-package feature configurations build and execute.
+The independent format/application passes eight cases; the direct glTF conformance
+consumer passes eight with one documented skip. All frozen inputs remain unchanged.
+
+After all agents, builds, tests and package consumers finish, two original
+fourteen-case/110-path ordinary rounds pass every original model/precision oracle.
+Each engine/path retains twenty successful fresh children after three excluded
+warmup pairs. The five-case Darwin whole-child peak method retains three successful
+children per engine, no warmups and the original Pipeline endpoint. Compilation,
+callers, fields, precision, normal policy, billion-unit allowance and endpoint
+clocks remain unchanged. These are current absolute qualification runs, not a new
+paired treatment attributing improvements to the query representation.
+
+Microseconds, round one / round two:
+
+| Original endpoint | Baozi | Assimp | Baozi / Assimp |
+| --- | ---: | ---: | ---: |
+| OBJ1 Prepare, file | 32.1250 / 30.1460 | 4.4170 / 4.8955 | 7.273 / 6.158 |
+| OBJ1 Prepare, memory | 33.4790 / 32.2290 | 5.2290 / 5.1455 | 6.403 / 6.264 |
+| STL1 Import, memory | 60.1875 / 64.3750 | 14.8955 / 15.9375 | 4.041 / 4.039 |
+| STL1 Extract, memory | 1.0420 / 0.8955 | 0.4165 / 0.4170 | 2.502 / 2.147 |
+| GLB32 Import, memory | 264.6040 / 283.3335 | 154.6665 / 163.0210 | 1.711 / 1.738 |
+| Grid128 Pipeline, memory | 10,469.6250 / 10,430.2920 | 8,524.0000 / 8,498.7290 | 1.228 / 1.227 |
+| OBJ16384 Extract, memory | 41.2915 / 41.9165 | 177.7080 / 180.9795 | 0.232 / 0.232 |
+
+Each round has 58 paths faster than Assimp. There are 43/46 paths above 1.2x,
+with 42 repeated identities. Three paths exceed 3x in both rounds: OBJ1 Prepare
+file/memory and STL1 memory Import. The prior repeated STL1 Extract crossing
+is absent in these rounds; the separate paired comparison still establishes
+no stable gain, so this crossing change is not claimed as a causal speedup.
+The [220-row complete CSV](2026-11-18-single-node-world-query-complete-lanes.csv)
+preserves all medians, IQRs and unrounded ratios.
+
+Whole-child peak MiB:
+
+| Input | Baozi | Assimp | Ratio |
+| --- | ---: | ---: | ---: |
+| OBJ16384 | 14.969 | 25.641 | 0.584 |
+| Grid128 | 24.266 | 36.313 | 0.668 |
+| GLB32 | 4.656 | 2.922 | 1.594 |
+| PLY F64 neighbors | 3.563 | 4.234 | 0.841 |
+| STL1024 | 3.656 | 2.688 | 1.360 |
+
+All five ratios pass the original 3x requirement. They establish no measured
+whole-process memory saving from removing two tiny query allocations. GLB32
+and STL1024 remain above the 1.2x aspiration. The [RSS CSV](2026-11-18-single-node-world-query-rss.csv)
+retains original byte medians.
+
+The complete qualification now belongs to `c15490b6` / ordinary binary
+`50bdd194`, superseding the reference for current-source claims. The original
+timing goal, 1.2x aspiration and parent U9 remain unfinished. Machine-local
+`single-node-world-query-20261118-*` retains actual command receipts, frozen
+sources, exact archive members, original observations and source associations.
+No push, PR or upload occurs.

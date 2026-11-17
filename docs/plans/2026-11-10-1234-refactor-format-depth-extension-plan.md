@@ -20,6 +20,21 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Current complete source authority — single-node world query, 2026-11-18:**
+Runtime `c15490b6`, normal `50bdd194`, owns the
+[complete current qualification](../reviews/2026-11-18-single-node-world-query.md#complete-current-source-qualification).
+Workspace2,930/six skips,29docs, strict workspace, Assets145/one skip,Scene10,
+fuzz16/all bins and formatting pass. Ten actual archives match616 Rust members
+and ten README files; twelve feature configurations, independent-format8 and
+glTF8/one skip execute. Both original110 rounds pass every oracle;43/46 paths
+exceed1.2, with42 repeated, and58 are faster than Assimp in each round. The same
+three major paths exceed3 in both:OBJ1 Prepare file/memory and STL1 memory Import.
+STL1 Extract is1.0420/.8955us versus.4165/.4170us; this ratio crossing does not
+replace the separate paired finding of zero stable gains/regressions. All five
+RSS ratios pass3, with GLB32 1.594 and STL1024 1.360. All605 ordinary/1,070
+qualification inputs match accepted Git bytes. The original timing goal and
+parent U9 remain open.
+
 **Latest implementation checkpoint — single-node world query, 2026-11-18:**
 The [completed bounded query change](../reviews/2026-11-18-single-node-world-query.md)
 owns one F64 root matrix inline with zero heap backing and zero-byte quota success.
