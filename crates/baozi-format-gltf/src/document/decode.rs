@@ -565,6 +565,7 @@ impl<'scope> Decoder<'scope> {
             scenes: Self::empty(ctx),
             nodes: Self::empty(ctx),
             meshes: Self::empty(ctx),
+            attribute_entries: Self::empty(ctx),
             materials: Self::empty(ctx),
             textures: Self::empty(ctx),
             images: Self::empty(ctx),
@@ -599,7 +600,12 @@ impl<'scope> Decoder<'scope> {
                 }
                 Some(Meshes) => {
                     tables.meshes = d.list(ctx, value, |d, ctx, t, i| {
-                        d.mesh(ctx, t, Scope::entity(SourceEntityKind::Mesh, None, i))
+                        d.mesh(
+                            ctx,
+                            t,
+                            Scope::entity(SourceEntityKind::Mesh, None, i),
+                            &mut tables.attribute_entries.0,
+                        )
                     })?
                 }
                 Some(Materials) => {
@@ -1113,6 +1119,7 @@ impl<'scope> Decoder<'scope> {
         ctx: &mut ParseContext<'scope, '_>,
         token: Token,
         scope: Scope,
+        attribute_entries: &mut baozi_import::MeteredVec<'scope, (mesh::Semantic, Index)>,
     ) -> DecodeResult<mesh::Mesh<'scope>> {
         use SourceMember::*;
         let (mut name, mut primitives, mut weights) = (None, None, None);
@@ -1129,6 +1136,7 @@ impl<'scope> Decoder<'scope> {
                                 Some(scope.owner.source_index),
                                 i,
                             ),
+                            attribute_entries,
                         )
                     })?)
                 }
@@ -1196,36 +1204,44 @@ impl<'scope> Decoder<'scope> {
         &mut self,
         ctx: &mut ParseContext<'scope, '_>,
         token: Token,
-    ) -> DecodeResult<mesh::Attributes<'scope>> {
-        let mut attributes = ctx.vec("gltf-document-attributes");
+        entries: &mut baozi_import::MeteredVec<'scope, (mesh::Semantic, Index)>,
+    ) -> DecodeResult<mesh::Attributes> {
+        let start = entries.len();
+        let mut attributes = mesh::Attributes {
+            positions: None,
+            normals: None,
+            tangents: None,
+            other: start..start,
+        };
         self.object(ctx, token, |d, ctx, key, value| {
-            if attributes.len() == attributes.capacity() {
-                ctx.reserve(&mut attributes, 1)?;
-            }
             let semantic = d.semantic(ctx, key)?;
             let index = d.id(ctx, value)?;
             ctx.charge(ImportWorkClass::WorkUnits, 1)?;
-            attributes.try_push_reserved((semantic, index))?;
+            match semantic {
+                mesh::Semantic::Positions => attributes.positions = Some(index),
+                mesh::Semantic::Normals => attributes.normals = Some(index),
+                mesh::Semantic::Tangents => attributes.tangents = Some(index),
+                semantic => ctx.push(entries, (semantic, index))?,
+            }
             Ok(())
         })?;
-        attributes.try_sort_unstable_by(|a, b| -> ParseResult<_> {
-            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
-            Ok(a.0.cmp(&b.0))
-        })?;
+        attributes.other = start..entries.len();
         #[cfg(test)]
-        let mut completed_pairs = 0;
-        for pair in attributes.as_slice().windows(2) {
-            ctx.charge(ImportWorkClass::WorkUnits, 1)?;
-            #[cfg(test)]
-            {
-                completed_pairs += 1;
-                crate::control_tests::semantic_pair_completed(completed_pairs);
-            }
-            if pair[0].0 == pair[1].0 {
-                return Err(DecodeError::invalid("duplicate glTF attribute semantic"));
-            }
-        }
-        Ok(mesh::Attributes(List(attributes)))
+        let mut completed_comparisons = 0;
+        entries.try_sort_range_unstable_by(
+            attributes.other.clone(),
+            |left, right| -> ParseResult<_> {
+                ctx.charge(ImportWorkClass::WorkUnits, 1)?;
+                let ordering = left.0.cmp(&right.0);
+                #[cfg(test)]
+                {
+                    completed_comparisons += 1;
+                    crate::control_tests::attribute_comparison_completed(completed_comparisons);
+                }
+                Ok(ordering)
+            },
+        )?;
+        Ok(attributes)
     }
 
     fn primitive(
@@ -1233,6 +1249,7 @@ impl<'scope> Decoder<'scope> {
         ctx: &mut ParseContext<'scope, '_>,
         token: Token,
         scope: Scope,
+        attribute_entries: &mut baozi_import::MeteredVec<'scope, (mesh::Semantic, Index)>,
     ) -> DecodeResult<mesh::Primitive<'scope>> {
         use SourceMember::*;
         use mesh::Mode as M;
@@ -1240,7 +1257,9 @@ impl<'scope> Decoder<'scope> {
         let mut mode = M::Triangles;
         self.object(ctx, token, |d, ctx, key, value| {
             match key.member {
-                Some(Attributes) => attributes = Some(d.attributes(ctx, value)?),
+                Some(Attributes) => {
+                    attributes = Some(d.attributes(ctx, value, attribute_entries)?)
+                }
                 Some(Indices) => indices = Some(d.id(ctx, value)?),
                 Some(Material) => material = Some(d.id(ctx, value)?),
                 Some(Mode) => {

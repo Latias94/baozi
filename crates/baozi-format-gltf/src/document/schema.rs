@@ -134,6 +134,7 @@ pub(crate) struct Tables<'scope> {
     pub(crate) scenes: List<'scope, Scene<'scope>>,
     pub(crate) nodes: List<'scope, Node<'scope>>,
     pub(crate) meshes: List<'scope, mesh::Mesh<'scope>>,
+    pub(crate) attribute_entries: List<'scope, (mesh::Semantic, Index)>,
     pub(crate) materials: List<'scope, Material<'scope>>,
     pub(crate) textures: List<'scope, Texture<'scope>>,
     pub(crate) images: List<'scope, Image<'scope>>,
@@ -147,6 +148,18 @@ pub(crate) struct Tables<'scope> {
     pub(crate) lights: List<'scope, Deferred<LightDeclaration<'scope>>>,
     pub(crate) extensions_used: List<'scope, Text<'scope>>,
     pub(crate) extensions_required: List<'scope, Text<'scope>>,
+}
+
+impl Tables<'_> {
+    pub(crate) fn attributes<'document>(
+        &'document self,
+        attributes: &'document mesh::Attributes,
+    ) -> mesh::AttributeView<'document> {
+        mesh::AttributeView {
+            fixed: attributes,
+            entries: &self.attribute_entries[attributes.other.clone()],
+        }
+    }
 }
 
 pub(crate) struct Scene<'scope> {
@@ -277,38 +290,70 @@ pub(crate) mod mesh {
         TriangleStrip,
         TriangleFan,
     }
-    pub(crate) struct Attributes<'scope>(pub(crate) List<'scope, (Semantic, Index)>);
-    impl Attributes<'_> {
-        pub(crate) fn get(&self, key: &Semantic) -> Option<&Index> {
-            self.0
-                .binary_search_by(|entry| entry.0.cmp(key))
-                .ok()
-                .map(|index| &self.0[index].1)
-        }
-        pub(crate) fn contains_key(&self, key: &Semantic) -> bool {
-            self.get(key).is_some()
-        }
-        pub(crate) fn len(&self) -> usize {
-            self.0.len()
-        }
-        pub(crate) fn keys(&self) -> impl Iterator<Item = &Semantic> {
-            self.0.iter().map(|entry| &entry.0)
-        }
-        pub(crate) fn values(&self) -> impl Iterator<Item = &Index> {
-            self.0.iter().map(|entry| &entry.1)
-        }
-        pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = (&Semantic, &Index)> {
-            self.0.iter().map(|entry| (&entry.0, &entry.1))
-        }
+    pub(crate) struct Attributes {
+        pub(crate) positions: Option<Index>,
+        pub(crate) normals: Option<Index>,
+        pub(crate) tangents: Option<Index>,
+        pub(crate) other: std::ops::Range<usize>,
     }
-    impl<'a> IntoIterator for &'a Attributes<'_> {
-        type Item = (&'a Semantic, &'a Index);
-        type IntoIter = std::iter::Map<
-            std::slice::Iter<'a, (Semantic, Index)>,
-            fn(&'a (Semantic, Index)) -> (&'a Semantic, &'a Index),
-        >;
-        fn into_iter(self) -> Self::IntoIter {
-            self.0.iter().map(|entry| (&entry.0, &entry.1))
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct AttributeView<'document> {
+        pub(super) fixed: &'document Attributes,
+        pub(super) entries: &'document [(Semantic, Index)],
+    }
+
+    impl<'document> AttributeView<'document> {
+        pub(crate) fn get(self, key: &Semantic) -> Option<Index> {
+            match key {
+                Semantic::Positions => self.fixed.positions,
+                Semantic::Normals => self.fixed.normals,
+                Semantic::Tangents => self.fixed.tangents,
+                _ => self
+                    .entries
+                    .binary_search_by(|entry| entry.0.cmp(key))
+                    .ok()
+                    .map(|index| self.entries[index].1),
+            }
+        }
+
+        pub(crate) fn len(self) -> usize {
+            self.entries.len()
+                + usize::from(self.fixed.positions.is_some())
+                + usize::from(self.fixed.normals.is_some())
+                + usize::from(self.fixed.tangents.is_some())
+        }
+
+        pub(crate) fn iter(self) -> impl Iterator<Item = (&'document Semantic, Index)> {
+            let custom_end = self
+                .entries
+                .partition_point(|entry| matches!(entry.0, Semantic::Custom(_)));
+            self.entries[..custom_end]
+                .iter()
+                .map(|entry| (&entry.0, entry.1))
+                .chain(
+                    self.fixed
+                        .positions
+                        .iter()
+                        .map(|index| (&Semantic::Positions, *index)),
+                )
+                .chain(
+                    self.fixed
+                        .normals
+                        .iter()
+                        .map(|index| (&Semantic::Normals, *index)),
+                )
+                .chain(
+                    self.fixed
+                        .tangents
+                        .iter()
+                        .map(|index| (&Semantic::Tangents, *index)),
+                )
+                .chain(
+                    self.entries[custom_end..]
+                        .iter()
+                        .map(|entry| (&entry.0, entry.1)),
+                )
         }
     }
     pub(crate) struct Mesh<'scope> {
@@ -319,7 +364,7 @@ pub(crate) mod mesh {
     }
     pub(crate) struct Primitive<'scope> {
         pub(crate) source_range: SourceRange,
-        pub(crate) attributes: Attributes<'scope>,
+        pub(crate) attributes: Attributes,
         pub(crate) indices: Option<Index>,
         pub(crate) material: Option<Index>,
         pub(crate) mode: Mode,

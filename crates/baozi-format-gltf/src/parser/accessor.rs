@@ -399,9 +399,9 @@ pub(super) fn validate_vertex_views(
         for primitive in &mesh.primitives {
             let attributes = {
                 ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                primitive.attributes.values()
+                root.attributes(&primitive.attributes)
             };
-            for &id in attributes {
+            for (_, id) in attributes.iter() {
                 visit(id, ctx)?;
             }
             for target in primitive.targets.iter().flatten() {

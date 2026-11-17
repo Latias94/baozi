@@ -1692,7 +1692,8 @@ fn validate_primitive_contract(
     material_count: usize,
 ) -> Result<PrimitiveContract> {
     let primitive = json_primitive(ctx, gltf, mesh_index, primitive_index)?;
-    let attribute_stream_count = primitive.attributes.len();
+    let attributes = gltf.tables().attributes(&primitive.attributes);
+    let attribute_stream_count = attributes.len();
     {
         let argument_0 = ctx.limits().max_vertex_attribute_streams_per_mesh;
         enforce_usize_limit(
@@ -1707,8 +1708,7 @@ fn validate_primitive_contract(
         primitive_index,
     };
     let mode = primitive.mode;
-    let position_index = primitive
-        .attributes
+    let position_index = attributes
         .get(&json::mesh::Semantic::Positions)
         .ok_or_else(|| {
             ContentError::parse(
@@ -1728,7 +1728,7 @@ fn validate_primitive_contract(
         MeshAttributeUse::Base(Semantic::Positions),
     )?
     .count;
-    for (semantic, accessor) in &primitive.attributes {
+    for (semantic, accessor) in attributes.iter() {
         let label = match semantic {
             json::mesh::Semantic::Positions => continue,
             json::mesh::Semantic::Normals => "NORMAL",
@@ -1757,7 +1757,7 @@ fn validate_primitive_contract(
             ));
         }
     }
-    let influences = influences::preflight(ctx, primitive, position_count, owner)?;
+    let influences = influences::preflight(ctx, attributes, position_count, owner)?;
 
     let index_count = if let Some(index_accessor) = primitive.indices {
         Some(
@@ -2653,25 +2653,28 @@ fn validate_selected_primitive_semantics(
     ctx: &mut ParseContext<'_, '_>,
     mesh_index: usize,
     primitive_index: usize,
-    primitive: &json::mesh::Primitive<'_>,
+    attributes: json::mesh::AttributeView<'_>,
 ) -> Result<()> {
     let mut next_texcoord = 0_u64;
     let mut next_color = 0_u64;
-    for batch in primitive.attributes.0.chunks(GEOMETRY_POLL_INTERVAL) {
-        ctx.charge(ImportWorkClass::WorkUnits, to_u64(batch.len()))?;
-        for (semantic, _) in batch {
-            let (set, next, label) = match semantic {
-                Semantic::TexCoords(set) => (*set, &mut next_texcoord, "TEXCOORD"),
-                Semantic::Colors(set) => (*set, &mut next_color, "COLOR"),
-                _ => continue,
-            };
-            if u64::from(set) != *next {
-                return Err(gltf_parse_error(format_args!(
-                    "glTF mesh {mesh_index} primitive {primitive_index} has non-contiguous {label} sets"
-                )));
-            }
-            *next += 1;
+    for (ordinal, (semantic, _)) in attributes.iter().enumerate() {
+        if ordinal.is_multiple_of(GEOMETRY_POLL_INTERVAL) {
+            ctx.charge(
+                ImportWorkClass::WorkUnits,
+                to_u64((attributes.len() - ordinal).min(GEOMETRY_POLL_INTERVAL)),
+            )?;
         }
+        let (set, next, label) = match semantic {
+            Semantic::TexCoords(set) => (*set, &mut next_texcoord, "TEXCOORD"),
+            Semantic::Colors(set) => (*set, &mut next_color, "COLOR"),
+            _ => continue,
+        };
+        if u64::from(set) != *next {
+            return Err(gltf_parse_error(format_args!(
+                "glTF mesh {mesh_index} primitive {primitive_index} has non-contiguous {label} sets"
+            )));
+        }
+        *next += 1;
     }
     Ok(())
 }
@@ -2786,11 +2789,11 @@ fn mark_mesh(
     for (primitive_index, primitive) in mesh.primitives.iter().enumerate() {
         let attributes = {
             ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            primitive.attributes.values()
+            root.attributes(&primitive.attributes)
         };
         poll_parser_loop(ctx, primitive_index)?;
-        validate_selected_primitive_semantics(ctx, mesh_index, primitive_index, primitive)?;
-        for accessor in attributes {
+        validate_selected_primitive_semantics(ctx, mesh_index, primitive_index, attributes)?;
+        for (_, accessor) in attributes.iter() {
             mark_accessor(ctx, root, closure, accessor.value())?;
         }
         if let Some(indices) = primitive.indices {

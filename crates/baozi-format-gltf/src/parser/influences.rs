@@ -35,7 +35,7 @@ struct InfluenceWeights {
 
 pub(super) fn preflight(
     ctx: &mut ParseContext<'_, '_>,
-    primitive: &json::mesh::Primitive<'_>,
+    attributes: json::mesh::AttributeView<'_>,
     vertex_count: usize,
     owner: AccessorOwner,
 ) -> Result<InfluenceContract> {
@@ -44,7 +44,7 @@ pub(super) fn preflight(
     let mut joints = 0u32;
     let mut weights = 0u32;
 
-    for semantic in primitive.attributes.keys() {
+    for (semantic, _) in attributes.iter() {
         let semantic = {
             ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
             semantic

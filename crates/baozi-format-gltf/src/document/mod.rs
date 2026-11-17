@@ -400,10 +400,14 @@ impl<'a> Primitive<'a> {
         &self.doc.tables.meshes[self.mesh].primitives[self.index]
     }
     pub(crate) fn get(&self, semantic: &Semantic) -> Option<Accessor<'a>> {
-        self.row().attributes.get(semantic).map(|id| Accessor {
-            doc: self.doc,
-            index: id.value(),
-        })
+        self.doc
+            .tables
+            .attributes(&self.row().attributes)
+            .get(semantic)
+            .map(|id| Accessor {
+                doc: self.doc,
+                index: id.value(),
+            })
     }
     pub(crate) fn indices(&self) -> Option<Accessor<'a>> {
         self.row().indices.map(|id| Accessor {
@@ -411,19 +415,20 @@ impl<'a> Primitive<'a> {
             index: id.value(),
         })
     }
-    pub(crate) fn attributes(
-        &self,
-    ) -> impl ExactSizeIterator<Item = (Semantic, Accessor<'a>)> + 'a {
+    pub(crate) fn attributes(&self) -> impl Iterator<Item = (Semantic, Accessor<'a>)> + 'a {
         let doc = self.doc;
-        self.row().attributes.iter().map(move |(semantic, id)| {
-            (
-                semantic.clone(),
-                Accessor {
-                    doc,
-                    index: id.value(),
-                },
-            )
-        })
+        doc.tables
+            .attributes(&self.row().attributes)
+            .iter()
+            .map(move |(semantic, id)| {
+                (
+                    semantic.clone(),
+                    Accessor {
+                        doc,
+                        index: id.value(),
+                    },
+                )
+            })
     }
 }
 impl<'a> Buffer<'a> {

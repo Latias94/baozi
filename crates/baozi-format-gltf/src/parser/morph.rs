@@ -204,7 +204,9 @@ pub(super) fn preflight<'scope>(
                     let Some(accessor) = accessor else { continue };
                     let has_base = {
                         ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                        primitive.attributes.contains_key(&semantic)
+                        root.attributes(&primitive.attributes)
+                            .get(&semantic)
+                            .is_some()
                     };
                     if !has_base {
                         return Err(gltf_parse_error(format_args!(

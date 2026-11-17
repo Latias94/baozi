@@ -86,6 +86,124 @@ fn nine_contiguous_texcoord_and_color_sets_preserve_every_descriptor() -> TestRe
 }
 
 #[test]
+fn reordered_attributes_keep_numeric_order_and_primitive_ownership() -> TestResult<()> {
+    let names = ["TEXCOORD", "COLOR"]
+        .into_iter()
+        .flat_map(|prefix| (0..=10).map(move |index| format!("{prefix}_{index}")))
+        .chain(["_z".to_owned(), "_A".to_owned()]);
+    let (mut document, mut binary) = fixture(names);
+    for (semantic, values, dimensions) in [
+        ("NORMAL", [0.0_f32, 0.0, 1.0].as_slice(), "VEC3"),
+        ("TANGENT", [1.0_f32, 0.0, 0.0, 1.0].as_slice(), "VEC4"),
+    ] {
+        let offset = binary.len();
+        for _ in 0..3 {
+            binary.extend(values.iter().copied().flat_map(f32::to_le_bytes));
+        }
+        let views = document["bufferViews"].as_array_mut().unwrap();
+        let view = views.len();
+        views.push(json!({
+            "buffer":0, "byteOffset":offset, "byteLength":binary.len()-offset
+        }));
+        let accessors = document["accessors"].as_array_mut().unwrap();
+        let accessor = accessors.len();
+        accessors.push(json!({
+            "bufferView":view, "componentType":5126, "count":3, "type":dimensions
+        }));
+        document["meshes"][0]["primitives"][0]["attributes"][semantic] = json!(accessor);
+    }
+    document["buffers"][0]["byteLength"] = json!(binary.len());
+    document["meshes"][0]["primitives"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"attributes":{"POSITION":0}}),
+            json!({"attributes":{"_ONLY":1,"POSITION":0}}),
+        ]);
+    document["meshes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"primitives":[{"attributes":{"COLOR_0":2,"POSITION":0}}]}));
+    document["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"mesh":1}));
+    document["scenes"][0]["nodes"] = json!([0, 1]);
+    let (report, diagnostics) = import_assets(
+        SOURCE,
+        [(SOURCE, serde_json::to_vec(&document)?), (BUFFER, binary)],
+        sidecar_options(),
+    )?;
+    assert!(diagnostics.is_empty());
+    let meshes = report.scene().meshes().collect::<Vec<_>>();
+    assert_eq!(meshes.len(), 2);
+    let primitives = meshes[0].primitives().collect::<Vec<_>>();
+    assert_eq!(primitives.len(), 3);
+    let expected = [
+        AttributeSemanticRef::Position,
+        AttributeSemanticRef::Normal,
+        AttributeSemanticRef::Tangent,
+    ]
+    .into_iter()
+    .chain((0..=10).map(AttributeSemanticRef::Texcoord))
+    .chain((0..=10).map(AttributeSemanticRef::Color))
+    .chain([
+        AttributeSemanticRef::Custom("gltf:_A"),
+        AttributeSemanticRef::Custom("gltf:_z"),
+    ])
+    .collect::<Vec<_>>();
+    assert_eq!(
+        primitives[0]
+            .attributes()
+            .map(|value| value.semantic())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(
+        primitives[1]
+            .attributes()
+            .map(|value| value.semantic())
+            .collect::<Vec<_>>(),
+        [AttributeSemanticRef::Position]
+    );
+    assert_eq!(
+        primitives[2]
+            .attributes()
+            .map(|value| value.semantic())
+            .collect::<Vec<_>>(),
+        [
+            AttributeSemanticRef::Position,
+            AttributeSemanticRef::Custom("gltf:_ONLY")
+        ]
+    );
+    assert_eq!(
+        meshes[1]
+            .primitives()
+            .next()
+            .unwrap()
+            .attributes()
+            .map(|value| value.semantic())
+            .collect::<Vec<_>>(),
+        [
+            AttributeSemanticRef::Position,
+            AttributeSemanticRef::Color(0)
+        ]
+    );
+    for attribute in primitives[0].attributes() {
+        let expected = match attribute.semantic() {
+            AttributeSemanticRef::Position => &[1.0, 0.0, 0.0][..],
+            AttributeSemanticRef::Normal => &[0.0, 0.0, 1.0],
+            AttributeSemanticRef::Tangent => &[1.0, 0.0, 0.0, 1.0],
+            AttributeSemanticRef::Color(_) => &[0.5, 0.75, 1.0, 1.0],
+            AttributeSemanticRef::Texcoord(_) | AttributeSemanticRef::Custom(_) => &[0.5, 0.75],
+            semantic => panic!("unexpected semantic {semantic:?}"),
+        };
+        assert_eq!(attribute.element(1), Some(AttributeElement::F32(expected)));
+    }
+    Ok(())
+}
+
+#[test]
 fn gaps_invalid_spelling_and_huge_sparse_indices_fail_before_dependency_io() -> TestResult<()> {
     for prefix in ["TEXCOORD", "COLOR", "JOINTS", "WEIGHTS"] {
         for suffix in [

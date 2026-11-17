@@ -18,7 +18,7 @@ const CANCEL_AFTER: usize = 257;
 const MAX_FURTHER_ROWS: usize = 256;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReviewedSite {
-    SemanticPair,
+    AttributeComparison,
     ExtensionPair,
     ResourceSource,
 }
@@ -80,8 +80,8 @@ fn reviewed_completion(site: ReviewedSite, completed: usize) {
     }
 }
 
-pub(crate) fn semantic_pair_completed(completed: usize) {
-    reviewed_completion(ReviewedSite::SemanticPair, completed);
+pub(crate) fn attribute_comparison_completed(completed: usize) {
+    reviewed_completion(ReviewedSite::AttributeComparison, completed);
 }
 
 pub(crate) fn extension_pair_completed(completed: usize) {
@@ -113,14 +113,14 @@ fn assert_format_code(failure: &ImportFailure, code: crate::GltfFailureCode) {
     assert_eq!(actual.code(), code.as_str());
 }
 
-fn wide_schema(duplicate: bool) -> serde_json::Value {
+fn wide_schema(noncanonical_suffix: bool) -> serde_json::Value {
     let mut attributes = serde_json::Map::new();
     attributes.insert("POSITION".into(), json!(0));
     for set in 0..512 {
         attributes.insert(format!("JOINTS_{set}"), json!(1));
         attributes.insert(format!("WEIGHTS_{set}"), json!(2));
     }
-    if duplicate {
+    if noncanonical_suffix {
         attributes.insert("WEIGHTS_0511".into(), json!(2));
     }
     // The mesh is unselected: global schema checks must still visit its full width.
@@ -136,31 +136,31 @@ fn wide_schema(duplicate: bool) -> serde_json::Value {
 }
 
 #[test]
-fn wide_unselected_attribute_schema_has_bounded_duplicate_checks() -> TestResult {
+fn wide_unselected_attribute_schema_has_bounded_ordering() -> TestResult {
     let plan = import_plan()?;
     let source = AssetPath::new("wide-schema.gltf")?;
     let bytes = serde_json::to_vec(&wide_schema(false))?;
     let baseline = plan.read_bytes(source.clone(), &bytes, ImportOperationControl::default())?;
     assert_eq!(baseline.scene().mesh_count(), 0);
     let token = CancellationToken::new();
-    let probe = ReviewedProbeGuard::new(ReviewedSite::SemanticPair, token.clone());
+    let probe = ReviewedProbeGuard::new(ReviewedSite::AttributeComparison, token.clone());
     let failure = plan
         .read_bytes(
             source.clone(),
             &bytes,
             ImportOperationControl::default().with_cancellation(token),
         )
-        .expect_err("the actual semantic-pair comparison raises cancellation")
+        .expect_err("an actual variable attribute comparison raises cancellation")
         .into_operation_failure()
         .expect("ordinary operation failure");
     let probe = probe.finish();
     assert_review_signal(&failure);
     assert!((1..=baozi_import::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS + 1).contains(&probe.completed));
     assert!(probe.completed < 1024);
-    let duplicate = serde_json::to_vec(&wide_schema(true))?;
+    let invalid = serde_json::to_vec(&wide_schema(true))?;
     let failure = plan
-        .read_bytes(source, &duplicate, ImportOperationControl::default())
-        .expect_err("the late alias is a duplicate semantic")
+        .read_bytes(source, &invalid, ImportOperationControl::default())
+        .expect_err("the late suffix has a noncanonical spelling")
         .into_operation_failure()
         .expect("ordinary format failure");
     assert_format_code(&failure, crate::GltfFailureCode::InvalidDocument);

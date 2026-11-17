@@ -366,6 +366,49 @@ fn escaped_and_literal_object_keys_share_one_duplicate_identity_in_glb() -> Test
 }
 
 #[test]
+fn attribute_slots_and_variable_entries_keep_json_duplicate_identity() -> TestResult<()> {
+    for (attributes, duplicate) in [
+        (
+            r#"{"POSITION":0,"NORMAL":1,"POSI\u0054ION":2}"#,
+            r#""POSI\u0054ION""#,
+        ),
+        (
+            r#"{"POSITION":0,"_DATA":1,"NORMAL":2,"\u005fDATA":3}"#,
+            r#""\u005fDATA""#,
+        ),
+        (
+            r#"{"POSITION":0,"TEXCOORD_0":1,"NORMAL":2,"TEXCOORD_\u0030":3}"#,
+            r#""TEXCOORD_\u0030""#,
+        ),
+    ] {
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"meshes":[{{"primitives":[{{"attributes":{attributes}}}]}}]}}"#
+        );
+        let relative_offset = json.find(duplicate).expect("escaped duplicate key");
+        for (source, document, raw_base) in [
+            ("attribute-duplicate.gltf", json.as_bytes().to_vec(), 0),
+            (
+                "attribute-duplicate.glb",
+                glb_with_json(json.as_bytes()),
+                20,
+            ),
+        ] {
+            let (result, diagnostics) =
+                import_assets_result(source, [(source, document)], GltfTestOptions::memory())?;
+            let failure = expected_error(result)?;
+            assert!(diagnostics.is_empty());
+            assert_format_range(
+                &failure,
+                "json-object-key",
+                raw_base + relative_offset,
+                duplicate.len(),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn strict_json_failures_retain_the_offending_raw_range() -> TestResult<()> {
     let mut control_character = br#"{"asset":{"version":"2.0"},"x":"ab"#.to_vec();
     let control_offset = control_character.len();

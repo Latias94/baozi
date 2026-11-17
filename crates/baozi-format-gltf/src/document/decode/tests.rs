@@ -32,12 +32,9 @@ fn streamed_declarations_keep_exact_integers_defaults_and_borrowed_text() -> Tes
             assert_eq!(tables.nodes[0].scale, [1.; 3]);
             assert_eq!(tables.accessors[0].min.as_ref().unwrap().len, 0);
             let primitive = &tables.meshes[0].primitives[0];
-            assert_eq!(primitive.attributes.len(), 2);
-            assert!(
-                primitive
-                    .attributes
-                    .contains_key(&mesh::Semantic::Positions)
-            );
+            let attributes = tables.attributes(&primitive.attributes);
+            assert_eq!(attributes.len(), 2);
+            assert!(attributes.get(&mesh::Semantic::Positions).is_some());
             let range = tables.nodes[0].source_range.raw_range();
             assert_eq!(
                 &ctx.primary_bytes()[range.start as usize..range.end as usize],

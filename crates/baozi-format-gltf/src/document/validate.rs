@@ -88,7 +88,8 @@ pub(super) fn validate(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> 
                 ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
                 &mesh.primitives[primitive_index]
             };
-            for (semantic, &id) in &primitive.attributes {
+            let attributes = root.attributes(&primitive.attributes);
+            for (semantic, id) in attributes.iter() {
                 reference(id, root.accessors.len(), ctx)?;
                 require_quantization(
                     ctx,
@@ -104,8 +105,7 @@ pub(super) fn validate(ctx: &mut ParseContext<'_, '_>, root: &s::Tables<'_>) -> 
             if let Some(id) = primitive.material {
                 reference(id, root.materials.len(), ctx)?;
             }
-            let position = primitive
-                .attributes
+            let position = attributes
                 .get(&s::mesh::Semantic::Positions)
                 .ok_or_else(|| fail("glTF primitive requires POSITION", ctx))?;
             let accessor = &root.accessors[position.value()];
