@@ -35,7 +35,11 @@ Normal `4f9b9381` has zero qualifying gains/regressions in both reversed
 original32 comparisons. Both original110 rounds pass every oracle, retaining
 3/4 timing breaches and the same three repeated identities. Above 1.2x there
 are 45/43 paths, forty-three repeating. Five same-method RSS ratios range
-0.583–1.602, all below 3x. Actual packages follow the accepted commit. The
+0.583–1.602, all below 3x. Accepted `9ab19e50` owns actual package qualification:
+ten archives match 442 Rust members, twelve feature configurations execute,
+independent format eight and glTF eight/one skip pass. All 1,068 distinct
+ordinary/verification inputs match committed Git bytes. Both bounded cleanup
+plans are complete. The
 [current responsibility audit](../reviews/2026-11-17-current-responsibility-audit.md)
 records all seven domains' remaining unique duties and the absence of a new
 demonstrated major glTF declaration replacement. No principal speedup is

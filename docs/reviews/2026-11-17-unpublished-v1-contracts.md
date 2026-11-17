@@ -7,8 +7,9 @@ without a duplicate post-write traversal. These are interface and responsibility
 simplifications; neither version labels nor the earlier neutral timing result
 establish a principal performance repair.
 
-The source base is `1e94bbb1829de5e6285442230086fb2d63031f4c`, whose accepted
-runtime is `01e64d42`. Assimp remains 6.0.6 at
+Accepted runtime is `9ab19e50078ea60afb0964cf6c9b87e48381a9fb`, based on
+`1e94bbb1829de5e6285442230086fb2d63031f4c` / previous runtime `01e64d42`.
+Assimp remains 6.0.6 at
 `a79ff6bbce54d3e01186a918dc6374ed55317426`. The
 [v1 plan](../plans/2026-11-17-unpublished-v1-contracts-plan.md) records the user's
 explicit unpublished-contract decision; the
@@ -57,11 +58,11 @@ The [current responsibility audit](2026-11-17-current-responsibility-audit.md)
 identifies the selected profile rewrite as a complete shared cut.
 `ProfileStateRewrite::build_state` maps each metadata owner, checks the actual
 destination entity/attribute membership or unchanged source-table bound, then
-pushes the retained row. The subsequent traversal repeats those same predicates.
+pushes the retained row. The removed post-write traversal repeated those predicates.
 
-Remove `validate_selected_relations`, the private profile `relations` module,
-its sole invariant error and its three traversal-only tests. Fold the surviving
-staging into `construct_scene_edit`, returning the real `StoreRuntimeError`.
+The change removes `validate_selected_relations`, the private profile `relations`
+module, its sole invariant error and its three traversal-only tests. Surviving
+staging is folded into `construct_scene_edit`, returning the real `StoreRuntimeError`.
 The existing published-table helper checks actual entity/attribute/source
 membership without invoking a retired production API. Existing literal metadata,
 source JSON/F64, payload compaction, lifetime and failed-edit assertions remain.
@@ -151,9 +152,22 @@ or live ledger memory.
 | PLY F64 neighbors | 3.578125 | 4.265625 | 0.838828 |
 | STL1024 | 3.656250 | 2.687500 | 1.360465 |
 
-Actual package/archive qualification follows the accepted source commit; it is
-not inferred from workspace consumers. No new sanitizer campaign is claimed.
-The earlier 512-run sanitizer result belongs to `01e64d42`.
+Actual package qualification runs on clean accepted `9ab19e50`:
+`python3 scripts/check_packages.py --toolchain 1.95.0 --offline --gltf-conformance`.
+It exits zero. All twelve feature configurations build and execute from the
+staged registry, the independent external-format suite passes eight tests, and
+direct glTF conformance passes eight with one existing export-only skip.
+Opening all ten actual `.crate` archives verifies their exact complete Rust
+member sets and bytes against the checkout: **442 members**, with both retired
+modules absent. No workspace-only packageability inference is used.
+
+All **1,068 distinct ordinary/verification inputs** match their frozen bytes and
+actual Git blobs at the accepted commit. Original dirty-build metadata remains
+unchanged; `draft-v1-20261117-accepted-source-association.json` records the later
+exact commit association. Archive verification and actual consumer output are
+retained in the same prefix's package/verification receipts. There is no push,
+PR or package publication. No new sanitizer campaign is claimed; the earlier
+512-run sanitizer result belongs to `01e64d42`.
 
 Before the user's v1 correction, the uncommitted profile-only candidate
 `a792f6d1` completed two reversed original32 comparisons with zero qualifying

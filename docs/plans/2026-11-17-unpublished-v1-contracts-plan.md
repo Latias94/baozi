@@ -4,7 +4,7 @@ type: refactor
 date: 2026-11-17
 parent: docs/plans/2026-11-10-1234-refactor-format-depth-extension-plan.md
 baseline: 1e94bbb1829de5e6285442230086fb2d63031f4c
-status: implementation_verified
+status: complete
 ---
 
 # One current draft contract
@@ -58,6 +58,10 @@ isolation is restored. Both reversed original32 comparisons retain zero
 qualifying gains/regressions. Both full110 rounds pass every oracle; timing
 still has 3/4 paths above 3x with three repeating. Five same-method RSS cases
 pass 3x. The [report](../reviews/2026-11-17-unpublished-v1-contracts.md) preserves
-all absolute values. Actual archive consumers remain to run after the accepted
-commit. No old-version decoder, alias or migration path is introduced; historical
-measurement data retains its actual identity.
+all absolute values. Accepted `9ab19e50` passes actual archive consumers:
+ten archives match all 442 Rust members, twelve feature configurations execute,
+the independent format passes eight tests and glTF passes eight/one skip.
+All 1,068 distinct ordinary/verification inputs match accepted Git bytes.
+This bounded v1 cleanup is complete. No old-version decoder, alias or migration
+path is introduced; historical measurement data retains its actual identity.
+The parent timing goal remains active and unmet.

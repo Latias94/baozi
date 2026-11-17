@@ -4,7 +4,7 @@ type: refactor
 date: 2026-11-17
 parent: docs/plans/2026-11-10-1234-refactor-format-depth-extension-plan.md
 baseline: 1e94bbb1829de5e6285442230086fb2d63031f4c
-status: implementation_verified
+status: complete
 ---
 
 # Receiving-owned profile membership
@@ -60,6 +60,9 @@ and zero qualifying regressions. All original oracles pass both complete110
 rounds, with 3/4 paths above 3x and three repeated identities; all five
 same-method RSS ratios are below 3x. The
 [current report](../reviews/2026-11-17-unpublished-v1-contracts.md) retains
-absolute values and scope. Actual package qualification follows the accepted
-commit. This bounded deletion establishes no principal performance repair and
+absolute values and scope. Accepted `9ab19e50` also passes actual packaged
+consumers: ten archives match 442 Rust members, twelve feature configurations
+execute, the independent format passes eight tests and glTF passes eight/one
+skip. All 1,068 distinct build/check inputs match committed Git bytes. This
+bounded deletion is complete, establishes no principal performance repair and
 does not close the parent timing goal.
