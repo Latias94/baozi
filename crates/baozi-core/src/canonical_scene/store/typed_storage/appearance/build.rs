@@ -2,7 +2,6 @@
 
 use baozi_operation::{CapacityPlan, StorePlanError};
 
-use crate::appearance::{validate_material_semantics, validate_texture_binding_semantics};
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::typed_storage::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
@@ -238,19 +237,13 @@ impl AppearanceConstruction<'_> {
                 &mut control,
             )?;
         }
-        for (binding_index, binding) in self.input.bindings().iter().enumerate() {
+        for binding in self.input.bindings() {
             write_row(
                 &mut storage.bindings,
                 capacities[BINDINGS],
                 &mut control,
                 || {
                     let semantics = binding.semantics();
-                    validate_texture_binding_semantics(semantics).map_err(|source| {
-                        AppearanceAuthoringSemanticError::InvalidBindingSemantics {
-                            binding: binding_index,
-                            source,
-                        }
-                    })?;
                     let key = match semantics.source_key() {
                         None => Presence::Absent,
                         Some(key) => Presence::Present(key.as_str()),
@@ -277,12 +270,6 @@ impl AppearanceConstruction<'_> {
                 &mut control,
                 || {
                     let semantics = material.semantics();
-                    validate_material_semantics(semantics).map_err(|source| {
-                        AppearanceAuthoringSemanticError::InvalidMaterialSemantics {
-                            material: material_index,
-                            source,
-                        }
-                    })?;
                     if let Presence::Present(name) = material.name() {
                         // The shared lexical validator checks the byte maximum before scanning.
                         validate_entity_name_str(name).map_err(|source| {

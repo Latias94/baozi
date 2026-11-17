@@ -1097,9 +1097,12 @@ fn with_gltf_capability_input<R>(
         ),
     ];
     let bindings = [
-        MaterialBindingAuthoring::new(TextureLocalId::new(0), binding_semantics[0]),
-        MaterialBindingAuthoring::new(TextureLocalId::new(2), binding_semantics[1]),
-        MaterialBindingAuthoring::new(TextureLocalId::new(1), binding_semantics[2]),
+        MaterialBindingAuthoring::try_from_semantics(TextureLocalId::new(0), binding_semantics[0])
+            .unwrap(),
+        MaterialBindingAuthoring::try_from_semantics(TextureLocalId::new(2), binding_semantics[1])
+            .unwrap(),
+        MaterialBindingAuthoring::try_from_semantics(TextureLocalId::new(1), binding_semantics[2])
+            .unwrap(),
     ];
     let material_semantics_mutated = mutation == GltfCapabilityMutation::MaterialSemantics;
     let shading_model = if material_semantics_mutated {
@@ -1148,8 +1151,10 @@ fn with_gltf_capability_input<R>(
         factors,
     );
     let materials = [
-        MaterialAuthoring::new(AuthoringRange::new(0, 2), material_semantics),
-        MaterialAuthoring::new(AuthoringRange::new(2, 1), material_semantics),
+        MaterialAuthoring::try_from_semantics(AuthoringRange::new(0, 2), material_semantics)
+            .unwrap(),
+        MaterialAuthoring::try_from_semantics(AuthoringRange::new(2, 1), material_semantics)
+            .unwrap(),
     ];
     let appearance =
         AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials);

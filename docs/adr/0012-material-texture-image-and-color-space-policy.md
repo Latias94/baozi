@@ -136,9 +136,13 @@ metallic, roughness, occlusion, mask, height, and displacement bindings are data
 transfer, or encoding metadata records what bytes claim; it does not replace the binding's usage
 interpretation.
 
-Canonical v1 role semantics are explicit. Central Scene validation checks the declared role,
-color/data interpretation, channel mapping and lane count, factor, strength, and unit without
-decoding an encoded `Image`. Samples are decode/evaluation-time values taken after channel mapping
+Canonical v1 role semantics are explicit. Checked material and binding authoring constructors
+establish required factor groups, declared role, color/data interpretation, channel mapping,
+lane count and strength before those immutable values enter Scene construction. The initial
+writer retains that invariant without repeating the same semantic checks; it still validates
+names and writes actual bounded rows/text. Destination relations establish resource references,
+binding ownership and conflicting material authority without decoding an encoded `Image`.
+Samples are decode/evaluation-time values taken after channel mapping
 and any declared color transfer. The decoder/evaluator rejects non-finite or role-incompatible
 sample values with a typed decode/evaluation failure rather than clamping them; import success does
 not claim that encoded samples were decoded or validated.

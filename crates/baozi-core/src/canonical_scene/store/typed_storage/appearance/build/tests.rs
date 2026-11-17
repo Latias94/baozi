@@ -201,7 +201,7 @@ fn with_fixture<T>(action: impl FnOnce(&AppearanceConstruction<'_>) -> T) -> T {
     let keys = [Some(&base_key), None, Some(&spec_key), Some(&base_key)];
     let strengths = [0.75, -2.0, -0.0, -0.0];
     let bindings: [_; 4] = std::array::from_fn(|index| {
-        MaterialBindingAuthoring::new(
+        MaterialBindingAuthoring::try_from_semantics(
             TextureLocalId::new([0, 1, 2, 0][index]),
             TextureBindingSemantics::new(
                 roles[index],
@@ -218,6 +218,7 @@ fn with_fixture<T>(action: impl FnOnce(&AppearanceConstruction<'_>) -> T) -> T {
                 keys[index],
             ),
         )
+        .unwrap()
     });
     let full = full_factors();
     let legacy_only = MaterialFactors::empty().with_legacy(full.legacy());
@@ -254,7 +255,7 @@ fn with_fixture<T>(action: impl FnOnce(&AppearanceConstruction<'_>) -> T) -> T {
         None,
     ];
     let materials: [_; 5] = std::array::from_fn(|index| {
-        let mut material = MaterialAuthoring::new(
+        let mut material = MaterialAuthoring::try_from_semantics(
             [
                 AuthoringRange::new(0, 2),
                 AuthoringRange::new(2, 0),
@@ -263,7 +264,8 @@ fn with_fixture<T>(action: impl FnOnce(&AppearanceConstruction<'_>) -> T) -> T {
                 AuthoringRange::new(4, 0),
             ][index],
             MaterialSemantics::new(shadings[index], alphas[index], index == 0, factors[index]),
-        );
+        )
+        .unwrap();
         if let Some(name) = names[index] {
             material = material.with_name(name);
         }
@@ -751,7 +753,7 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
 
 #[test]
 fn absent_and_empty_names_still_require_payload_descriptor_actions_without_allocating() {
-    let material = MaterialAuthoring::new(
+    let material = MaterialAuthoring::try_from_semantics(
         AuthoringRange::new(0, 0),
         MaterialSemantics::new(
             ShadingModel::Unspecified,
@@ -759,7 +761,8 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
             false,
             MaterialFactors::empty(),
         ),
-    );
+    )
+    .unwrap();
     let materials = [material, material.with_name(""), material];
     let batch = AppearanceConstruction::measure(
         AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),

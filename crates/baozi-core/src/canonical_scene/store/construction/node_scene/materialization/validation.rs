@@ -632,18 +632,6 @@ pub(super) fn appearance_validation_error(
             texture: *texture,
             texture_count: *texture_count,
         },
-        Source::InvalidBindingSemantics { binding, source } => {
-            SceneValidationError::InvalidBindingSemantics {
-                binding: *binding,
-                source: appearance_rule(source),
-            }
-        }
-        Source::InvalidMaterialSemantics { material, source } => {
-            SceneValidationError::InvalidMaterialSemantics {
-                material: *material,
-                source: appearance_rule(source),
-            }
-        }
         Source::InvalidMaterialName { material, source } => {
             SceneValidationError::InvalidMaterialName {
                 material: *material,

@@ -60,10 +60,11 @@ fn material_factor_presence_and_strength_have_independent_complete_snapshot_fram
     ];
     let mut digests = Vec::new();
     for (factors, presence, strength, negative_zero_slot) in cases {
-        let materials = [MaterialAuthoring::new(
+        let materials = [MaterialAuthoring::try_from_semantics(
             AuthoringRange::new(0, 0),
             MaterialSemantics::new(ShadingModel::Unlit, AlphaMode::Opaque, false, factors),
-        )];
+        )
+        .unwrap()];
         let parts = build_scene_with_appearance_and_geometry(
             &[],
             &[],
@@ -168,7 +169,7 @@ fn height_snapshot_encodes_its_own_role_and_exact_strength_bits() {
         ImageLocalId::new(0),
         SamplerLocalId::new(0),
     )];
-    let materials = [MaterialAuthoring::new(
+    let materials = [MaterialAuthoring::try_from_semantics(
         AuthoringRange::new(0, 1),
         MaterialSemantics::new(
             ShadingModel::Unlit,
@@ -176,7 +177,8 @@ fn height_snapshot_encodes_its_own_role_and_exact_strength_bits() {
             false,
             MaterialFactors::empty(),
         ),
-    )];
+    )
+    .unwrap()];
     let mut digests = Vec::new();
     for strength in [0.0_f32, -0.0] {
         let bindings = [MaterialBindingAuthoring::try_from_parts(
@@ -745,7 +747,7 @@ fn material_assignment_public_reads_and_snapshot_preserve_source_presence() {
             AuthoringRange::new(0, 1),
         )];
         let meshes = [GeometryLogicalMeshAuthoring::new(AuthoringRange::new(0, 1))];
-        let materials = [MaterialAuthoring::new(
+        let materials = [MaterialAuthoring::try_from_semantics(
             AuthoringRange::new(0, 0),
             MaterialSemantics::new(
                 ShadingModel::Unlit,
@@ -753,7 +755,8 @@ fn material_assignment_public_reads_and_snapshot_preserve_source_presence() {
                 false,
                 MaterialFactors::empty(),
             ),
-        )];
+        )
+        .unwrap()];
         build_scene_with_appearance_and_geometry(
             &[],
             &[],

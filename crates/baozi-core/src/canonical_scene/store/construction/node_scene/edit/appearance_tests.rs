@@ -80,7 +80,7 @@ fn source_appearance_geometry(nonzero: bool, with_geometry: bool) -> NodeSceneSu
         (TextureRole::Displacement, 0.0),
     ]
     .map(|(role, strength)| {
-        MaterialBindingAuthoring::new(
+        MaterialBindingAuthoring::try_from_semantics(
             TextureLocalId::new(0),
             TextureBindingSemantics::new(
                 role,
@@ -97,6 +97,7 @@ fn source_appearance_geometry(nonzero: bool, with_geometry: bool) -> NodeSceneSu
                 None,
             ),
         )
+        .unwrap()
     });
     let materials = std::array::from_fn::<_, 3, _>(|index| {
         let thickness = if index == 0 && nonzero { 4.0 } else { -0.0 };
@@ -105,10 +106,11 @@ fn source_appearance_geometry(nonzero: bool, with_geometry: bool) -> NodeSceneSu
             .with_transmission(Some(TransmissionFactors::try_new(0.0).unwrap()))
             .with_thickness(Some(ThicknessFactors::try_new(thickness).unwrap()))
             .with_sheen(Some(SheenFactors::try_new(Vec3::ZERO, 0.0).unwrap()));
-        MaterialAuthoring::new(
+        MaterialAuthoring::try_from_semantics(
             AuthoringRange::new(index as u32, 1),
             MaterialSemantics::new(ShadingModel::Unlit, AlphaMode::Opaque, false, factors),
         )
+        .unwrap()
         .with_name(["length", "normal", "zero"][index])
     });
     let appearance =

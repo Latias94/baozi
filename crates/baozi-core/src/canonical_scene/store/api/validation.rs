@@ -576,18 +576,6 @@ pub enum SceneValidationError {
         texture: u32,
         texture_count: u32,
     },
-    #[error("binding {binding} has invalid canonical usage semantics: {source}")]
-    InvalidBindingSemantics {
-        binding: usize,
-        #[source]
-        source: SceneAppearanceRule,
-    },
-    #[error("material {material} has invalid canonical material semantics: {source}")]
-    InvalidMaterialSemantics {
-        material: usize,
-        #[source]
-        source: SceneAppearanceRule,
-    },
     #[error("material {material} has an invalid entity name: {source}")]
     InvalidMaterialName {
         material: usize,
@@ -1123,8 +1111,6 @@ impl SceneValidationError {
             | Self::TextureImageOutOfRange { .. }
             | Self::TextureSamplerOutOfRange { .. }
             | Self::BindingTextureOutOfRange { .. }
-            | Self::InvalidBindingSemantics { .. }
-            | Self::InvalidMaterialSemantics { .. }
             | Self::InvalidMaterialName { .. }
             | Self::InvalidMaterialBindingSemantics { .. } => SceneValidationDomain::Appearance,
             Self::GeometryTableCardinality { .. }
@@ -1278,8 +1264,6 @@ impl SceneValidationError {
             Self::TextureSamplerOutOfRange { .. } => "appearance.texture-sampler-out-of-range",
             Self::BindingTextureOutOfRange { .. } => "appearance.binding-texture-out-of-range",
 
-            Self::InvalidBindingSemantics { .. } => "appearance.invalid-binding-semantics",
-            Self::InvalidMaterialSemantics { .. } => "appearance.invalid-material-semantics",
             Self::InvalidMaterialName { .. } => "appearance.invalid-material-name",
 
             Self::InvalidMaterialBindingSemantics { .. } => {

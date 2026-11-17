@@ -86,18 +86,6 @@ pub(in crate::canonical_scene::store) enum AppearanceAuthoringSemanticError {
         texture: u32,
         texture_count: u32,
     },
-    #[error("binding {binding} has invalid canonical usage semantics")]
-    InvalidBindingSemantics {
-        binding: usize,
-        #[source]
-        source: AppearanceBuildError,
-    },
-    #[error("material {material} has invalid canonical material semantics")]
-    InvalidMaterialSemantics {
-        material: usize,
-        #[source]
-        source: AppearanceBuildError,
-    },
     #[error("material {material} has an invalid entity name")]
     InvalidMaterialName {
         material: usize,

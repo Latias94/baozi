@@ -20,6 +20,23 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Current complete implementation — checked appearance construction, 2026-11-18:**
+The [completed invariant cut](../reviews/2026-11-18-checked-appearance-input.md)
+closes both material/binding construction entrances, migrates43 test-only unchecked
+calls and removes equivalent initial-writer checks plus two unreachable semantic
+error variants/projections. Names, actual rows/text and destination relations stay.
+Normal binary `ff80882c` passes workspace2,931/six skips,29docs, strict workspace,
+Assets145/one skip,Scene10,fuzz16/all bins and formatting. Ten actual archives match
+616 Rust members/ten README files; twelve configurations, independent-format8,
+glTF8/one skip and pinned Assimp10 F32/seven F64 controls pass. Scoped independent
+review reports zero confirmed findings. Both reversed original32 comparisons have
+zero stable gains/regressions; GLB32 nominal increases/IQRs remain explicit.
+Both original110 rounds pass all oracles, with40/44 above1.2,40 repeated and58
+faster in each. The same three major paths exceed3 in both. Five RSS ratios pass3,
+with GLB32 1.586 and STL1024 1.343. All605 runtime/1,070 qualification inputs match
+the tested source. This supersedes the prior runtime qualification on acceptance;
+the original timing goal and parent U9 remain open.
+
 **Subsequent bounded experiment — direct empty motion domains, 2026-11-18:**
 The [common seven-empty-input trial](../reviews/2026-11-18-empty-motion-tail.md)
 skips both zero-payload measure/capacity/build/settlement programs under the current

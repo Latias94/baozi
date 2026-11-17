@@ -130,6 +130,11 @@ the public parser interface.
   Formats construct no Store publication assembly, fallback, or terminal numerical product.
   A submission followed by error or panic is
   still a failed import; catching a terminal capability failure cannot restore success.
+- Construct materials and texture bindings through their `try_from_parts` methods. They
+  return the original typed `AppearanceBuildError` for incompatible factor groups or
+  role/color/channel/strength declarations. Those immutable semantic values need no
+  second check during initial storage writes. Material names, reference ranges and
+  cross-binding authority remain checked by their actual writer or destination relations.
 - For fixed byte blocks or bound Accessors, use `GeometryValueSource` with the attribute
   `f32_source`/`f64_source`/`u32_source`/`i32_source` constructors and
   `with_indices_source`. Core reads bounded scalar chunks synchronously during submission and

@@ -176,15 +176,15 @@ impl<'a> MaterialBindingAuthoring<'a> {
             blend,
             source_key,
         );
-        validate_texture_binding_semantics(semantics)?;
-        Ok(Self::new(texture, semantics))
+        Self::try_from_semantics(texture, semantics)
     }
 
-    pub(in crate::canonical_scene::store) const fn new(
+    pub(in crate::canonical_scene::store) fn try_from_semantics(
         texture: TextureLocalId,
         semantics: TextureBindingSemantics<'a>,
-    ) -> Self {
-        Self { texture, semantics }
+    ) -> Result<Self, AppearanceBuildError> {
+        validate_texture_binding_semantics(semantics)?;
+        Ok(Self { texture, semantics })
     }
 
     pub(in crate::canonical_scene::store) const fn texture(self) -> TextureLocalId {
@@ -216,19 +216,19 @@ impl<'a> MaterialAuthoring<'a> {
         factors: MaterialFactors,
     ) -> Result<Self, AppearanceBuildError> {
         let semantics = MaterialSemantics::new(shading_model, alpha_mode, double_sided, factors);
-        validate_material_semantics(semantics)?;
-        Ok(Self::new(bindings, semantics))
+        Self::try_from_semantics(bindings, semantics)
     }
 
-    pub(in crate::canonical_scene::store) const fn new(
+    pub(in crate::canonical_scene::store) fn try_from_semantics(
         bindings: AuthoringRange,
         semantics: MaterialSemantics,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, AppearanceBuildError> {
+        validate_material_semantics(semantics)?;
+        Ok(Self {
             bindings,
             semantics,
             name: Presence::Absent,
-        }
+        })
     }
 
     pub const fn with_name(mut self, name: &'a str) -> Self {

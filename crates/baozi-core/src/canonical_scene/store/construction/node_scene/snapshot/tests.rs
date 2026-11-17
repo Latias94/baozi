@@ -1389,10 +1389,11 @@ fn point_geometry_scene(positions: &[f32]) -> NodeSceneSuccessParts {
     let alpha_mode = AlphaMode::Opaque;
     let material_semantics =
         MaterialSemantics::new(shading_model, alpha_mode, false, MaterialFactors::empty());
-    let materials = [MaterialAuthoring::new(
-        AuthoringRange::new(0, 0),
-        material_semantics,
-    )];
+    let materials =
+        [
+            MaterialAuthoring::try_from_semantics(AuthoringRange::new(0, 0), material_semantics)
+                .unwrap(),
+        ];
     build_scene_with_appearance_and_geometry(
         &roots,
         &nodes,
@@ -1495,7 +1496,9 @@ fn named_point_geometry_scene_with_shading(
     let alpha_mode = AlphaMode::Opaque;
     let material_semantics =
         MaterialSemantics::new(shading_model, alpha_mode, false, MaterialFactors::empty());
-    let material = MaterialAuthoring::new(AuthoringRange::new(0, 0), material_semantics);
+    let material =
+        MaterialAuthoring::try_from_semantics(AuthoringRange::new(0, 0), material_semantics)
+            .unwrap();
     let materials = [match material_name {
         Some(name) => material.with_name(name),
         None => material,
@@ -1694,10 +1697,11 @@ fn all_attribute_payload_kinds_scene() -> NodeSceneSuccessParts {
     let alpha_mode = AlphaMode::Opaque;
     let material_semantics =
         MaterialSemantics::new(shading_model, alpha_mode, false, MaterialFactors::empty());
-    let materials = [MaterialAuthoring::new(
-        AuthoringRange::new(0, 0),
-        material_semantics,
-    )];
+    let materials =
+        [
+            MaterialAuthoring::try_from_semantics(AuthoringRange::new(0, 0), material_semantics)
+                .unwrap(),
+        ];
     build_scene_with_appearance_and_geometry(
         &roots,
         &nodes,

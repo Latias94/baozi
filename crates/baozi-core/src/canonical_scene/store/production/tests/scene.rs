@@ -197,14 +197,16 @@ fn scene_envelope_does_not_inspect_invalid_nested_appearance() {
     let alpha = AlphaMode::Opaque;
     let material_semantics =
         MaterialSemantics::new(shading, alpha, false, MaterialFactors::empty());
-    let bindings = [MaterialBindingAuthoring::new(
-        TextureLocalId::new(0),
-        binding_semantics,
-    )];
-    let materials = [MaterialAuthoring::new(
-        AuthoringRange::new(0, 1),
-        material_semantics,
-    )];
+    let bindings =
+        [
+            MaterialBindingAuthoring::try_from_semantics(TextureLocalId::new(0), binding_semantics)
+                .unwrap(),
+        ];
+    let materials =
+        [
+            MaterialAuthoring::try_from_semantics(AuthoringRange::new(0, 1), material_semantics)
+                .unwrap(),
+        ];
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
     let nodes = NodeAuthoringBatch::new(Presence::Absent, &[]);
     let appearance = AppearanceAuthoringBatch::new(&[], &[], &[], &bindings, &materials);
@@ -251,7 +253,7 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
             ROWS
         ];
     let bindings = vec![
-        MaterialBindingAuthoring::new(
+        MaterialBindingAuthoring::try_from_semantics(
             TextureLocalId::new(u32::MAX),
             TextureBindingSemantics::new(
                 TextureRole::BaseColor,
@@ -263,11 +265,12 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
                 TextureBlendOperation::Replace,
                 None,
             ),
-        );
+        )
+        .unwrap();
         ROWS
     ];
     let materials = vec![
-        MaterialAuthoring::new(
+        MaterialAuthoring::try_from_semantics(
             AuthoringRange::new(u32::MAX, u32::MAX),
             MaterialSemantics::new(
                 ShadingModel::Unlit,
@@ -275,7 +278,8 @@ fn large_typed_tables_validate_envelope_without_traversal_or_allocation() {
                 false,
                 MaterialFactors::empty()
             ),
-        );
+        )
+        .unwrap();
         ROWS
     ];
     let times = [f64::NAN];

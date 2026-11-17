@@ -15,8 +15,8 @@ use crate::appearance::{
     LegacyMaterialFactors, MaterialFactorGroup, MaterialFactors, MaterialSemantics,
     PbrMetallicRoughnessFactors, PbrSpecularGlossinessFactors, ShadingModel, SheenFactors,
     TextureBindingSemantics, TextureBlendOperation, TextureChannel, TextureChannelSwizzle,
-    TextureRole, TextureSourceKey, TextureStrength, TextureTransform, ThicknessFactors,
-    TransmissionFactors,
+    TextureRole, TextureSourceKey, TextureStrength, TextureStrengthRequirement, TextureTransform,
+    ThicknessFactors, TransmissionFactors,
 };
 use crate::canonical_scene::store::construction::node_scene::SceneConstructionRejection;
 use crate::canonical_scene::store::construction::node_scene::appearance::retain_appearance;
@@ -325,7 +325,7 @@ fn with_input<T>(
     ];
     let key = TextureSourceKey::try_new("src:α").unwrap();
     let bindings: [_; 3] = std::array::from_fn(|index| {
-        MaterialBindingAuthoring::new(
+        MaterialBindingAuthoring::try_from_semantics(
             TextureLocalId::new([0, 1, 0][index]),
             TextureBindingSemantics::new(
                 roles[index],
@@ -338,6 +338,7 @@ fn with_input<T>(
                 if index == 1 { None } else { Some(&key) },
             ),
         )
+        .unwrap()
     });
     let alphas = [
         AlphaMode::Opaque,
@@ -346,7 +347,7 @@ fn with_input<T>(
     ];
     let name = String::from("材");
     let materials = [
-        MaterialAuthoring::new(
+        MaterialAuthoring::try_from_semantics(
             AuthoringRange::new(0, 2),
             MaterialSemantics::new(
                 ShadingModel::Unlit,
@@ -355,8 +356,9 @@ fn with_input<T>(
                 MaterialFactors::empty(),
             ),
         )
+        .unwrap()
         .with_name(&name),
-        MaterialAuthoring::new(
+        MaterialAuthoring::try_from_semantics(
             AuthoringRange::new(2, 0),
             MaterialSemantics::new(
                 ShadingModel::Unlit,
@@ -365,8 +367,9 @@ fn with_input<T>(
                 MaterialFactors::empty(),
             ),
         )
+        .unwrap()
         .with_name(""),
-        MaterialAuthoring::new(
+        MaterialAuthoring::try_from_semantics(
             AuthoringRange::new(2, 1),
             MaterialSemantics::new(
                 ShadingModel::Unlit,
@@ -374,7 +377,8 @@ fn with_input<T>(
                 false,
                 MaterialFactors::empty(),
             ),
-        ),
+        )
+        .unwrap(),
     ];
     action(
         AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials),
@@ -608,10 +612,11 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
     ] {
         for alpha in [AlphaMode::Opaque, AlphaMode::mask(-0.0).unwrap()] {
             let cells = cells + u64::from(alpha.mask_cutoff().is_some());
-            let materials = [MaterialAuthoring::new(
+            let materials = [MaterialAuthoring::try_from_semantics(
                 AuthoringRange::new(0, 0),
                 MaterialSemantics::new(ShadingModel::Unlit, alpha, true, factors),
-            )];
+            )
+            .unwrap()];
             let input = AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials);
             let snapshots = ResourceSnapshotAuthoringTable::empty();
             let exact = SceneValidationLimits::default().with_max_payload_cells(cells);
@@ -1055,10 +1060,11 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
             (AuthoringRange::new(1, 0), false),
             (AuthoringRange::new(0, u32::MAX), true),
         ] {
-            let materials = [MaterialAuthoring::new(
-                range,
-                input.materials()[0].semantics(),
-            )];
+            let materials =
+                [
+                    MaterialAuthoring::try_from_semantics(range, input.materials()[0].semantics())
+                        .unwrap(),
+                ];
             let (rows, _) = write(
                 AppearanceAuthoringBatch::new(
                     input.images(),
@@ -1085,10 +1091,11 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
         for (offset, count) in [(1, 1), (3, 0)] {
             let materials = [
                 input.materials()[0],
-                MaterialAuthoring::new(
+                MaterialAuthoring::try_from_semantics(
                     AuthoringRange::new(offset, count),
                     input.materials()[1].semantics(),
-                ),
+                )
+                .unwrap(),
             ];
             let (rows, _) = write(
                 AppearanceAuthoringBatch::new(
@@ -1108,10 +1115,11 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
         // An ordered nonzero start plus MAX count must not wrap the checked end.
         let materials = [
             input.materials()[0],
-            MaterialAuthoring::new(
+            MaterialAuthoring::try_from_semantics(
                 AuthoringRange::new(2, u32::MAX),
                 input.materials()[1].semantics(),
-            ),
+            )
+            .unwrap(),
         ];
         let (rows, _) = write(
             AppearanceAuthoringBatch::new(
@@ -1159,8 +1167,16 @@ fn duplicate_roles_use_material_local_indices_and_stop_at_the_actual_duplicate()
     with_input(|input, snapshots| {
         let bindings = [input.bindings()[0]; 4];
         let materials = [
-            MaterialAuthoring::new(AuthoringRange::new(0, 1), input.materials()[0].semantics()),
-            MaterialAuthoring::new(AuthoringRange::new(1, 3), input.materials()[0].semantics()),
+            MaterialAuthoring::try_from_semantics(
+                AuthoringRange::new(0, 1),
+                input.materials()[0].semantics(),
+            )
+            .unwrap(),
+            MaterialAuthoring::try_from_semantics(
+                AuthoringRange::new(1, 3),
+                input.materials()[0].semantics(),
+            )
+            .unwrap(),
         ];
         let (rows, _) = write(
             AppearanceAuthoringBatch::new(
@@ -1221,7 +1237,7 @@ fn combined_metallic_roles_conflict_in_both_orders_regardless_of_descriptive_key
                     } else {
                         TextureChannelSwizzle::RED
                     };
-                    MaterialBindingAuthoring::new(
+                    MaterialBindingAuthoring::try_from_semantics(
                         TextureLocalId::new(0),
                         TextureBindingSemantics::new(
                             role,
@@ -1234,16 +1250,19 @@ fn combined_metallic_roles_conflict_in_both_orders_regardless_of_descriptive_key
                             Some(if index == 1 { &key_a } else { &key_b }),
                         ),
                     )
+                    .unwrap()
                 });
                 let materials = [
-                    MaterialAuthoring::new(
+                    MaterialAuthoring::try_from_semantics(
                         AuthoringRange::new(0, 1),
                         input.materials()[0].semantics(),
-                    ),
-                    MaterialAuthoring::new(
+                    )
+                    .unwrap(),
+                    MaterialAuthoring::try_from_semantics(
                         AuthoringRange::new(1, 2),
                         input.materials()[0].semantics(),
-                    ),
+                    )
+                    .unwrap(),
                 ];
                 let (rows, _) = write(
                     AppearanceAuthoringBatch::new(
@@ -1268,96 +1287,58 @@ fn combined_metallic_roles_conflict_in_both_orders_regardless_of_descriptive_key
 }
 
 #[test]
-fn each_binding_cross_field_error_is_rejected_at_its_actual_global_write_index() {
-    with_input(|input, snapshots| {
-        for case in 0..4 {
-            let key = TextureSourceKey::try_new("source:descriptive").unwrap();
-            let invalid = TextureBindingSemantics::new(
-                TextureRole::BaseColor,
-                u16::MAX,
-                if case == 1 {
-                    TextureChannelSwizzle::RED
-                } else {
-                    TextureChannelSwizzle::RGBA
-                },
-                if case == 0 {
-                    ColorInterpretation::Data
-                } else {
-                    ColorInterpretation::SrgbColor
-                },
-                TextureTransform::IDENTITY,
-                TextureStrength::try_new(if case == 2 { 2.0 } else { 1.0 }).unwrap(),
-                if case == 3 {
-                    TextureBlendOperation::Add
-                } else {
-                    TextureBlendOperation::Replace
-                },
-                Some(&key),
-            );
-            let bindings = [
-                input.bindings()[0],
-                MaterialBindingAuthoring::new(TextureLocalId::new(0), invalid),
-            ];
-            let materials = [MaterialAuthoring::new(
-                AuthoringRange::new(0, 2),
-                input.materials()[0].semantics(),
-            )];
-            let construction = AppearanceConstruction::measure(
-                AppearanceAuthoringBatch::new(
-                    input.images(),
-                    input.samplers(),
-                    input.textures(),
-                    &bindings,
-                    &materials,
-                ),
-                snapshots,
-                SceneValidationLimits::default(),
-                &mut TestControl::default(),
-            )
-            .expect("measurement must not grant or reject per-binding role semantics");
-            let mut control = WriteControl::default();
-            let result = construction.build_rows(&mut control);
-            match result {
-                Err(AppearanceStorageBuildError::Semantic(
-                    AppearanceAuthoringSemanticError::InvalidBindingSemantics {
-                        binding: 1,
-                        source,
-                    },
-                )) => match (case, source) {
-                    (
-                        0,
-                        AppearanceBuildError::IncompatibleColorInterpretation {
-                            role: TextureRole::BaseColor,
-                            ..
-                        },
-                    )
-                    | (
-                        1,
-                        AppearanceBuildError::IncompatibleChannelCount {
-                            role: TextureRole::BaseColor,
-                            ..
-                        },
-                    )
-                    | (
-                        2,
-                        AppearanceBuildError::IncompatibleStrength {
-                            role: TextureRole::BaseColor,
-                            ..
-                        },
-                    )
-                    | (
-                        3,
-                        AppearanceBuildError::BuiltInRoleRequiresReplace {
-                            role: TextureRole::BaseColor,
-                        },
-                    ) => {}
-                    other => panic!("wrong binding semantic cause: {other:?}"),
-                },
-                _ => panic!("binding error must remain a typed actual-write rejection"),
-            }
-            assert_eq!(control.completed, 2 + 1 + 2 + 2);
-        }
-    });
+fn each_binding_cross_field_error_is_rejected_at_construction() {
+    for (case, expected) in [
+        AppearanceBuildError::IncompatibleColorInterpretation {
+            role: TextureRole::BaseColor,
+            interpretation: ColorInterpretation::Data,
+        },
+        AppearanceBuildError::IncompatibleChannelCount {
+            role: TextureRole::BaseColor,
+            minimum: 3,
+            maximum: 4,
+            actual: 1,
+        },
+        AppearanceBuildError::IncompatibleStrength {
+            role: TextureRole::BaseColor,
+            requirement: TextureStrengthRequirement::UnitInterval,
+        },
+        AppearanceBuildError::BuiltInRoleRequiresReplace {
+            role: TextureRole::BaseColor,
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = TextureSourceKey::try_new("source:descriptive").unwrap();
+        let invalid = TextureBindingSemantics::new(
+            TextureRole::BaseColor,
+            u16::MAX,
+            if case == 1 {
+                TextureChannelSwizzle::RED
+            } else {
+                TextureChannelSwizzle::RGBA
+            },
+            if case == 0 {
+                ColorInterpretation::Data
+            } else {
+                ColorInterpretation::SrgbColor
+            },
+            TextureTransform::IDENTITY,
+            TextureStrength::try_new(if case == 2 { 2.0 } else { 1.0 }).unwrap(),
+            if case == 3 {
+                TextureBlendOperation::Add
+            } else {
+                TextureBlendOperation::Replace
+            },
+            Some(&key),
+        );
+        assert_eq!(
+            MaterialBindingAuthoring::try_from_semantics(TextureLocalId::new(0), invalid)
+                .unwrap_err(),
+            expected,
+        );
+    }
 }
 
 #[test]
@@ -1379,14 +1360,16 @@ fn actual_writes_preserve_complete_binding_closed_values_and_unbounded_uv_set_id
             TextureBlendOperation::Replace,
             None,
         );
-        let bindings = [MaterialBindingAuthoring::new(
-            TextureLocalId::new(0),
-            semantics,
-        )];
-        let materials = [MaterialAuthoring::new(
+        let bindings =
+            [
+                MaterialBindingAuthoring::try_from_semantics(TextureLocalId::new(0), semantics)
+                    .unwrap(),
+            ];
+        let materials = [MaterialAuthoring::try_from_semantics(
             AuthoringRange::new(0, 1),
             input.materials()[0].semantics(),
-        )];
+        )
+        .unwrap()];
         let (rows, _) = write(
             AppearanceAuthoringBatch::new(
                 input.images(),
@@ -1431,22 +1414,33 @@ fn actual_writes_preserve_complete_binding_closed_values_and_unbounded_uv_set_id
 }
 
 #[test]
-fn material_factor_requirements_and_name_errors_belong_to_original_material_writes() {
+fn material_factor_requirements_are_checked_at_construction() {
+    assert_eq!(
+        MaterialAuthoring::try_from_semantics(
+            AuthoringRange::new(2, 0),
+            MaterialSemantics::new(
+                ShadingModel::PbrMetallicRoughness,
+                AlphaMode::Opaque,
+                false,
+                MaterialFactors::empty(),
+            ),
+        )
+        .unwrap_err(),
+        AppearanceBuildError::MissingFactorGroup {
+            shading: ShadingModel::PbrMetallicRoughness,
+            required: MaterialFactorGroup::PbrMetallicRoughness,
+        },
+    );
+}
+
+#[test]
+fn material_name_errors_belong_to_original_material_writes() {
     with_input(|input, snapshots| {
         let exact_name = "名".repeat(MAX_ENTITY_NAME_BYTES / 3) + "a";
         assert_eq!(exact_name.len(), MAX_ENTITY_NAME_BYTES);
         let too_long = String::from("\n") + &"x".repeat(MAX_ENTITY_NAME_BYTES);
-        for case in 0..4 {
+        for case in 1..4 {
             let material = match case {
-                0 => MaterialAuthoring::new(
-                    AuthoringRange::new(2, 0),
-                    MaterialSemantics::new(
-                        ShadingModel::PbrMetallicRoughness,
-                        AlphaMode::Opaque,
-                        false,
-                        MaterialFactors::empty(),
-                    ),
-                ),
                 1 => input.materials()[1].with_name("invalid\nname"),
                 2 => input.materials()[1].with_name(&too_long),
                 _ => input.materials()[1].with_name(&exact_name),
@@ -1467,19 +1461,6 @@ fn material_factor_requirements_and_name_errors_belong_to_original_material_writ
             .expect("measurement only reads material name length and numeric presence");
             let mut control = WriteControl::default();
             match (case, construction.build_rows(&mut control)) {
-                (
-                    0,
-                    Err(AppearanceStorageBuildError::Semantic(
-                        AppearanceAuthoringSemanticError::InvalidMaterialSemantics {
-                            material: 1,
-                            source:
-                                AppearanceBuildError::MissingFactorGroup {
-                                    shading: ShadingModel::PbrMetallicRoughness,
-                                    required: MaterialFactorGroup::PbrMetallicRoughness,
-                                },
-                        },
-                    )),
-                ) => {}
                 (
                     1,
                     Err(AppearanceStorageBuildError::Semantic(
@@ -1544,20 +1525,23 @@ fn target_bounds_are_checked_by_relations_with_original_global_source_indices() 
                 ];
                 let bindings = [
                     input.bindings()[0],
-                    MaterialBindingAuthoring::new(
+                    MaterialBindingAuthoring::try_from_semantics(
                         TextureLocalId::new(texture),
                         input.bindings()[1].semantics(),
-                    ),
+                    )
+                    .unwrap(),
                 ];
                 let materials = [
-                    MaterialAuthoring::new(
+                    MaterialAuthoring::try_from_semantics(
                         AuthoringRange::new(0, 1),
                         input.materials()[0].semantics(),
-                    ),
-                    MaterialAuthoring::new(
+                    )
+                    .unwrap(),
+                    MaterialAuthoring::try_from_semantics(
                         AuthoringRange::new(1, 1),
                         input.materials()[1].semantics(),
-                    ),
+                    )
+                    .unwrap(),
                 ];
                 let (rows, _) = write(
                     AppearanceAuthoringBatch::new(
@@ -1944,15 +1928,17 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
             ImageLocalId::new(0),
             SamplerLocalId::new(0),
         )];
-        let bindings = [MaterialBindingAuthoring::new(
+        let bindings = [MaterialBindingAuthoring::try_from_semantics(
             TextureLocalId::new(0),
             input.bindings()[1].semantics(),
-        )];
-        let materials =
-            [
-                MaterialAuthoring::new(AuthoringRange::new(0, 1), input.materials()[0].semantics())
-                    .with_name("材a"),
-            ];
+        )
+        .unwrap()];
+        let materials = [MaterialAuthoring::try_from_semantics(
+            AuthoringRange::new(0, 1),
+            input.materials()[0].semantics(),
+        )
+        .unwrap()
+        .with_name("材a")];
         let batch = AppearanceAuthoringBatch::new(
             &images,
             input.samplers(),
