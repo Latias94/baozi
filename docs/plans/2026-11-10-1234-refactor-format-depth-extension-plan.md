@@ -20,6 +20,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent bounded experiment — exact action errors, 2026-11-17:**
+The [17-file candidate](../reviews/2026-11-17-exact-writer-errors.md) narrows
+only already-admitted action errors, retaining typed host/source/allocation
+failures. Normal compilation passes; selected ranges decrease80,920 bytes but
+whole text grows42,496, failing its declared preliminary gate. No candidate
+behavior/timing campaign follows. Reverse only the verified owned patch and
+restore all1,013 ordinary/1,070 qualification inputs. Accepted runtime remains
+9db5d290. One current native STL capture per engine passes target/oracle/gap
+checks and observes85,256/86,220 instructions with37/3 code fault pages.
+These diagnostic counts establish no ordinary cost or speedup. The parent
+goal and original timing differences remain open.
+
 **Current complete source authority — concrete polling/writer ownership, 2026-11-17:**
 Runtime `9db5d290`, normal `230cc8fb`, owns the
 [current complete qualification](../reviews/2026-11-17-current-runtime-qualification.md).
