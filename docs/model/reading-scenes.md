@@ -328,12 +328,14 @@ through the fixed TRS expression, without repeating a finite-output scan. `Aabb:
 over exact real arithmetic. Negative, nonuniform and zero scales
 need no inverse and are supported.
 
-World-table construction allocates final F64 matrices and a temporary node-index queue under the
-explicit combined capacity-byte limit, checking both requested and actual capacities before
-initialization. Final public node indices retain the producer batch order, independent of traversal.
-The query charges one work unit per node for initialization and one for evaluation/enqueue, with
-the complete 2N work allowance checked before allocation. Returned `allocated_bytes()` describes
-only the retained matrix capacity; the query limit also covers the temporary queue. Bounds-query work counts visited instances, effective morph weights,
+For one source node, the result owns its F64 matrix inline and needs no heap table or traversal
+queue. Its `allocated_bytes()` is zero, and it admits a zero-byte query limit. Multi-node
+construction allocates final F64 matrices and a temporary node-index queue under the explicit
+combined capacity-byte limit, checking both requested and actual capacities before initialization.
+Final public node indices retain the producer batch order, independent of traversal. The query
+charges one work unit per node for result initialization and one for evaluation, with the complete
+2N work allowance checked before effects. Returned `allocated_bytes()` describes only retained
+matrix backing; the query limit also covers any temporary queue. Bounds-query work counts visited instances, effective morph weights,
 primitives, inspected attributes and logical Position elements.
 Bounds queries allocate no heap storage and scan only the requested placement unless the caller
 explicitly asks for the complete Scene. Cancellation is polled throughout and before success.

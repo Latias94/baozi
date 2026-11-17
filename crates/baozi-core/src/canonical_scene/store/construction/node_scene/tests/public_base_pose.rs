@@ -1228,15 +1228,21 @@ fn spatial_limits_charge_combined_live_bytes_and_complete_query_work() {
 
     let matrix_bytes = size_of::<[[f64; 4]; 4]>() as u64;
     let query_bytes = matrix_bytes + size_of::<usize>() as u64;
-    for maximum in [0, matrix_bytes, query_bytes - 1] {
+    let multi_nodes = [SINGLE_TRS_NODES[0]; 2];
+    let multi_roots = [NodeLocalId::new(0), NodeLocalId::new(1)];
+    let multi_scene = publish_static_scene(
+        NodeAuthoringBatch::new(Presence::Present(&multi_roots), &multi_nodes),
+        GeometryAuthoringBatch::empty(),
+    );
+    for maximum in [0, 2 * matrix_bytes, 2 * query_bytes - 1] {
         let allocations = allocation_counter::measure(|| {
             assert_eq!(
-                scene
-                    .base_pose_world_transforms(SpatialQueryLimits::new(2, maximum), None)
+                multi_scene
+                    .base_pose_world_transforms(SpatialQueryLimits::new(4, maximum), None)
                     .unwrap_err(),
                 SpatialQueryError::LimitExceeded {
                     limit: SpatialQueryLimit::Bytes,
-                    actual: query_bytes,
+                    actual: 2 * query_bytes,
                     maximum,
                 }
             );
@@ -1248,7 +1254,7 @@ fn spatial_limits_charge_combined_live_bytes_and_complete_query_work() {
         let allocations = allocation_counter::measure(|| {
             assert_eq!(
                 scene
-                    .base_pose_world_transforms(SpatialQueryLimits::new(maximum, query_bytes), None)
+                    .base_pose_world_transforms(SpatialQueryLimits::new(maximum, 0), None)
                     .unwrap_err(),
                 SpatialQueryError::LimitExceeded {
                     limit: SpatialQueryLimit::Work,
@@ -1264,18 +1270,36 @@ fn spatial_limits_charge_combined_live_bytes_and_complete_query_work() {
     let allocations = allocation_counter::measure(|| {
         table = Some(
             scene
-                .base_pose_world_transforms(SpatialQueryLimits::new(2, query_bytes), None)
+                .base_pose_world_transforms(SpatialQueryLimits::new(2, 0), None)
+                .unwrap(),
+        );
+    });
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(allocations.count_max, 0);
+    assert_eq!(allocations.bytes_total, 0);
+    assert_eq!(allocations.bytes_max, 0);
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
+    let table = table.unwrap();
+    assert_eq!(table.allocated_bytes(), 0);
+    let mut multi_table = None;
+    let allocations = allocation_counter::measure(|| {
+        multi_table = Some(
+            multi_scene
+                .base_pose_world_transforms(SpatialQueryLimits::new(4, 2 * query_bytes), None)
                 .unwrap(),
         );
     });
     assert_eq!(allocations.count_total, 2);
     assert_eq!(allocations.count_max, 2);
-    assert_eq!(allocations.bytes_total, query_bytes);
-    assert_eq!(allocations.bytes_max, query_bytes);
+    assert_eq!(allocations.bytes_total, 2 * query_bytes);
+    assert_eq!(allocations.bytes_max, 2 * query_bytes);
     assert_eq!(allocations.count_current, 1);
-    assert_eq!(allocations.bytes_current, matrix_bytes as i64);
-    let table = table.unwrap();
-    assert_eq!(table.allocated_bytes() as u64, matrix_bytes);
+    assert_eq!(allocations.bytes_current, (2 * matrix_bytes) as i64);
+    assert_eq!(
+        multi_table.unwrap().allocated_bytes() as u64,
+        2 * matrix_bytes
+    );
     let instance = scene.mesh_instances().next().unwrap();
     let expected = Some(Aabb {
         min: [0.0; 3],
@@ -1322,7 +1346,14 @@ fn world_transform_table_checks_generation_range_and_outlives_source_scene() {
     let other = shared_triangle_scene();
     let node = scene.nodes().next().unwrap().id();
     let other_node = other.nodes().next().unwrap().id();
-    let table = scene.base_pose_world_transforms(UNLIMITED, None).unwrap();
+    let mut table = None;
+    let allocations = allocation_counter::measure(|| {
+        table = Some(scene.base_pose_world_transforms(UNLIMITED, None).unwrap());
+    });
+    assert_eq!(allocations.count_total, 0);
+    assert_eq!(allocations.bytes_total, 0);
+    let table = table.unwrap();
+    assert_eq!(table.allocated_bytes(), 0);
     assert_eq!(
         table.node_transform(other_node),
         Err(SceneLookupError::GenerationMismatch {

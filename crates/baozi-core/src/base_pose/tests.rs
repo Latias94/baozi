@@ -264,7 +264,7 @@ fn lookup_checks_generation_before_range_and_survives_without_scene() {
     let generation = SceneGenerationId::allocate().unwrap();
     let table = BasePoseWorldTransforms {
         generation,
-        transforms: vec![IDENTITY],
+        transforms: WorldTransforms::Single(IDENTITY),
     };
     assert_eq!(
         table.node_transform(NodeId::new(generation, 0)).unwrap(),

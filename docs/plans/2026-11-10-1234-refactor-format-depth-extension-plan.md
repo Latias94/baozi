@@ -20,6 +20,19 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Latest implementation checkpoint — single-node world query, 2026-11-18:**
+The [completed bounded query change](../reviews/2026-11-18-single-node-world-query.md)
+owns one F64 root matrix inline with zero heap backing and zero-byte quota success.
+Original precision, generation, range, lifetime, work and cancellation behavior
+remain. Core/PostProcess1,109/six skips, workspace strict lint,29docs, Assets145/one
+skip,Scene10,fuzz16/all bins and formatting pass. Native STL1 Extract instructions
+fall3,721 to1,988; two reversed original32 comparisons establish zero stable gains
+or regressions. The current complete110/RSS/archive authority remains reference
+`a62cb7bd`, documented in the [selected-owner report](../reviews/2026-11-18-selected-change-ownership.md):
+45/44 paths exceed1.2, four exceed3 in both rounds, and all five RSS ratios pass3.
+Do not attribute those complete executions to the subsequent query change. U9,
+final integrated qualification and the original timing goal remain unfinished.
+
 **Subsequent bounded experiment — exact action errors, 2026-11-17:**
 The [17-file candidate](../reviews/2026-11-17-exact-writer-errors.md) narrows
 only already-admitted action errors, retaining typed host/source/allocation

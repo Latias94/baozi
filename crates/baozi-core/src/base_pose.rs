@@ -26,7 +26,8 @@ const IDENTITY: [[f64; 4]; 4] = [
 /// transformed logical Position elements. Each unit includes its fixed-size F64 arithmetic.
 /// World-table bytes bound the combined actual capacities of the owned F64 transform table and
 /// temporary `usize` traversal queue, excluding their inline owners. Bounds queries allocate no heap
-/// storage or dense copies of sparse attributes.
+/// storage or dense copies of sparse attributes. A single-node result owns its matrix inline and
+/// needs no heap table or traversal queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpatialQueryLimits {
     max_work: u64,
@@ -113,7 +114,12 @@ pub enum SpatialQueryError {
 /// real arithmetic and does not preserve every residual smaller than an F64 result's precision.
 pub struct BasePoseWorldTransforms {
     generation: SceneGenerationId,
-    transforms: Vec<[[f64; 4]; 4]>,
+    transforms: WorldTransforms,
+}
+
+enum WorldTransforms {
+    Single([[f64; 4]; 4]),
+    Many(Vec<[[f64; 4]; 4]>),
 }
 
 impl fmt::Debug for BasePoseWorldTransforms {
@@ -131,14 +137,20 @@ impl BasePoseWorldTransforms {
     }
 
     pub fn node_count(&self) -> usize {
-        self.transforms.len()
+        match &self.transforms {
+            WorldTransforms::Single(_) => 1,
+            WorldTransforms::Many(transforms) => transforms.len(),
+        }
     }
 
     /// Actual owned transform capacity in bytes, excluding this table's inline fields.
     ///
     /// The temporary traversal queue is released during construction and is not included here.
     pub fn allocated_bytes(&self) -> usize {
-        self.transforms.capacity() * size_of::<[[f64; 4]; 4]>()
+        match &self.transforms {
+            WorldTransforms::Single(_) => 0,
+            WorldTransforms::Many(transforms) => transforms.capacity() * size_of::<[[f64; 4]; 4]>(),
+        }
     }
 
     /// Returns a node's local-to-world matrix in O(1), checking generation and range.
@@ -146,13 +158,14 @@ impl BasePoseWorldTransforms {
     /// The array is column-major with column-vector semantics: `p_world = matrix * p_local`.
     pub fn node_transform(&self, node: NodeId) -> Result<[[f64; 4]; 4], SceneLookupError> {
         self.check_generation(SceneEntityKind::Node, node.generation())?;
-        self.transforms
-            .get(node.index() as usize)
-            .copied()
-            .ok_or(SceneLookupError::OutOfRange {
-                kind: SceneEntityKind::Node,
-                length: self.node_count(),
-            })
+        let transform = match &self.transforms {
+            WorldTransforms::Single(transform) => (node.index() == 0).then_some(*transform),
+            WorldTransforms::Many(transforms) => transforms.get(node.index() as usize).copied(),
+        };
+        transform.ok_or(SceneLookupError::OutOfRange {
+            kind: SceneEntityKind::Node,
+            length: self.node_count(),
+        })
     }
 
     /// Bounds all base Position vertices of one placement in the Scene's world coordinates.
@@ -347,7 +360,8 @@ impl ValidatedScene {
     ///
     /// For N source nodes, construction charges 2N work units: N to initialize output slots and
     /// N to evaluate and write matrices at their actual node indices and enqueue those indices.
-    /// An N-entry `usize` queue traverses the ordered forest independently of node enumeration.
+    /// An N-entry `usize` queue traverses a multi-node forest independently of node enumeration.
+    /// A single-node result evaluates its root and initializes one inline matrix, without a queue.
     /// The complete work and combined requested matrix/queue capacity are checked before allocation;
     /// combined actual capacities are checked before initialization. The queue is released before
     /// returning, and the result's `allocated_bytes()` describes only its retained matrix storage.
@@ -361,6 +375,17 @@ impl ValidatedScene {
         let work = u64::try_from(count).map_err(|_| SpatialQueryError::SizeOverflow)?;
         let work = work.checked_mul(2).ok_or(SpatialQueryError::SizeOverflow)?;
         check_limit(SpatialQueryLimit::Work, work, limits.max_work)?;
+        if count == 1 {
+            query.step()?;
+            let transform = local_columns(self.base_pose_transform(0));
+            query.step()?;
+            let transforms = WorldTransforms::Single(transform);
+            query.poll()?;
+            return Ok(BasePoseWorldTransforms {
+                generation: self.generation(),
+                transforms,
+            });
+        }
         query.bytes(world_table_bytes(count, count)?)?;
         let mut transforms = Vec::new();
         transforms
@@ -403,7 +428,7 @@ impl ValidatedScene {
         query.poll()?;
         Ok(BasePoseWorldTransforms {
             generation: self.generation(),
-            transforms,
+            transforms: WorldTransforms::Many(transforms),
         })
     }
 }
