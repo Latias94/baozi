@@ -20,6 +20,18 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent bounded cleanup — registration health, 2026-11-17:** The
+[private counter deletion](../reviews/2026-11-17-registration-health-count.md)
+keeps the atomic admission/poison state and removes the unconsumed active count,
+permit and per-callback Arc clone. Current Import 477, strict Import checks and
+fmt pass; an independent bounded concurrency review finds no additional defect.
+Both reversed original32 comparisons pass every oracle with zero qualifying
+gains/regressions. This is a responsibility simplification, not the principal
+latency repair. The complete-source authority below retains its actual runtime.
+The [next source-binding plan](2026-11-17-real-primary-binding-plan.md) replaces
+borrowed input's fabricated backend with the actual input kind, including the
+complete public failure-origin and diagnostic/graph consumer migration.
+
 **Current complete source authority — terminal consumers, 2026-11-17:**
 Runtime `5a153ec6`, normal `9ba20096`, owns the
 [current complete qualification](../reviews/2026-11-17-terminal-ownership.md).

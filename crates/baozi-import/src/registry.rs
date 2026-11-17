@@ -17,7 +17,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::panic::{AssertUnwindSafe, RefUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Why a known format is unavailable in this frozen registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -433,17 +433,17 @@ impl PreparedInvocation {
         &self,
         context: &mut ParseContext<'_, '_>,
     ) -> Result<ParseResult<()>, ParseInvocationError> {
-        let Some(permit) = self.health.begin_invocation() else {
+        if !self.health.admit_invocation() {
             context.finish_importer_boundary(Some(ParseInvocationError::ExtensionPoisoned));
             return Err(ParseInvocationError::ExtensionPoisoned);
-        };
+        }
         if !context.begin_importer_boundary() {
             return Ok(Err(context.importer_reentered()));
         }
         let result = match catch_unwind(AssertUnwindSafe(|| self.invocation.parse(context))) {
             Ok(result) => result,
             Err(payload) => {
-                permit.poison();
+                self.health.poison();
                 context.finish_importer_boundary(Some(ParseInvocationError::ExtensionPanicked));
                 discard_untrusted_panic_payload(payload);
                 return Err(ParseInvocationError::ExtensionPanicked);
@@ -506,11 +506,11 @@ impl RegistryEntry {
         scope: &mut DetectionScope<'_, '_>,
     ) -> DetectionResult<DetectionOutcome> {
         let registration = self.registration();
-        let Some(permit) = registration.health.begin_invocation() else {
+        if !registration.health.admit_invocation() {
             return Ok(DetectionOutcome::Fault(
                 crate::format::DetectionFault::extension_poisoned(),
             ));
-        };
+        }
         match catch_unwind(AssertUnwindSafe(|| {
             registration.registration.detect(probe, hint, scope)
         })) {
@@ -520,7 +520,7 @@ impl RegistryEntry {
             )),
             Ok(Ok(outcome)) => Ok(outcome),
             Err(payload) => {
-                permit.poison();
+                registration.health.poison();
                 Ok(DetectionOutcome::Fault(detection_fault_from_panic(payload)))
             }
         }
@@ -698,86 +698,44 @@ impl fmt::Display for RegistryBuildError {
     }
 }
 
-// The high bit is a one-way poison latch. The remaining bits count concurrent
-// invocation permits, so admission is linearizable without serializing a
-// semantically reentrant registration behind a lock.
-const POISONED_BIT: usize = 1_usize << (usize::BITS - 1);
-const ACTIVE_INVOCATIONS_MASK: usize = !POISONED_BIT;
-
 #[derive(Debug)]
 struct RegistrationHealth {
-    state: AtomicUsize,
+    poisoned: AtomicBool,
 }
 
 impl RegistrationHealth {
     const fn new() -> Self {
         Self {
-            state: AtomicUsize::new(0),
+            poisoned: AtomicBool::new(false),
         }
     }
 
     fn is_poisoned(&self) -> bool {
-        self.state.load(Ordering::Acquire) & POISONED_BIT != 0
+        self.poisoned.load(Ordering::Acquire)
     }
 
     fn poison(&self) {
-        self.state.fetch_or(POISONED_BIT, Ordering::AcqRel);
+        self.poisoned.swap(true, Ordering::AcqRel);
     }
 
-    fn begin_invocation(self: &Arc<Self>) -> Option<RegistrationInvocationPermit> {
-        let mut current = self.state.load(Ordering::Acquire);
-        loop {
-            if current & POISONED_BIT != 0 {
-                return None;
-            }
-            if (current & ACTIVE_INVOCATIONS_MASK) == ACTIVE_INVOCATIONS_MASK {
-                self.poison();
-                return None;
-            }
-            match self.state.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => {
-                    return Some(RegistrationInvocationPermit {
-                        health: Arc::clone(self),
-                    });
-                }
-                Err(observed) => current = observed,
-            }
-        }
-    }
-}
-
-struct RegistrationInvocationPermit {
-    health: Arc<RegistrationHealth>,
-}
-
-impl RegistrationInvocationPermit {
-    fn poison(&self) {
-        self.health.poison();
-    }
-}
-
-impl Drop for RegistrationInvocationPermit {
-    fn drop(&mut self) {
-        self.health.state.fetch_sub(1, Ordering::Release);
+    fn admit_invocation(&self) -> bool {
+        self.poisoned
+            .compare_exchange(false, false, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
 }
 
 fn invoke_extension<T>(
-    health: &Arc<RegistrationHealth>,
+    health: &RegistrationHealth,
     invocation: impl FnOnce() -> T,
 ) -> Result<T, RegistrationInvocationError> {
-    let Some(permit) = health.begin_invocation() else {
+    if !health.admit_invocation() {
         return Err(RegistrationInvocationError::ExtensionPoisoned);
-    };
+    }
     match catch_unwind(AssertUnwindSafe(invocation)) {
         Ok(value) => Ok(value),
         Err(payload) => {
-            permit.poison();
+            health.poison();
             Err(RegistrationInvocationError::ExtensionPanicked {
                 detail: bounded_panic_detail(payload),
             })
