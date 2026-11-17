@@ -220,6 +220,7 @@ impl<'scope> Decoder<'scope> {
             ValueKind::Object,
             "glTF schema field requires an object",
         )?;
+        self.reader.require_unique_object_keys(ctx)?;
         loop {
             match self.reader.next(ctx)? {
                 Some(Event::End(end)) => {

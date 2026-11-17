@@ -187,17 +187,29 @@ fn raw_json_transitions_reject_at_the_original_byte_range_in_json_and_glb() -> T
 }
 
 #[test]
-fn duplicate_keys_survive_nested_values_in_every_object_scope() -> TestResult<()> {
-    let duplicate = br#""a""#;
-    for json in [
-        r#"{"asset":{"version":"2.0"},"a":{"a":0},"vendor":[{"a":0},[],{}],"a":2}"#,
-        r#"{"asset":{"version":"2.0"},"extras":{"a":[{"a":0},[{},[]]],"a":2}}"#,
-        r#"{"asset":{"version":"2.0"},"extensions":{"VENDOR_keys":{"a":{"nested":{"a":0}},"a":2}}}"#,
+fn interpreted_keys_survive_opaque_children_and_nested_scopes() -> TestResult<()> {
+    for (json, duplicate) in [
+        (
+            r#"{"asset":{"version":"2.0"},"a":{"a":0},"vendor":[{"a":0},[],{}],"a":2}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{"asset":{"version":"2.0","a":[{"a":0},[{},[]]],"a":2},"extras":{}}"#,
+            r#""a""#,
+        ),
+        (
+            r#"{"asset":{"version":"2.0"},"extensions":{"VENDOR_keys":{"a":{"a":0}},"VENDOR_keys":{"a":2}}}"#,
+            r#""VENDOR_keys""#,
+        ),
+        (
+            r#"{"asset":{"version":"2.0"},"extensionsUsed":["KHR_lights_punctual"],"extensions":{"KHR_lights_punctual":{"lights":[{"type":null,"a":0,"vendor":{"a":0},"a":1}]}}}"#,
+            r#""a""#,
+        ),
     ] {
         let offset = json
             .as_bytes()
             .windows(duplicate.len())
-            .rposition(|bytes| bytes == duplicate)
+            .rposition(|bytes| bytes == duplicate.as_bytes())
             .expect("later duplicate key exists");
         for (source, bytes, base) in encodings(json.as_bytes()) {
             let (result, diagnostics) =
@@ -215,6 +227,41 @@ fn duplicate_keys_survive_nested_values_in_every_object_scope() -> TestResult<()
                 base + offset..base + offset + duplicate.len(),
             )?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn opaque_duplicate_members_preserve_exact_extras_without_interpretation() -> TestResult<()> {
+    let extras = r#"{
+        "a":1,"\u0061":2,
+        "nested":[{"nodes":0,"nodes":1}],
+        "extensions":{"KHR_lights_punctual":{"lights":[],"lights":[]}}
+    }"#;
+    let json =
+        format!(r#"{{"asset":{{"version":"2.0"}},"vendor":{{"x":1,"x":2}},"extras":{extras}}}"#);
+    for (source, bytes, _) in encodings(json.as_bytes()) {
+        let (report, diagnostics) =
+            import_assets(source, [(source, bytes)], GltfTestOptions::memory())?;
+        assert!(diagnostics.is_empty());
+        assert_eq!(report.scene().node_count(), 0);
+        assert_eq!(report.scene().mesh_count(), 0);
+        let entry = report
+            .scene()
+            .metadata_entries()
+            .find(|entry| entry.key() == "org.baozi.gltf:extras")
+            .expect("raw document extras");
+        let MetadataValueRef::Bytes {
+            media_type,
+            payload,
+        } = entry.value()
+        else {
+            panic!("extras must remain raw JSON bytes");
+        };
+        assert_eq!(media_type, "application/json");
+        assert_eq!(payload, extras.as_bytes());
+        assert!(report.loss_evidence().is_empty());
+        assert_no_dependencies(report.resources());
     }
     Ok(())
 }
@@ -262,7 +309,7 @@ fn literal_and_surrogate_pair_keys_have_the_same_supplementary_identity() -> Tes
         (escaped_key, literal_key.as_str()),
     ] {
         let json = format!(
-            r#"{{"asset":{{"version":"2.0"}},"vendor":{{{first}:{{"nested":[{{{first}:0}}]}},{duplicate}:2}}}}"#
+            r#"{{"asset":{{"version":"2.0"}},{first}:{{"nested":[{{{first}:0}}]}},"vendor":{{{first}:1}},{duplicate}:2}}"#
         )
         .into_bytes();
         let offset = json
@@ -385,9 +432,10 @@ fn cancelled_wide_scan(document: &[u8], cancel_on: usize) -> TestResult<ImportFa
 }
 
 #[test]
-fn wide_escaped_keys_preserve_metadata_work_growth_and_cancel_inside_the_scan() -> TestResult<()> {
+fn wide_opaque_keys_preserve_metadata_without_key_scratch_and_cancel_inside_the_scan()
+-> TestResult<()> {
     let mut previous_work = 0;
-    let mut previous_storage = 0;
+    let mut staging_peak = None;
     let mut total_polls = 0;
     for width in [32, 128] {
         let document = wide_document(width);
@@ -417,9 +465,12 @@ fn wide_escaped_keys_preserve_metadata_work_growth_and_cancel_inside_the_scan() 
         let work = report.resource_usage().attempted_work();
         let storage = report.resource_usage().peak_staging_bytes();
         assert!(work > previous_work);
-        assert!(storage > previous_storage);
+        if let Some(expected) = staging_peak {
+            assert_eq!(storage, expected);
+        } else {
+            staging_peak = Some(storage);
+        }
         previous_work = work;
-        previous_storage = storage;
         total_polls = polls.load(Ordering::SeqCst);
         assert_no_dependencies(report.resources());
     }

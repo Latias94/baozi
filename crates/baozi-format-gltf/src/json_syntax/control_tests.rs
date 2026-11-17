@@ -95,14 +95,6 @@ fn opaque_descendants_keep_original_admission_errors() -> TestResult {
     );
     for (json, expected) in [
         (
-            br#"{"asset":{"version":"2.0"},"vendor":[{"a":1,"\u0061":2}]}"#.to_vec(),
-            Some((
-                GltfFailureCode::InvalidDocument,
-                "json-object-key",
-                br#""\u0061""#.as_slice(),
-            )),
-        ),
-        (
             b"{\"asset\":{\"version\":\"2.0\"},\"extras\":[{\"text\":\"\xff\"}]}".to_vec(),
             Some((
                 GltfFailureCode::InvalidUtf8,

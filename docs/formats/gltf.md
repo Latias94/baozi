@@ -492,13 +492,18 @@ container-relative raw ranges and exposes the validated BIN chunk separately. Re
 typed declarations directly; the private document retains their borrowed source strings and ranges,
 without a global structural index or an extra GLB BIN copy.
 
+- Objects interpreted by the selected-profile decoder reject equal decoded direct member names,
+  including escaped/literal aliases. The failure retains the later quoted key's original range.
+  Unknown and extras descendants are grammar-checked opaque values: their keys are not collected,
+  classified or sorted for uniqueness. Raw extras retain repeated names exactly. This profile does
+  not implement last-wins replacement of interpreted fields and their source/payload contributions.
 - Plain `.gltf` counts the complete JSON document against `max_decoded_utf8_bytes`. GLB counts only
   its JSON chunk; the 12-byte container header, chunk header, and BIN chunks are excluded from the
   decoded-text surface.
 - JSON UTF-8 validation is incremental and polls for every at-most-4096-byte window. An incomplete
   code point at a window edge carries its at-most-three-byte prefix into the next validation window.
   The JSON slice remains borrowed, so decoded-text admission creates no fictitious live allocation;
-  the frame/key scratch, typed tables, nested collections and decoded escaped strings have their
+  the grammar-frame and interpreted-key scratch, typed tables, nested collections and decoded escaped strings have their
   actual metered owners. GLB BIN bytes remain part of the admitted primary snapshot, with no
   second full-buffer copy or copy work. Selected accessor decoding and encoded-image
   retention still account for their actual work and storage.

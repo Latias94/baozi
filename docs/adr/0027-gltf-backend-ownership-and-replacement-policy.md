@@ -38,7 +38,7 @@ Scene or expanding the supported glTF profile.
 
 `baozi-format-gltf` owns a private selected-profile document over the immutable primary snapshot.
 One iterative JSON reader emits its current lexical event directly to domain-specific typed
-declaration builders. It retains only the real grammar stack and duplicate-key scratch, with no
+declaration builders. It retains only the real grammar stack and interpreted-object key scratch, with no
 global structural index, replayable event tape, generic DOM or schema compiler. Typed tables and
 nested collections use existing metered storage; raw JSON/BIN and unescaped strings borrow the
 snapshot. Escaped strings decode once after their capacity is admitted. There is no global
@@ -61,9 +61,14 @@ indices, errors and lifetimes remain private; public consumers use canonical Bao
 
 1. `ImportSession` supplies the single immutable primary `.gltf`/GLB snapshot.
 2. GLB envelope admission validates framing and identifies immutable JSON/BIN slices and raw base.
-3. One structural JSON traversal validates grammar, strict UTF-8, nesting, tokens and exact duplicate
-   keys while building real typed declarations and raw payload ranges. Unknown data is fully checked
-   without retaining generic rows. Every input-controlled collection/string allocation is admitted
+3. One structural JSON traversal validates grammar, strict UTF-8, nesting and tokens while building
+   real typed declarations and raw payload ranges. Objects entered by the typed decoder reject
+   equal decoded direct member names at close; their keys remain distinct from opaque child
+   frames. Opaque descendants retain grammar/UTF-8/limit/control checking without duplicate-key
+   scratch, semantic member classification or comparison. Raw extras preserve their exact bytes,
+   including repeated names. This profile retains explicit rejection at interpreted objects;
+   it does not claim full last-wins replacement of typed values and source ownership.
+   Every input-controlled collection/string allocation is admitted
    before growth. Known selection-dependent extension/light payloads retain typed values or compact
    local semantic issues; selection decides whether such issues are terminal. Omitted invalid
    payload semantics remain omitted, while global core container/reference rules remain enforced.

@@ -235,10 +235,12 @@ fn extension_declaration_lists_reject_duplicates_and_empty_names() -> TestResult
 }
 
 #[test]
-fn ordered_object_keys_use_actual_reduced_comparison_work() -> TestResult<()> {
+fn ordered_interpreted_object_keys_use_actual_reduced_comparison_work() -> TestResult<()> {
     const SOURCE: &str = "ordered-key-work.gltf";
-    let ordered = br#"{"asset":{"version":"2.0"},"extras":{"a":0,"b":0,"c":0,"d":0,"e":0,"f":0,"g":0,"h":0}}"#.to_vec();
-    let permuted = br#"{"asset":{"version":"2.0"},"extras":{"h":0,"a":0,"b":0,"c":0,"d":0,"e":0,"f":0,"g":0}}"#.to_vec();
+    let ordered =
+        br#"{"asset":{"a":0,"b":0,"c":0,"d":0,"e":0,"f":0,"g":0,"h":0,"version":"2.0"}}"#.to_vec();
+    let permuted =
+        br#"{"asset":{"h":0,"a":0,"b":0,"c":0,"d":0,"e":0,"f":0,"g":0,"version":"2.0"}}"#.to_vec();
     assert_eq!(ordered.len(), permuted.len());
     let (ordered_report, ordered_diagnostics) =
         import_assets(SOURCE, [(SOURCE, ordered)], GltfTestOptions::memory())?;
@@ -302,7 +304,7 @@ fn extension_declaration_sort_obeys_the_work_budget() -> TestResult<()> {
 
 #[test]
 fn duplicate_keys_fail_when_their_actual_object_closes() -> TestResult<()> {
-    let document = br#"{"asset":{"version":"2.0"},"vendor":{"a":1,"a":2}}"#.to_vec();
+    let document = br#"{"asset":{"version":"2.0"},"a":1,"vendor":{"a":0,"a":1},"a":2}"#.to_vec();
     let duplicate = br#""a""#;
     let duplicate_offset = document
         .windows(duplicate.len())
@@ -340,7 +342,7 @@ fn duplicate_keys_fail_when_their_actual_object_closes() -> TestResult<()> {
 
 #[test]
 fn escaped_and_literal_object_keys_share_one_duplicate_identity_in_glb() -> TestResult<()> {
-    let json = br#"{"asset":{"version":"2.0"},"vendor":{"a":1,"\u0061":2}}"#;
+    let json = br#"{"asset":{"version":"2.0"},"a":1,"vendor":[{"a":0}],"\u0061":2}"#;
     let duplicate = br#""\u0061""#;
     let relative_offset = json
         .windows(duplicate.len())

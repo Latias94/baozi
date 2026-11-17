@@ -20,6 +20,17 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+**Subsequent scoped implementation — opaque JSON, 2026-11-17:**
+The [completed format change](../reviews/2026-11-17-opaque-json-admission.md)
+keeps key admission at interpreted objects and removes unused opaque key
+collection/classification/comparison/sorting. Raw extras, grammar, UTF-8,
+actual limits and cancellation remain. Final glTF542, strict format,
+assets145/one skip, fuzz16/bins and fmt pass. Two reversed complete-import
+diagnostics establish a 289–292us subsequent-call reduction for 256 unique
+opaque members, with no stable change on the original GLB32 control.
+This is a scoped product/ownership improvement; the complete ordinary
+110-path/RSS/archive authority below remains unchanged and the parent goal stays active.
+
 **Current complete source authority — glTF semantic owners, 2026-11-17:**
 Runtime `b5ab4949`, normal `884510c4`, owns the
 [current complete qualification](../reviews/2026-11-17-semantic-attributes-qualification.md).

@@ -85,6 +85,7 @@ struct JsonFrame {
     state: FrameState,
     key_start: usize,
     raw_start: usize,
+    unique_keys: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,6 +402,14 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
         self.frames.len()
     }
 
+    pub(crate) fn require_unique_object_keys(
+        &mut self,
+        ctx: &mut ParseContext<'scope, '_>,
+    ) -> ScanResult<()> {
+        self.active_frame_mut(ctx)?.unique_keys = true;
+        Ok(())
+    }
+
     /// Grammar remains iterative; a consumer can stop on the first schema error it knows.
     pub(crate) fn next(&mut self, ctx: &mut ParseContext<'scope, '_>) -> ScanResult<Option<Event>> {
         if !self.root_started && self.bytes.starts_with(UTF8_BOM) {
@@ -508,17 +517,21 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
                     );
                 }
                 let key = self.scan_string(ctx)?;
-                let member = source_member(self.bytes, key.content_start, key.content_end);
-                ctx.poll()?;
-                ctx.push(
-                    &mut self.keys,
-                    JsonKey {
-                        raw_start: key.raw_start,
-                        raw_end: key.raw_end,
-                        content_start: key.content_start,
-                        content_end: key.content_end,
-                    },
-                )?;
+                let member = if frame.unique_keys {
+                    ctx.poll()?;
+                    ctx.push(
+                        &mut self.keys,
+                        JsonKey {
+                            raw_start: key.raw_start,
+                            raw_end: key.raw_end,
+                            content_start: key.content_start,
+                            content_end: key.content_end,
+                        },
+                    )?;
+                    source_member(self.bytes, key.content_start, key.content_end)
+                } else {
+                    None
+                };
                 self.active_frame_mut(ctx)?.state = FrameState::ObjectColon;
                 self.pending = Some(Event::Key(Key {
                     member,
@@ -686,6 +699,7 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
                 state,
                 key_start: self.keys.len(),
                 raw_start: self.cursor,
+                unique_keys: false,
             },
         )?;
         let start = self.cursor;
@@ -729,14 +743,16 @@ impl<'scope, 'bytes> Reader<'scope, 'bytes> {
             )));
         };
         if expected == b'}' {
-            validate_duplicate_keys(
-                ctx,
-                self.bytes,
-                self.raw_base,
-                &mut self.keys,
-                closed.key_start,
-                self.stats,
-            )?;
+            if closed.unique_keys {
+                validate_duplicate_keys(
+                    ctx,
+                    self.bytes,
+                    self.raw_base,
+                    &mut self.keys,
+                    closed.key_start,
+                    self.stats,
+                )?;
+            }
             self.keys.truncate(closed.key_start);
         }
         self.pending = Some(Event::End(Token {
