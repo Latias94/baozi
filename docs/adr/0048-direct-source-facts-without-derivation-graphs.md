@@ -119,7 +119,7 @@ ledger or control edge. Completed Scenes and reports may together exceed one
 invocation's budget; aggregate retained memory is no longer governed across
 operations. Public resource reports retain work and peaks, while semantic
 generations, selection counts and remap lengths retain their own meanings. The current edit work
-contract is `typed-scene-preparation-actions/v37`; removed whole-Scene reconstruction introduces no
+contract is `typed-scene-preparation-actions/v1`; removed whole-Scene reconstruction introduces no
 synthetic work charges.
 
 Typed geometry/Space candidates stage only actually changed owners and complete independent

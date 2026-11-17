@@ -100,17 +100,17 @@ On error, the original target IDs remain valid for the preserved Scene. Selected
 target rows, Corner origins and Face offsets independently of Scene lifetime and later edits. Resource
 evidence copies attempted/completed work and live/staging storage peaks from the original completed
 operation, without a dimension snapshot backing. Dispositions, generations and remap slices describe
-the actual result. The current work contract is `typed-scene-preparation-actions/v37`.
+the actual result. The current work contract is `typed-scene-preparation-actions/v1`.
 It counts actual planning, changed-domain writes, metadata closure and typed evidence copying;
 removed whole-Scene reconstruction has no synthetic replacement charge.
-Version 35 stores each prepared descriptor and its computed mapping in one admitted
+Preparation stores each prepared descriptor and its computed mapping in one admitted
 selection table. Prepared numerical/origin buffers remain borrowed until construction
 and detached evidence finish. Capturing each descriptor once keeps dependency checks,
 writes and reports tied to the same request; there is no separate replacement Vec or
 repeated lazy provider. Removed descriptor allocation and mapping-initialization stages
 add no dummy charges or cancellation polls.
 
-Version 36 carries the first changed primitive's discovered field binding into
+Read-only discovery carries the first changed primitive's field binding into
 owned numerical preparation. The original operation starts while the Scene is
 borrowed immutably; only after those borrows end does it attach the mutable Scene
 for checked construction and completion. Ordered target IDs keep ordinary public

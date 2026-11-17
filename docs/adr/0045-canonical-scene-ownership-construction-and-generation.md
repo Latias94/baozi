@@ -564,10 +564,11 @@ attempt while retaining original primitive/corner or attribute/scalar/element co
 polling follow the same operation's bounded action frontier; deleted preparation scans do not keep
 their historical counts. Fresh geometry, appearance and animation final relation work is
 derived from actual output rows per invocation instead of inherited scalar/layout schedules. Selected
-charges its actual writes and new profile relation closure; removed relation loops, sizing
+charges its actual writes, including receiving-owned profile metadata closure; removed relation loops, sizing
 and scratch initialization contribute no attempted or consumed actions. The selected-edit
-`typed-scene-preparation-actions/v37` contract describes the concrete
-construction, relation and typed evidence actions; retained handle cloning has no separate work units.
+`typed-scene-preparation-actions/v1` contract describes the concrete
+construction and typed evidence actions; selected metadata has no subsequent membership replay.
+Retained handle cloning has no separate work units.
 Postprocess can prepare owned numerical values while borrowing the source Scene
 immutably on that same standalone operation. `SceneEditTransaction::from_operation`
 then consumes it and attaches the mutable Scene after the source borrows end.
@@ -672,10 +673,10 @@ original typed cause without fabricating a terminal snapshot. `StoreCompletionEr
 exact local Ledger cause. Core separately preserves generation exhaustion; neither failure
 quarantines sibling storage.
 
-The revision-2 semantic snapshot uses the core-owned encoder consumed through `ValidatedScene`.
+The draft-v1 semantic snapshot uses the core-owned encoder consumed through `ValidatedScene`.
 It retains assignment presence, material groups/emission, lights, tangent conventions, exact source
 identities, optional direct origins and metadata. The direct UV index keeps its kind-zero and
-set-value encoding. Snapshot revision 2 removes the retired semantic derivation graph. Allocation
+set-value encoding. The snapshot encodes direct source facts without a semantic derivation graph. Allocation
 topology and invocation attribution remain outside canonical semantics.
 
 Profile has three ordinary inline values: immutable resource/source/text payloads, sparse direct
@@ -813,16 +814,6 @@ Entries below retain their source-era terminology. Directory, retained-proof, ac
 publication-count and freeze/handoff descriptions are superseded by the current sections above. Historical
 qualification statements do not establish compilation, correctness or performance of the S5 source.
 
-### 2026-11-02: Rebase the typed directory and current snapshot to draft v1
-
-U12 rebases the observed directory and snapshot revisions from 8 to draft revision 1. This
-supersedes the revision-8 directory and stale revision-6 snapshot wording above; historical
-revision-qualified evidence retains its original source binding. Seven directory fields, one
-canonical record block and the current typed owner model remain unchanged. Core owns the only
-Scene snapshot encoder through `ValidatedScene`; it retains current material, light and tangent
-semantics. [ADR 0026](0026-validation-snapshot-and-fuzz-gates.md#snapshot-schema-lifecycle) defines
-the exact source-closure and vector-set identity required for draft evidence.
-
 ### 2026-11-02: Keep candidate ownership private across typed parser submission
 
 - Affected: `Decision / Mandatory Construction Sequence`, `Submission and Pending Owner Separation`,
@@ -914,7 +905,7 @@ node domain and use the same checked local-to-stored offset, with no identity-ma
 The common construction head no longer holds graph scratch or owner/dimension type parameters.
 
 This deliberately changes node enumeration, numeric handles and diagnostic snapshot ordering.
-The node-scene diagnostic schema is revision 4. Generation qualification, source association,
+The node-scene diagnostic schema is draft revision 1. Generation qualification, source association,
 ordered hierarchy, actual placement/target relations and failure atomicity remain. Original
 producer coordinates remain in semantic errors; incidental rejection order may change.
 

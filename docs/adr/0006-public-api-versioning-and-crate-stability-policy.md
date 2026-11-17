@@ -58,6 +58,13 @@ parallel models.
 The replacement public model is canonical v1 behavior. Here, "v1" names the first coherent Baozi
 contract; it does not assert that the Cargo package has reached SemVer `1.0.0`.
 
+All Baozi-owned unpublished protocol, schema, catalog, and snapshot families use v1, or numeric
+revision 1. Their labels identify the current draft contract rather than internal development
+iterations. Correct an unpublished contract in place and update its sole implementation, callers,
+documentation, and independent vectors together; do not preserve obsolete versions or add migration
+readers. External standards and dependencies, caller-owned source schemas, field/tag identities,
+and generation/freshness counters keep their own meanings and versions.
+
 For this pre-release canonical reset:
 
 - replace incorrect prototype APIs in place and delete their implementations, tests, and examples
@@ -457,18 +464,6 @@ Transient pass/fail counts, current symbol gaps, and work-unit completion belong
 records. They must not change this ADR's accepted decision status.
 
 ## Amendment History
-
-### 2026-11-02: Rebase the owned unpublished revision families to draft v1
-
-- U12 in the [pre-release evolution plan](../plans/2026-11-02-0923-refactor-pre-release-evolution-plan.md#u12-rebase-canonical-v1-and-remove-proven-obsolete-paths)
-  resets only KTD3's eight owned families, retaining their current semantics and one implementation
-  per family. The observed directory and snapshot revisions are both 8 before the reset to 1.
-- These families remain Draft under [ADR 0026](0026-validation-snapshot-and-fuzz-gates.md#snapshot-schema-lifecycle).
-  Persisted draft evidence binds the exact source closure and vector set as well as domain,
-  revision and algorithm. Prior revision-qualified evidence keeps its original source identity.
-- Cargo packages remain `0.1.0`. This cutover establishes neither a compatibility freeze nor
-  publication authorization. External versions, field/tag IDs and freshness counters retain their
-  existing meanings.
 
 ### 2026-11-01: Retire the placeholder after a usable replacement
 

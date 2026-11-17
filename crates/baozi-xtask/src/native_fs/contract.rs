@@ -9,8 +9,8 @@ pub(super) const CANDIDATE_LOCK_PATH: &str = "candidates/baozi-native-io/Cargo.l
 pub(super) const CANDIDATE_PACKAGE: &str = "baozi-native-io-candidate";
 pub(super) const XTASK_PACKAGE: &str = "baozi-xtask";
 pub(super) const CRATES_IO_SOURCE: &str = "registry+https://github.com/rust-lang/crates.io-index";
-pub(super) const RUNTIME_BASELINE_SCHEMA: u64 = 6;
-pub(super) const REPOSITORY_BASELINE_SCHEMA: u64 = 5;
+pub(super) const RUNTIME_BASELINE_SCHEMA: u64 = 1;
+pub(super) const REPOSITORY_BASELINE_SCHEMA: u64 = 1;
 pub(super) const CAP_PRIMITIVES_PATH: &str = "candidates/baozi-native-io/vendor/cap-primitives";
 pub(super) const CAP_PRIMITIVES_SOURCE: &str =
     "path+candidates/baozi-native-io/vendor/cap-primitives";

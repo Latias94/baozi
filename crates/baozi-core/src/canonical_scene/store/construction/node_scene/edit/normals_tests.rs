@@ -550,23 +550,21 @@ fn assert_valid_profile(tables: &SceneTables, plan: impl Into<ProfileValidationF
         .profile_owner_counts()
         .unwrap();
     assert_eq!(counts, plan.into().output_counts);
-    let mut control = Control::default();
-    assert_eq!(
-        tables.profile.state.validate_metadata_relations(
-            &mut control,
-            counts,
-            tables.profile.sources.sources.len(),
-            |primitive, local| tables
-                .geometry
-                .primitive_attributes(primitive as usize)
-                .is_some_and(|attributes| attributes.get(local as usize).is_some()),
-        ),
-        Ok(Ok(true))
-    );
-    assert_eq!(
-        control.0,
-        u64::try_from(tables.profile.state.metadata_entries.len()).unwrap()
-    );
+    for row in &tables.profile.state.metadata_entries {
+        match row.owner {
+            CanonicalMetadataOwner::Entity(owner) => {
+                assert!(counts.contains(owner, |primitive, local| {
+                    tables
+                        .geometry
+                        .primitive_attributes(primitive as usize)
+                        .is_some_and(|attributes| attributes.get(local as usize).is_some())
+                },))
+            }
+            CanonicalMetadataOwner::SourceObject(index) => {
+                assert!((index as usize) < tables.profile.sources.sources.len());
+            }
+        }
+    }
 }
 
 fn origin(tables: &SceneTables, owner: CanonicalProfileOwner) -> Option<u32> {

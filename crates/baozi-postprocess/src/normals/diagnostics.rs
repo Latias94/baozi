@@ -91,7 +91,7 @@ fn sample<P: PositionSource>(label: &str, positions: P, indices: &[u32], groups:
         }
     }
     println!(
-        "{{\"schema\":\"baozi-normal-kernel-diagnostic/v3\",\"position_source\":\"{label}\",\"faces\":{},\"work_actions\":{work_actions},\"checkpoints\":{checkpoints},\"work_action_contract\":\"bounded-normal-actions/v5\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"kernel only, preallocated workspace, local counting observer, no operation accounting or publication\"}}",
+        "{{\"schema\":\"baozi-normal-kernel-diagnostic/v1\",\"position_source\":\"{label}\",\"faces\":{},\"work_actions\":{work_actions},\"checkpoints\":{checkpoints},\"work_action_contract\":\"bounded-normal-actions/v1\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"kernel only, preallocated workspace, local counting observer, no operation accounting or publication\"}}",
         groups.len()
     );
 }
@@ -108,7 +108,6 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_usage() {
 
     use crate::operation::runtime;
 
-    // Fixed historical pre-P3 control-site workload, not the new semantic normal-action count.
     const ACTIONS: u64 = 982_943;
     let (mut scene, source_evidence) =
         crate::test_fixtures::canonical_triangle_import().into_parts();
@@ -155,6 +154,6 @@ fn direct_action_executor_with_empty_actions_preserves_exact_work_usage() {
     drop(source_evidence);
     drop(scene);
     println!(
-        "{{\"schema\":\"baozi-observed-unit-diagnostic/v4\",\"actions\":{ACTIONS},\"action_count_basis\":\"historical-pre-P3-control-sites\",\"work_action_contract\":\"typed-scene-preparation-actions/v37\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual direct action executor with empty actions; startup, entry, final checkpoint and no-output completion outside timer; not geometric work or a replacement benchmark\"}}"
+        "{{\"schema\":\"baozi-observed-unit-diagnostic/v1\",\"actions\":{ACTIONS},\"action_count_basis\":\"fixed-empty-actions\",\"work_action_contract\":\"typed-scene-preparation-actions/v1\",\"warmups\":3,\"samples_ns\":{samples:?},\"scope\":\"actual direct action executor with empty actions; startup, entry, final checkpoint and no-output completion outside timer; not geometric work or a replacement benchmark\"}}"
     );
 }

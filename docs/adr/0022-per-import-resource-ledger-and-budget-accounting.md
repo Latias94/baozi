@@ -892,9 +892,8 @@ Negative:
 
 ### 2026-11-02: Qualify capacity evidence by actual source and build
 
-U12 removes the unused `CONCRETE_STORE_CAPACITY_REVISION` / `CapacityQualificationSubject` tuple
-and its self-only test, and rebases the owned capacity policy from revision 2 to draft revision 1.
-Qualification claims identify the exact executed source closure, policy revision and actual
+Capacity qualification has no `CONCRETE_STORE_CAPACITY_REVISION` / `CapacityQualificationSubject`
+tuple or self-only tuple test. Claims identify the exact executed source closure, policy and actual
 rustc/libstd, target, build profile, allocator/runtime and probe evidence. This supersedes the
 anchor requirement in the 2026-07-20 capacity amendment while preserving that historical record.
 Envelope admission, request/observed checks, full charge lifetime, cleanup order and physical versus

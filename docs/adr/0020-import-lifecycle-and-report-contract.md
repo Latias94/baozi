@@ -1027,9 +1027,8 @@ Negative:
 
 ### 2026-11-02: Remove the unused capacity qualification anchor
 
-U12 removes `CONCRETE_STORE_CAPACITY_REVISION`, `CapacityQualificationSubject` and their self-only
-tuple test, and rebases the owned capacity policy from revision 2 to draft revision 1. The tuple
-had no live qualification consumer. Qualification claims identify actual source/build-qualified
+Capacity qualification has no `CONCRETE_STORE_CAPACITY_REVISION` / `CapacityQualificationSubject`
+tuple or self-only tuple test. Qualification claims identify actual source/build-qualified
 probe evidence as described above. Per-allocation plans, full charges, both complete aggregate
 admissions and storage-before-owner cleanup retain their existing contracts. This supersedes only
 the anchor requirement in the 2026-07-19 amendment; that historical record and this ADR's superseded

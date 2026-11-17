@@ -124,8 +124,9 @@ dependency capability. A
 `DependencyRoleId` is one globally qualified stable lowercase ASCII token of the form
 `<format-id>:<local-role>:v<schema-version>`, for example
 `org.baozi.obj:material-library:v1`. Local role labels use lowercase ASCII alphanumerics with
-optional internal `-`, and the nonzero decimal schema version changes whenever the role's semantic
-meaning changes incompatibly.
+optional internal `-`. Baozi-owned unpublished roles use v1 and evolve in place under ADR 0006.
+After an explicit compatibility baseline, an incompatible semantic change requires a new nonzero
+decimal schema version. Third-party role schemas retain their declared versions.
 
 Each role declaration freezes exactly one requirement (`Required` or `Optional`) plus its bounded
 semantic purpose. Requiredness is not a parser-call argument, option value, loss-policy override, or

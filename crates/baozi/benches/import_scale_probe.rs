@@ -3,7 +3,7 @@ use baozi_test_support::{ObjScale, ObjScaleFixture, ObjScaleFixtureError};
 use std::error::Error;
 use std::fmt;
 
-const PROBE_SCHEMA: &str = "baozi-scale-probe/v2";
+const PROBE_SCHEMA: &str = "baozi-scale-probe/v1";
 
 #[derive(Debug)]
 enum ProbeError {

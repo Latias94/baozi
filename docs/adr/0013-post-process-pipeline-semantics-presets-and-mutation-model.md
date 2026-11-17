@@ -543,7 +543,7 @@ lifetime, thread transfer, and tracing equivalence are tested through actual dir
   single-primitive generator uses the bounded Triangle UV Derivative v1 kernel and retained
   operation-specific evidence. Reflection checks every present stream's encoding.
 - Compatibility impact: remove the unpublished global fields and their schema authority without
-  an override or fallback path. The deterministic snapshot schema becomes revision 6.
+  an override or fallback path. The draft-v1 snapshot encodes each Tangent descriptor's conventions.
 - Required review: per-stream ownership, namespaced text/closure accounting, numeric frames,
   selected-domain provenance, morph rejection, cancellation and atomic publication.
 - Rationale: the values' descriptor must determine the conventions needed to interpret them.

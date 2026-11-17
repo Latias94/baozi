@@ -114,14 +114,20 @@ allocations, like detached buffers, are outside the library preparation storage 
 The process API still uses default import/postprocess controls; it adds no application-wide
 cancellation promise and does not split or reset a preparation budget for individual targets.
 
-`bounded-normal-actions/v2` identifies the postprocess action vocabulary. One normally returned
-bounded normal operation, including a semantic error, consumes one action; a denied admission
-increments representable attempted actions without executing that operation. Face evaluation,
-one smoothing-candidate visit and one output element are separate operations. Concrete Copy
-initialization/order scans process at most 32 records per action. Delegated selection, core
-construction, real retained-share and protected terminal work retain their defined units on the
-same authority. Conservative control costs are separate from consumed actions and preserve the
-bounded cancellation frontier. There is no numerical conversion from the retired getter counts.
+`typed-scene-preparation-actions/v1` identifies the public preparation report's action contract.
+One normally returned bounded action, including a semantic error, consumes its admitted work;
+a denied admission increments representable attempted work without executing that action.
+Selection, numerical preparation, checked construction, metadata writes and detached evidence
+copying admit their actual work on the same operation ledger. Copy scans process at most 32 records
+per action, and generated Normal/Tangent qualification and writes process at most eight vectors.
+Retained handle sharing adds no separate numerical action. Conservative control costs remain
+separate from consumed actions and preserve the bounded cancellation frontier.
+
+The manual normal-kernel diagnostic uses the separate `bounded-normal-actions/v1` contract.
+Its kernel-only counters cover numerical work and source accesses; they exclude the surrounding
+selection, Scene construction, metadata and report-evidence work. Both families use draft v1,
+but their totals describe different responsibilities. Preparation budgeting and public resource
+evidence use `typed-scene-preparation-actions/v1`, without a numeric conversion from kernel totals.
 
 The processing order is one selected triangle-preparation transaction followed by one whole-Scene
 space conversion. Lowering first lets polygons/strips/fans enter a conversion that reverses winding.

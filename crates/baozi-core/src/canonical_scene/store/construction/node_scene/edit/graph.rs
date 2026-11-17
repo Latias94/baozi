@@ -8,43 +8,10 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeE
 use super::super::geometry::map_storage_build;
 use super::plan::{BoundPendingNodeSceneEdit, NodeSceneEditProgram};
 use super::profile::retain_edited_profile;
-use super::transaction::SceneEditRejection;
 use crate::canonical_scene::store::typed_storage::SceneTableChanges;
 
 /// Closes the destination owned by the actual source-bound edit program.
 pub(super) fn construct_scene_edit<O, PP, U, D>(
-    storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    pending: &BoundPendingNodeSceneEdit<'_>,
-) -> Result<SceneTableChanges, SceneEditRejection<D>>
-where
-    O: OperationOwner,
-    PP: ProgressPhase,
-    U: ProgressUnit,
-    D: Copy + Debug + Send + Sync + 'static,
-{
-    let changes = stage_changes(storage, pending)?;
-    if let NodeSceneEditProgram::SelectedGeometry(_) = &pending.program {
-        let state = changes
-            .profile_state
-            .as_ref()
-            .unwrap_or(&pending.input.tables.profile.state);
-        let valid = pending
-            .profile
-            .validate_selected_relations(
-                state,
-                pending.input.tables.profile.sources.sources.len(),
-                storage.execution(),
-            )
-            .map_err(StoreRuntimeError::from)?
-            .map_err(|_| SceneEditRejection::construction_invariant())?;
-        if !valid {
-            return Err(SceneEditRejection::construction_invariant());
-        }
-    }
-    Ok(changes)
-}
-
-fn stage_changes<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     pending: &BoundPendingNodeSceneEdit<'_>,
 ) -> Result<SceneTableChanges, StoreRuntimeError<D>>

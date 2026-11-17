@@ -1400,10 +1400,9 @@ Negative:
 
 ### 2026-11-02: Remove the unused capacity qualification tuple
 
-U12 removes `CONCRETE_STORE_CAPACITY_REVISION`, `CapacityQualificationSubject` and their self-only
-tuple test, and rebases the owned capacity policy from revision 2 to draft revision 1. No live
-qualification consumer used the tuple. Qualification claims identify the exact executed source
-closure, policy revision and actual rustc/libstd, target, build profile, allocator/runtime and probe
+Capacity qualification has no `CONCRETE_STORE_CAPACITY_REVISION` / `CapacityQualificationSubject`
+tuple or self-only tuple test. Claims identify the exact executed source
+closure, policy and actual rustc/libstd, target, build profile, allocator/runtime and probe
 evidence. This supersedes the anchor requirements recorded in the 2026-07-18, 2026-07-19 and
 2026-07-20 amendments; their original source/evidence claims remain historical. Envelope mechanics,
 full charge lifetime and storage-before-owner cleanup retain their contracts. Unknown/custom paths
@@ -1430,7 +1429,7 @@ introduces no attestation framework and leaves this ADR's superseded status inta
   toolchain, and immutable worktree. Cargo offline mode and environment clearing do not contain a
   hostile build script. U9 owns read-only execution, network/write confinement, signed inputs, and
   release attestation.
-- Compatibility impact: this changes only private pre-release evidence collection and schema V2. It
+- Compatibility impact: this changes only private pre-release evidence collection and its schema. It
   does not widen the canonical Scene or retained-storage API.
 - Required review: verify dependency admission precedes compiler execution, package IDs cannot escape
   captured manifests, unsupported Cargo messages fail closed, every `OUT_DIR` is capability-captured,

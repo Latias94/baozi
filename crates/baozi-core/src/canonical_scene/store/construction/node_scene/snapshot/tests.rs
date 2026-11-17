@@ -56,37 +56,37 @@ use super::{
     NodeSceneSnapshotLimits, SnapshotWorkMeter, capture_node_scene_with_test_transcript,
 };
 
-// Revision 4 retains producer-local node identities and primitive-local attribute owners.
-// The U32 LE revision at bytes 40..44 is 4. Ordinary fixtures have an empty
+// The v1 snapshot retains producer-local node identities and primitive-local attribute owners.
+// The U32 LE revision at bytes 40..44 is 1. Ordinary fixtures have an empty
 // profile; no contributor graph or generated owner rows enter their transcripts.
 // SHA-256 expectations are independently derived from the handwritten bytes below.
 const KNOWN_SINGLE_TRS_DIGEST: [u8; 32] = [
-    0x6a, 0xa1, 0x21, 0xfd, 0x73, 0xfa, 0xf9, 0x74, 0x8a, 0xff, 0x0d, 0x6b, 0x47, 0xf2, 0xe8, 0x09,
-    0x55, 0x78, 0x76, 0xf0, 0x57, 0xb6, 0x3a, 0x62, 0x72, 0xbf, 0x7f, 0x39, 0xfe, 0x6e, 0x92, 0xe3,
+    0xc6, 0x88, 0x25, 0x0e, 0xc4, 0xb2, 0x58, 0x1a, 0x91, 0x1f, 0xf7, 0x55, 0x0c, 0xe7, 0xa1, 0x57,
+    0x2f, 0x41, 0x04, 0x04, 0x02, 0x5d, 0x3d, 0x8d, 0x28, 0x81, 0x38, 0x65, 0xd8, 0xde, 0x64, 0xa3,
 ];
 const KNOWN_GENERIC_METADATA_DIGEST: [u8; 32] = [
-    0x0a, 0x7d, 0xcf, 0x87, 0xfa, 0xf7, 0x05, 0x50, 0xca, 0xe3, 0x40, 0x76, 0xf2, 0xd5, 0xd6, 0x10,
-    0x0e, 0xf5, 0x63, 0xfd, 0x51, 0x3a, 0xb6, 0x25, 0xd1, 0x52, 0x6a, 0x92, 0x75, 0xb1, 0xc5, 0xa4,
+    0xb0, 0xa6, 0x6d, 0xdc, 0xf8, 0x13, 0x9e, 0xcf, 0x50, 0x05, 0xe1, 0x0d, 0x72, 0x11, 0x59, 0xd6,
+    0x59, 0xb1, 0xbd, 0x17, 0x70, 0x2a, 0xf7, 0x58, 0x19, 0xf9, 0xc3, 0xaa, 0x76, 0xcb, 0x79, 0x97,
 ];
 // Known vectors are factored at canonical domain boundaries, but every
 // assertion still compares the complete transcript byte for byte.
 const KNOWN_SINGLE_TRS_TRANSCRIPT_PREFIX_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740204000000030600000000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
     "000000736861323536a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b0000000000000000",
     "040c01080d00000000000000000b0100000000000000050c01060d00000000000000000a020e000000000e000000000e0000",
     "00000e000000000e000000000e000000000e0000803f0e0000803f0e0000803f0e0000803f0b0a00000000000000da0c00c4",
     "0c00c50c00070c010b00000000000000000b0100000000000000",
 );
 const KNOWN_MATRIX_CHILD_DIGEST: [u8; 32] = [
-    0xd2, 0x9a, 0x7b, 0x2a, 0x83, 0x81, 0xa9, 0x47, 0xc1, 0x27, 0x54, 0x63, 0xa7, 0x61, 0xfb, 0xa7,
-    0x31, 0xd5, 0x4e, 0x28, 0x20, 0x81, 0x5f, 0x95, 0xa4, 0x05, 0x2b, 0x11, 0xd9, 0x42, 0xe4, 0xd7,
+    0x7c, 0x65, 0x67, 0x2b, 0x47, 0x20, 0xb1, 0x51, 0xc1, 0x36, 0xd5, 0x2c, 0x6b, 0x40, 0xd2, 0x4e,
+    0xe9, 0x34, 0x26, 0xd2, 0xec, 0x71, 0x72, 0x07, 0x22, 0x67, 0xcf, 0xfc, 0xf7, 0xc0, 0xcc, 0xe6,
 ];
 const KNOWN_SPATIAL_DIGEST: [u8; 32] = [
-    0x85, 0xfb, 0x82, 0x8e, 0x9f, 0x02, 0x09, 0x20, 0x46, 0x0e, 0x96, 0x9d, 0x53, 0x59, 0x56, 0xd8,
-    0x39, 0x88, 0x10, 0x66, 0x8f, 0x87, 0x58, 0xbb, 0x45, 0x05, 0x7f, 0xc9, 0xdf, 0xd2, 0x72, 0x49,
+    0x7d, 0xd0, 0xe0, 0x2c, 0xea, 0xf1, 0x78, 0xfe, 0x7a, 0x9a, 0xa5, 0x44, 0x2f, 0x14, 0x36, 0xee,
+    0x24, 0xbf, 0x04, 0x37, 0x4e, 0x92, 0x15, 0xb1, 0xb3, 0x9c, 0x18, 0x4f, 0x32, 0x11, 0xe5, 0x9b,
 ];
 const KNOWN_SPATIAL_TRANSCRIPT_PREFIX_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740204000000030600000000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
     "000000736861323536a60c01a7a802a904aa05ab0c01c67b14ae47e17a843fac01ad02b30c01b40d0000000000000000c801",
     "c903ca06b500b6c70000803fb70c01c70000c03fb8c7cdcccc3db90c01c70000c8420b0100000000000000ba0c01bb0d0000",
     "000000000000c801c903ca06bc02bd0c01c700004842be0c01c70000803ebf0c01c70000403fc0c70000803fc1c70000803f",
@@ -96,7 +96,7 @@ const KNOWN_SPATIAL_TRANSCRIPT_PREFIX_HEX: &str = concat!(
     "0000000000000b0100000000000000",
 );
 const KNOWN_MATRIX_CHILD_TRANSCRIPT_PREFIX_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740204000000030600000000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
     "000000736861323536a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b0000000000000000",
     "040c01080d00000000000000000b0100000000000000050c01060d00000000000000000a010e0000803f0e000000000e0000",
     "00000e000000000e000000000e0000803f0e000000000e000000000e000000000e000000000e0000803f0e000000000e0000",
@@ -114,7 +114,7 @@ const EMPTY_PRE_PROFILE_DOMAINS_TRANSCRIPT_HEX: &str = concat!(
     "00780c01790c010b00000000000000007f0c010b0000000000000000",
 );
 const EMPTY_SCENE_TRANSCRIPT_PREFIX_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740204000000030600000000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f740201000000030600000000",
     "000000736861323536a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b0000000000000000",
     "040c010b0000000000000000050c010b0000000000000000",
 );
@@ -193,11 +193,11 @@ const KNOWN_GENERIC_METADATA_TRANSCRIPT_HEX: &str = concat!(
     "cb03d00bcb04d005cb05d20000000000000000cb08d005cb06ce01cf0000000000000000",
 );
 const KNOWN_POINT_GEOMETRY_DIGEST: [u8; 32] = [
-    0x65, 0xbd, 0x84, 0x6b, 0x40, 0x44, 0x90, 0x9c, 0x91, 0x87, 0xf5, 0xc0, 0x23, 0x54, 0x15, 0xb1,
-    0xe5, 0xb9, 0x0f, 0x03, 0x06, 0x06, 0x23, 0x66, 0x1d, 0x7a, 0x75, 0x52, 0x74, 0xb5, 0x0f, 0x3f,
+    0xd5, 0xf8, 0xa9, 0x34, 0x3f, 0xbf, 0x55, 0x68, 0xfc, 0x4a, 0x1c, 0xc1, 0xec, 0x4c, 0x03, 0x55,
+    0x79, 0xd1, 0xc9, 0x5d, 0x70, 0x08, 0xc8, 0x77, 0xcd, 0xcd, 0x88, 0x9e, 0xc3, 0x7c, 0xc8, 0x5c,
 ];
 const KNOWN_POINT_GEOMETRY_TRANSCRIPT_HEX: &str = concat!(
-    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f74020400000003060000",
+    "011e0000000000000062616f7a692e63616e6f6e6963616c2d7363656e652e736e617073686f74020100000003060000",
     "0000000000736861323536a60c01a7a800a900aa00ab0c00ac00ad00b30c010b0000000000000000ba0c010b00000000",
     "00000000040c01080d00000000000000000b0100000000000000050c01060d00000000000000000a020e000000000e00",
     "0000000e000000000e000000000e000000000e000000000e0000803f0e0000803f0e0000803f0e0000803f0b0a000000",
@@ -917,7 +917,7 @@ fn attribute_profile_sources_and_snapshots_use_canonical_primitive_rows_across_m
     let (snapshot, transcript) =
         capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(16_384, 64), None)
             .unwrap();
-    assert_eq!(snapshot.schema_revision, 4);
+    assert_eq!(snapshot.schema_revision, 1);
     assert!(transcript.complete);
     let encoded = encode_hex(&transcript.bytes);
     assert!(encoded.contains(concat!(
@@ -1715,7 +1715,7 @@ fn known_vector_is_stable_and_human_reviewable() {
             .expect("known Scene snapshot");
 
     assert_eq!(snapshot.domain, "baozi.canonical-scene.snapshot");
-    assert_eq!(snapshot.schema_revision, 4);
+    assert_eq!(snapshot.schema_revision, 1);
     assert_eq!(snapshot.algorithm, NodeSceneSnapshotAlgorithm::Sha256);
     assert_eq!(snapshot.digest, KNOWN_SINGLE_TRS_DIGEST);
     assert!(transcript.complete);

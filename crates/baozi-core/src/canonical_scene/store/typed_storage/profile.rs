@@ -10,7 +10,6 @@ pub(in crate::canonical_scene::store) mod construction;
 pub(in crate::canonical_scene::store) mod edit_metadata;
 pub(in crate::canonical_scene::store) mod error;
 pub(in crate::canonical_scene::store) mod owner;
-pub(in crate::canonical_scene::store) mod relations;
 
 pub(in crate::canonical_scene::store) use error::{
     ProfileAuthoringFailure, ProfileAuthoringLimit, ProfileAuthoringSemanticError,

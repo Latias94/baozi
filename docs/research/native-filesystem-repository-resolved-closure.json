@@ -156,6 +156,6 @@
     "authority": "docs/research/u4c-repository-input-capability.md"
   },
   "runtime_baseline": "docs/research/native-filesystem-resolved-closure.json",
-  "runtime_baseline_schema": 6,
-  "schema": 5
+  "runtime_baseline_schema": 1,
+  "schema": 1
 }

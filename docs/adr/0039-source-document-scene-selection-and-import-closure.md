@@ -218,21 +218,6 @@ excluded or lossy semantic observable. Chosen.
 
 ## Amendment History
 
-### 2026-11-02: Rebase current selection evidence domains to draft v1
-
-U12 replaces the owned `baozi.source-scope.v3\0` domain with `baozi.source-scope.v1\0` and
-`org.baozi.gltf:projection-root-v2` with `org.baozi.gltf:projection-root-v1`. This supersedes the
-domain names in the 2026-11-01 selection amendment; its original source-qualified evidence remains
-historical. The current import-options codec is already version one and remains a separate family.
-
-Source-scope framing retains tag `0xff`, request/outcome and document framing, little-endian u64
-request indices and ordered full entity observations, including `AnimationSampler = 15` and
-`Light = 16`. Detail collapse and failure transport preserve the full digest. Projection retains
-the 18-byte request/resolution frame, big-endian u64 index lanes, default's zero requested lane and
-actual source parents. Draft evidence binds the exact source closure and vector set under
-[ADR 0026](0026-validation-snapshot-and-fuzz-gates.md#snapshot-schema-lifecycle); selection and
-resource-closure semantics are unchanged.
-
 ### 2026-11-01: Retain unlit fallback closure without unknown-payload loss authority
 
 - Selected material-level `KHR_materials_unlit` uses the existing Unlit shading selector and
@@ -263,17 +248,10 @@ resource-closure semantics are unchanged.
   input selector. The source-scope builder requires request and outcome together and rejects
   an explicit index that differs from the declared-scene outcome or resolves to a parentless
   projection. The existing document-identity check remains mandatory.
-- Digest: `baozi.source-scope.v3\0` replaces v2. After the selection frame tag `0xff`, request
-  framing is tag 0 for `DocumentDefault` or tag 1 plus a little-endian u64 explicit index;
-  existing outcome and document framing follow unchanged, then the ordered entity observations.
-  Fixed selection fields do not count as per-entity detail/digest bytes. Both request and outcome
-  survive collapse and terminal transport without extra heap storage.
-- Provenance: the generated root's instruction is `org.baozi.gltf:projection-root-v2`, followed
-  by an 18-byte fixed frame: request tag, requested u64 index, resolved projection tag and
-  resolved u64 index. Instruction indices use big-endian bytes; default mode has a zero requested
-  index lane. Source parents continue to identify the actual selected document/scene. The
-  implicit sampler's version-one instruction is unchanged. This changes provenance content,
-  without changing the canonical snapshot wire layout.
+- Selection evidence: the report retains the request, resolved outcome and typed selected/omitted
+  counts. ADR 0048 removes the per-entity source-scope transcript and its digest.
+- Source facts: retained declarations preserve their original source identities and direct origins.
+  Synthetic roots and implicit samplers require no projection instruction or generated operation node.
 - Failure ordering: malformed transport is a request-compile error before primary IO; an
   out-of-range source scene index is `gltf.invalid_reference` with `scene-selection` and the
   requested index, before dependency IO or source-scope publication. Ambiguous `DocumentDefault`

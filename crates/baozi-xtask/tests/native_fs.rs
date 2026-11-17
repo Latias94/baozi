@@ -62,11 +62,11 @@ fn canonical_target_filtered_fixture_passes() {
 
     assert!(report.violations.is_empty(), "{:#?}", report.violations);
     assert_eq!(report.profiles_checked, 11);
-    assert_eq!(fixture.baseline["schema"], json!(6));
-    assert_eq!(fixture.repository_baseline["schema"], json!(5));
+    assert_eq!(fixture.baseline["schema"], json!(1));
+    assert_eq!(fixture.repository_baseline["schema"], json!(1));
     assert_eq!(
         fixture.repository_baseline["runtime_baseline_schema"],
-        json!(6)
+        json!(1)
     );
     assert_eq!(
         fixture.baseline["runtime_candidate_targets"],
@@ -196,28 +196,28 @@ fn local_backend_provenance_and_review_identity_cannot_drift() {
 }
 
 #[test]
-fn repository_delta_requires_runtime_schema_six() {
+fn resolved_closures_reject_unsupported_schemas() {
     let mut fixture = Fixture::canonical();
-    fixture.baseline["schema"] = json!(5);
-    assert_violation(&fixture, "native-fs baseline: schema must be 6");
+    fixture.baseline["schema"] = json!(2);
+    assert_violation(&fixture, "native-fs baseline: schema must be 1");
     let violations = baozi_xtask::native_fs::repository_resolved_closure_snapshot(
         &fixture.baseline,
         &fixture.repository,
         &fixture.lockfile,
     )
-    .expect_err("old runtime schema must not produce a repository delta");
+    .expect_err("an unsupported runtime schema must not produce a repository delta");
     assert!(
         violations
             .iter()
-            .any(|violation| violation.contains("runtime baseline schema must be 6")),
+            .any(|violation| violation.contains("runtime baseline schema must be 1")),
         "{violations:#?}"
     );
 
     let mut fixture = Fixture::canonical();
-    fixture.repository_baseline["schema"] = json!(4);
-    fixture.repository_baseline["runtime_baseline_schema"] = json!(5);
-    assert_violation(&fixture, "native-fs repository baseline: schema must be 5");
-    assert_violation(&fixture, "runtime_baseline_schema must be 6");
+    fixture.repository_baseline["schema"] = json!(2);
+    fixture.repository_baseline["runtime_baseline_schema"] = json!(2);
+    assert_violation(&fixture, "native-fs repository baseline: schema must be 1");
+    assert_violation(&fixture, "runtime_baseline_schema must be 1");
 }
 
 #[test]

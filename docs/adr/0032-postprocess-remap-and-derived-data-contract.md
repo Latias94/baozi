@@ -195,10 +195,12 @@ Public terminal live/reservation and administrative audits, Scene-publication co
 evidence-member mirrors are removed. Disposition, generations, target rows and remap lengths expose
 their own semantic facts. Space facts remain inline. The private evidence-storage byte limit,
 `CapacityPlan` admission and returned-capacity checks remain hard boundaries.
-The current work contract is `typed-scene-preparation-actions/v37`, with semantic catalog revision 2.
-Earlier numeric work vocabularies have no supported conversion or compatibility alias.
+The current work contract is `typed-scene-preparation-actions/v1`.
+The selected metadata writer establishes entity/source membership as it receives each row,
+without a later membership replay. Remaining
+writes, evidence and final control retain their original admission and failure ownership.
 
-Version36 retains the first discovered changed-item binding through owned input
+Read-only discovery retains the first changed-item binding through owned input
 preparation instead of rediscovering it after a mutable Scene attachment. The
 same original operation moves into the transaction once source borrows end.
 Ordered target IDs retain public lookup and no selection allocation; unordered
@@ -206,21 +208,20 @@ selection retains its existing backing under continuous actual-capacity coverage
 Read-only completion creates no canonical operation. Removed binding, selection
 rebuild and sorting actions have no synthetic replacements.
 
-Version31 stages only changed uniquely owned domains. Unchanged domain headers stay in the actual
+The constructor stages only changed uniquely owned domains. Unchanged domain headers stay in the actual
 Scene instead of participating in whole-Scene reconstruction; shared numeric/topology payloads retain
 their real control and lifetime obligations. Actual planning, checked writes, metadata closure and
 typed evidence copying remain admitted on the original ledger. No replacement charge represents
 removed whole-Scene construction. This vocabulary change establishes no performance result.
 
-Version21 uses the Scene's actual immutable topology summary for whole-Scene discovery when
+Whole-Scene discovery uses the Scene's actual immutable topology summary when
 every surface is already TriangleList, normals are absent from the request, and tangents are
 preserved. The result is unchanged for either lowering policy, with zero discovery actions and
 storage. Initial and final control still run. Strip/Fan/Polygons, including zero-face rows, keep
 the existing per-primitive policy checks. Explicit selections still resolve handles and check
-duplicates and supported topologies; a summary cannot replace those obligations. The removed
-scan's2N+1 actions are not replaced by a synthetic charge.
+duplicates and supported topologies; a summary cannot replace those obligations.
 
-Version22 retains generated Smooth normals in the Vertex domain when the existing indexed
+Normal generation retains Smooth normals in the Vertex domain when the existing indexed
 histogram establishes full logical-vertex coverage, the smoothing group is uniformly nonzero
 or absent, and V < C. Each vertex bucket publishes one row; generated Tangents sample that row
 through the projected vertex index. Flat normals, hard seams, mixed groups and unused vertices
@@ -229,13 +230,12 @@ row count; removed Corner writes have no replacement charges. Numerical accumula
 scaling, rounding and source coordinates remain unchanged. Initial scratch capacity remains
 charged for its actual allocation, even when the successful logical output is shorter.
 
-Version23 replaces the 0 < V < C uniform indexed Smooth route's face-cross cache, Corner order,
-and later candidate traversal with direct per-vertex accumulation in original face/Corner order.
+The 0 < V < C uniform indexed Smooth route accumulates directly per vertex in original face/Corner order.
 It initializes V output rows and retains the source-width-specific arithmetic. All faces are
 qualified before vertex finalization. Unused vertices keep Corner output by expanding the same
 completed vertex results through the original indices after releasing accumulator storage.
-Actual initialization, fused-face, vertex-finalization and expansion actions replace the removed
-passes; rejected admission or control never retries another algorithm.
+Initialization, fused-face, vertex-finalization and expansion each admit their actual actions;
+rejected admission or control never retries another algorithm.
 
 ### Direct Single-Primitive Triangulation
 
@@ -314,7 +314,7 @@ typed cause and domain and exposes discovery-only counters through `preparation_
 
 `PostProcessBudgets::max_work_actions` and `storage_bytes` supply hard operation action and storage
 limits. Resource evidence names attempted/consumed work actions and exposes
-`work_action_contract() == "typed-scene-preparation-actions/v37"` (catalog revision 2). A normally
+`work_action_contract() == "typed-scene-preparation-actions/v1"`. A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
 chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
@@ -342,10 +342,10 @@ The Core transaction retains the actual mutable source; Operation checks the ori
 This constructor does not accept a
 global validation switch, caller skip flag, inherited proof or transported count plan. Space's
 source-bound checked writers own its new values and preserved references; Fresh keeps its actual
-deferred relation closure. The catalog includes actual selection, core construction/relations
+deferred relation closure. The operation admits actual selection, core construction/relations
 and typed evidence copying. Sharing real immutable handles retains its control checkpoint without
 a numerical clone action. Conservative control debt is separate from this
-budget. Earlier action vocabularies have no supported numeric conversion or compatibility alias.
+budget.
 `NormalOptions` contains only
 mode and existing-field policy; `TangentPolicy::{Preserve, Remove, Generate}` is the sole Tangent
 decision. The direct Normal function receives that policy as a separate argument.
@@ -411,11 +411,13 @@ because discarded source values cannot be recovered from the final retained attr
 Selector bounds, exact scaling, face/accumulation checks, normalization and output rounding remain
 at their actual use sites. NormalIssue has no NonFinitePosition variant: real nonfinite user input
 is rejected during authoring/import, before this operation can bind its positions.
-The v20 action contract removes the F32 position prefix and names the surviving F64 action
-PositionMagnitude. It adds no replacement charge for the deleted finite scan. The manual normal
-kernel diagnostic now uses `bounded-normal-actions/v5` for the physical sparse magnitude query;
-its JSON shape stays unchanged. The v27 operation contract removes logical sparse magnitude
-lookups and repeated implicit-default visits without adding replacement actions.
+The F64 magnitude query uses the PositionMagnitude action. The qualified F32 source needs no
+whole-domain finite scan or associated charge. The manual normal kernel diagnostic uses the
+separate `bounded-normal-actions/v1` contract for kernel arithmetic and source accesses, including
+the physical sparse magnitude query. Its kernel-only totals exclude selection, Scene construction,
+metadata and report-evidence work; public preparation evidence uses `typed-scene-preparation-actions/v1`.
+Sparse magnitude collection charges explicit tuples and the default only when used, without logical
+sparse lookups or repeated implicit-default visits.
 
 Ordering preserves the original Corner order within each smoothing bucket, including its
 floating accumulation and first-error attribution. Indexed Smooth input may use a stable
@@ -756,17 +758,6 @@ Entries below record earlier source and design decisions. Their account, lineage
 member-count, freeze/fallback, encoded-root, retained-proof and multi-step/replay contracts are
 superseded by the current sections above. Historical qualification statements retain their original
 scope and do not qualify the present source.
-
-### 2026-11-02: Rebase current edit and normal-option encodings to draft v1
-
-U12 rebases the common edit root from revision 4 to draft revision 1, preserving its 25 fields,
-operation/outcome IDs, changed/failed distinction, selected remaps and conversion facts. The earlier
-revision-4 transition remains historical. The normal-options domain becomes
-`baozi.generate-normals/v1\0`, retaining both mode and replacement bytes. The composed
-`baozi.prepare-triangles/v1\0` family remains distinct; embedded normal-option digests change with
-their input. Independently authored vectors and exact source-qualified evidence follow
-[ADR 0026](0026-validation-snapshot-and-fuzz-gates.md#snapshot-schema-lifecycle). Number-only changes
-do not relax capacity, work or release requirements.
 
 ### 2026-10-31: Separate borrowed triangle tuples from structural vertex edits
 

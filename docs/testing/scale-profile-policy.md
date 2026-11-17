@@ -34,8 +34,8 @@ cargo nextest run --locked -p baozi --no-default-features --features format-obj 
 cargo nextest run --locked -p baozi --no-default-features --features format-obj --test unique_vertex_growth_contract
 ```
 
-The `baozi-scale-probe/v2` probe checks observed work, scene shape, and the declared-memory envelope.
-It no longer exports frozen live/reservation/admin audits or a Scene publication count mirror.
+The `baozi-scale-probe/v1` probe checks observed work, scene shape, and the declared-memory envelope.
+Its output contains work and peak observations without terminal administrative or publication-count mirrors.
 These Rust assertions remain correctness requirements. Declared ledger memory and external process
 RSS measure different things and must be reviewed separately.
 
@@ -101,6 +101,5 @@ timing. Compare results in the context of the host, toolchain, and run variabili
 
 The workflow uploads available artifacts even after collection fails and retains them for 90 days.
 Failures before the driver starts use GitHub Actions' step logs; the workflow does not fabricate a
-measurement report. The legacy `baozi-scale-report/v1` report schema and PowerShell `ValidateOnly`
-contract are retired. The driver does not read `ci/scale-profile-policy.json` or its schema: Rust owns
-the correctness constants, and the driver contains only fixed collection settings.
+measurement report. Rust owns the correctness constants, and the driver contains only fixed
+collection settings.

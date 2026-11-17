@@ -200,14 +200,6 @@ Negative:
 
 ## Amendment History
 
-### 2026-11-02: Correct snapshot ownership for the draft-v1 cutover
-
-The canonical Scene encoder belongs to `baozi-core`; golden, parser and facade tests consume it
-through `ValidatedScene`. This supersedes the earlier test-support ownership wording. U12 rebases
-its current encoding from observed revision 8 to draft revision 1 under ADR 0026's source-closure
-and vector-set rules. Representation, cache and export boundaries remain unchanged; this cutover
-adds no second serializer or compatibility decoder and establishes no compatibility freeze.
-
 ### 2026-07-17: Remove speculative persistent-cache ownership
 
 - Affected: `Decision`, `Deferred Cache Boundary`, metrics, risks, and consequences.

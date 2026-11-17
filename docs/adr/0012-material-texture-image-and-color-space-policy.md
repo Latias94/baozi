@@ -226,8 +226,8 @@ Actual row layout accounts for inline optional fields once. Semantic scalar admi
 present groups and strength, while the snapshot projects forty fixed slots with explicit group
 presence and positive-zero padding for absence. The first thirty-nine scalar positions retain their
 existing meaning; authored strength occupies the final slot. Presence and raw bits affect the full
-digest even when preview is disabled. This changes the current draft snapshot framing; historical
-revision-7 evidence above remains bound to its original source.
+digest even when preview is disabled. The draft-v1 snapshot retains these semantics; historical
+measurements remain bound to their original source and encoding.
 
 `AppearanceStorage` is an inline root in `SceneTables` with two independently retained shared
 children. `AppearanceRows` owns exactly five Vec tables: images, samplers, textures, bindings, and
@@ -343,13 +343,6 @@ Rejected.
 - Pivot/origin/order variants normalize to the canonical UV formula or produce explicit
   unsupported/loss evidence; none is interpreted with Assimp's or a backend's implicit pivot.
 
-## Amendment History
-
-### 2026-11-02: Rebase current material snapshot coverage to draft v1
-
-U12 rebases the current core snapshot from observed revision 8 to draft revision 1. The earlier
-revision-7 assignment evidence remains historical and source-qualified. The single encoder retains
-assignment presence, optional material groups, forty fixed scalar slots, optional authored strength
-in slot 39 and raw signed bits. [ADR 0026](0026-validation-snapshot-and-fuzz-gates.md#snapshot-schema-lifecycle)
-defines draft source-closure and vector-set identity; changing the revision does not change these
-material semantics or confer a compatibility freeze.
+The single core-owned encoder retains these material semantics in the draft-v1 snapshot.
+[ADR 0026](0026-validation-snapshot-and-fuzz-gates.md#snapshot-schema-lifecycle) defines its exact
+source-closure and vector-set identity; draft evidence establishes no compatibility freeze.

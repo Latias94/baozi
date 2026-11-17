@@ -20,7 +20,28 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Latest complete source authority — one Import work allowance, 2026-11-17:**
+**Current unpublished-contract cleanup, 2026-11-17:** The user explicitly
+requires Baozi-owned prerelease contracts to remain v1. The
+[v1 execution plan](2026-11-17-unpublished-v1-contracts-plan.md) migrates current
+producers and consumers directly, independently updates snapshot vectors and
+removes obsolete internal-version narratives without touching external schemas
+or historical measurement identities. The
+[receiving-profile plan](2026-11-17-receiving-profile-membership-plan.md) also
+removes selected metadata's complete duplicate post-write membership stage;
+its receiving writer retains actual entity/source checks. The
+[implemented result](../reviews/2026-11-17-unpublished-v1-contracts.md) passes
+2,908 workspace tests/six skips, 29 docs and strict/consumer/fuzz/fmt checks.
+Normal `4f9b9381` has zero qualifying gains/regressions in both reversed
+original32 comparisons. Both original110 rounds pass every oracle, retaining
+3/4 timing breaches and the same three repeated identities. Above 1.2x there
+are 45/43 paths, forty-three repeating. Five same-method RSS ratios range
+0.583–1.602, all below 3x. Actual packages follow the accepted commit. The
+[current responsibility audit](../reviews/2026-11-17-current-responsibility-audit.md)
+records all seven domains' remaining unique duties and the absence of a new
+demonstrated major glTF declaration replacement. No principal speedup is
+predicted, and U9/the parent timing goal remain active.
+
+**Previous complete source authority — one Import work allowance, 2026-11-17:**
 The [breaking work-contract simplification](../reviews/2026-11-17-single-import-work-budget.md)
 moves original detector, decoder and graph work into the original WorkUnits,
 removes four independent policies and keeps real quantity/IO/storage bounds.

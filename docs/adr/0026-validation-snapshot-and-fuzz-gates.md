@@ -85,6 +85,8 @@ flowchart LR
 ### Complete Digest Contract
 
 The snapshot schema has an explicit schema version, domain tag, and digest-algorithm identifier.
+The canonical Scene snapshot uses draft revision 1, domain `baozi.canonical-scene.snapshot`, and
+algorithm `sha256`, through the single core-owned encoder consumed by `ValidatedScene`.
 The digest traversal covers every canonical value exactly once, including omitted-from-preview
 values, collection lengths and order, enum discriminants, option presence, integer signedness and
 width, string/byte lengths and contents, references, transforms, metadata values, material
@@ -102,11 +104,12 @@ bytes in two domains therefore do not create an accidental equivalence claim.
 
 ### Snapshot Schema Lifecycle
 
-Every snapshot domain is in exactly one of two lifecycle states:
+Baozi-owned snapshot domains currently use draft revision 1. Every snapshot domain is in exactly
+one of two lifecycle states:
 
 1. **Draft.** Before Baozi publishes an explicit compatibility baseline for that domain, its latest
-   canonical encoding is the only retained implementation. An incompatible design improvement may
-   replace the draft encoding in place while keeping the intended first revision number. The same
+   canonical encoding is the only retained implementation. An incompatible design improvement
+   replaces the draft encoding in place while retaining revision 1. The same
    change deletes the superseded writer, reader, vectors, and compatibility language; updates every
    validator, direct expectation, digest, and preview total; and makes no claim that previously
    generated draft bytes remain readable or comparable. Parallel `V2` types, compatibility decoders,
@@ -320,22 +323,6 @@ demonstrate progress without changing this accepted decision.
 
 ## Amendment History
 
-### 2026-11-02: Rebase the current owned draft families to revision 1
-
-U12 in the [pre-release evolution plan](../plans/2026-11-02-0923-refactor-pre-release-evolution-plan.md#u12-rebase-canonical-v1-and-remove-proven-obsolete-paths)
-rebases the current Scene directory and snapshot from observed revision 8 to draft revision 1.
-The snapshot retains domain `baozi.canonical-scene.snapshot`, algorithm `sha256`, its complete
-current traversal and the single core encoder through `ValidatedScene`. The same bounded cutover
-rebases edit root 4, source-scope v3, projection instruction v2, normal-options v2, capacity policy 2
-and the owned glTF source-vector v2 to draft 1. Already-v1 families remain distinct.
-
-The existing Draft/Frozen rule remains authoritative. Expected transcripts and hashes must be
-independently authored; production output supplies only the actual side. Persisted draft evidence
-binds the exact source-closure digest (or commit when the closure is exactly tracked source) and
-vector-set digest alongside domain, revision and algorithm. Prior numeric claims and evidence keep
-their original source binding. This amendment records the current contract, not an executed pass or
-a compatibility freeze; no second encoder or migration reader is retained.
-
 ### 2026-08-04: Define the snapshot compatibility freeze boundary
 
 - Affected: `Complete Digest Contract`, `Snapshot Schema Lifecycle`, alternatives, consequences,
@@ -355,14 +342,14 @@ a compatibility freeze; no second encoder or migration reader is retained.
   its compatibility boundary without moving ownership, reversing the selected digest design, or
   requiring a replacement ADR.
 
-### 2026-11-13: Source-facts snapshot revision 2
+### 2026-11-13: Snapshot direct source facts
 
 ADR 0048 removes the unpublished semantic Source/Operation DAG, universal
-owner coverage and permanent edit history. The core-owned snapshot advances
-to revision 2 to encode actual resources, sources, optional direct origins,
+owner coverage and permanent edit history. The core-owned draft-v1 snapshot
+encodes actual resources, sources, optional direct origins,
 metadata and the sampler's implicit-default fact. It retains the existing
-snapshot domain and SHA-256 algorithm. Old revision-bound measurements remain
-historical evidence; no compatibility encoder or graph preview is retained.
+snapshot domain and SHA-256 algorithm. Historical measurements retain their original source and
+encoding identities; no compatibility encoder or graph preview is retained.
 Actual independent source vectors and complete surviving semantic/lifetime
-checks qualify the new schema. Source-scope transcript and graph-only option
+checks qualify the current schema. Source-scope transcript and graph-only option
 families disappear with their operations rather than receiving fake new hashes.

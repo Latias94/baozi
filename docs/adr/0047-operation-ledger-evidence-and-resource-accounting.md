@@ -556,20 +556,20 @@ without creating a terminal dimension vector, reserving its backing or binding a
 snapshot. Real work row shape, live/reservation cleanup, administrative coverage, final control and
 generation checks remain. Removing report-only storage does not fabricate its former budget failure
 or retain a dummy reservation; real output/evidence/scratch capacities remain admitted.
-The preparation action contract is `typed-scene-preparation-actions/v37`. Its field-owned geometry
-removes unchanged payload-copy actions and charges actual directory writes, new field/topology
-construction. Cloning a storage handle introduces no numerical micro-actions.
+The preparation action contract is `typed-scene-preparation-actions/v1`. Its field-owned geometry
+charges actual directory writes and new field/topology construction. Unchanged payloads introduce
+no copy actions. Cloning a storage handle introduces no numerical micro-actions.
 The independent nonspatial descriptor block is shared on Normal/Tangent edits without
 topology origins. Spatial dependency discovery and planning inspect only the bounded spatial
 prefix and exact requested UV; deleted custom-field traversal, descriptor writes and payload-handle
 visits add no compensating work. Real topology projection and metadata remapping retain their
 actual actions. Both descriptor blocks and their independent text owners require physical
 admission before fresh allocation; empty secondary blocks allocate no owner.
-Version35 combines prepared replacement views and their computed mappings in one real
+Preparation combines prepared replacement views and their computed mappings in one real
 selection allocation. Capturing the immutable requests consumes actual bounded push actions;
 computing their mappings retains its real actions. The deleted replacement allocation,
 separate append region and mapping-only initialization have no synthetic work or polls.
-Version36 carries read-only discovery's first field binding into numerical
+Read-only discovery carries its first field binding into numerical
 preparation before attaching the mutable Scene to the same original operation.
 Ordered IDs retain normal public lookups without selection storage. An unordered
 selection's existing Vec remains host-covered until its actual capacity is admitted
@@ -579,7 +579,7 @@ prepared payloads, so prefix/current peak composition remains truthful. Removed
 canonical selection rebuilding, sorting and repeated field discovery receive no
 compatibility charges. Summary and all-unchanged requests create no ledger.
 Surviving allocation admission, completed prefixes, cleanup and first-failure rules remain.
-Version37 replaces selected batch whole-directory copying with selected-row inspection,
+Selected batches use selected-row inspection,
 changed-owner pushes and one actual preterminal owner-swap action per changed row. The admitted
 row records hold displaced owners during completion. Failed publication restores the applied
 prefix as infallible cleanup before candidate backing and its root attribution are destroyed;
@@ -598,15 +598,14 @@ field; scratch still accounts for its actual physical capacity. No compatibility
 Geometry's unchanged mesh/instance/text directory and current primitive-handle table are ordinary
 inline values. Fresh construction admits each actual backing once into the same pending root before
 numerical source reads, without shared domain headers. An unchanged directory stays in the Scene
-and adds no numerical action. Version31 removes complete edit-Scene construction and unchanged-domain
-reconstruction charges; it introduces no synthetic replacement work. Actual planning, changed-domain
-writes, metadata closure and evidence copying remain admitted. This is an action-vocabulary change,
-not a performance result.
+and adds no numerical action. Changed-domain construction leaves unchanged owners in the actual
+Scene without reconstruction charges. Actual planning, changed-domain writes, metadata closure and
+evidence copying remain admitted. These work observations alone establish no performance result.
 Actual named-field deletion still plans, admits and writes its compacted directory; other
 primitive-local edits share unchanged custom/tangent name backing without a new byte charge.
 Fresh nonempty names contribute their actual immutable header and backing to the pending root;
-after completion, a descriptor keeps text alive independently of its old primitive. Work vocabulary
-v33 removes only the name bytes that are no longer copied; descriptor visits, actual new names,
+after completion, a descriptor keeps text alive independently of its old primitive. Unchanged names
+introduce no byte-copy actions; descriptor visits, actual new names,
 numeric output and publication retain their real actions and control frontiers. Unchanged
 mesh/instance/text directories also contribute no planning/copy/text actions or semantic-byte charges.
 The direct uniform route now admits V arithmetic/provenance states and V output rows instead of
@@ -671,9 +670,10 @@ Selected's private `graph::construct_scene_edit` constructor owns the source-bou
 `GeometrySelectionPlan` writes and changed-domain staging. Attribute declarations carry their
 own optional direct source reference; surviving descriptors retain it and generated fields have
 none. Source inventories and the other flat-origin domains remain unchanged. A profile-state
-rewrite is needed only for changed metadata owners, and final Selected profile work closes those
-actual output metadata references. An entirely unchanged profile has no new relations to traverse. Its
-preserved mesh/material/instance columns and unchanged node/spatial, appearance, deformation and
+rewrite is needed only for changed metadata owners. Its receiving writer checks actual entity
+and source-object membership before inserting each retained row; no subsequent metadata-membership
+replay or private profile relation API remains. An entirely unchanged profile has no new rows to
+write. Its preserved mesh/material/instance columns and unchanged node/spatial, appearance, deformation and
 animation owners require no repeated placement,
 appearance, material/instance, deformation or animation relation loops. Removed loops also remove
 their real sizing, scratch initialization and charged actions; no consumed work is fabricated for
@@ -688,8 +688,8 @@ proof or transported count plan replaces these obligations. Bounded control, gen
 invocation live-byte envelopes, actual-capacity checks, root cleanup before refund and physical
 last-owner release remain mandatory.
 
-The v14 edit contract additionally removes encoded evidence root words, generic record validation,
-finite publication startup and protected terminal-record construction. Actual allocation sharing
+Edit completion requires no encoded evidence root words, generic record validation,
+separate finite publication startup or protected terminal-record construction. Actual allocation sharing
 has no numerical clone unit or separate control service; concrete evidence copying retains its
 real work units. Cancellation may be observed at the next required weighted/factory/exit/terminal
 frontier rather than before an alias, without changing first-observed-trusted-cause precedence.

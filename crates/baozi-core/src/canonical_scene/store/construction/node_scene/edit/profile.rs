@@ -21,11 +21,9 @@ use crate::canonical_scene::store::typed_storage::profile::build::ProfileStatePl
 use crate::canonical_scene::store::typed_storage::profile::edit_metadata::{
     MetadataEditCursor, MetadataEditPlan, MetadataOwnerEdit,
 };
-use crate::canonical_scene::store::typed_storage::profile::relations::ProfileRelationError;
 use crate::canonical_scene::store::typed_storage::profile::{
     ProfileChanges, ProfileState, StoredMetadataEntry,
 };
-use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use baozi_operation::__retained_store_integration::authority::{
     StoreOutputStorage, StoreOutputStorageBuildError,
 };
@@ -157,23 +155,6 @@ struct ProfileStateRewrite<'scene> {
 }
 
 impl<'scene> NodeSceneEditProfilePlan<'scene> {
-    pub(super) fn validate_selected_relations<C: TypedStorageValidationControl>(
-        self,
-        state: &ProfileState,
-        source_count: usize,
-        control: &mut C,
-    ) -> Result<Result<bool, ProfileRelationError>, C::Error> {
-        let Some(rewrite) = self.rewrite else {
-            return Ok(Ok(true));
-        };
-        state.validate_metadata_relations(
-            control,
-            self.output_counts,
-            source_count,
-            |primitive, local| rewrite.targets.contains_output_attribute(primitive, local),
-        )
-    }
-
     pub(super) fn try_new<D>(
         input: &SceneStorage,
         targets: ProfileEditTargets<'scene>,

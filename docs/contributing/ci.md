@@ -134,13 +134,16 @@ requires the candidate package to fail with the same explicit Baozi diagnostic o
 `wasm32-unknown-unknown`, `wasm32-wasip1`, Build Monitored `x86_64-apple-darwin`, and audit-only
 `x86_64-unknown-freebsd`, plus ABI-distinct `x86_64-unknown-linux-gnux32`, after first proving each
 target is installed. The `native-fs-check` command separately compares normal/build dependency
-closures for the three runtime candidates plus the FreeBSD audit profile against schema 6 of
+closures for the three runtime candidates plus the FreeBSD audit profile against draft schema 1 of
 [`native-filesystem-resolved-closure.json`](../research/native-filesystem-resolved-closure.json),
 whose `runtime_candidate_targets`, `dependency_audit_profiles`, and
 `release_registered_targets` fields keep those universes distinct. It also checks package sources,
 lockfile checksums, resolved features, direct target edges, the three unique maintained backend
 paths/versions with distinct upstream archive provenance, and the version-bound review basis for
-the Windows directory share-mode boundary. Native filesystem
+the Windows directory share-mode boundary. The repository-capture closure baseline,
+[`native-filesystem-repository-resolved-closure.json`](../research/native-filesystem-repository-resolved-closure.json),
+also uses draft schema 1. Each baseline retains its own dependency profile and review basis.
+Native filesystem
 dependencies remain private to the standalone candidate workspace. The checker also rejects
 `baozi-cap-std`, `baozi-cap-primitives`, `baozi-cap-fs-ext`, their upstream `cap-*` counterparts,
 and `rustix`, and rejects activation of either registered or candidate native filesystem
