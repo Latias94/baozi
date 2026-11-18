@@ -274,9 +274,6 @@ pub(crate) fn read<const N: usize>(
         AttributeDomain::Vertex => vertex,
         AttributeDomain::Corner => corner,
         AttributeDomain::Face => face,
-        AttributeDomain::Instance => {
-            return Err(PostProcessCause::UnsupportedTangentDomain);
-        }
     };
     let invalid = || match attribute.semantic() {
         AttributeSemanticRef::Position => PostProcessCause::Positions,

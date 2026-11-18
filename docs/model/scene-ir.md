@@ -68,7 +68,7 @@ edge:
 | Node | authored matrix-or-TRS base transform, ordered child IDs, optional camera/light attachments | node, camera, and light IDs |
 | Logical mesh | one or more primitives, morph target definitions, default morph weights | owner-qualified primitive and morph-target IDs |
 | Primitive | topology, optional index stream, vertex/corner/face attributes, optional material, morph deltas, influence rows | primitive-local domains and material ID |
-| Mesh instance | one owner node, one logical mesh, optional skin, optional morph overrides, instance attributes | node, logical-mesh, and skin IDs |
+| Mesh instance | one owner node, one logical mesh, optional skin, optional morph overrides | node, logical-mesh, and skin IDs |
 | Material | typed factors, texture bindings, bounded namespaced extensions | texture IDs |
 
 Reciprocal storage is not canonical. Derived indexes may accelerate reverse queries, but validation
@@ -174,15 +174,14 @@ for the complete API, lifetimes, and capability boundary.
 
 ## Attribute Domains
 
-Each attribute declares a semantic, domain, closed logical format, dense or sparse payload, and
-provenance. The domain determines its exact cardinality:
+Each primitive-owned attribute declares a semantic, domain, closed logical format, dense or sparse
+payload, and provenance. The domain determines its exact cardinality:
 
 | Domain | Cardinality owner | Typical data |
 | --- | --- | --- |
 | Vertex | primitive vertex count | positions, welded normals, custom vertex properties |
 | Corner | primitive corner count | independently indexed UVs/normals, per-loop tangents |
 | Face | primitive face count | facet normals, colors, smoothing groups, source face properties |
-| Instance | exactly one value for the owning mesh instance | per-instance color or source key |
 
 Within one owner, normalized `(semantic, domain)` keys are unique. Dense payload length must equal its
 domain count. Sparse indices are sorted, unique, in range, and paired with an explicit logical count

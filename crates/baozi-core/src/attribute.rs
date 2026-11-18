@@ -7,13 +7,12 @@ pub use tangent::{
     TangentConventionsValidationError, TangentHandednessEncoding, TangentSchemaBindingError,
 };
 
-/// The owner-controlled cardinality domain of an attribute.
+/// The primitive-owned cardinality domain of an attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AttributeDomain {
     Vertex,
     Corner,
     Face,
-    Instance,
 }
 
 /// A bounded custom attribute identity with a controlled namespace and an exact source-local name.

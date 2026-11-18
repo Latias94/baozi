@@ -460,7 +460,6 @@ fn precision_contract_sparse_f64_builtins_preserve_bits_defaults_and_public_borr
             AttributeDomain::Vertex => 4,
             AttributeDomain::Corner => 6,
             AttributeDomain::Face => 2,
-            AttributeDomain::Instance => unreachable!(),
         };
         let lanes_usize = usize::from(lanes);
         let indices = [0, count - 1];

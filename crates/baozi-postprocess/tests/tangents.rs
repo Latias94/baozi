@@ -560,21 +560,15 @@ fn wrong_uv_set_domains_and_missing_fields_have_typed_atomic_rejections() {
             },
         ));
     }
-    for options in [
+    let scene = common::import_obj(TRIANGLE).into_parts().0;
+    let target = primitive(&scene).id();
+    drop(assert_rejected(
+        scene,
+        target,
         TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Face),
-        TangentOptions::new(AttributeDomain::Instance, 0, AttributeDomain::Corner),
-        TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Instance),
-    ] {
-        let scene = common::import_obj(TRIANGLE).into_parts().0;
-        let target = primitive(&scene).id();
-        drop(assert_rejected(
-            scene,
-            target,
-            options,
-            PostProcessControl::default(),
-            |cause| matches!(cause, PostProcessCause::UnsupportedTangentDomain),
-        ));
-    }
+        PostProcessControl::default(),
+        |cause| matches!(cause, PostProcessCause::UnsupportedTangentDomain),
+    ));
 }
 
 #[test]
@@ -889,7 +883,7 @@ impl Format for FieldImporter {
         let uv_values = match uv {
             AttributeDomain::Vertex => UVS.as_slice(),
             AttributeDomain::Corner => CORNER_UVS.as_slice(),
-            AttributeDomain::Face | AttributeDomain::Instance => {
+            AttributeDomain::Face => {
                 unreachable!("unsupported domains are options, never canonical fixture fields")
             }
         };

@@ -926,9 +926,7 @@ fn select_uv_sets<'scene>(
     for (set, stream) in &selected {
         let set = *set;
         let attribute = stream.attribute();
-        let domain = attribute.domain();
-        if domain == AttributeDomain::Instance
-            || attribute.lanes() != 2
+        if attribute.lanes() != 2
             || !matches!(
                 attribute.data(),
                 AttributeData::DenseF32 { .. }

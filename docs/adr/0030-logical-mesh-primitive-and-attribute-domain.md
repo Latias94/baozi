@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-10
+updated: 2026-11-18
 authors:
   - Codex
 decision_type: architecture
@@ -23,11 +23,12 @@ related:
 
 Source formats disagree about what “mesh” means. glTF groups multiple material/topology primitives
 under one logical mesh; OBJ corners can select position, normal, and UV independently; PLY attaches
-properties to vertices or faces; STL is effectively one triangle primitive. Assimp's fixed-revision
-[`aiMesh`](https://github.com/assimp/assimp/blob/bcc62230fc0471475528d732f4ad108a59bb7f6c/include/assimp/mesh.h)
-allows mixed primitive flags but still has one material index and per-vertex arrays. A single
-topology and material field on Baozi `Mesh` would likewise split logical identity or force silent
-attribute expansion.
+properties to vertices or faces; STL is effectively one triangle primitive. Assimp 6.0.6's pinned
+[`aiMesh`](https://github.com/assimp/assimp/blob/a79ff6bbce54d3e01186a918dc6374ed55317426/include/assimp/mesh.h)
+allows mixed primitive flags but still has one material index and mesh-owned per-vertex arrays.
+Its [`aiNode`](https://github.com/assimp/assimp/blob/a79ff6bbce54d3e01186a918dc6374ed55317426/include/assimp/scene.h)
+supplies a transform and mesh references for placement. A single topology and material field on
+Baozi `Mesh` would likewise split logical identity or force silent attribute expansion.
 
 ## Decision
 
@@ -67,13 +68,11 @@ classDiagram
       LogicalMeshId mesh
       SkinId? skin
       f32[] morphOverrides
-      Attribute[] instanceAttributes
     }
     LogicalMesh "1" *-- "1..*" Primitive
     LogicalMesh "1" <-- "0..*" MeshInstance
     Node "1" <-- "0..*" MeshInstance : canonical owner edge
     Primitive "1" *-- "0..*" Attribute
-    MeshInstance "1" *-- "0..*" Attribute
 ```
 
 Every primitive is homogeneous: one topology and one material assignment. The assignment is
@@ -98,23 +97,18 @@ Corner remap rather than changing this raw cardinality definition.
 Each `Attribute` declares:
 
 - semantic: a typed built-in semantic or validated namespaced custom semantic
-- domain: `Vertex`, `Corner`, `Face`, or `Instance`
-- format: scalar component type, lane count, normalization, and optional registered packed encoding
+- domain: `Vertex`, `Corner`, or `Face`
+- payload format: retained scalar kind and lane count
 - payload: dense values or sparse indices/values with an explicit logical element count
 - provenance
 
-`AttributeFormat` is a closed semantic format, not a public memory-layout promise:
-
-- `ComponentType` is currently `I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `F32`, or `F64`.
-- lane count is non-zero; built-ins use the exact ranges below and custom streams use `1..=16`.
-- normalization is `None`, `UNorm`, `SNorm`, or a registered namespaced encoding. Floating-point
-  components require `None`; integer normalization must be meaningful for the signedness.
-- an optional named packed encoding is admitted only with a registered fixed element width, lane
-  interpretation, byte order, validator, and typed-view decoder. No opaque packed encoding is valid.
-
-Source byte order is consumed during decode. Plain canonical buffers store logical typed scalar
-values and carry no endian field. A named packed encoding's schema, not each source stream, fixes its
-byte order. Public byte layout and `repr` remain private under ADR 0009.
+`GeometryAttributeAuthoring` and `AttributeData` use typed F32, F64, U32 or I32 payloads.
+Lane count is non-zero; built-ins use the exact ranges below and custom streams use `1..=16`.
+The adapter consumes source byte order, narrower integer widths and normalized encodings before
+submitting logical values. Retained payloads carry neither a byte-order flag nor an unevaluated
+normalization or packed-buffer decoder. For example, an unnormalized source U16 custom field can
+retain its integer values in U32 without narrowing or implicit float conversion. This typed payload
+contract is not a public byte-layout or `repr` promise under ADR 0009.
 
 The current built-in schema is normative:
 
@@ -134,9 +128,9 @@ text belong to the same geometry owner, admission, profile closure, borrowed rea
 as the attribute. Vertex and Corner Tangents on one primitive may declare different conventions.
 No Scene-wide or primitive-wide fallback applies. Deleting the attribute deletes its declarations.
 
-No built-in semantic accepts a namespaced normalization or packed encoding. A validated namespaced
-custom semantic may use any domain and current component type within the lane limit, but its
-normalization/encoding schema must be registered when it is not one of the ordinary combinations.
+A validated namespaced custom semantic may use any primitive domain and any of the four retained
+scalar kinds within the lane limit. Tangent construction and handedness declarations describe the
+meaning of retained values; they do not register a generic payload codec.
 Adding a built-in semantic changes this table together with its producer, validator, typed view,
 remapper, snapshot, and fixtures; a name alone does not create an admitted built-in.
 
@@ -152,27 +146,27 @@ Sparse {
 }
 ```
 
-One `AttributeBuffer` has exactly one `AttributeFormat`. Dense element count equals the owner-domain
-cardinality. Sparse indices are strictly increasing, unique, and in range; value count equals index
-count; the default has the same format; and `logical_count` equals the owner-domain cardinality.
+One typed attribute payload has one scalar kind and lane count. Dense element count equals the
+owner-domain cardinality. Sparse indices are strictly increasing, unique, and in range; value count
+equals index count; the default has the same format; and `logical_count` equals the owner-domain
+cardinality.
 All byte/cell products are checked and charged before allocation.
 
-Attribute placement is constrained: vertex, corner, and face attributes are primitive-owned;
-instance attributes are scene-owned `MeshInstance` data. Every mesh instance stores exactly one
-owner `NodeId`, while a node has zero or more instances through a derived query/index. No reciprocal
-attachment vector is canonical. This avoids making a primitive's cardinality depend on how many
-nodes reference its logical mesh and gives animation, skinning, and remaps one instance target.
+Vertex, Corner, and Face attributes are primitive-owned. Every scene-owned `MeshInstance` stores
+exactly one owner `NodeId`, while a node has zero or more instances through a derived query/index.
+No reciprocal attachment vector is canonical. A primitive's attribute cardinalities are independent
+of how many nodes reference its logical mesh; animation, skinning, and remaps address each placement
+through its mesh instance.
 
 | Domain | Cardinality authority | Examples |
 | --- | --- | --- |
 | Vertex | primitive vertex count | position, welded normals, custom vertex property |
 | Corner | primitive corner count | OBJ split UVs/normals, per-loop tangents |
 | Face | primitive face count | smoothing group, material source tag, PLY face property |
-| Instance | exactly one value for the owning mesh instance | per-instance color, source instance key |
 
 `POSITION` is a vertex-domain geometric attribute and is required for geometry that declares
-vertices. A normal may be vertex- or corner-domain, while a face smoothing group cannot masquerade
-as vertex data. Sparse payload indices are sorted, unique, in range, and paired with the explicit
+vertices. Normals may use Vertex, Corner, or Face, while a face smoothing group cannot masquerade as
+vertex data. Sparse payload indices are sorted, unique, in range, and paired with the explicit
 default above.
 Within one owner, the normalized `(semantic, domain)` key is unique; UV/color set numbers are
 part of the semantic key. Dense payload length equals the domain cardinality, and a sparse payload's
@@ -190,9 +184,10 @@ one semantic stream without changing weights and are not duplicated as ordinary 
 
 Domain-element identity follows the same ownership boundary. A Vertex, Corner, or Face remap
 endpoint is `(PrimitiveId, domain_index)`, where `PrimitiveId` carries the scene generation, logical
-mesh owner, and primitive-local index. The sole Instance-domain element is identified by its owning
-generation-qualified `MeshInstanceId`. ADR 0032 owns the relation and composition rules for those
-endpoints.
+mesh owner, and primitive-local index. ADR 0032 owns the relation and composition rules for those
+endpoints. Mesh placements have separate generation-qualified `MeshInstanceId` handles. Their skin
+selection, morph-weight overrides, and animation targets remain under ADR 0031; their metadata and
+source identity remain under ADR 0036.
 
 For each morph target and primitive, at most one delta stream exists for each supported semantic.
 A missing target/semantic stream means the all-zero delta defined by ADR 0031, not a second target
@@ -205,10 +200,10 @@ it publishes no Scene or operation report. Canonical storage does not force fixe
 UV/color channel counts, or `f32` conversion of custom integer data.
 
 The core authoring rail accepts dense F64 through `GeometryAttributeAuthoring::f64` and sparse
-F64 through `sparse_f64`. Position, Normal, Tangent and Texcoord follow their built-in domain/lane
-rules above. Namespaced custom Vertex, Corner and Face streams use `1..=16` lanes; Instance and
-Color keep their separately admitted contracts. Producer and central retained validation require
-finite explicit/default values, exact owner-domain cardinality, and sorted unique sparse indices.
+F64 through `sparse_f64`. Position, Normal, Tangent, Texcoord and Color follow their built-in
+domain/lane rules above. Namespaced custom Vertex, Corner and Face streams use `1..=16` lanes.
+Producer and central retained validation require finite explicit/default values, exact owner-domain
+cardinality, and sorted unique sparse indices.
 F64 scalar sequences retain their bits, including signed zero and finite values outside the F32
 range. Copy/remap operations retain that width and sparse default/explicit distinction. A narrower
 application output is an explicit conversion choice under ADR 0008.
@@ -256,7 +251,6 @@ policy. There is no welding, resampling, precision reduction or automatic geomet
 `VertexAttribute` exposes its original `AttributeRef` through `attribute()` and its selected
 `AttributeElement` through `element()`. Keyed `attribute(semantic, domain)` lookup requires the
 complete key, preserving simultaneous Vertex and Corner normals or UVs and all Face/custom fields.
-Instance-domain fields belong to their mesh instance and are not primitive tuple fields.
 
 Core `AttributeRef::element(index: usize)` returns `Option<AttributeElement>` with borrowed F32,
 F64, U32, or I32 scalar slices. Dense selection is O(1); sparse selection is O(log explicit count)
@@ -343,11 +337,11 @@ count. Chosen.
 - An OBJ fixture preserves separate position/normal/UV corner semantics without mandatory vertex
   expansion.
 - PLY vertex and face properties validate against different domain counts and preserve scalar type.
-- Zero, exact, and off-by-one cardinalities are tested for all four domains and sparse payloads.
+- Zero, exact, and off-by-one cardinalities are tested for all three domains and sparse payloads.
 - Zero, one, exact, and excess line-loop counts preserve closing-edge semantics and deterministic
   Corner/Face remaps when lowered.
-- Every built-in semantic rejects a wrong domain, component type, lane count, normalization, or
-  packed encoding before publication.
+- Every built-in semantic rejects a wrong domain, retained scalar kind, or lane count before
+  publication. Adapter tests cover source encoding and normalization into those logical values.
 - Primitive split, merge, triangulation, and vertex join tests publish deterministic remaps for every
   affected domain.
 - Borrowed list-layout fixtures must cover assembly order, strip parity, loop closure, UV seams,

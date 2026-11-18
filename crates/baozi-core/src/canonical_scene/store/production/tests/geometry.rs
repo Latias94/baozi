@@ -198,7 +198,6 @@ fn shared_attributes_keep_the_consumers_schema_and_cardinality() {
     )];
     for (semantic, domain) in [
         (AttributeSemantic::Normal, AttributeDomain::Face),
-        (AttributeSemantic::Normal, AttributeDomain::Instance),
         (AttributeSemantic::Tangent, AttributeDomain::Vertex),
         (AttributeSemantic::Color(0), AttributeDomain::Face),
     ] {

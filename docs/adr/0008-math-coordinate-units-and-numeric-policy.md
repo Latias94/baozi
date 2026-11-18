@@ -50,7 +50,8 @@ Numeric storage is deliberate:
 | --- | --- | --- |
 | positions, normals, tangents, and evaluated UV attributes | per-stream `f32` or `f64` | preserve admitted width and finite values; explicit narrower output owns loss/error policy |
 | authored transforms and material/color factors | `f32` | retain their source-domain contract; reject non-finite values and diagnose admitted narrowing |
-| encoded color and custom attribute storage | ADR 0030 `ComponentType` | preserve admitted width/normalization; evaluated color retains its F32 profile |
+| evaluated Color attributes | per-stream `f32` or `f64` | source encodings are evaluated by the adapter; retain the admitted scalar width |
+| custom attributes | per-stream `f32`, `f64`, `u32`, or `i32` | retain typed logical values under ADR 0030; source widths/normalization are decoded before authoring |
 | derived base-pose world matrices and bounds | `f64` arrays | one query/result family; no per-node F32 projection |
 | animation key time and clip duration | `f64` | preserve authored time domain; do not silently resample |
 | animation TRS samples, morph weights, and morph deltas | `f32` | retain renderer-independent values while keeping source time in `f64` |
@@ -153,13 +154,13 @@ flowchart LR
 ```
 
 Coordinate conversion is atomic across every affected domain. It updates base positions, normals,
-tangents, morph position/normal/tangent deltas, spatial mesh-instance attributes, winding, node
-transforms, inverse bind and correction matrices, cameras, lights, animation values, material
-displacement strengths, material thickness factors, every other explicitly Scene-unit material or
-binding parameter, and scene-space metadata together. The conversion preserves each value's physical
-meaning before and after the unit-scale change and invalidates derived data it cannot recompute. An
-operation that cannot convert a present semantic fails or reports policy-approved loss; it never
-returns a scene whose metadata claims a conversion that only base geometry received.
+tangents, morph position/normal/tangent deltas, winding, node transforms, inverse bind and correction
+matrices, cameras, lights, animation values, material displacement strengths, material thickness
+factors, every other explicitly Scene-unit material or binding parameter, and scene-space metadata
+together. The conversion preserves each value's physical meaning before and after the unit-scale
+change and invalidates derived data it cannot recompute. An operation that cannot convert a present
+semantic fails or reports policy-approved loss; it never returns a scene whose metadata claims a
+conversion that only base geometry received.
 
 A basis transform with negative determinant reverses topology winding when required to preserve the
 declared front face and updates tangent handedness consistently. The operation validates the output

@@ -226,9 +226,7 @@ fn precision_contract_f64_admission_keeps_builtin_lanes_and_domains() {
         (AttributeSemantic::Color(0), AttributeDomain::Vertex, 5),
         (AttributeSemantic::Color(0), AttributeDomain::Corner, 1),
         (AttributeSemantic::Color(0), AttributeDomain::Face, 2),
-        (AttributeSemantic::Color(0), AttributeDomain::Instance, 4),
         (AttributeSemantic::SmoothingGroup, AttributeDomain::Face, 1),
-        (AttributeSemantic::Normal, AttributeDomain::Instance, 3),
     ] {
         for sparse in [false, true] {
             let attributes = [if sparse {

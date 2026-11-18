@@ -373,9 +373,6 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
         let tangents = if generate_tangent {
             let t = tangent_options.expect("requested tangents");
             if !matches!(
-                t.normal_domain,
-                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
-            ) || !matches!(
                 t.uv_domain,
                 AttributeDomain::Vertex | AttributeDomain::Corner
             ) {

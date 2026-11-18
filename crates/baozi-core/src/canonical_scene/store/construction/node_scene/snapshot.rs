@@ -992,7 +992,7 @@ fn write_geometry(
             }
             _ => transcript.tagged_u8(TAG_PRESENCE, PRESENCE_ABSENT)?,
         }
-        transcript.tagged_u8(TAG_ATTRIBUTE_DOMAIN, encode_attribute_domain(domain)?)?;
+        transcript.tagged_u8(TAG_ATTRIBUTE_DOMAIN, encode_attribute_domain(domain))?;
         transcript.tagged_u8(TAG_SCALAR_KIND, encode_scalar_kind(scalar_kind))?;
         transcript.tagged_u8(TAG_LANE_COUNT, lanes)?;
         transcript.tagged_u8(TAG_NORMALIZATION, encode_normalization(normalization))?;
@@ -1634,14 +1634,11 @@ const fn semantic_name(semantic: NodeSceneGeometryAttributeSemantic<'_>) -> &str
     }
 }
 
-fn encode_attribute_domain(domain: AttributeDomain) -> Result<u8, NodeSceneSnapshotError> {
+const fn encode_attribute_domain(domain: AttributeDomain) -> u8 {
     match domain {
-        AttributeDomain::Vertex => Ok(ATTRIBUTE_DOMAIN_VERTEX),
-        AttributeDomain::Corner => Ok(ATTRIBUTE_DOMAIN_CORNER),
-        AttributeDomain::Face => Ok(ATTRIBUTE_DOMAIN_FACE),
-        AttributeDomain::Instance => Err(NodeSceneSnapshotError::InconsistentView {
-            reason: "instance-domain attribute escaped geometry validation",
-        }),
+        AttributeDomain::Vertex => ATTRIBUTE_DOMAIN_VERTEX,
+        AttributeDomain::Corner => ATTRIBUTE_DOMAIN_CORNER,
+        AttributeDomain::Face => ATTRIBUTE_DOMAIN_FACE,
     }
 }
 
@@ -1650,7 +1647,6 @@ const fn attribute_domain_name(domain: AttributeDomain) -> &'static str {
         AttributeDomain::Vertex => "vertex",
         AttributeDomain::Corner => "corner",
         AttributeDomain::Face => "face",
-        AttributeDomain::Instance => "instance",
     }
 }
 

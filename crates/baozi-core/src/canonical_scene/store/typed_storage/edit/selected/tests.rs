@@ -496,8 +496,6 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
         (AttributeDomain::Corner, 4, None),
         (AttributeDomain::Face, 2, None),
         (AttributeDomain::Face, 6, None),
-        (AttributeDomain::Instance, 1, None),
-        (AttributeDomain::Instance, 6, None),
         (AttributeDomain::Vertex, 4, Some(4)),
         (AttributeDomain::Corner, 6, Some(4)),
     ] {

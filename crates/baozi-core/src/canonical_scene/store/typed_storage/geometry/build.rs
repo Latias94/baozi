@@ -1363,9 +1363,6 @@ fn validate_cardinality<E>(
         AttributeDomain::Vertex => shape.vertex_count,
         AttributeDomain::Corner => shape.corner_count,
         AttributeDomain::Face => shape.face_count,
-        AttributeDomain::Instance => {
-            return Err(GeometryAuthoringSemanticError::AttributeSchema { attribute: index });
-        }
     };
     if expected != actual {
         if let GeometryAttributePayloadAuthoring::DenseF32 {
@@ -2278,12 +2275,6 @@ fn validate_attribute_schema<E>(
     lanes: u8,
 ) -> Result<(), GeometryAuthoringSemanticError> {
     let kind = attribute.semantic().kind();
-    if attribute.domain() == AttributeDomain::Instance {
-        return Err(GeometryAuthoringSemanticError::AttributeSchema {
-            attribute: attribute_index,
-        });
-    }
-
     let floating_geometry = matches!(
         scalar_kind,
         GeometryAttributeScalarKind::F32 | GeometryAttributeScalarKind::F64
@@ -2292,13 +2283,7 @@ fn validate_attribute_schema<E>(
         AttributeSemanticKind::Position => {
             attribute.domain() == AttributeDomain::Vertex && floating_geometry && lanes == 3
         }
-        AttributeSemanticKind::Normal => {
-            matches!(
-                attribute.domain(),
-                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
-            ) && floating_geometry
-                && lanes == 3
-        }
+        AttributeSemanticKind::Normal => floating_geometry && lanes == 3,
         AttributeSemanticKind::Tangent => {
             matches!(
                 attribute.domain(),
@@ -2313,13 +2298,7 @@ fn validate_attribute_schema<E>(
             ) && floating_geometry
                 && (1..=3).contains(&lanes)
         }
-        AttributeSemanticKind::Color => {
-            matches!(
-                attribute.domain(),
-                AttributeDomain::Vertex | AttributeDomain::Corner | AttributeDomain::Face
-            ) && floating_geometry
-                && matches!(lanes, 3 | 4)
-        }
+        AttributeSemanticKind::Color => floating_geometry && matches!(lanes, 3 | 4),
         AttributeSemanticKind::SmoothingGroup => {
             attribute.domain() == AttributeDomain::Face
                 && scalar_kind == GeometryAttributeScalarKind::U32

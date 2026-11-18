@@ -5,7 +5,7 @@ Baozi retains authored asset semantics in an owned Scene and makes geometry conv
 ## Language
 
 **Source domain**:
-The owner and cardinality of an authored attribute: Vertex, Corner, Face or Instance. Equal values in different source domains do not establish shared source identity.
+The owner and cardinality of an authored attribute: Vertex, Corner or Face. Equal values in different source domains do not establish shared source identity.
 
 **Corner**:
 One ordered occurrence of a source vertex in a primitive. Separate corners may share a vertex while retaining different UVs, normals or other fields.

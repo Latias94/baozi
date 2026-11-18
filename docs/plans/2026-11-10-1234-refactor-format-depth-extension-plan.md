@@ -46,7 +46,22 @@ for Baozi's unpublished contracts. The user's separate, ongoing library review
 remains independently owned; its draft findings require reconciliation rather
 than automatic implementation.
 
-**Current complete qualification — opened shared primary, 2026-11-18**
+**Subsequent v1 cleanup — actual primitive attribute domains, 2026-11-18**
+
+The [bounded model cleanup](../reviews/2026-11-18-primitive-attribute-domains.md)
+removes `AttributeDomain::Instance`: no supported producer, stored owner or
+successful reader exists. Actual mesh placements, independent skins, morph
+overrides, instance animation and metadata remain with their dedicated owners,
+following the pinned Assimp node/mesh responsibility reference. Seventeen Rust
+files and nine active contracts/guides remove impossible branches and promises,
+including hypothetical packed-payload registration. Workspace all-target
+compilation, Core/Postprocess 1,113/six skips, glTF instance 41, strict affected
+lint, eleven doctests, Assets 145/one skip, Scene ten and fuzz sixteen/binaries
+pass. This cleanup has no latency claim or new complete110/RSS/archive campaign;
+the last complete numeric result remains the source-qualified record below.
+U9 and the original goal remain active.
+
+**Last complete qualification — opened shared primary, 2026-11-18**
 
 The common opened-object capability now retains the actual immutable primary
 Arc for both memory providers and third parties. Reader/dependency acquisition

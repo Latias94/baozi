@@ -227,8 +227,7 @@ impl<'scene> ListVertices<'scene> {
     /// Resolves one exact semantic/domain key once, without reading its scalar elements.
     ///
     /// Missing fields are `None`; a present field on an empty draw layout is still `Some`.
-    /// Vertex, Corner and Face streams retain their distinct authored domains. Primitive
-    /// attributes never have the Instance domain.
+    /// Vertex, Corner and Face streams retain their distinct authored domains.
     pub fn attribute(
         self,
         semantic: AttributeSemanticRef<'_>,
@@ -353,7 +352,7 @@ impl<'scene> ListAttribute<'scene> {
     /// fields. The returned slice remains valid after this view is dropped, while the Scene lives.
     pub fn element(&self, index: usize) -> Option<AttributeElement<'scene>> {
         let vertex = self.layout.vertex(index)?;
-        let source = vertex.source_index(self.attribute.domain())?;
+        let source = vertex.source_index(self.attribute.domain());
         self.attribute.element(source as usize)
     }
 
@@ -466,19 +465,16 @@ impl<'scene> ListVertex<'scene> {
             }))
     }
 
-    fn source_index(&self, domain: AttributeDomain) -> Option<u32> {
+    fn source_index(&self, domain: AttributeDomain) -> u32 {
         match domain {
-            AttributeDomain::Vertex => Some(self.vertex),
-            AttributeDomain::Corner => Some(self.corner),
-            AttributeDomain::Face => Some(self.face),
-            AttributeDomain::Instance => None,
+            AttributeDomain::Vertex => self.vertex,
+            AttributeDomain::Corner => self.corner,
+            AttributeDomain::Face => self.face,
         }
     }
 
     fn read_attribute(self, attribute: AttributeRef<'scene>) -> VertexAttribute<'scene> {
-        let source = self
-            .source_index(attribute.domain())
-            .expect("validated primitive attributes exclude the Instance domain");
+        let source = self.source_index(attribute.domain());
         VertexAttribute {
             attribute,
             element: attribute

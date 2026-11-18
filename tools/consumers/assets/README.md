@@ -214,8 +214,8 @@ This is a concrete extraction example, not a new canonical representation or a g
 Extraction checks every retained binding against each draw's selected UV streams, including
 Unlit fallback uses. Missing or ambiguous referenced sets return `UvExtractionError`, carrying
 mesh/primitive, material-local binding ordinal, set and issue kind. Unreferenced ambiguous sets
-also reject, with no binding ordinal. Unsupported UV scalar/width/domain profiles reject explicitly;
-this per-draw vertex layout accepts Vertex, Corner and Face UVs, and rejects Instance-domain UVs.
+also reject, with no binding ordinal. UV streams use Vertex or Corner domains; extraction rejects
+unsupported scalar/width profiles explicitly.
 The copier validates this closure before reading tuples and returns no partial `ApplicationAsset`.
 UV transforms, channel selection, color transfer and factors remain separate retained declarations;
 none is baked into the image or coordinates. Resolve a binding through `binding.texture`, then

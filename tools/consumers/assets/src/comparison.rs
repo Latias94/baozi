@@ -429,7 +429,6 @@ impl<'scene> DrawReader<'scene> {
             })?,
             AttributeDomain::Corner => corner,
             AttributeDomain::Face => corner / self.corners_per_face(),
-            AttributeDomain::Instance => return None,
         };
         attribute.element(index)
     }
@@ -570,9 +569,6 @@ fn copy_dense_stream<T: Copy, const N: usize>(
                     .iter()
                     .flat_map(|value| std::iter::repeat_n(convert_tuple(value), corners)),
             );
-        }
-        AttributeDomain::Instance => {
-            unreachable!("validated primitive attributes exclude the Instance domain")
         }
     }
 }

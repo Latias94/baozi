@@ -704,11 +704,6 @@ fn corners_expand_uv_seams_face_fields_and_simultaneous_semantic_domains_in_sour
                 .attribute(AttributeSemanticRef::Color(0), AttributeDomain::Face)
                 .is_none()
         );
-        assert!(
-            vertex
-                .attribute(AttributeSemanticRef::Position, AttributeDomain::Instance)
-                .is_none()
-        );
         assert!(vertex.influences().is_none());
     }
     let first = layout.vertex(0).unwrap();

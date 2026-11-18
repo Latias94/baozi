@@ -293,11 +293,6 @@ fn bound_streams_keep_literal_coordinates_seams_domains_and_descriptor_order() {
     );
     assert!(
         layout
-            .attribute(AttributeSemanticRef::Position, AttributeDomain::Instance)
-            .is_none()
-    );
-    assert!(
-        layout
             .attribute(
                 AttributeSemanticRef::Custom("test:missing"),
                 AttributeDomain::Corner
@@ -330,7 +325,6 @@ fn all_dense_and_sparse_scalar_kinds_keep_core_bits_and_original_slices() {
                     AttributeDomain::Vertex => [0, 1, 2, 3, 2, 1][draw],
                     AttributeDomain::Corner => draw,
                     AttributeDomain::Face => [0, 0, 0, 1, 1, 1][draw],
-                    AttributeDomain::Instance => unreachable!(),
                 };
                 let expected = attribute.element(source).unwrap();
                 assert_same_element(stream.element(draw).unwrap(), expected);

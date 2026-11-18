@@ -27,7 +27,7 @@ Those ambiguities are no longer acceptable for the canonical breaking cutover.
 ## Supersession Decision
 
 ADR 0030 replaces topology and attribute authority with logical meshes that own one or more
-homogeneous primitives and explicit vertex/corner/face/instance domains. ADR 0031 replaces
+homogeneous primitives and explicit vertex/corner/face domains. ADR 0031 replaces
 skinning, morph, and animation authority with variable influences, explicit matrix spaces, `f64`
 source time, and instance morph overrides.
 

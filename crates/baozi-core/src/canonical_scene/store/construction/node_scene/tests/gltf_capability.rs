@@ -530,7 +530,6 @@ fn encode_gltf_source(
             AttributeDomain::Vertex => 0,
             AttributeDomain::Corner => 1,
             AttributeDomain::Face => 2,
-            AttributeDomain::Instance => 3,
         }
     }
 

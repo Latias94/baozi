@@ -406,7 +406,6 @@ pub fn read_digest(scene: &ValidatedScene) -> [u8; 32] {
                     AttributeDomain::Vertex => primitive.vertex_count(),
                     AttributeDomain::Corner => primitive.corner_count(),
                     AttributeDomain::Face => primitive.face_count(),
-                    AttributeDomain::Instance => panic!("primitive cannot own Instance fields"),
                 };
                 assert_eq!(attribute.len(), count as usize);
                 elements += attribute.len();

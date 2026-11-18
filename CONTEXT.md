@@ -25,7 +25,7 @@ overrides. _Avoid_: Mesh copy, node mesh
 A typed, named stream whose values apply to one declared attribute domain.
 
 **Attribute Domain**:
-The identity set over which an attribute is defined: vertex, corner, face, or mesh instance.
+The identity set over which an attribute is defined: vertex, corner, or face within a primitive.
 _Avoid_: Attribute rate, channel kind
 
 ## Appearance

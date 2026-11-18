@@ -195,7 +195,7 @@ The aggregate owns these collections:
 | Node | authored base transform, ordered children, camera/light attachments | node, camera, and light IDs |
 | Logical mesh | primitives, morph target definitions, default morph weights, derived logical-mesh bounds | owner-qualified local IDs and primitive-local data |
 | Primitive | topology, indices, vertex/corner/face attributes, material, derived primitive bounds | material ID |
-| Mesh instance | owner node, logical mesh, optional skin, morph overrides, instance attributes | node, mesh, and skin IDs |
+| Mesh instance | owner node, logical mesh, optional skin, morph overrides | node, mesh, and skin IDs |
 | Material | typed common fields, texture bindings, bounded extensions | texture IDs |
 
 Canonical presence is semantic rather than inferred from storage allocation. Core record/header fields

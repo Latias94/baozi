@@ -50,7 +50,7 @@ authorities:
 | --- | --- |
 | Authority-free construction, private validated candidates, published `ValidatedScene`, and edit transactions | ADR 0045 |
 | scene-space and numeric conventions | ADR 0008 |
-| primitive topology and Vertex/Corner/Face/Instance domains | ADR 0030 |
+| primitive topology and Vertex/Corner/Face domains | ADR 0030 |
 | operation descriptors, read/write sets, remaps, loss records, invalidation, and `SceneEdit` transaction/commit/rollback | ADR 0032 |
 | cancellation, progress, callback safety, and work checkpoints | ADR 0033 |
 
@@ -299,11 +299,13 @@ ADR 0032 defines its attribute-owner mapping, metadata deletion, direct source o
 aggregate field effects. Read the generated field from the final Scene. Normal generation
 remains an explicit caller operation after triangulation.
 
-`generate_tangents` selects explicit Vertex/Corner Normal and Texcoord set/domain keys and
-generates dense Corner F32x4 or F64x4 with attribute-owned `TriangleUvDerivative` and `SignInW`.
+`generate_tangents` selects an explicit Vertex/Corner/Face Normal domain and Vertex/Corner Texcoord
+set/domain key, then generates dense Corner F32x4 or F64x4 with attribute-owned `TriangleUvDerivative`
+and `SignInW`.
 The private Triangle UV Derivative v1 kernel does not weld or smooth across faces and makes no
 MikkTSpace compatibility claim. Authored Tangents are preserved by default; replacement requires
-one stream. Degenerate frames and authored morph deltas on the target reject atomically. It
+one stream. Degenerate frames and authored Normal/Tangent morph deltas on the target reject
+atomically; Position morph deltas remain unchanged while the base frame is generated. It
 reuses the same concrete geometry transaction and operation-specific evidence under ADR 0032.
 
 ### Triangulation Contract
