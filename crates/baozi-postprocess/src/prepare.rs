@@ -13,7 +13,7 @@ pub use options::{
     NormalOrientation, PostProcessBudgets, TangentPolicy, TriangleLowering,
     TrianglePreparationOptions,
 };
-pub use report::{GeometryPreparationReport, PreparedPrimitiveReport};
+pub use report::{GeometryFieldEffects, GeometryPreparationReport};
 
 use crate::operation::runtime::REJECTION_CODE;
 use crate::scene_edit::{
@@ -56,8 +56,8 @@ pub fn prepare_triangles(
 /// Prepare every surface primitive atomically in canonical Scene mesh/primitive order.
 /// Points and lines retain their topology and all authored fields, including normals and tangents.
 /// No target IDs are collected or resolved. Surfaces use the same policies and single transaction
-/// as [`prepare_triangles`]. A changed report includes every primitive's final-generation ID,
-/// including retained points and lines. Empty and non-surface Scenes finish unchanged.
+/// as [`prepare_triangles`]. A changed report summarizes field writes and lends remaps for
+/// topology lowering. Empty and non-surface Scenes finish unchanged.
 /// The topology summary also finishes list-only Scenes unchanged when normals are not requested
 /// and tangents are preserved. These unchanged requests perform no discovery actions or allocation,
 /// while retaining initial and final control checks.
@@ -161,8 +161,6 @@ pub enum PreparationCause {
     CompileSemanticRead,
     #[error("the validated Scene cannot support the requested edit")]
     CompileInvalidSource,
-    #[error("the Scene edit shape exceeded its checked bounds")]
-    CompileSizeOverflow,
     #[error("the geometry edit could not publish its final generation; detail unavailable")]
     Publication,
     #[error("geometry edit publication failed: {class:?}, code {code}; further detail unavailable")]
@@ -247,7 +245,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for PreparationFailure {
             EditCause::CompileInvalidTarget => PreparationCause::CompileInvalidTarget,
             EditCause::CompileSemanticRead => PreparationCause::CompileSemanticRead,
             EditCause::CompileInvalidSource => PreparationCause::CompileInvalidSource,
-            EditCause::CompileSizeOverflow => PreparationCause::CompileSizeOverflow,
             EditCause::MorphDependency { semantic } => PreparationCause::MorphDependency(semantic),
             EditCause::PrecisionLoss { semantic } => PreparationCause::PrecisionLoss(semantic),
             EditCause::SpaceIssue { issue } => PreparationCause::Space(issue),
@@ -638,7 +635,6 @@ fn failure(e: PreparationFailure, invocation: Invocation) -> PostProcessRunError
                 PreparationCause::CompileInvalidTarget => N::CompileInvalidTarget,
                 PreparationCause::CompileSemanticRead => N::CompileSemanticRead,
                 PreparationCause::CompileInvalidSource => N::CompileInvalidSource,
-                PreparationCause::CompileSizeOverflow => N::CompileSizeOverflow,
                 PreparationCause::Publication => N::Publication,
                 PreparationCause::PublicationRejected { class, code } => {
                     N::PublicationRejected { class, code }
@@ -680,7 +676,6 @@ fn failure(e: PreparationFailure, invocation: Invocation) -> PostProcessRunError
                 PreparationCause::CompileInvalidTarget => T::CompileInvalidTarget,
                 PreparationCause::CompileSemanticRead => T::CompileSemanticRead,
                 PreparationCause::CompileInvalidSource => T::CompileInvalidSource,
-                PreparationCause::CompileSizeOverflow => T::CompileSizeOverflow,
                 PreparationCause::Publication => T::Publication,
                 PreparationCause::PublicationRejected { class, code } => {
                     T::PublicationRejected { class, code }
@@ -724,7 +719,6 @@ fn failure(e: PreparationFailure, invocation: Invocation) -> PostProcessRunError
                 PreparationCause::CompileInvalidTarget => P::CompileInvalidTarget,
                 PreparationCause::CompileSemanticRead => P::CompileSemanticRead,
                 PreparationCause::CompileInvalidSource => P::CompileInvalidSource,
-                PreparationCause::CompileSizeOverflow => P::CompileSizeOverflow,
                 PreparationCause::Publication => P::Publication,
                 PreparationCause::PublicationRejected { class, code } => {
                     P::PublicationRejected { class, code }
@@ -799,7 +793,16 @@ mod work_budget_tests {
                 result.disposition(),
                 crate::PostProcessRunDisposition::Changed
             );
-            assert_eq!(crate::test_fixtures::geometry(&result).len(), 1);
+            let geometry = crate::test_fixtures::geometry(&result);
+            assert_eq!(geometry.selected_target_count(), 1);
+            assert_eq!(geometry.field_effects(), GeometryFieldEffects::default());
+            assert_eq!(geometry.remaps().len(), 1);
+            let remap = geometry.remaps().next().unwrap();
+            assert_eq!(remap.input_target(), target);
+            assert_eq!(
+                remap.output_target(),
+                geometry.resolve_primitive(&scene, target).unwrap().id()
+            );
             let resources = result.resources();
             assert!(
                 resources.attempted_work_actions()
@@ -864,13 +867,19 @@ mod work_budget_tests {
                 assert!(actual.matches_scene(&scene));
                 assert_eq!(actual.resources().attempted_work_actions(), completed_work);
                 assert_eq!(actual.resources().consumed_work_actions(), completed_work);
-                let expected = crate::test_fixtures::geometry(&report).target(0).unwrap();
-                let actual = crate::test_fixtures::geometry(&actual).target(0).unwrap();
+                let expected = crate::test_fixtures::geometry(&report)
+                    .remaps()
+                    .next()
+                    .unwrap();
+                let actual = crate::test_fixtures::geometry(&actual)
+                    .remaps()
+                    .next()
+                    .unwrap();
                 assert_eq!(
                     actual.source_corner_origins(),
                     expected.source_corner_origins()
                 );
-                assert_eq!(actual.source_face_triangle_offsets(), Some(&[0, 2][..]));
+                assert_eq!(actual.source_face_triangle_offsets(), &[0, 2]);
             } else {
                 let PostProcessRunError::Preparation { failure } =
                     result.expect_err("one fewer ordinary work action must reject")

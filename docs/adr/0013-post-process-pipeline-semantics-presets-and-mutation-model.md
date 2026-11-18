@@ -295,9 +295,9 @@ Triangulation alone does not promise a GPU-ready vertex/index layout.
 `generate_normals` provides typed Flat/Smooth, authored-normal preservation/replacement, and
 tangent rejection/removal policies. It shares the same geometry
 publication transaction rather than introducing a scheduler or a second Scene representation.
-ADR 0032 defines its attribute-owner mapping, metadata deletion, direct source origins and retained
-operation-specific report evidence. Normal generation remains an explicit caller operation after
-triangulation; importers do not perform it silently.
+ADR 0032 defines its attribute-owner mapping, metadata deletion, direct source origins and
+aggregate field effects. Read the generated field from the final Scene. Normal generation
+remains an explicit caller operation after triangulation.
 
 `generate_tangents` selects explicit Vertex/Corner Normal and Texcoord set/domain keys and
 generates dense Corner F32x4 or F64x4 with attribute-owned `TriangleUvDerivative` and `SignInW`.

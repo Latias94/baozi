@@ -1,25 +1,27 @@
-//! Concrete facts and admitted buffers copied from the source-bound selection plan.
+//! Edit summaries and owned topology correspondence.
 
-use std::fmt::Debug;
+use std::{fmt::Debug, ops::Range};
 
 use baozi_operation::__retained_store_integration::authority::{
     StoreActionExecution, StoreBuiltOutput,
 };
 use baozi_operation::{
-    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
+    CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
 };
 
-use crate::identity::SceneGenerationId;
+use crate::identity::{PrimitiveId, SceneGenerationId};
 use crate::space_conversion::TargetSpace;
 
 use super::SceneEditRejection;
-use super::selected::SceneGeometryTargetRow;
+use super::selected::GeometryFieldEffects;
 use crate::canonical_scene::store::construction::node_scene::SceneStorage;
 use crate::canonical_scene::store::typed_storage::SelectedSceneChanges;
 use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
 
 #[derive(Clone, Copy)]
 pub(super) struct SelectionFacts {
+    pub(super) selected_count: usize,
+    pub(super) field_effects: GeometryFieldEffects,
     pub(super) reconstruction_work_items: u64,
     pub(super) reconstructed_primitive_count: u32,
     pub(super) removed_metadata: u32,
@@ -33,6 +35,8 @@ impl SelectionFacts {
         reconstruction_work_items: u64,
     ) -> Option<Self> {
         Some(Self {
+            selected_count: plan.len(),
+            field_effects: plan.field_effects(),
             reconstruction_work_items,
             reconstructed_primitive_count: u32::try_from(plan.reconstructed_primitive_count())
                 .ok()?,
@@ -76,17 +80,26 @@ impl SpaceConversionFacts {
     }
 }
 
-pub(super) struct SelectionEvidenceBuffers {
-    pub(super) targets: Vec<SceneGeometryTargetRow>,
+pub(super) struct TopologyRemapRow {
+    pub(super) input_target: PrimitiveId,
+    pub(super) vertex_count: u32,
+    pub(super) source_corner_count: u32,
+    pub(super) preserves_source_fields: bool,
+    pub(super) corner_range: Range<usize>,
+    pub(super) face_range: Range<usize>,
+}
+
+#[derive(Default)]
+pub(super) struct SelectionRemaps {
+    pub(super) rows: Vec<TopologyRemapRow>,
     pub(super) corners: Vec<u32>,
     pub(super) faces: Vec<u32>,
 }
 
-/// Independently admitted until completion; the accepted handoff publishes ordinary buffers.
 pub(super) struct SelectionEvidenceDraft {
     pub(super) input_generation: SceneGenerationId,
     pub(super) facts: SelectionFacts,
-    pub(super) buffers: StoreBuiltOutput<SelectionEvidenceBuffers>,
+    pub(super) remaps: Option<StoreBuiltOutput<SelectionRemaps>>,
 }
 
 pub(super) struct SpaceConversionEvidenceDraft {
@@ -94,30 +107,26 @@ pub(super) struct SpaceConversionEvidenceDraft {
     pub(super) facts: SpaceConversionFacts,
 }
 
-pub(super) fn build_selection_evidence<O, PP, U, D>(
+pub(super) fn build_selection_remaps<O, PP, U, D>(
     execution: &mut StoreActionExecution<'_, O, PP, U, D>,
     plan: GeometrySelectionPlan<'_>,
-    facts: SelectionFacts,
-    input_generation: SceneGenerationId,
     dimension: usize,
-) -> Result<SelectionEvidenceDraft, SceneEditRejection<D>>
+) -> Result<StoreBuiltOutput<SelectionRemaps>, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let (corner_count, face_count) = super::selected::evidence_counts(plan)
-        .ok_or(StorePlanError::SizeOverflow)
-        .map_err(StoreRuntimeError::Plan)?;
+    let (remap_count, corner_count, face_count) = plan.remap_counts();
     let capacities = [
-        CapacityPlan::for_type::<SceneGeometryTargetRow>(0, 0, plan.len()),
+        CapacityPlan::for_type::<TopologyRemapRow>(0, 0, remap_count),
         CapacityPlan::for_type::<u32>(0, 0, corner_count),
         CapacityPlan::for_type::<u32>(0, 0, face_count),
     ]
     .map(|plan| plan.map_err(|cause| StoreRuntimeError::Plan(cause.into())));
-    let [targets, corners, faces] = capacities;
-    let capacities = [targets?, corners?, faces?];
+    let [rows, corners, faces] = capacities;
+    let capacities = [rows?, corners?, faces?];
     let bytes = capacities
         .iter()
         .try_fold(0_u64, |total, plan| {
@@ -127,14 +136,10 @@ where
         })
         .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
     let mut reservation = execution.reserve_retained(dimension, bytes)?;
-    let mut buffers = SelectionEvidenceBuffers {
-        targets: Vec::new(),
-        corners: Vec::new(),
-        faces: Vec::new(),
-    };
-    let result = (|| {
+    let mut buffers = SelectionRemaps::default();
+    let result: Result<(), StoreRuntimeError<D>> = (|| {
         buffers
-            .targets
+            .rows
             .try_reserve_exact(capacities[0].allocator_additional())
             .map_err(|_| StoreRuntimeError::AllocationFailed)?;
         buffers
@@ -148,7 +153,7 @@ where
         let actual = capacities
             .into_iter()
             .zip([
-                buffers.targets.capacity(),
+                buffers.rows.capacity(),
                 buffers.corners.capacity(),
                 buffers.faces.capacity(),
             ])
@@ -160,45 +165,42 @@ where
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         execution.resize(&mut reservation, actual)?;
         for index in 0..plan.len() {
-            let edit = plan
-                .replacement(index)
-                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            execution.checkpoint()?;
-            execution.begin_action(1)?;
-            let row = super::selected::target_row(plan, index)
-                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-            if row.input_target.generation() != input_generation
-                || row.corner_range.as_ref().is_some_and(|range| {
-                    range.start != buffers.corners.len() || range.end > corner_count
-                })
-                || row.face_range.as_ref().is_some_and(|range| {
-                    range.start != buffers.faces.len() || range.end > face_count
-                })
-            {
-                return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+            let edit = plan.replacement(index).expect("checked selection index");
+            if edit.origins.is_some() {
+                execution.checkpoint()?;
             }
-            buffers.targets.push(row);
+            execution.begin_action(1)?;
+            let Some(origins) = edit.origins else {
+                execution.complete_action()?;
+                continue;
+            };
+            let mapping = plan.mapping(index);
+            let primitive = &plan.source_geometry().primitives()[mapping.row];
+            let corner_start = buffers.corners.len();
+            let face_start = buffers.faces.len();
+            buffers.rows.push(TopologyRemapRow {
+                input_target: edit.target,
+                vertex_count: primitive.vertex_count,
+                source_corner_count: primitive.corner_count,
+                preserves_source_fields: !(edit.normals.is_some() && mapping.normal.is_some()
+                    || (edit.tangents.is_some() || edit.remove_tangents)
+                        && mapping.tangent.is_some()),
+                corner_range: corner_start..corner_start + origins.triangles.len() * 3,
+                face_range: face_start..face_start + origins.face_offsets.len(),
+            });
             execution.complete_action()?;
-            if let Some(origins) = edit.origins {
-                for triangle in origins.triangles {
-                    for &corner in triangle {
-                        execution.begin_action(1)?;
-                        buffers.corners.push(corner);
-                        execution.complete_action()?;
-                    }
-                }
-                for &offset in origins.face_offsets {
+            for triangle in origins.triangles {
+                for &corner in triangle {
                     execution.begin_action(1)?;
-                    buffers.faces.push(offset);
+                    buffers.corners.push(corner);
                     execution.complete_action()?;
                 }
             }
-        }
-        if buffers.targets.len() != capacities[0].desired_capacity()
-            || buffers.corners.len() != corner_count
-            || buffers.faces.len() != face_count
-        {
-            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+            for &offset in origins.face_offsets {
+                execution.begin_action(1)?;
+                buffers.faces.push(offset);
+                execution.complete_action()?;
+            }
         }
         Ok(())
     })();
@@ -206,9 +208,5 @@ where
         reservation.release_storage(buffers);
         return Err(cause.into());
     }
-    Ok(SelectionEvidenceDraft {
-        input_generation,
-        facts,
-        buffers: reservation.bind_output_storage(buffers),
-    })
+    Ok(reservation.bind_output_storage(buffers))
 }

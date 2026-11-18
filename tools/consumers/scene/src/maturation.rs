@@ -99,8 +99,8 @@ fn selected_geometry(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
     use baozi::{
         AttributeDomain, TopologyKind,
         postprocess::{
-            NormalOptions, PostProcessBudgets, PostProcessControl, PostProcessOutcome,
-            TrianglePreparationOptions, prepare_triangles,
+            GeometryFieldEffects, NormalOptions, PostProcessBudgets, PostProcessControl,
+            PostProcessOutcome, TrianglePreparationOptions, prepare_triangles,
         },
     };
     let report = importer.read_bytes("batch.obj", b"o first\nv 0 0 0\nv 2 0 0\nv 2 1 0\nv 0 1 0\nf 1 2 3 4\no second\nv 0 0 1\nv 2 0 1\nv 2 1 1\nv 0 1 1\nf 5 6 7 8\n")?;
@@ -130,20 +130,30 @@ fn selected_geometry(importer: &Importer) -> Result<(), Box<dyn std::error::Erro
         panic!("selected geometry must report its preparation");
     };
     assert_eq!(preparation.geometry_reconstruction_count(), 1);
-    assert_eq!(preparation.len(), 2);
-    for target in targets {
+    assert_eq!(preparation.selected_target_count(), 2);
+    assert_eq!(
+        preparation.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 2,
+            ..GeometryFieldEffects::default()
+        }
+    );
+    assert_eq!(preparation.remaps().len(), targets.len());
+    for (target, remap) in targets.into_iter().zip(preparation.remaps()) {
         assert!(matches!(
             scene.primitive(target),
             Err(baozi::SceneLookupError::GenerationMismatch { .. })
         ));
-    }
-    for primitive in scene.meshes().flat_map(|mesh| mesh.primitives()) {
+        assert_eq!(remap.input_target(), target);
+        let primitive = preparation.resolve_primitive(&scene, target)?;
+        assert_eq!(primitive.id(), remap.output_target());
         assert_eq!(primitive.topology(), TopologyKind::TriangleList);
         assert_eq!(primitive.face_count(), 2);
         assert!(primitive.normals(AttributeDomain::Corner).is_none());
         let normals = primitive.normals(AttributeDomain::Vertex).unwrap();
         assert_eq!(normals.len(), 4);
-        let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
+        let AttributeData::DenseF32 { lanes: 3, values } = scene.attribute(normals.id())?.data()
+        else {
             panic!("generated normals");
         };
         assert!(

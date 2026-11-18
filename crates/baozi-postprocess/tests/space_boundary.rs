@@ -49,10 +49,10 @@ fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing
     let target = primitive(&scene).id();
     let triangles =
         triangulate_primitive(&mut scene, target, PostProcessControl::default()).unwrap();
-    let target = common::first_target(&triangles)
-        .triangulation_remap()
+    let target = common::geometry(&triangles)
+        .resolve_primitive(&scene, target)
         .unwrap()
-        .output_target();
+        .id();
     let normals = generate_normals(
         &mut scene,
         target,

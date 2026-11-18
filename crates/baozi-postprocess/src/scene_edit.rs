@@ -44,7 +44,6 @@ pub(crate) enum EditCause {
     CompileInvalidTarget,
     CompileSemanticRead,
     CompileInvalidSource,
-    CompileSizeOverflow,
     PrecisionLoss {
         semantic: baozi_core::AttributeSemanticKind,
     },
@@ -296,7 +295,6 @@ fn core_requested(cause: &SceneEditRejection<PostProcessDimension>) -> EditCause
             SceneEditCompileError::InvalidTarget => EditCause::CompileInvalidTarget,
             SceneEditCompileError::SemanticRead => EditCause::CompileSemanticRead,
             SceneEditCompileError::InvalidSource => EditCause::CompileInvalidSource,
-            SceneEditCompileError::SizeOverflow => EditCause::CompileSizeOverflow,
         },
         SceneEditRejection::Runtime(cause) => cause.clone().into(),
         SceneEditRejection::PrecisionLoss { semantic } => EditCause::PrecisionLoss {
@@ -413,7 +411,6 @@ mod error_tests {
             SceneEditCompileError::InvalidTarget,
             SceneEditCompileError::SemanticRead,
             SceneEditCompileError::InvalidSource,
-            SceneEditCompileError::SizeOverflow,
         ] {
             let rejection = SceneEditRejection::Compile(source);
             let failure = crate::PreparationFailure::from(semantic(&rejection));
@@ -591,13 +588,13 @@ mod error_tests {
     }
 
     #[test]
-    fn actual_report_storage_rejection_keeps_the_original_scene_and_completed_usage() {
+    fn topology_report_storage_rejection_keeps_the_original_scene_and_completed_usage() {
         use baozi_core::__scene_integration::integration::{
-            SceneGeometryPlanStorage, SceneGeometryReplacement, SceneVectorValues,
+            SceneGeometryPlanStorage, SceneGeometryReplacement, SceneTriangleOrigins,
         };
         use baozi_operation::{CounterClass, DimensionPolicy, LedgerCause};
 
-        let (mut scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
+        let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
         let generation = scene.generation();
         let target = scene
             .meshes()
@@ -615,7 +612,10 @@ mod error_tests {
             )
             .unwrap();
         let replacements = [SceneGeometryReplacement {
-            normals: Some(SceneVectorValues::F64(&[[0.0, 0.0, 1.0]; 3])),
+            origins: Some(SceneTriangleOrigins {
+                triangles: &[[0, 1, 2], [0, 2, 3]],
+                face_offsets: &[0, 2],
+            }),
             ..SceneGeometryReplacement::new(target)
         }];
         let selection = transaction
@@ -663,13 +663,9 @@ mod error_tests {
         assert!(invocation_error.is_none());
         assert_eq!(scene.generation(), generation);
         assert!(import.matches_scene(&scene));
-        assert!(
-            scene
-                .primitive(target)
-                .unwrap()
-                .normals(baozi_core::AttributeDomain::Corner)
-                .is_none()
-        );
+        let source = scene.primitive(target).unwrap();
+        assert_eq!(source.topology(), baozi_core::TopologyKind::Polygons);
+        assert_eq!(source.polygon_face_sizes(), Some([4].as_slice()));
         drop(scene);
         drop(import);
         assert!(matches!(

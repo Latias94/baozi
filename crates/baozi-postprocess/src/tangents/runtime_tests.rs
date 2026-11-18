@@ -4,8 +4,8 @@ use std::sync::{
 };
 
 use super::*;
-use crate::PostProcessRunError;
 use crate::test_fixtures;
+use crate::{GeometryFieldEffects, PostProcessRunError};
 use baozi_core::{AttributeDomain, AttributeSemanticRef, SceneSnapshotLimits};
 
 #[derive(Clone)]
@@ -55,14 +55,26 @@ fn run(stop: usize, panic: bool) -> usize {
     );
     if stop == usize::MAX {
         let report = result.expect("baseline must publish Tangents");
-        drop(scene);
-        assert_eq!(
-            crate::test_fixtures::geometry(&report)
-                .target(0)
+        assert_ne!(scene.generation(), generation);
+        assert!(report.matches_scene(&scene));
+        let geometry = test_fixtures::geometry(&report);
+        assert!(
+            geometry
+                .resolve_primitive(&scene, target)
                 .unwrap()
-                .input_target(),
-            target
+                .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+                .is_some()
         );
+        drop(scene);
+        assert_eq!(geometry.selected_target_count(), 1);
+        assert_eq!(
+            geometry.field_effects(),
+            GeometryFieldEffects {
+                tangent_writes: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(geometry.remaps().len(), 0);
     } else {
         let failure = result.expect_err("the selected poll must stop generation");
         assert_eq!(scene.generation(), generation);
@@ -125,10 +137,13 @@ fn cancellation_at_every_poll_keeps_the_input_digest_and_ordinary_evidence() {
 #[test]
 fn success_cancellation_and_callback_panics_release_all_allocations() {
     let polls = run(usize::MAX, false);
-    assert!(polls > 16);
-    run(3, true);
+    let first = 3;
+    assert!(polls >= first + 5);
+    let span = polls - 1 - first;
+    let stops = [0, span / 4, span / 2, span * 3 / 4, span].map(|offset| first + offset);
+    run(first, true);
     for panic in [false, true] {
-        for stop in [3, polls / 4, polls / 2, polls * 3 / 4, polls - 1] {
+        for stop in stops {
             let allocations = allocation_counter::measure(|| {
                 run(stop, panic);
             });

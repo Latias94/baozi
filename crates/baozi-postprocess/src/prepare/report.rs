@@ -1,6 +1,6 @@
-use baozi_core::__scene_integration::integration::{
-    SceneGeometrySelectionEvidence, SceneGeometryTargetEvidence,
-};
+pub use baozi_core::__scene_integration::integration::GeometryFieldEffects;
+use baozi_core::__scene_integration::integration::SceneGeometrySelectionEvidence;
+use baozi_core::{PrimitiveId, PrimitiveRef, SceneLookupError, ValidatedScene};
 
 pub struct GeometryPreparationReport {
     pub(crate) evidence: SceneGeometrySelectionEvidence,
@@ -24,90 +24,34 @@ impl GeometryPreparationReport {
     pub fn removed_metadata_entries(&self) -> u32 {
         self.evidence.removed_metadata_entries()
     }
-    pub fn len(&self) -> usize {
-        self.evidence.len()
+    /// Number of primitives in the evaluated selection.
+    pub fn selected_target_count(&self) -> usize {
+        self.evidence.selected_target_count()
     }
-    pub fn is_empty(&self) -> bool {
-        self.evidence.is_empty()
+    /// Counts writes, replacements and removals that occurred in the accepted edit.
+    pub fn field_effects(&self) -> GeometryFieldEffects {
+        self.evidence.field_effects()
     }
-    pub fn target(&self, index: usize) -> Option<PreparedPrimitiveReport<'_>> {
-        self.evidence
-            .target(index)
-            .map(|evidence| PreparedPrimitiveReport { evidence })
+    /// Resolves the same surviving primitive from the input generation in the final Scene.
+    /// The lookup also accepts primitives outside the selection.
+    pub fn resolve_primitive<'scene>(
+        &self,
+        scene: &'scene ValidatedScene,
+        input: PrimitiveId,
+    ) -> Result<PrimitiveRef<'scene>, SceneLookupError> {
+        self.evidence.resolve_primitive(scene, input)
     }
-    pub fn targets(&self) -> impl ExactSizeIterator<Item = PreparedPrimitiveReport<'_>> {
-        (0..self.len()).map(|i| self.target(i).expect("published target"))
+    /// Iterates actual topology lowerings in canonical mesh and primitive order.
+    pub fn remaps(&self) -> impl ExactSizeIterator<Item = crate::TriangulationRemap<'_>> {
+        self.evidence.remaps().map(crate::TriangulationRemap::new)
     }
 }
 impl std::fmt::Debug for GeometryPreparationReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GeometryPreparationReport")
-            .field("selected_targets", &self.len())
+            .field("selected_targets", &self.selected_target_count())
+            .field("field_effects", &self.field_effects())
+            .field("remaps", &self.remaps().len())
             .finish_non_exhaustive()
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct PreparedPrimitiveReport<'a> {
-    evidence: SceneGeometryTargetEvidence<'a>,
-}
-impl<'a> PreparedPrimitiveReport<'a> {
-    /// Whether this target's geometry changed in the shared publication. Even an unchanged
-    /// target's output ID belongs to the final generation when another selected target changed.
-    pub fn disposition(self) -> crate::PostProcessRunDisposition {
-        if self.evidence.changed() {
-            crate::PostProcessRunDisposition::Changed
-        } else {
-            crate::PostProcessRunDisposition::Unchanged
-        }
-    }
-    pub fn input_target(self) -> baozi_core::PrimitiveId {
-        self.evidence.input_target()
-    }
-    pub fn output_target(self) -> baozi_core::PrimitiveId {
-        self.evidence.output_target()
-    }
-    pub fn source_corner_origins(self) -> Option<&'a [u32]> {
-        self.evidence.corner_origins()
-    }
-    pub fn source_face_triangle_offsets(self) -> Option<&'a [u32]> {
-        self.evidence.face_offsets()
-    }
-    pub fn output_normal_attribute(self) -> Option<baozi_core::AttributeId> {
-        self.evidence.normal_attribute()
-    }
-    pub fn output_tangent_attribute(self) -> Option<baozi_core::AttributeId> {
-        self.evidence.tangent_attribute()
-    }
-    pub fn removed_tangents(self) -> bool {
-        self.evidence.removed_tangent()
-    }
-    /// Actual generated Normal mode, absent when this target received no new Normal field.
-    pub fn normal_mode(self) -> Option<crate::NormalMode> {
-        self.output_normal_attribute().map(|_| {
-            if self.evidence.smooth() {
-                crate::NormalMode::Smooth
-            } else {
-                crate::NormalMode::Flat
-            }
-        })
-    }
-    pub fn replaced_authored_normals(self) -> bool {
-        self.evidence.replaced_normal()
-    }
-    pub fn replaced_authored_tangents(self) -> bool {
-        self.evidence.replaced_tangent()
-    }
-    pub fn source_corner_count(self) -> u32 {
-        self.evidence.source_corner_count()
-    }
-    pub fn vertex_count(self) -> u32 {
-        self.evidence.vertex_count()
-    }
-    /// Borrows the actual source-to-output relation when this target lowered topology.
-    pub fn triangulation_remap(self) -> Option<crate::TriangulationRemap<'a>> {
-        self.evidence
-            .lowered()
-            .then(|| crate::TriangulationRemap::new(self))
     }
 }

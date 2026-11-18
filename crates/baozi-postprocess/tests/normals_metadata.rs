@@ -7,8 +7,8 @@ mod common;
 
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, DigestAlgorithm,
-    MetadataOwnerRef, MetadataValueRef, PrimitiveId, SceneProfileOwner, SceneSnapshot,
-    SceneSnapshotLimits, SourceObjectLocatorRef, ValidatedScene,
+    MetadataOwnerRef, MetadataValueRef, PrimitiveId, SceneLookupError, SceneProfileOwner,
+    SceneSnapshot, SceneSnapshotLimits, SourceObjectLocatorRef, ValidatedScene,
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeSemantic, AuthoredTransform,
@@ -33,8 +33,8 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, NormalCause, NormalMode, NormalOptions, PostProcessControl,
-    PostProcessOperation, PostProcessReport, PostProcessResourceEvidence,
+    ExistingNormals, GeometryFieldEffects, NormalCause, NormalMode, NormalOptions,
+    PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessResourceEvidence,
     PostProcessRunDisposition, PostProcessRunError, generate_normals,
 };
 
@@ -595,6 +595,7 @@ fn assert_output_geometry(
     assert_f32_bits(values, &POSITIONS);
     let normals = primitive.normals(normal_domain).expect("generated normals");
     assert_eq!(normals.domain(), normal_domain);
+    assert_eq!(normals.id(), output_target.attribute(1));
     let AttributeData::DenseF32 { lanes: 3, values } = normals.data() else {
         panic!("generated F32 normals");
     };
@@ -796,28 +797,31 @@ fn assert_changed_report(
     assert_ne!(report.input_generation(), report.output_generation());
     assert!(report.matches_scene(scene));
     assert_finished(report.resources());
-    let normal = common::first_target(report);
-    assert_eq!(normal.input_target(), input);
-    assert_eq!(normal.output_target().generation(), scene.generation());
-    assert_eq!(normal.normal_mode(), Some(options.mode));
-    assert_eq!(normal.replaced_authored_normals(), replaced);
-    assert_eq!(normal.removed_tangents(), removed);
+    let geometry = common::geometry(report);
+    assert_eq!(geometry.selected_target_count(), 1);
+    assert_eq!(geometry.remaps().len(), 0);
     assert_eq!(
-        common::geometry(report).removed_metadata_entries(),
-        removed_metadata
+        geometry.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            normal_replacements: usize::from(replaced),
+            tangent_removals: usize::from(removed),
+            ..Default::default()
+        }
     );
-    let attribute = scene
-        .primitive(normal.output_target())
-        .unwrap()
+    assert_eq!(geometry.removed_metadata_entries(), removed_metadata);
+    let primitive = geometry.resolve_primitive(scene, input).unwrap();
+    assert_eq!(primitive.id(), target(scene));
+    let attribute = primitive
         .attributes()
         .find(|attribute| attribute.semantic() == AttributeSemanticRef::Normal)
         .expect("published Normal attribute");
-    assert_eq!(normal.output_normal_attribute(), Some(attribute.id()));
+    assert_eq!(attribute.id().primitive(), primitive.id());
     assert_eq!(
         scene.attribute(attribute.id()).unwrap().id(),
         attribute.id()
     );
-    normal.output_target()
+    primitive.id()
 }
 
 #[test]
@@ -992,14 +996,12 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
         0,
     );
     assert!(!first_report.matches_scene(&scene));
-    assert_eq!(
-        common::first_target(&first_report).output_target(),
-        first_target
-    );
-    assert_eq!(
-        common::geometry(&first_report).removed_metadata_entries(),
-        2
-    );
+    let first_geometry = common::geometry(&first_report);
+    assert!(matches!(
+        first_geometry.resolve_primitive(&scene, input),
+        Err(SceneLookupError::GenerationMismatch { .. })
+    ));
+    assert_eq!(first_geometry.removed_metadata_entries(), 2);
     let second_snapshot = snapshot(&scene);
     assert_eq!(
         second_snapshot.profile_source_count(),
@@ -1056,13 +1058,18 @@ fn add_and_remove_keeps_the_attribute_count_and_retains_a_detached_effect_report
     assert_retained_origins(&scene, output, false, AttributeDomain::Vertex);
     drop(scene);
     drop(import_evidence);
-    let effects = common::first_target(&report);
-    assert_eq!(effects.input_target(), input);
-    assert_eq!(effects.output_target(), output);
-    assert_eq!(effects.output_normal_attribute(), Some(output.attribute(1)));
-    assert_eq!(common::geometry(&report).removed_metadata_entries(), 2);
-    assert!(effects.removed_tangents());
-    assert!(!effects.replaced_authored_normals());
+    assert_eq!(report.input_generation(), input.generation());
+    assert_eq!(report.output_generation(), output.generation());
+    let geometry = common::geometry(&report);
+    assert_eq!(geometry.removed_metadata_entries(), 2);
+    assert_eq!(
+        geometry.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            tangent_removals: 1,
+            ..Default::default()
+        }
+    );
     assert_finished(report.resources());
 }
 

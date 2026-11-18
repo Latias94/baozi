@@ -62,8 +62,6 @@ pub enum TangentCause {
     CompileSemanticRead,
     #[error("the validated Scene cannot support the requested edit")]
     CompileInvalidSource,
-    #[error("the Scene edit shape exceeded its checked bounds")]
-    CompileSizeOverflow,
     #[error("normal replacement invalidates a dependent tangent")]
     TangentDependency,
     #[error("scene conversion cannot preserve a present semantic: {issue}")]
@@ -186,7 +184,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for TangentFailure {
             EditCause::CompileInvalidTarget => TangentCause::CompileInvalidTarget,
             EditCause::CompileSemanticRead => TangentCause::CompileSemanticRead,
             EditCause::CompileInvalidSource => TangentCause::CompileInvalidSource,
-            EditCause::CompileSizeOverflow => TangentCause::CompileSizeOverflow,
             EditCause::PrecisionLoss { semantic } => TangentCause::PrecisionLoss { semantic },
             EditCause::MorphDependency { semantic } => TangentCause::MorphDeltas { semantic },
             EditCause::SpaceIssue { issue } => TangentCause::Space { issue },

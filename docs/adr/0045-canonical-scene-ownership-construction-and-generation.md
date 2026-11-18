@@ -315,9 +315,9 @@ checking work, cleanup and control
 without issuing a generation. The earlier lean selection path consumes read-only control without
 starting a canonical operation.
 
-Selected evidence owns admitted typed target rows, Corner origins and Face offsets, with checked
-ranges from the same source mapping. Their lengths describe the actual remap; resource reports
-retain no evidence-member or publication-count mirror. Space facts remain inline. Selected source
+Selected evidence carries inline field counts and admits Corner origins and Face offsets for actual
+lowerings. Remap ranges come from the checked source mapping and the actual copied buffers.
+Space facts remain inline. Selected source
 projection/precision checks belong to its closed writer; Space's complete preflight and actual
 writers own its conversion.
 Only newly introduced destination references need closure. No retained proof, encoded root, assembly, fallback or detached permit
@@ -684,9 +684,9 @@ control edge. Completed Scenes and reports may together exceed any one invocatio
 provides no aggregate retained-memory ceiling across operations.
 
 Successful fresh construction yields one actual Scene output. Edit completion updates the already
-borrowed Scene and returns typed evidence without another Scene. Edit evidence owns its real target rows and
-Corner/Face origin buffers, or inline Space facts; fresh import creates no evidence record repeating
-Scene counts. Changed and no-output completion use the same direct operation and original numerical
+borrowed Scene and returns its typed effects. Geometry edits have inline counts and retain
+Corner and Face remaps for actual topology changes. Space edits carry their inline facts.
+Changed and no-output completion use the same direct operation and original numerical
 ledger. Requested semantic rejection remains provisional under the first trusted runtime cause.
 Raw reservations classify retained output before handing off release-only erased attribution.
 Completion retires that attribution, extracts the original resource facts and destroys the common

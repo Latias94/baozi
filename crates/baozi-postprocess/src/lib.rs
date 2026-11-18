@@ -12,8 +12,8 @@ mod operation;
 mod precision;
 mod prepare;
 pub use prepare::{
-    GeometryPreparationReport, NormalOrientation, PostProcessBudgets, PreparationCause,
-    PreparationFailure, PreparedPrimitiveReport, TangentPolicy, TriangleLowering,
+    GeometryFieldEffects, GeometryPreparationReport, NormalOrientation, PostProcessBudgets,
+    PreparationCause, PreparationFailure, TangentPolicy, TriangleLowering,
     TrianglePreparationOptions, prepare_scene_triangles, prepare_triangles,
 };
 mod remap;

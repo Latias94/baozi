@@ -143,8 +143,8 @@ fn tracing_is_fieldless_and_does_not_change_postprocess_results() {
                 baozi_postprocess::PostProcessOutcome::Geometry(without),
                 baozi_postprocess::PostProcessOutcome::Geometry(with),
             ) => {
-                let without = without.target(0).unwrap().triangulation_remap().unwrap();
-                let with = with.target(0).unwrap().triangulation_remap().unwrap();
+                let without = without.remaps().next().unwrap();
+                let with = with.remaps().next().unwrap();
                 assert_eq!(
                     without.source_corner_origins(),
                     with.source_corner_origins()

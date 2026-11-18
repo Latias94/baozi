@@ -4,7 +4,8 @@ use std::sync::{
 };
 
 use super::*;
-use crate::PostProcessRunError;
+use crate::{GeometryFieldEffects, PostProcessRunError};
+use baozi_core::AttributeSemanticRef;
 
 use crate::test_fixtures as common;
 
@@ -56,14 +57,26 @@ fn run(stop: usize, panic: bool) -> usize {
     );
     if stop == usize::MAX {
         let report = result.expect("the baseline must publish normals");
-        drop(scene);
-        assert_eq!(
-            crate::test_fixtures::geometry(&report)
-                .target(0)
+        assert_ne!(scene.generation(), generation);
+        assert!(report.matches_scene(&scene));
+        let geometry = common::geometry(&report);
+        assert!(
+            geometry
+                .resolve_primitive(&scene, target)
                 .unwrap()
-                .input_target(),
-            target
+                .attributes()
+                .any(|attribute| attribute.semantic() == AttributeSemanticRef::Normal)
         );
+        drop(scene);
+        assert_eq!(geometry.selected_target_count(), 1);
+        assert_eq!(
+            geometry.field_effects(),
+            GeometryFieldEffects {
+                normal_writes: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(geometry.remaps().len(), 0);
     } else {
         let failure = result.expect_err("the selected poll must stop generation");
         assert_eq!(scene.generation(), generation);
@@ -161,6 +174,7 @@ fn success_cancellation_and_callback_panics_release_every_owner() {
 #[test]
 fn caller_unwind_releases_scene_and_detached_normal_evidence() {
     let run = |detach| {
+        let unwind_marker = "caller unwind after normal generation";
         let caught = std::panic::catch_unwind(|| {
             let mut scene = common::canonical_triangle_scene();
             let target = scene
@@ -181,19 +195,16 @@ fn caller_unwind_releases_scene_and_detached_normal_evidence() {
             .unwrap();
             if detach {
                 drop(scene);
-                assert_eq!(
-                    crate::test_fixtures::geometry(&report)
-                        .target(0)
-                        .unwrap()
-                        .input_target(),
-                    target
-                );
-                panic!("caller unwind with a detached normal report");
+                assert_eq!(common::geometry(&report).field_effects().normal_writes, 1);
+            } else {
+                std::hint::black_box((&scene, &report));
             }
-            std::hint::black_box((&scene, &report));
-            panic!("caller unwind with Scene and normal report");
+            std::panic::panic_any(unwind_marker);
         });
-        assert!(caught.is_err());
+        assert_eq!(
+            caught.unwrap_err().downcast_ref::<&str>(),
+            Some(&unwind_marker)
+        );
     };
     run(false);
     for detach in [false, true] {

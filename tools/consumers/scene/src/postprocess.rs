@@ -2,10 +2,10 @@ use baozi::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, Axis, FrontFaceWinding,
     Handedness, Importer, SceneSpaceField, TargetSpace, TopologyKind,
     postprocess::{
-        ExistingNormals, NormalOptions, PostProcessControl, PostProcessOperation,
-        PostProcessOutcome, PostProcessRunDisposition, PrimitiveCorner, SpaceConversionOptions,
-        VertexAttribute, convert_scene_space, generate_normals, triangle_vertices,
-        triangulate_primitive,
+        ExistingNormals, GeometryFieldEffects, NormalOptions, PostProcessControl,
+        PostProcessOperation, PostProcessOutcome, PostProcessRunDisposition, PrimitiveCorner,
+        SpaceConversionOptions, VertexAttribute, convert_scene_space, generate_normals,
+        triangle_vertices, triangulate_primitive,
     },
 };
 
@@ -39,12 +39,10 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     let PostProcessOutcome::Geometry(triangulation) = report.outcome() else {
         panic!("changed triangulation must report geometry");
     };
-    let remap = triangulation
-        .target(0)
-        .unwrap()
-        .triangulation_remap()
-        .unwrap();
-    let output = scene.primitive(remap.output_target()).unwrap();
+    assert_eq!(triangulation.remaps().len(), 1);
+    let remap = triangulation.remaps().next().unwrap();
+    let output = triangulation.resolve_primitive(&scene, target)?;
+    assert_eq!(output.id(), remap.output_target());
     assert_eq!(output.topology(), TopologyKind::TriangleList);
     assert_eq!(
         (
@@ -112,7 +110,7 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     }
     assert_eq!(twice_area, 2.0);
     let expected_uvs = texcoords.to_vec();
-    let normal_target = remap.output_target();
+    let normal_target = output.id();
     let preserved = generate_normals(
         &mut scene,
         normal_target,
@@ -146,21 +144,14 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     let PostProcessOutcome::Geometry(normal_geometry) = generated.outcome() else {
         panic!("normal replacement must report geometry");
     };
-    let normal_evidence = normal_geometry.target(0).unwrap();
-    assert_eq!(normal_evidence.input_target(), normal_target);
-    assert!(normal_evidence.replaced_authored_normals());
-    assert!(!normal_evidence.removed_tangents());
+    assert_eq!(normal_geometry.selected_target_count(), 1);
+    assert_eq!(normal_geometry.remaps().len(), 0);
     assert_eq!(normal_geometry.removed_metadata_entries(), 0);
-    let output = scene.primitive(normal_evidence.output_target()).unwrap();
+    let output = normal_geometry.resolve_primitive(&scene, normal_target)?;
     assert!(output.normals(AttributeDomain::Corner).is_none());
-    assert_eq!(output.normals(AttributeDomain::Vertex).unwrap().len(), 4);
-    assert_eq!(
-        normal_evidence.output_normal_attribute(),
-        Some(output.normals(AttributeDomain::Vertex).unwrap().id())
-    );
-    let AttributeData::DenseF32 { values, lanes: 3 } =
-        output.normals(AttributeDomain::Vertex).unwrap().data()
-    else {
+    let normals = output.normals(AttributeDomain::Vertex).unwrap();
+    assert_eq!(normals.len(), 4);
+    let AttributeData::DenseF32 { values, lanes: 3 } = scene.attribute(normals.id())?.data() else {
         panic!("generated vertex normals must be dense F32");
     };
     assert!(
@@ -294,7 +285,21 @@ pub fn verify(importer: &Importer) -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(indices, [0, 1, 2, 3, 4, 5]);
     drop(import_evidence);
     assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
-    assert_eq!(normal_evidence.input_target(), normal_target);
+    assert_eq!(
+        generated.operation(),
+        PostProcessOperation::GenerateNormals {
+            target: normal_target,
+            options,
+        }
+    );
+    assert_eq!(
+        normal_geometry.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            normal_replacements: 1,
+            ..GeometryFieldEffects::default()
+        }
+    );
     assert_eq!(effects.target(), target);
     Ok(())
 }

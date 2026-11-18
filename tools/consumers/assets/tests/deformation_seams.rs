@@ -9,9 +9,10 @@ use baozi::{
     SourceObjectLocatorRef, SourceScopeSelectionOutcome, SourceScopeSelectionRequest, TargetSpace,
     TopologyKind, ValidatedScene,
     postprocess::{
-        NormalMode, NormalOptions, NormalOrientation, PostProcessControl, PostProcessOutcome,
-        PostProcessRunError, SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions,
-        convert_scene_space, generate_normals, list_vertices, prepare_triangles,
+        GeometryFieldEffects, NormalMode, NormalOptions, NormalOrientation, PostProcessControl,
+        PostProcessOutcome, PostProcessRunError, SpaceConversionOptions, TangentPolicy,
+        TrianglePreparationOptions, convert_scene_space, generate_normals, list_vertices,
+        prepare_triangles,
     },
 };
 use baozi_asset_consumer::{
@@ -610,16 +611,15 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
             _ => return Err("missing selected preparation".into()),
         };
         assert_eq!(preparation.geometry_reconstruction_count(), 1);
-        let target = preparation.target(0).ok_or("missing selected target")?;
-        assert_eq!(target.input_target(), input_target);
-        assert_eq!(target.output_target().generation(), scene.generation());
-        assert_eq!(
-            target.source_corner_origins(),
-            Some([0, 1, 2, 1, 3, 2].as_slice())
-        );
-        assert_eq!(target.output_normal_attribute(), None);
-        assert_eq!(target.output_tangent_attribute(), None);
-        let primitive = scene.primitive(target.output_target())?;
+        assert_eq!(preparation.selected_target_count(), 1);
+        assert_eq!(preparation.field_effects(), GeometryFieldEffects::default());
+        assert_eq!(preparation.remaps().len(), 1);
+        let remap = preparation.remaps().next().ok_or("missing strip remap")?;
+        assert_eq!(remap.input_target(), input_target);
+        assert_eq!(remap.output_target().generation(), scene.generation());
+        assert_eq!(remap.source_corner_origins(), &[0, 1, 2, 1, 3, 2]);
+        let primitive = preparation.resolve_primitive(&scene, input_target)?;
+        assert_eq!(primitive.id(), remap.output_target());
         assert_eq!(primitive.topology(), TopologyKind::TriangleList);
         assert_eq!(primitive.indices(), Some(DEPTH_CORNERS.as_slice()));
         let material = primitive

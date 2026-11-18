@@ -23,11 +23,12 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit};
 
 pub use super::super::construction::node_scene::edit::SceneEditCompileError;
 pub use super::super::construction::node_scene::edit::transaction::{
-    SceneEditDirectCompletion, SceneEditGenerationRejection, SceneEditLimitUnit,
-    SceneEditRejection, SceneEditTarget, SceneEditTransaction, SceneGeometryEditCandidate,
-    SceneGeometryPlanScratch, SceneGeometryPlanStorage, SceneGeometryReplacement,
-    SceneGeometrySelectionEvidence, SceneGeometryTargetEvidence, SceneSpaceConversionEvidence,
-    SceneSpaceConversionIssue, SceneSpaceEditCandidate, SceneTriangleOrigins,
+    GeometryFieldEffects, SceneEditDirectCompletion, SceneEditGenerationRejection,
+    SceneEditLimitUnit, SceneEditRejection, SceneEditTarget, SceneEditTransaction,
+    SceneGeometryEditCandidate, SceneGeometryPlanScratch, SceneGeometryPlanStorage,
+    SceneGeometryReplacement, SceneGeometrySelectionEvidence, SceneGeometryTopologyEvidence,
+    SceneSpaceConversionEvidence, SceneSpaceConversionIssue, SceneSpaceEditCandidate,
+    SceneTriangleOrigins,
 };
 pub use super::super::construction::node_scene::{
     SceneBuiltTables, SceneCandidate, SceneCommonFunctions, SceneCommonInput,

@@ -2,8 +2,10 @@ mod common;
 
 use baozi_core::{AttributeData, AttributeDomain, AttributeSemanticRef};
 use baozi_postprocess::{
-    ExistingNormals, NormalMode, NormalOptions, PostProcessCancellationToken, PostProcessControl,
-    PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, generate_normals,
+    ExistingNormals, GeometryFieldEffects, NormalCause, NormalIssue, NormalMode, NormalOptions,
+    PostProcessCancellationOrigin, PostProcessCancellationToken, PostProcessControl,
+    PostProcessControlCause, PostProcessOperation, PostProcessRunDisposition, PostProcessRunError,
+    generate_normals,
 };
 use common::import_obj;
 
@@ -44,13 +46,15 @@ fn smooth_normals_cross_uv_seams_and_keep_authored_data() {
         report.operation(),
         PostProcessOperation::GenerateNormals {
             target,
-            options: NormalOptions::default()
+            options: NormalOptions {
+                mode: NormalMode::Smooth,
+                ..NormalOptions::default()
+            }
         }
     );
     assert!(!import_evidence.matches_scene(&scene));
-    let evidence = common::first_target(&report);
-    assert_eq!(evidence.normal_mode(), Some(NormalMode::Smooth));
-    let output = scene.primitive(evidence.output_target()).unwrap();
+    let geometry = common::geometry(&report);
+    let output = geometry.resolve_primitive(&scene, target).unwrap();
     assert_eq!(output.indices().unwrap(), indices);
     assert_eq!(
         output.normals(AttributeDomain::Vertex).unwrap().domain(),
@@ -98,12 +102,17 @@ fn smooth_normals_cross_uv_seams_and_keep_authored_data() {
                 AttributeSemanticRef::SmoothingGroup,
             ])
     );
-    assert!(!evidence.replaced_authored_normals());
-    assert!(!evidence.removed_tangents());
-    let output_target = evidence.output_target();
     drop(scene);
     drop(import_evidence);
-    assert_eq!(common::first_target(&report).output_target(), output_target);
+    assert_eq!(geometry.selected_target_count(), 1);
+    assert_eq!(geometry.remaps().len(), 0);
+    assert_eq!(
+        geometry.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            ..Default::default()
+        }
+    );
 }
 
 #[test]
@@ -139,8 +148,8 @@ fn flat_normals_and_zero_smoothing_groups_keep_hard_edges() {
             PostProcessControl::default(),
         )
         .unwrap();
-        let primitive = scene
-            .primitive(common::first_target(&report).output_target())
+        let primitive = common::geometry(&report)
+            .resolve_primitive(&scene, target)
             .unwrap();
         let AttributeData::DenseF32 { values, .. } =
             primitive.normals(AttributeDomain::Corner).unwrap().data()
@@ -199,10 +208,16 @@ fn authored_normals_require_explicit_replacement() {
         PostProcessControl::default(),
     )
     .unwrap();
-    assert!(common::first_target(&report).replaced_authored_normals());
-    let primitive = scene
-        .primitive(common::first_target(&report).output_target())
-        .unwrap();
+    let geometry = common::geometry(&report);
+    assert_eq!(
+        geometry.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            normal_replacements: 1,
+            ..Default::default()
+        }
+    );
+    let primitive = geometry.resolve_primitive(&scene, target).unwrap();
     let AttributeData::DenseF32 { values, .. } =
         primitive.normals(AttributeDomain::Corner).unwrap().data()
     else {
@@ -244,10 +259,22 @@ fn normal_generation_and_detached_evidence_cross_threads_on_a_one_mib_stack() {
     let output_generation = scene.generation();
     drop(scene);
     std::thread::spawn(move || {
-        let normals = common::first_target(&report);
-        assert_eq!(normals.input_target(), target);
-        assert_eq!(normals.output_target().generation(), output_generation);
-        assert_eq!(normals.normal_mode(), Some(NormalMode::Smooth));
+        assert_eq!(
+            report.operation(),
+            PostProcessOperation::GenerateNormals {
+                target,
+                options: NormalOptions::default()
+            }
+        );
+        assert_eq!(report.input_generation(), target.generation());
+        assert_eq!(report.output_generation(), output_generation);
+        assert_eq!(
+            common::geometry(&report).field_effects(),
+            GeometryFieldEffects {
+                normal_writes: 1,
+                ..Default::default()
+            }
+        );
     })
     .join()
     .expect("detached normal evidence thread");
@@ -291,6 +318,22 @@ fn degenerate_and_cancelled_generation_return_the_original_scene() {
         let PostProcessRunError::Normals { failure } = &failure else {
             panic!("normal error");
         };
+        assert!(matches!(
+            (cancelled, failure.cause()),
+            (
+                false,
+                NormalCause::Issue {
+                    issue: NormalIssue::DegenerateFace { face: 0 }
+                }
+            ) | (
+                true,
+                NormalCause::Control {
+                    cause: PostProcessControlCause::Cancelled {
+                        origin: PostProcessCancellationOrigin::Signal
+                    }
+                }
+            )
+        ));
         assert!(failure.resources().is_some());
     }
 }

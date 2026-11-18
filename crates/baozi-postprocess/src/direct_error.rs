@@ -56,8 +56,6 @@ pub enum TriangulationCause {
     CompileSemanticRead,
     #[error("the validated Scene cannot support the requested edit")]
     CompileInvalidSource,
-    #[error("the Scene edit shape exceeded its checked bounds")]
-    CompileSizeOverflow,
     #[error("normal replacement invalidates a dependent tangent")]
     TangentDependency,
     #[error("the geometry edit would narrow its {semantic:?} precision dependency")]
@@ -188,7 +186,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for TriangulationFailure {
             EditCause::CompileInvalidTarget => TriangulationCause::CompileInvalidTarget,
             EditCause::CompileSemanticRead => TriangulationCause::CompileSemanticRead,
             EditCause::CompileInvalidSource => TriangulationCause::CompileInvalidSource,
-            EditCause::CompileSizeOverflow => TriangulationCause::CompileSizeOverflow,
             EditCause::PrecisionLoss { semantic } => TriangulationCause::PrecisionLoss { semantic },
             EditCause::MorphDependency { semantic } => {
                 TriangulationCause::MorphDependency { semantic }

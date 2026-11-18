@@ -118,19 +118,16 @@ effects, `Geometry(GeometryPreparationReport)` owns geometry evidence, and
 `operation()`, `resources()`, input/output generations, `disposition()` and `matches_scene()` remain
 on `PostProcessReport`. The request's operation kind does not determine which fields changed.
 
-In a `Geometry` outcome, `geometry.targets()` or `geometry.target(index)` borrows each
-`PreparedPrimitiveReport<'_>`. Every selected input ID, final output ID and target `disposition()`
-is retained, including targets that needed no edit. Those targets' values and direct source
-origins remain unchanged even though their handles acquire the new generation. `normal_mode()`
-is `Some(NormalMode)` only for a generated Normal. `output_normal_attribute()` and
-`output_tangent_attribute()` return optional generated-field IDs; preserved fields have no
-generated ID. `replaced_authored_normals()`, `replaced_authored_tangents()` and `removed_tangents()`
-describe actual effects. Preserving a Normal while generating a Tangent therefore produces a
-changed `Geometry` outcome with no Normal mode or generated Normal ID and a generated Tangent ID.
-`geometry.removed_metadata_entries()` is the aggregate for the complete selection, without
-per-target metadata counts.
+In a `Geometry` outcome, `selected_target_count()` gives the evaluated selection size.
+`field_effects()` counts actual writes, replacements and removals. Preserving a Normal
+while generating a Tangent records one Tangent write and zero Normal writes.
+`removed_metadata_entries()` counts removals across the operation. Call
+`geometry.resolve_primitive(&scene, input_id)` to read the surviving primitive and its
+fields in the accepted generation. The lookup checks both generations and also works for
+unchanged primitives outside the selection. Use the updated field's own `id()` for further
+lookups.
 
-For a lowered target, `target.triangulation_remap()` returns a borrowed `TriangulationRemap<'_>`.
+`geometry.remaps()` lends a `TriangulationRemap<'_>` for each actual topology lowering.
 `corner_origin()` maps an output Corner to its source; `corner_images()` enumerates all output
 occurrences of a source Corner. `face_range()` and `face_origin()` use source Face prefix offsets,
 including empty output ranges. These queries check the endpoint's generation, primitive owner

@@ -567,10 +567,10 @@ fn explicit_lowering_preserves_deformation_owners_origins_and_source_identity_ta
         )
         .unwrap();
         assert!(!import.matches_scene(&scene));
-        let target = crate::common::geometry(&report).target(0).unwrap();
-        assert_eq!(target.source_corner_origins().unwrap(), origins);
+        let remap = crate::common::first_remap(&report);
+        assert_eq!(remap.source_corner_origins(), origins);
         assert_eq!(
-            tuples(scene.primitive(target.output_target()).unwrap()),
+            tuples(scene.primitive(remap.output_target()).unwrap()),
             expected
         );
         let after = scene
@@ -587,6 +587,6 @@ fn explicit_lowering_preserves_deformation_owners_origins_and_source_identity_ta
         );
         drop(scene);
         drop(import);
-        assert_eq!(target.source_corner_origins().unwrap(), origins);
+        assert_eq!(remap.source_corner_origins(), origins);
     }
 }

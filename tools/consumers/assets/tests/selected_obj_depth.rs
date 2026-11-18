@@ -5,9 +5,9 @@ use baozi::{
     AttributeSemanticRef, Importer, MaterialAssignment, MemoryAssetIo, PrimitiveRef,
     SceneLookupError, TextureRole, TopologyKind,
     postprocess::{
-        ExistingNormals, NormalMode, NormalOptions, NormalOrientation, PostProcessControl,
-        PostProcessOutcome, PostProcessRunDisposition, TangentPolicy, TrianglePreparationOptions,
-        prepare_triangles,
+        ExistingNormals, GeometryFieldEffects, NormalMode, NormalOptions, NormalOrientation,
+        PostProcessControl, PostProcessOutcome, PostProcessRunDisposition, TangentPolicy,
+        TrianglePreparationOptions, prepare_triangles,
     },
 };
 use baozi_asset_consumer::{ApplicationAsset, DrawBuffer, Result};
@@ -256,40 +256,40 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
             PostProcessOutcome::Geometry(effects) => effects,
             _ => return Err("missing selected preparation report".into()),
         };
-        assert_eq!(effects.len(), 2);
+        assert_eq!(effects.selected_target_count(), 2);
         assert_eq!(effects.geometry_reconstruction_count(), 1);
         assert_eq!(
-            effects
-                .targets()
-                .map(|target| target.input_target())
-                .collect::<Vec<_>>(),
-            input_targets
+            effects.field_effects(),
+            GeometryFieldEffects {
+                normal_writes: 1,
+                ..GeometryFieldEffects::default()
+            }
         );
-        for target in effects.targets() {
-            assert_eq!(target.output_target().generation(), scene.generation());
-            assert_eq!(
-                scene.primitive(target.output_target())?.topology(),
-                TopologyKind::TriangleList
-            );
+        assert_eq!(effects.remaps().len(), 1);
+        let quad_remap = effects.remaps().next().ok_or("missing quad remap")?;
+        assert_eq!(quad_remap.input_target(), input_targets[0]);
+        let quad = effects.resolve_primitive(&scene, input_targets[0])?;
+        let triangle = effects.resolve_primitive(&scene, input_targets[1])?;
+        assert_eq!(quad.id(), quad_remap.output_target());
+        for primitive in [quad, triangle] {
+            assert_eq!(primitive.id().generation(), scene.generation());
+            assert_eq!(primitive.topology(), TopologyKind::TriangleList);
         }
+        assert!(matches!(
+            effects.resolve_primitive(&scene, quad.id()),
+            Err(SceneLookupError::GenerationMismatch { expected, actual, .. })
+                if expected == input_generation && actual == scene.generation()
+        ));
         for id in input_ids {
             assert!(matches!(
                 scene.primitive(id),
                 Err(SceneLookupError::GenerationMismatch { .. })
             ));
         }
-        let quad_report = effects.target(0).unwrap();
-        let quad_origins = quad_report
-            .source_corner_origins()
-            .ok_or("missing quad Corner origins")?
-            .to_vec();
+        let quad_origins = quad_remap.source_corner_origins().to_vec();
         assert_eq!(quad_origins.len(), 6);
-        assert_eq!(
-            quad_report.source_face_triangle_offsets(),
-            Some(&[0, 2][..])
-        );
-        assert!(quad_report.output_normal_attribute().is_none());
-        let quad = scene.primitive(quad_report.output_target())?;
+        assert_eq!(quad_remap.source_face_triangle_offsets(), &[0, 2]);
+        assert!(quad_remap.preserves_source_fields());
         assert_eq!(quad.face_count(), 2);
         assert_eq!(quad.vertex_count(), 4);
         assert_eq!(quad.indices().unwrap(), quad_origins);
@@ -311,16 +311,15 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
                 .map(|&origin| QUAD_NORMALS[origin as usize].map(f32::to_bits))
                 .collect::<Vec<_>>()
         );
-        let triangle_report = effects.target(1).unwrap();
-        let normal = triangle_report
-            .output_normal_attribute()
-            .ok_or("missing generated triangle normal address")?;
-        assert_eq!(normal.primitive(), triangle_report.output_target());
+        let normal = triangle
+            .normals(AttributeDomain::Corner)
+            .ok_or("missing generated Corner normal")?
+            .id();
+        assert_eq!(normal.primitive(), triangle.id());
         assert_eq!(
             scene.attribute(normal)?.semantic(),
-            baozi::AttributeSemanticRef::Normal
+            AttributeSemanticRef::Normal
         );
-        let triangle = scene.primitive(triangle_report.output_target())?;
         assert_eq!(triangle.indices(), Some(&[0, 1, 2][..]));
         assert_eq!(
             f32_rows(triangle.positions().unwrap()),
@@ -387,15 +386,8 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
         let final_generation = scene.generation();
         drop(scene);
         // Detached remap evidence is readable after its Scene has been destroyed.
-        assert_eq!(
-            effects.target(0).unwrap().source_corner_origins().unwrap(),
-            quad_origins
-        );
-        assert!(
-            effects
-                .targets()
-                .all(|target| target.output_target().generation() == final_generation)
-        );
+        assert_eq!(quad_remap.source_corner_origins(), quad_origins);
+        assert_eq!(quad_remap.output_target().generation(), final_generation);
         drop(report);
         drop(evidence);
         drop(importer);

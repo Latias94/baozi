@@ -33,12 +33,13 @@ node-to-instance navigation without repeated full-Scene scans.
 
 Postprocess operations return one nongeneric `PostProcessReport`. Match its `outcome()` as
 `PostProcessOutcome::{Unchanged, Geometry, SpaceConversion}`. Every geometry entry uses the same
-owned `GeometryPreparationReport`; its borrowed targets describe actual generated fields,
-replacements and topology relations. Common operation, resource, generation and disposition
-methods stay on the report. An unchanged result or any returned error preserves the caller's
-Scene and generation; reports and typed error source chains own their evidence independently.
+owned `GeometryPreparationReport` with actual field counts and borrowed topology remaps.
+Resolve input primitive IDs through the report and read fields from the updated Scene.
+Common operation, resource, generation and disposition methods stay on the report.
+An unchanged result or any returned error preserves the caller's Scene and generation.
+Reports and typed error source chains own their evidence independently.
 See the [postprocess report contract](https://github.com/Latias94/baozi/blob/main/crates/baozi-postprocess/README.md)
-for target effects and borrowed remaps.
+for field counts and borrowed remaps.
 
 Use memory or custom asset IO with `Importer::read_asset` for portable imports.
 Byte-only imports deny dependencies; sidecars require an asset IO/resolver path.

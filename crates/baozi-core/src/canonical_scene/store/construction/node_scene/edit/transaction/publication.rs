@@ -16,15 +16,20 @@ use pending::PendingGeometryEdit;
 use std::fmt::Debug;
 
 use super::evidence::{
-    SelectionEvidenceBuffers, SelectionEvidenceDraft, SpaceConversionEvidenceDraft,
+    SelectionEvidenceDraft, SelectionFacts, SelectionRemaps, SpaceConversionEvidenceDraft,
+    TopologyRemapRow,
 };
-use super::selected::SceneGeometryTargetRow;
-use super::{SceneEditTransaction, SceneGeometryEditCandidate, SceneSpaceEditCandidate};
+use super::{
+    GeometryFieldEffects, SceneEditTransaction, SceneGeometryEditCandidate, SceneSpaceEditCandidate,
+};
 use crate::identity::{
-    AttributeId, PrimitiveId, ReservedSceneGeneration, SceneGenerationError, SceneGenerationId,
+    PrimitiveId, ReservedSceneGeneration, SceneEntityKind, SceneGenerationError, SceneGenerationId,
+    SceneLookupError,
 };
 use crate::scene_space::SceneSpaceField;
 use crate::space_conversion::TargetSpace;
+use crate::{PrimitiveRef, ValidatedScene};
+use baozi_operation::__retained_store_integration::authority::StoreBuiltOutput;
 use baozi_operation::{
     ControlCause, FinalProgress, OperationOwner, ProgressPhase, ProgressUnit, StoreCompletionError,
     StoreResourceUsage, StoreTerminalCause,
@@ -230,12 +235,13 @@ fn handoff_selection_evidence(
     generation: SceneGenerationId,
 ) -> SceneGeometrySelectionEvidence {
     SceneGeometrySelectionEvidence {
-        buffers: evidence.buffers.into_inner(),
+        remaps: evidence
+            .remaps
+            .map(StoreBuiltOutput::into_inner)
+            .unwrap_or_default(),
         input_generation: evidence.input_generation,
         output_generation: generation,
-        reconstruction_work_items: evidence.facts.reconstruction_work_items,
-        reconstructed_primitive_count: evidence.facts.reconstructed_primitive_count,
-        removed_metadata: evidence.facts.removed_metadata,
+        facts: evidence.facts,
     }
 }
 
@@ -253,14 +259,12 @@ fn handoff_space_evidence(
     }
 }
 
-/// Selected target descriptors and remaps owned after the original operation completes.
+/// Actual field counts and topology correspondence owned after completion.
 pub struct SceneGeometrySelectionEvidence {
-    buffers: SelectionEvidenceBuffers,
+    remaps: SelectionRemaps,
     input_generation: SceneGenerationId,
     output_generation: SceneGenerationId,
-    reconstruction_work_items: u64,
-    reconstructed_primitive_count: u32,
-    removed_metadata: u32,
+    facts: SelectionFacts,
 }
 
 impl SceneGeometrySelectionEvidence {
@@ -273,96 +277,77 @@ impl SceneGeometrySelectionEvidence {
     /// Actual completed-work delta on the original executor for geometry and Profile retention.
     /// Planning and detached selection-evidence construction are excluded.
     pub const fn reconstruction_work_items(&self) -> u64 {
-        self.reconstruction_work_items
+        self.facts.reconstruction_work_items
     }
     pub const fn geometry_reconstruction_count(&self) -> u32 {
         1
     }
     pub const fn reconstructed_primitive_count(&self) -> u32 {
-        self.reconstructed_primitive_count
+        self.facts.reconstructed_primitive_count
     }
     pub const fn removed_metadata_entries(&self) -> u32 {
-        self.removed_metadata
+        self.facts.removed_metadata
     }
-    pub fn len(&self) -> usize {
-        self.buffers.targets.len()
+    pub const fn selected_target_count(&self) -> usize {
+        self.facts.selected_count
     }
-    pub fn is_empty(&self) -> bool {
-        self.buffers.targets.is_empty()
+    pub const fn field_effects(&self) -> GeometryFieldEffects {
+        self.facts.field_effects
     }
-    pub fn target(&self, index: usize) -> Option<SceneGeometryTargetEvidence<'_>> {
-        Some(SceneGeometryTargetEvidence {
-            owner: self,
-            row: self.buffers.targets.get(index)?,
-        })
+    pub fn resolve_primitive<'scene>(
+        &self,
+        scene: &'scene ValidatedScene,
+        input: PrimitiveId,
+    ) -> Result<PrimitiveRef<'scene>, SceneLookupError> {
+        if input.generation() != self.input_generation {
+            return Err(SceneLookupError::GenerationMismatch {
+                kind: SceneEntityKind::Primitive,
+                expected: self.input_generation,
+                actual: input.generation(),
+            });
+        }
+        scene.primitive(input.rebind(self.output_generation))
+    }
+    pub fn remaps(&self) -> impl ExactSizeIterator<Item = SceneGeometryTopologyEvidence<'_>> {
+        self.remaps
+            .rows
+            .iter()
+            .map(|row| SceneGeometryTopologyEvidence {
+                row,
+                output_generation: self.output_generation,
+                corners: &self.remaps.corners[row.corner_range.clone()],
+                faces: &self.remaps.faces[row.face_range.clone()],
+            })
     }
 }
 
 #[derive(Clone, Copy)]
-pub struct SceneGeometryTargetEvidence<'a> {
-    owner: &'a SceneGeometrySelectionEvidence,
-    row: &'a SceneGeometryTargetRow,
+pub struct SceneGeometryTopologyEvidence<'a> {
+    row: &'a TopologyRemapRow,
+    output_generation: SceneGenerationId,
+    corners: &'a [u32],
+    faces: &'a [u32],
 }
-impl SceneGeometryTargetEvidence<'_> {
-    /// Whether this target actually lowered topology or generated/removed a field.
-    pub fn changed(self) -> bool {
-        self.row.changed
-    }
+impl<'a> SceneGeometryTopologyEvidence<'a> {
     pub fn input_target(self) -> PrimitiveId {
         self.row.input_target
     }
     pub fn output_target(self) -> PrimitiveId {
-        self.input_target().rebind(self.owner.output_generation)
+        self.input_target().rebind(self.output_generation)
     }
     pub fn source_corner_count(self) -> u32 {
         self.row.source_corner_count
     }
-    pub fn source_face_count(self) -> u32 {
-        self.row.source_face_count
-    }
     pub fn vertex_count(self) -> u32 {
         self.row.vertex_count
     }
-    pub fn output_corner_count(self) -> u32 {
-        self.row.output_corner_count
+    pub fn preserves_source_fields(self) -> bool {
+        self.row.preserves_source_fields
     }
-    pub fn output_face_count(self) -> u32 {
-        self.row.output_face_count
+    pub fn corner_origins(self) -> &'a [u32] {
+        self.corners
     }
-    pub fn normal_attribute(self) -> Option<AttributeId> {
-        self.row
-            .normal_attribute_local
-            .map(|local| self.output_target().attribute(local))
-    }
-    pub fn tangent_attribute(self) -> Option<AttributeId> {
-        self.row
-            .tangent_attribute_local
-            .map(|local| self.output_target().attribute(local))
-    }
-    pub fn lowered(self) -> bool {
-        self.row.corner_range.is_some()
-    }
-    pub fn removed_tangent(self) -> bool {
-        self.row.removed_tangent
-    }
-    pub fn replaced_normal(self) -> bool {
-        self.row.replaced_normal
-    }
-    pub fn replaced_tangent(self) -> bool {
-        self.row.replaced_tangent
-    }
-    pub fn smooth(self) -> bool {
-        self.row.smooth
-    }
-}
-impl<'a> SceneGeometryTargetEvidence<'a> {
-    pub fn corner_origins(self) -> Option<&'a [u32]> {
-        self.owner
-            .buffers
-            .corners
-            .get(self.row.corner_range.clone()?)
-    }
-    pub fn face_offsets(self) -> Option<&'a [u32]> {
-        self.owner.buffers.faces.get(self.row.face_range.clone()?)
+    pub fn face_offsets(self) -> &'a [u32] {
+        self.faces
     }
 }

@@ -760,7 +760,6 @@ fn smooth_replacement_clears_generated_origins_and_compacts_removed_tangent_meta
     );
     replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
     replacement.remove_tangents = true;
-    replacement.smooth = true;
     let edits = [replacement];
     let mut rows = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut rows);
@@ -858,7 +857,6 @@ fn adding_smooth_normals_keeps_other_primitive_owners_and_metadata_payloads() {
     );
     replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
     replacement.remove_tangents = false;
-    replacement.smooth = true;
     let edits = [replacement];
     let mut rows = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut rows);
@@ -960,7 +958,6 @@ fn flat_replacement_preserves_unrelated_declarations_and_metadata() {
     );
     replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
     replacement.remove_tangents = false;
-    replacement.smooth = false;
     let edits = [replacement];
     let mut rows = Vec::with_capacity(1);
     let plan = selected_profile_plan(input.as_node_scene(), &edits, &mut rows);

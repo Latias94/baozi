@@ -17,9 +17,9 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, GeometryNumericIssue, NormalCause, NormalIssue, NormalMode, NormalOptions,
-    PostProcessControl, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
-    generate_normals,
+    ExistingNormals, GeometryFieldEffects, GeometryNumericIssue, NormalCause, NormalIssue,
+    NormalMode, NormalOptions, PostProcessControl, PostProcessOperation, PostProcessReport,
+    PostProcessRunDisposition, PostProcessRunError, generate_normals,
 };
 
 const FORMAT: &str = "dev.baozi.test.normals-precision";
@@ -310,30 +310,35 @@ fn generate(
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_positions(primitive, fixture);
     let target = primitive.id();
+    let options = NormalOptions {
+        mode,
+        existing: ExistingNormals::Replace,
+    };
     let report = generate_normals(
         &mut scene,
         target,
-        NormalOptions {
-            mode,
-            existing: ExistingNormals::Replace,
-        },
+        options,
         baozi_postprocess::TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
     .expect("well-conditioned normals must publish at retained width");
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+    assert_eq!(
+        report.operation(),
+        PostProcessOperation::GenerateNormals { target, options }
+    );
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
-    let generation = common::first_target(&report);
-    assert_eq!(generation.normal_mode(), Some(mode));
+    let geometry = common::geometry(&report);
     assert_eq!(
-        generation.replaced_authored_normals(),
-        fixture.normal.is_some()
+        geometry.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            normal_replacements: usize::from(fixture.normal.is_some()),
+            ..Default::default()
+        }
     );
-    assert_positions(
-        scene.primitive(generation.output_target()).unwrap(),
-        fixture,
-    );
+    assert_positions(geometry.resolve_primitive(&scene, target).unwrap(), fixture);
     (scene, report)
 }
 

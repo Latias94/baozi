@@ -394,30 +394,26 @@ fn actual_candidate_width_rejects_each_f64_dependency_without_changing_the_sourc
                         .collect::<Vec<_>>(),
                     );
                     let evidence = &output.evidence;
-                    let target_evidence = evidence.target(0).unwrap();
-                    assert_eq!(target_evidence.input_target(), target);
                     assert_eq!(evidence.output_generation(), scene.generation());
-                    let generated = if tangent {
-                        assert!(target_evidence.normal_attribute().is_none());
-                        target_evidence.tangent_attribute().unwrap()
+                    let effects = evidence.field_effects();
+                    assert_eq!(effects.normal_writes, usize::from(!tangent));
+                    assert_eq!(effects.tangent_writes, usize::from(tangent));
+                    assert_eq!(evidence.remaps().len(), 0);
+                    let primitive = evidence.resolve_primitive(&scene, target).unwrap();
+                    let semantic = if tangent {
+                        crate::AttributeSemanticRef::Tangent
                     } else {
-                        assert!(target_evidence.tangent_attribute().is_none());
-                        target_evidence.normal_attribute().unwrap()
+                        crate::AttributeSemanticRef::Normal
                     };
+                    let generated = primitive
+                        .attribute(semantic, AttributeDomain::Corner)
+                        .unwrap()
+                        .id();
                     assert_eq!(
                         generated,
-                        target_evidence
-                            .output_target()
-                            .attribute(if tangent { 2 } else { 1 })
+                        primitive.id().attribute(if tangent { 2 } else { 1 })
                     );
-                    assert_eq!(
-                        scene.attribute(generated).unwrap().semantic(),
-                        if tangent {
-                            crate::AttributeSemanticRef::Tangent
-                        } else {
-                            crate::AttributeSemanticRef::Normal
-                        }
-                    );
+                    assert_eq!(scene.attribute(generated).unwrap().semantic(), semantic);
                     assert!(matches!(
                         scene.attribute(target.attribute(generated.local())),
                         Err(crate::SceneLookupError::GenerationMismatch { .. })

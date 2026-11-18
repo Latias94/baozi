@@ -4,8 +4,9 @@ use baozi::{
     AssetPath, AttributeData, AttributeDomain, AttributeSemanticRef, Importer, TangentBasisRef,
     TangentEncodingRef,
     postprocess::{
-        PostProcessControl, PostProcessOutcome, PostProcessRunDisposition, SpaceConversionOptions,
-        TangentOptions, convert_scene_space, generate_tangents,
+        GeometryFieldEffects, PostProcessControl, PostProcessOperation, PostProcessOutcome,
+        PostProcessRunDisposition, SpaceConversionOptions, TangentOptions, convert_scene_space,
+        generate_tangents,
     },
 };
 use baozi_asset_consumer::{ApplicationAsset, Options, Result};
@@ -30,19 +31,21 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
     assert!(primitive.normals(AttributeDomain::Vertex).is_some());
     assert!(primitive.texcoords(0, AttributeDomain::Vertex).is_some());
     let target = primitive.id();
-    let generated = generate_tangents(
-        &mut scene,
-        target,
-        TangentOptions::new(AttributeDomain::Vertex, 0, AttributeDomain::Vertex),
-        PostProcessControl::default(),
-    )?;
+    let options = TangentOptions::new(AttributeDomain::Vertex, 0, AttributeDomain::Vertex);
+    let generated = generate_tangents(&mut scene, target, options, PostProcessControl::default())?;
     assert_eq!(generated.disposition(), PostProcessRunDisposition::Changed);
     assert!(generated.matches_scene(&scene));
-    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let PostProcessOutcome::Geometry(geometry) = generated.outcome() else {
+        panic!("generated tangents must report geometry");
+    };
+    assert_eq!(geometry.selected_target_count(), 1);
+    assert_eq!(geometry.remaps().len(), 0);
+    let primitive = geometry.resolve_primitive(&scene, target)?;
     let tangent = primitive
         .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
         .unwrap();
-    let tangent_attribute = tangent.id();
+    assert_eq!(tangent.id().primitive(), primitive.id());
+    let tangent = scene.attribute(tangent.id())?;
     let conventions = tangent.tangent_conventions().unwrap();
     assert_eq!(conventions.basis, TangentBasisRef::TriangleUvDerivative);
     assert_eq!(conventions.encoding, TangentEncodingRef::SignInW);
@@ -91,16 +94,17 @@ fn textured_box_generated_tangents_survive_reflection_and_scene_destruction() ->
                 < 1e-6
         );
     }
-    let PostProcessOutcome::Geometry(geometry) = generated.outcome() else {
-        panic!("generated tangents must report geometry");
-    };
-    let generated_target = geometry.target(0).unwrap();
-    assert_eq!(generated_target.input_target(), target);
     assert_eq!(
-        generated_target.output_tangent_attribute(),
-        Some(tangent_attribute)
+        generated.operation(),
+        PostProcessOperation::GenerateTangents { target, options }
     );
-    assert!(!generated_target.replaced_authored_tangents());
+    assert_eq!(
+        geometry.field_effects(),
+        GeometryFieldEffects {
+            tangent_writes: 1,
+            ..GeometryFieldEffects::default()
+        }
+    );
     assert!(import_evidence.loss_evidence().is_empty());
     Ok(())
 }

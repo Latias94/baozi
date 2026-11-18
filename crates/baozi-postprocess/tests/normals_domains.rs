@@ -14,8 +14,9 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, NormalCause, NormalOptions, PostProcessControl, PostProcessRunError,
-    TangentOptions, TangentPolicy, generate_normals, generate_tangents,
+    ExistingNormals, GeometryFieldEffects, NormalCause, NormalOptions, PostProcessControl,
+    PostProcessOperation, PostProcessRunError, TangentOptions, TangentPolicy, generate_normals,
+    generate_tangents,
 };
 
 #[derive(Clone, Copy)]
@@ -39,10 +40,11 @@ fn compact_smooth_normals_feed_combined_and_later_tangents() {
             .next()
             .unwrap()
             .id();
+        let options = NormalOptions::default();
         let normals = generate_normals(
             &mut scene,
             input,
-            NormalOptions::default(),
+            options,
             if combined {
                 TangentPolicy::Generate(TangentOptions::new(
                     AttributeDomain::Corner,
@@ -57,13 +59,18 @@ fn compact_smooth_normals_feed_combined_and_later_tangents() {
         .unwrap();
         assert!(normals.matches_scene(&scene));
         assert!(!import.matches_scene(&scene));
-        assert_eq!(common::first_target(&normals).input_target(), input);
         assert_eq!(
-            common::first_target(&normals).normal_mode(),
-            Some(baozi_postprocess::NormalMode::Smooth)
+            normals.operation(),
+            PostProcessOperation::GenerateNormals {
+                target: input,
+                options
+            }
         );
-        if !combined {
-            let target = common::first_target(&normals).output_target();
+        let geometry = common::geometry(&normals);
+        let primitive = if combined {
+            geometry.resolve_primitive(&scene, input).unwrap()
+        } else {
+            let target = geometry.resolve_primitive(&scene, input).unwrap().id();
             let tangents = generate_tangents(
                 &mut scene,
                 target,
@@ -72,8 +79,16 @@ fn compact_smooth_normals_feed_combined_and_later_tangents() {
             )
             .unwrap();
             assert!(tangents.matches_scene(&scene));
-        }
-        let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+            let geometry = common::geometry(&tangents);
+            assert_eq!(
+                geometry.field_effects(),
+                GeometryFieldEffects {
+                    tangent_writes: 1,
+                    ..Default::default()
+                }
+            );
+            geometry.resolve_primitive(&scene, target).unwrap()
+        };
         assert_eq!(primitive.corner_count(), 6);
         assert_eq!(primitive.indices(), Some([0, 1, 2, 0, 2, 3].as_slice()));
         assert!(primitive.normals(AttributeDomain::Corner).is_none());
@@ -92,7 +107,15 @@ fn compact_smooth_normals_feed_combined_and_later_tangents() {
         };
         assert_eq!(values, [1.0, 0.0, 0.0, 1.0].repeat(6));
         drop(scene);
-        assert_eq!(common::first_target(&normals).input_target(), input);
+        assert_eq!(geometry.remaps().len(), 0);
+        assert_eq!(
+            geometry.field_effects(),
+            GeometryFieldEffects {
+                normal_writes: 1,
+                tangent_writes: usize::from(combined),
+                ..Default::default()
+            }
+        );
     }
 }
 

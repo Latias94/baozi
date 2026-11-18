@@ -408,8 +408,8 @@ The separate geometry-only [Assimp comparison protocol](../../../docs/testing/as
 uses `--comparison` in this executable. It measures explicit import/preparation/extraction/pipeline
 lifetimes in source space and copies only selected F64 fields plus independent draw placements.
 It does not perform the full material/image/animation extraction above.
-Preparation borrows that endpoint's imported Scene in place; its owned report and target list
-are dropped before the preparation clock stops. Applicable endpoints still invoke preparation
+Preparation borrows that endpoint's imported Scene in place and drops its report before the
+preparation clock stops. Applicable endpoints still invoke preparation
 for unchanged inputs, with the same Preserve or missing-normal policy and no extra warmup call.
 Generate its original single-file inputs before collecting measurements, supply the two prebuilt
 probes and retain their exact build metadata:

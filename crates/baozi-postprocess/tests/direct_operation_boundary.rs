@@ -233,7 +233,7 @@ fn public_direct_operation_types_preserve_thread_transfer_contracts() {
     assert_send_sync::<baozi_postprocess::NormalFailure>();
     assert_send_sync::<baozi_postprocess::PostProcessOutcome>();
     assert_send_sync::<baozi_postprocess::GeometryPreparationReport>();
-    assert_send_sync::<baozi_postprocess::PreparedPrimitiveReport<'static>>();
+    assert_send_sync::<baozi_postprocess::GeometryFieldEffects>();
     assert_send_sync::<baozi_postprocess::SpaceConversionOptions>();
     assert_send_sync::<baozi_postprocess::SpaceConversionCause>();
     assert_send_sync::<baozi_postprocess::SpaceConversionFailure>();
@@ -271,9 +271,7 @@ fn direct_operation_and_detached_report_can_move_between_threads() {
         );
         assert_eq!(report.input_generation(), target.generation());
         assert_eq!(report.output_generation(), output_generation);
-        let remap = common::first_target(&report)
-            .triangulation_remap()
-            .expect("the detached report must retain actual origins");
+        let remap = common::first_remap(&report);
         assert_eq!(remap.input_target(), target);
         assert_eq!(remap.output_target().generation(), output_generation);
         assert_eq!(remap.source_corner_origins().len(), 6);

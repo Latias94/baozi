@@ -476,7 +476,7 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
         .unwrap()
         .to_vec();
     let recording = Recording::start();
-    let output = prepare_triangles(
+    let report = prepare_triangles(
         &mut scene,
         &[input_target],
         options(),
@@ -492,25 +492,27 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
     assert!(
         trace.at(Event::PublicationProgress) < trace.at(Event::Frozen(StoreTerminalCause::Success))
     );
-    let report = output;
     assert_ne!(scene.generation(), input_target.generation());
     assert!(report.matches_scene(&scene));
     assert_eq!(report.input_generation(), input_target.generation());
     let evidence = crate::test_fixtures::geometry(&report);
     assert_eq!(evidence.geometry_reconstruction_count(), 1);
-    let selected = evidence.target(0).unwrap();
+    assert_eq!(evidence.selected_target_count(), 1);
     assert_eq!(
-        selected.disposition(),
-        crate::PostProcessRunDisposition::Changed
+        evidence.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            ..Default::default()
+        }
     );
-    assert_eq!(selected.input_target(), input_target);
-    assert_eq!(selected.output_target().generation(), scene.generation());
-    assert_eq!(
-        selected.source_corner_origins().unwrap(),
-        trace.corner_origins
-    );
-    assert_eq!(selected.source_face_triangle_offsets().unwrap(), &[0, 2]);
-    let primitive = scene.primitive(selected.output_target()).unwrap();
+    assert_eq!(evidence.remaps().len(), 1);
+    let remap = evidence.remaps().next().unwrap();
+    assert_eq!(remap.input_target(), input_target);
+    assert_eq!(remap.output_target().generation(), scene.generation());
+    assert_eq!(remap.source_corner_origins(), trace.corner_origins);
+    assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
+    let primitive = evidence.resolve_primitive(&scene, input_target).unwrap();
+    assert_eq!(remap.output_target(), primitive.id());
     assert_eq!(bits(primitive.positions().unwrap()), input_bits);
     assert_eq!(
         bits(primitive.normals(AttributeDomain::Corner).unwrap()),
@@ -525,13 +527,13 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
     drop(scene);
     drop(import);
     std::thread::spawn(move || {
-        let selected = crate::test_fixtures::geometry(&report).target(0).unwrap();
-        assert_eq!(selected.input_target(), input_target);
-        assert_eq!(
-            selected.source_corner_origins().unwrap(),
-            trace.corner_origins
-        );
-        assert_eq!(selected.source_face_triangle_offsets().unwrap(), &[0, 2]);
+        let remap = crate::test_fixtures::geometry(&report)
+            .remaps()
+            .next()
+            .unwrap();
+        assert_eq!(remap.input_target(), input_target);
+        assert_eq!(remap.source_corner_origins(), trace.corner_origins);
+        assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
     })
     .join()
     .unwrap();

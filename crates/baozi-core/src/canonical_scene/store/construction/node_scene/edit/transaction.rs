@@ -9,8 +9,8 @@ mod tangents_tests;
 
 pub use publication::*;
 pub use selected::{
-    SceneGeometryPlanScratch, SceneGeometryPlanStorage, SceneGeometryReplacement,
-    SceneTriangleOrigins,
+    GeometryFieldEffects, SceneGeometryPlanScratch, SceneGeometryPlanStorage,
+    SceneGeometryReplacement, SceneTriangleOrigins,
 };
 use space::ResolvedSceneSpaceConversion;
 pub use space::SceneSpaceConversionIssue;
@@ -315,19 +315,21 @@ where
             semantic.tighten_remaining_work(limits.max_work())?;
             materialize_geometry(input, scratch, semantic)
         })?;
-        let evidence = self.operation.with_action_execution(|execution| {
-            evidence::build_selection_evidence(
-                execution,
-                built.plan,
-                built.facts,
-                built.source_generation,
-                evidence_dimension,
-            )
-        })?;
+        let remaps = if built.plan.remap_counts().0 == 0 {
+            None
+        } else {
+            Some(self.operation.with_action_execution(|execution| {
+                evidence::build_selection_remaps(execution, built.plan, evidence_dimension)
+            })?)
+        };
         Ok(SceneGeometryEditCandidate {
             changes: built.changes,
             origin: built.origin,
-            evidence,
+            evidence: evidence::SelectionEvidenceDraft {
+                input_generation: built.source_generation,
+                facts: built.facts,
+                remaps,
+            },
         })
     }
 

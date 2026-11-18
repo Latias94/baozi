@@ -5,7 +5,9 @@
 
 use super::super::cleanup_tests::Event as CleanupEvent;
 use super::*;
-use crate::{PostProcessControl, PostProcessRunDisposition, SceneEditLimitUnit};
+use crate::{
+    GeometryFieldEffects, PostProcessControl, PostProcessRunDisposition, SceneEditLimitUnit,
+};
 use baozi_operation::{
     CancellationSignal, CounterClass, DimensionPolicy, LedgerCause,
     MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError,
@@ -756,38 +758,35 @@ fn retained_first_binding_and_id_only_prefix_preserve_canonical_changed_tail_ord
         .unwrap();
         let trace = recording.finish();
         let geometry = crate::test_fixtures::geometry(&report);
-        assert_eq!(geometry.len(), original.len());
-        for (index, item) in geometry.targets().enumerate() {
-            assert_eq!(item.input_target(), original[index].target);
-            assert_eq!(
-                item.disposition(),
-                if index == 2 {
-                    PostProcessRunDisposition::Changed
-                } else {
-                    PostProcessRunDisposition::Unchanged
-                }
-            );
+        assert_eq!(geometry.selected_target_count(), original.len());
+        assert_eq!(
+            geometry.field_effects(),
+            GeometryFieldEffects {
+                normal_writes: 1,
+                ..Default::default()
+            }
+        );
+        assert_eq!(geometry.remaps().len(), 0);
+        let current = source_snapshot(&scene);
+        assert_eq!(current.len(), original.len());
+        for (index, source) in original.iter().enumerate() {
+            let primitive = geometry.resolve_primitive(&scene, source.target).unwrap();
+            assert_eq!(primitive.id(), current[index].target);
+            if index == 2 {
+                assert!(primitive.normals(AttributeDomain::Corner).is_some());
+            } else {
+                assert_eq!(current[index].attributes, source.attributes);
+            }
             assert_eq!(
                 trace
                     .events
                     .iter()
-                    .filter(|event| **event == Event::Binding(original[index].target))
+                    .filter(|event| **event == Event::Binding(source.target))
                     .count(),
                 1,
                 "the first changed binding is consumed, and the prefix is not spatially rebound"
             );
         }
-        let current = source_snapshot(&scene);
-        for index in [0, 1, 3] {
-            assert_eq!(current[index].attributes, original[index].attributes);
-        }
-        assert!(
-            geometry
-                .target(2)
-                .unwrap()
-                .output_normal_attribute()
-                .is_some()
-        );
         if mode == 1 {
             let storage = trace.storage.as_ref().unwrap();
             let adoption = trace.adoption.as_ref().unwrap();

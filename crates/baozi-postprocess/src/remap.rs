@@ -1,5 +1,6 @@
 use std::{fmt, ops::Range};
 
+use baozi_core::__scene_integration::integration::SceneGeometryTopologyEvidence;
 use baozi_core::PrimitiveId;
 use thiserror::Error;
 
@@ -38,11 +39,11 @@ pub enum TriangulationRemapError {
 /// view never invents an intermediate generation and can accompany other actual field effects.
 #[derive(Clone, Copy)]
 pub struct TriangulationRemap<'a> {
-    target: crate::PreparedPrimitiveReport<'a>,
+    target: SceneGeometryTopologyEvidence<'a>,
 }
 
 impl<'a> TriangulationRemap<'a> {
-    pub(crate) const fn new(target: crate::PreparedPrimitiveReport<'a>) -> Self {
+    pub(crate) const fn new(target: SceneGeometryTopologyEvidence<'a>) -> Self {
         Self { target }
     }
 
@@ -55,16 +56,12 @@ impl<'a> TriangulationRemap<'a> {
 
     /// Returns one source corner ordinal for every output corner, in triangle order.
     pub fn source_corner_origins(&self) -> &'a [u32] {
-        self.target
-            .source_corner_origins()
-            .expect("published origins")
+        self.target.corner_origins()
     }
 
     /// Returns source-face output-triangle prefix offsets, including both endpoints.
     pub fn source_face_triangle_offsets(&self) -> &'a [u32] {
-        self.target
-            .source_face_triangle_offsets()
-            .expect("published offsets")
+        self.target.face_offsets()
     }
 
     pub fn source_corner_count(&self) -> u32 {
@@ -82,9 +79,7 @@ impl<'a> TriangulationRemap<'a> {
     /// Whether existing source fields survive through their domain origins.
     /// Adding a previously absent field does not replace or remove an authored value.
     pub fn preserves_source_fields(&self) -> bool {
-        !self.target.replaced_authored_normals()
-            && !self.target.replaced_authored_tangents()
-            && !self.target.removed_tangents()
+        self.target.preserves_source_fields()
     }
 
     /// Bounds are affected; this declaration does not assert that a bounds cache exists.

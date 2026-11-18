@@ -209,7 +209,7 @@ fn triangulate(fixture: Fixture) -> PostProcessReport {
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert!(report.matches_scene(&scene));
     assert!(!import_evidence.matches_scene(&scene));
-    let remap = common::first_target(&report).triangulation_remap().unwrap();
+    let remap = common::first_remap(&report);
     assert_eq!(remap.input_target(), target);
     assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
     let primitive = scene.primitive(remap.output_target()).unwrap();

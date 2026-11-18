@@ -55,7 +55,7 @@ pub struct PostProcessReport {
 pub enum PostProcessOutcome {
     /// No canonical write occurred; input and output generations are equal.
     Unchanged,
-    /// Geometry targets and their actual field and topology effects.
+    /// Actual field effects and topology correspondence.
     Geometry(GeometryPreparationReport),
     /// Effective source/target space declarations and conversion effects.
     SpaceConversion(SpaceConversionReport),

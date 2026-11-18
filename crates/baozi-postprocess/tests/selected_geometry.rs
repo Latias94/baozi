@@ -2,8 +2,8 @@ mod common;
 
 use baozi_core::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef,
-    CustomAttributeSemantic, FormatId, FrontFaceWinding, MaterialAssignment, SceneSpace,
-    TopologyKind,
+    CustomAttributeSemantic, FormatId, FrontFaceWinding, MaterialAssignment, SceneEntityKind,
+    SceneLookupError, SceneSpace, TopologyKind,
 };
 use baozi_import::authoring::{
     AttributeSemantic, AuthoringRange, ExtensionValueRef, GeometryAttributeAuthoring,
@@ -20,10 +20,10 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, NormalMode, NormalOptions, NormalOrientation, PostProcessBudgets,
-    PostProcessControl, TangentOptions, TangentPolicy, TrianglePreparationOptions,
-    generate_normals, list_vertices, prepare_scene_triangles, prepare_triangles,
-    triangulate_primitive,
+    ExistingNormals, GeometryFieldEffects, NormalMode, NormalOptions, NormalOrientation,
+    PostProcessBudgets, PostProcessControl, TangentOptions, TangentPolicy,
+    TrianglePreparationOptions, generate_normals, list_vertices, prepare_scene_triangles,
+    prepare_triangles, triangulate_primitive,
 };
 
 const FORMAT: &str = "dev.baozi.test.selected-geometry";
@@ -783,13 +783,13 @@ fn strip_and_fan_preserve_exact_borrowed_tuple_order_sparse_domains_and_source_b
                 .unwrap();
                 assert!(!evidence.matches_scene(&scene));
                 assert_eq!(scene.space(), space);
-                let changed = common::geometry(&report).target(0).unwrap();
+                let remap = common::first_remap(&report);
                 assert_eq!(
-                    changed.source_corner_origins().unwrap(),
+                    remap.source_corner_origins(),
                     expected.iter().map(|v| v.0).collect::<Vec<_>>()
                 );
-                assert_eq!(changed.source_face_triangle_offsets().unwrap(), [0, 1, 2]);
-                let primitive = scene.primitive(changed.output_target()).unwrap();
+                assert_eq!(remap.source_face_triangle_offsets(), [0, 1, 2]);
+                let primitive = scene.primitive(remap.output_target()).unwrap();
                 assert_eq!(
                     primitive.indices().unwrap(),
                     expected.iter().map(|v| v.1).collect::<Vec<_>>()
@@ -847,7 +847,7 @@ fn strip_and_fan_preserve_exact_borrowed_tuple_order_sparse_domains_and_source_b
 }
 
 #[test]
-fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities() {
+fn mixed_selection_retains_only_lowered_remaps_and_resolves_unchanged_siblings() {
     let (mut scene, _) = import(Fixture {
         topology: TopologyKind::TriangleStrip,
         outer_lists: true,
@@ -876,11 +876,22 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
         } if input_generation == generation && reported == options
     ));
     let effects = common::geometry(&report);
+    assert_eq!(effects.selected_target_count(), ids.len());
+    assert_eq!(effects.geometry_reconstruction_count(), 1);
+    assert_eq!(effects.field_effects(), GeometryFieldEffects::default());
     let after = field_bits(&scene);
+    for (index, &id) in ids.iter().enumerate() {
+        let primitive = effects.resolve_primitive(&scene, id).unwrap();
+        assert_eq!(primitive.id(), output_targets[index]);
+        assert_eq!(primitive.id().generation(), output_generation);
+        assert!(matches!(
+            scene.primitive(id),
+            Err(SceneLookupError::GenerationMismatch { .. })
+        ));
+    }
     for index in [0, 2] {
-        let unchanged = effects.target(index).unwrap();
         assert_eq!(after[index], before[index]);
-        let primitive = scene.primitive(unchanged.output_target()).unwrap();
+        let primitive = scene.primitive(output_targets[index]).unwrap();
         assert_eq!(primitive.topology(), TopologyKind::TriangleList);
         assert_eq!(primitive.indices(), Some(&[0, 1, 2][..]));
         assert!(
@@ -890,52 +901,30 @@ fn mixed_selection_reports_complete_source_order_and_final_unchanged_identities(
                 .is_none()
         );
     }
-    for &id in &ids {
-        assert!(matches!(
-            scene.primitive(id),
-            Err(baozi_core::SceneLookupError::GenerationMismatch { .. })
-        ));
-    }
+    let (foreign_scene, _) = import(Fixture::lists(3)).into_parts();
+    let foreign_id = targets(&foreign_scene)[1];
+    assert_eq!(
+        effects.resolve_primitive(&scene, foreign_id).err(),
+        Some(SceneLookupError::GenerationMismatch {
+            kind: SceneEntityKind::Primitive,
+            expected: generation,
+            actual: foreign_id.generation(),
+        })
+    );
+    assert_eq!(
+        effects.resolve_primitive(&foreign_scene, ids[1]).err(),
+        Some(SceneLookupError::GenerationMismatch {
+            kind: SceneEntityKind::Primitive,
+            expected: foreign_scene.generation(),
+            actual: output_generation,
+        })
+    );
     drop(scene);
-    let effects = common::geometry(&report);
-    assert_eq!(effects.len(), 3);
-    assert_eq!(effects.geometry_reconstruction_count(), 1);
-    assert_eq!(
-        effects
-            .targets()
-            .map(|target| target.input_target())
-            .collect::<Vec<_>>(),
-        ids
-    );
-    assert_eq!(
-        effects
-            .targets()
-            .map(|target| target.output_target())
-            .collect::<Vec<_>>(),
-        output_targets
-    );
-    for index in [0, 2] {
-        let unchanged = effects.target(index).unwrap();
-        assert_eq!(
-            unchanged.disposition(),
-            baozi_postprocess::PostProcessRunDisposition::Unchanged
-        );
-        assert_eq!(unchanged.output_target().generation(), output_generation);
-        assert!(unchanged.source_corner_origins().is_none());
-        assert!(unchanged.source_face_triangle_offsets().is_none());
-        assert_eq!(unchanged.normal_mode(), None);
-        assert!(unchanged.triangulation_remap().is_none());
-        assert!(unchanged.output_normal_attribute().is_none());
-        assert!(unchanged.output_tangent_attribute().is_none());
-        assert!(!unchanged.removed_tangents());
-    }
-    let changed = effects.target(1).unwrap();
-    assert_eq!(
-        changed.disposition(),
-        baozi_postprocess::PostProcessRunDisposition::Changed
-    );
-    assert_eq!(changed.output_target().generation(), output_generation);
-    assert_eq!(changed.source_corner_origins().unwrap(), [0, 1, 2, 1, 3, 2]);
+    assert_eq!(effects.remaps().len(), 1);
+    let remap = common::first_remap(&report);
+    assert_eq!(remap.input_target(), ids[1]);
+    assert_eq!(remap.output_target(), output_targets[1]);
+    assert_eq!(remap.source_corner_origins(), [0, 1, 2, 1, 3, 2]);
 }
 
 #[test]
@@ -958,10 +947,10 @@ fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
         let (mut explicit, _) = import(fixture).into_parts();
         let ids = targets(&scene);
         let before = field_bits(&scene);
-        let surface_ids: Vec<_> = targets(&explicit)[2..4].iter().rev().copied().collect();
-        let expected = prepare_triangles(
+        let explicit_inputs = targets(&explicit);
+        let explicit_report = prepare_triangles(
             &mut explicit,
-            &surface_ids,
+            &[explicit_inputs[3], explicit_inputs[2]],
             options,
             PostProcessControl::default(),
         )
@@ -973,63 +962,69 @@ fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
         assert_eq!(scene.mesh_count(), 4);
         let after = field_bits(&scene);
         assert_eq!(after, field_bits(&explicit));
-        for (actual, expected) in scene
-            .meshes()
-            .flat_map(|mesh| mesh.primitives())
-            .zip(explicit.meshes().flat_map(|mesh| mesh.primitives()))
-        {
-            assert_eq!(actual.topology(), expected.topology());
-            assert_eq!(actual.indices(), expected.indices());
-            assert!(actual.attributes().all(|attribute| matches!(
+        let effects = common::geometry(&report);
+        let explicit_effects = common::geometry(&explicit_report);
+        assert_eq!(effects.selected_target_count(), ids.len());
+        assert_eq!(explicit_effects.selected_target_count(), 2);
+        assert_eq!(effects.geometry_reconstruction_count(), 1);
+        let writes_normals = options.normals.is_some();
+        let writes_tangents = matches!(options.tangents, TangentPolicy::Generate(_));
+        let expected_fields = GeometryFieldEffects {
+            normal_writes: 2 * usize::from(writes_normals),
+            tangent_writes: 2 * usize::from(writes_tangents),
+            ..Default::default()
+        };
+        assert_eq!(effects.field_effects(), expected_fields);
+        assert_eq!(explicit_effects.field_effects(), expected_fields);
+        let output_ids = targets(&scene);
+        let explicit_output_ids = targets(&explicit);
+        assert_eq!(effects.remaps().len(), 1);
+        assert_eq!(explicit_effects.remaps().len(), 1);
+        let remap = common::first_remap(&report);
+        let explicit_remap = common::first_remap(&explicit_report);
+        assert_eq!(remap.input_target(), ids[2]);
+        assert_eq!(remap.output_target(), output_ids[2]);
+        assert_eq!(explicit_remap.input_target(), explicit_inputs[2]);
+        assert_eq!(explicit_remap.output_target(), explicit_output_ids[2]);
+        assert_eq!(
+            remap.source_corner_origins(),
+            explicit_remap.source_corner_origins()
+        );
+        assert_eq!(
+            remap.source_face_triangle_offsets(),
+            explicit_remap.source_face_triangle_offsets()
+        );
+        for (index, &id) in ids.iter().enumerate() {
+            let primitive = effects.resolve_primitive(&scene, id).unwrap();
+            assert_eq!(primitive.id(), output_ids[index]);
+            assert_eq!(primitive.id().generation(), scene.generation());
+            let expected = explicit.primitive(explicit_output_ids[index]).unwrap();
+            assert_eq!(primitive.topology(), expected.topology());
+            assert_eq!(primitive.indices(), expected.indices());
+            assert!(primitive.attributes().all(|attribute| matches!(
                 attribute.data(),
                 AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. }
             )));
-        }
-        let effects = common::geometry(&report);
-        let expected = common::geometry(&expected);
-        assert_eq!(effects.len(), ids.len());
-        assert_eq!(expected.len(), 2);
-        assert_eq!(effects.geometry_reconstruction_count(), 1);
-        let output_ids = targets(&scene);
-        for (index, target) in effects.targets().enumerate() {
-            assert_eq!(target.input_target(), ids[index]);
-            assert_eq!(target.output_target(), output_ids[index]);
-            assert_eq!(target.output_target().generation(), scene.generation());
             if matches!(index, 2 | 3) {
-                let expected = expected.target(index - 2).unwrap();
-                assert_eq!(target.disposition(), expected.disposition());
-                assert_eq!(
-                    target.source_corner_origins(),
-                    expected.source_corner_origins()
-                );
-                assert_eq!(
-                    target.source_face_triangle_offsets(),
-                    expected.source_face_triangle_offsets()
-                );
-                assert_eq!(
-                    target.output_normal_attribute().map(|id| id.local()),
-                    expected.output_normal_attribute().map(|id| id.local())
-                );
-                assert_eq!(
-                    target.output_tangent_attribute().map(|id| id.local()),
-                    expected.output_tangent_attribute().map(|id| id.local())
-                );
-                for (attribute, expected_attribute, semantic) in [
-                    (
-                        target.output_normal_attribute(),
-                        expected.output_normal_attribute(),
-                        AttributeSemanticRef::Normal,
-                    ),
-                    (
-                        target.output_tangent_attribute(),
-                        expected.output_tangent_attribute(),
-                        AttributeSemanticRef::Tangent,
-                    ),
+                for (semantic, written) in [
+                    (AttributeSemanticRef::Normal, writes_normals),
+                    (AttributeSemanticRef::Tangent, writes_tangents),
                 ] {
+                    let attribute = primitive
+                        .attribute(semantic, AttributeDomain::Corner)
+                        .map(|attribute| attribute.id());
+                    let expected_attribute = expected
+                        .attribute(semantic, AttributeDomain::Corner)
+                        .map(|attribute| attribute.id());
+                    assert_eq!(attribute.is_some(), written);
+                    assert_eq!(
+                        attribute.map(|id| id.local()),
+                        expected_attribute.map(|id| id.local())
+                    );
                     if let Some(attribute) = attribute {
                         let expected_attribute = expected_attribute.unwrap();
-                        assert_eq!(attribute.primitive(), target.output_target());
-                        assert_eq!(expected_attribute.primitive(), expected.output_target());
+                        assert_eq!(attribute.primitive(), primitive.id());
+                        assert_eq!(expected_attribute.primitive(), expected.id());
                         assert_eq!(scene.attribute(attribute).unwrap().semantic(), semantic);
                         assert_eq!(
                             explicit.attribute(expected_attribute).unwrap().semantic(),
@@ -1037,19 +1032,8 @@ fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
                         );
                     }
                 }
-                assert_eq!(target.removed_tangents(), expected.removed_tangents());
             } else {
                 assert_eq!(after[index], before[index]);
-                assert_eq!(
-                    target.disposition(),
-                    baozi_postprocess::PostProcessRunDisposition::Unchanged
-                );
-                assert!(target.source_corner_origins().is_none());
-                assert!(target.source_face_triangle_offsets().is_none());
-                assert!(target.output_normal_attribute().is_none());
-                assert!(target.output_tangent_attribute().is_none());
-                assert!(!target.removed_tangents());
-                let primitive = scene.primitive(target.output_target()).unwrap();
                 assert!(primitive.normals(AttributeDomain::Vertex).is_some());
                 assert!(
                     primitive
@@ -1302,7 +1286,7 @@ fn scene_selection_exact_real_work_and_one_short_budgets_keep_atomicity() {
 }
 
 #[test]
-fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
+fn cross_mesh_subsets_preserve_remap_order_and_unchanged_primitives() {
     for requested_indices in [[5, 3, 2, 0], [3, 0, 5, 2]] {
         let (mut scene, evidence) = import(Fixture {
             primitives_per_mesh: Some(3),
@@ -1321,7 +1305,6 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
         assert_ne!(ids[0].logical_mesh(), ids[3].logical_mesh());
         let before = field_bits(&scene);
         let selected_indices = [0, 2, 3, 5];
-        let expected_inputs = selected_indices.map(|index| ids[index]);
         let requested = requested_indices.map(|index| ids[index]);
         let report = prepare_triangles(
             &mut scene,
@@ -1332,7 +1315,6 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
         .unwrap();
         let output_generation = scene.generation();
         let output_targets = targets(&scene);
-        let expected_outputs = selected_indices.map(|index| output_targets[index]);
         assert_ne!(output_generation, generation);
         assert!(!evidence.matches_scene(&scene));
         assert!(report.matches_scene(&scene));
@@ -1369,7 +1351,8 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
             );
         }
         let origins = [0, 1, 2, 1, 3, 2];
-        for index in [2, 3] {
+        let lowered_indices = [2, 3];
+        for index in lowered_indices {
             let primitive = scene.primitive(output_targets[index]).unwrap();
             assert_eq!(primitive.topology(), TopologyKind::TriangleList);
             assert_eq!(primitive.indices().unwrap(), origins);
@@ -1394,9 +1377,16 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
             assert_eq!(actual, generation);
         }
         let effects = common::geometry(&report);
-        assert_eq!(effects.len(), selected_indices.len());
+        assert_eq!(effects.selected_target_count(), selected_indices.len());
         assert_eq!(effects.geometry_reconstruction_count(), 1);
         assert_eq!(effects.reconstructed_primitive_count(), 2);
+        assert_eq!(effects.field_effects(), GeometryFieldEffects::default());
+        for index in selected_indices {
+            assert_eq!(
+                effects.resolve_primitive(&scene, ids[index]).unwrap().id(),
+                output_targets[index]
+            );
+        }
         let resources = report.resources();
         assert!(resources.consumed_work_actions() > 0);
         assert_eq!(
@@ -1404,43 +1394,15 @@ fn cross_mesh_subsets_preserve_authored_report_order_and_unchanged_prefix() {
             resources.consumed_work_actions()
         );
         drop(scene);
-        let effects = common::geometry(&report);
-        assert_eq!(
-            effects
-                .targets()
-                .map(|target| target.input_target())
-                .collect::<Vec<_>>(),
-            expected_inputs
-        );
-        assert_eq!(
-            effects
-                .targets()
-                .map(|target| target.output_target())
-                .collect::<Vec<_>>(),
-            expected_outputs
-        );
-        for (report_index, source_index) in selected_indices.into_iter().enumerate() {
-            let target = effects.target(report_index).unwrap();
-            assert_eq!(target.input_target().generation(), generation);
-            assert_eq!(target.output_target().generation(), output_generation);
-            assert!(target.output_normal_attribute().is_none());
-            assert!(target.output_tangent_attribute().is_none());
-            assert!(!target.removed_tangents());
-            if matches!(source_index, 0 | 5) {
-                assert_eq!(
-                    target.disposition(),
-                    baozi_postprocess::PostProcessRunDisposition::Unchanged
-                );
-                assert!(target.source_corner_origins().is_none());
-                assert!(target.source_face_triangle_offsets().is_none());
-            } else {
-                assert_eq!(
-                    target.disposition(),
-                    baozi_postprocess::PostProcessRunDisposition::Changed
-                );
-                assert_eq!(target.source_corner_origins().unwrap(), origins);
-                assert_eq!(target.source_face_triangle_offsets().unwrap(), [0, 1, 2]);
-            }
+        let remaps = effects.remaps();
+        assert_eq!(remaps.len(), lowered_indices.len());
+        for (remap, index) in remaps.zip(lowered_indices) {
+            assert_eq!(remap.input_target(), ids[index]);
+            assert_eq!(remap.output_target(), output_targets[index]);
+            assert_eq!(remap.input_target().generation(), generation);
+            assert_eq!(remap.output_target().generation(), output_generation);
+            assert_eq!(remap.source_corner_origins(), origins);
+            assert_eq!(remap.source_face_triangle_offsets(), [0, 1, 2]);
         }
     }
 }
@@ -1458,8 +1420,8 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
         };
         let (mut batch, _) = import(fixture).into_parts();
         let (mut singles, _) = import(fixture).into_parts();
-        let mut selected = targets(&batch);
-        selected.reverse();
+        let inputs = targets(&batch);
+        let selected = inputs.iter().rev().copied().collect::<Vec<_>>();
         let report = prepare_triangles(
             &mut batch,
             &selected,
@@ -1468,19 +1430,22 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
         )
         .unwrap();
         let effects = common::geometry(&report);
-        assert_eq!(effects.len(), 4);
-        for target in effects.targets() {
-            let normal = target.output_normal_attribute().unwrap();
-            let tangent = target.output_tangent_attribute().unwrap();
-            assert!(!target.replaced_authored_normals());
-            assert!(!target.replaced_authored_tangents());
-            assert!(!target.removed_tangents());
-            if let Some(remap) = target.triangulation_remap() {
-                assert!(remap.preserves_source_fields());
+        assert_eq!(effects.selected_target_count(), 4);
+        assert_eq!(
+            effects.field_effects(),
+            GeometryFieldEffects {
+                normal_writes: 4,
+                tangent_writes: 4,
+                ..Default::default()
             }
-            assert_eq!(normal, target.output_target().attribute(1));
-            assert_eq!(tangent, target.output_target().attribute(2));
-            let primitive = batch.primitive(target.output_target()).unwrap();
+        );
+        let outputs = targets(&batch);
+        for (index, &input) in inputs.iter().enumerate() {
+            let primitive = effects.resolve_primitive(&batch, input).unwrap();
+            let output = outputs[index];
+            assert_eq!(primitive.id(), output);
+            let normal = output.attribute(1);
+            let tangent = output.attribute(2);
             assert_eq!(
                 primitive.normals(AttributeDomain::Corner).unwrap().id(),
                 normal
@@ -1531,42 +1496,23 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
         }
         drop(batch);
         drop(singles);
-        for target in effects.targets() {
-            assert_eq!(
-                target.output_normal_attribute(),
-                Some(target.output_target().attribute(1))
-            );
-            assert_eq!(
-                target.output_tangent_attribute(),
-                Some(target.output_target().attribute(2))
-            );
-            match topology {
-                TopologyKind::TriangleList => {
-                    assert!(target.source_corner_origins().is_none());
-                    assert!(target.source_face_triangle_offsets().is_none());
-                }
-                TopologyKind::TriangleStrip => {
-                    assert_eq!(
-                        target.source_corner_origins(),
-                        Some([0, 1, 2, 1, 3, 2].as_slice())
-                    );
-                    assert_eq!(
-                        target.source_face_triangle_offsets(),
-                        Some([0, 1, 2].as_slice())
-                    );
-                }
-                TopologyKind::TriangleFan => {
-                    assert_eq!(
-                        target.source_corner_origins(),
-                        Some([1, 2, 0, 2, 3, 0].as_slice())
-                    );
-                    assert_eq!(
-                        target.source_face_triangle_offsets(),
-                        Some([0, 1, 2].as_slice())
-                    );
-                }
-                _ => unreachable!(),
+        let remaps = effects.remaps();
+        let origins = match topology {
+            TopologyKind::TriangleList => {
+                assert_eq!(remaps.len(), 0);
+                continue;
             }
+            TopologyKind::TriangleStrip => [0, 1, 2, 1, 3, 2],
+            TopologyKind::TriangleFan => [1, 2, 0, 2, 3, 0],
+            _ => unreachable!(),
+        };
+        assert_eq!(remaps.len(), inputs.len());
+        for (index, remap) in remaps.enumerate() {
+            assert_eq!(remap.input_target(), inputs[index]);
+            assert_eq!(remap.output_target(), outputs[index]);
+            assert!(remap.preserves_source_fields());
+            assert_eq!(remap.source_corner_origins(), origins);
+            assert_eq!(remap.source_face_triangle_offsets(), [0, 1, 2]);
         }
     }
     let (mut scene, _) = import(Fixture {
@@ -1576,26 +1522,13 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
     .into_parts();
     let id = targets(&scene)[0];
     let lowered = triangulate_primitive(&mut scene, id, PostProcessControl::default()).unwrap();
+    drop(scene);
     assert_eq!(
-        common::first_target(&lowered)
-            .triangulation_remap()
-            .unwrap()
-            .source_corner_origins(),
+        common::first_remap(&lowered).source_corner_origins(),
         [1, 2, 0, 2, 3, 0]
     );
     let preparation = common::geometry(&lowered);
     assert_eq!(preparation.geometry_reconstruction_count(), 1);
-    assert_eq!(
-        preparation
-            .target(0)
-            .unwrap()
-            .source_corner_origins()
-            .unwrap(),
-        common::first_target(&lowered)
-            .triangulation_remap()
-            .unwrap()
-            .source_corner_origins()
-    );
 }
 
 #[test]
@@ -1648,9 +1581,18 @@ fn single_target_reconstruction_keeps_work_and_storage_independent_of_other_prim
             .unwrap();
             let evidence = common::geometry(&report);
             assert_eq!(evidence.reconstructed_primitive_count(), 1);
-            assert_eq!(evidence.len(), 1);
-            let output = evidence.target(0).unwrap().output_target();
+            assert_eq!(evidence.selected_target_count(), 1);
+            assert_eq!(
+                evidence.field_effects(),
+                GeometryFieldEffects {
+                    normal_writes: 1,
+                    ..Default::default()
+                }
+            );
+            let primitive = evidence.resolve_primitive(&scene, ids[selected]).unwrap();
+            let output = primitive.id();
             assert_ne!(scene.generation(), generation);
+            assert_eq!(output.generation(), scene.generation());
             assert_eq!(payload_addresses(&scene), addresses);
             let after = field_bits(&scene);
             for index in 0..count {
@@ -1669,11 +1611,7 @@ fn single_target_reconstruction_keeps_work_and_storage_independent_of_other_prim
                     );
                 }
             }
-            let normal = scene
-                .primitive(output)
-                .unwrap()
-                .normals(AttributeDomain::Corner)
-                .unwrap();
+            let normal = primitive.normals(AttributeDomain::Corner).unwrap();
             assert_eq!(normal.id(), output.attribute(1));
             assert!((0..normal.len()).all(|index| {
                 matches!(normal.element(index), Some(AttributeElement::F64(values)) if values == [0.0, 0.0, 1.0])
@@ -1688,11 +1626,6 @@ fn single_target_reconstruction_keeps_work_and_storage_independent_of_other_prim
             } else {
                 baseline = Some(resources);
             }
-            drop(scene);
-            assert_eq!(
-                common::first_target(&report).output_normal_attribute(),
-                Some(output.attribute(1))
-            );
         }
     }
 }
@@ -1765,13 +1698,14 @@ fn fixed_primitive_reconstruction_is_linear_at_32_128_512_and_publishes_once() {
         let report =
             prepare_triangles(&mut scene, &ids, recipe(), PostProcessControl::default()).unwrap();
         let proof = common::geometry(&report);
-        assert_eq!(proof.len(), count);
+        assert_eq!(proof.selected_target_count(), count);
         assert_eq!(proof.geometry_reconstruction_count(), 1);
         assert_eq!(proof.reconstructed_primitive_count(), count);
         assert_ne!(scene.generation(), generation);
-        for p in proof.targets() {
-            assert_eq!(p.input_target().generation(), generation);
-            assert_eq!(p.output_target().generation(), scene.generation());
+        for input in ids {
+            let output = proof.resolve_primitive(&scene, input).unwrap().id();
+            assert_eq!(input.generation(), generation);
+            assert_eq!(output.generation(), scene.generation());
         }
         if let Some((old_work, old_reconstruction)) = previous {
             assert!(report.resources().consumed_work_actions() <= old_work * 6);
@@ -1919,9 +1853,10 @@ fn orientation_changes_normals_and_tangent_w_without_reordering_or_relabeling_sc
             }
             let report = result.unwrap();
             assert_eq!(scene.space(), space);
-            let target = common::geometry(&report).target(0).unwrap().output_target();
-            let p = scene.primitive(target).unwrap();
-            assert_eq!(p.indices(), Some(&[0, 1, 2][..]));
+            let primitive = common::geometry(&report)
+                .resolve_primitive(&scene, ids[0])
+                .unwrap();
+            assert_eq!(primitive.indices(), Some(&[0, 1, 2][..]));
             let selected = if winding == FrontFaceWinding::Unknown {
                 assume.unwrap()
             } else {
@@ -1932,7 +1867,7 @@ fn orientation_changes_normals_and_tangent_w_without_reordering_or_relabeling_sc
             } else {
                 1.0
             };
-            let AttributeElement::F64(normal) = p
+            let AttributeElement::F64(normal) = primitive
                 .normals(AttributeDomain::Corner)
                 .unwrap()
                 .element(0)
@@ -1940,7 +1875,7 @@ fn orientation_changes_normals_and_tangent_w_without_reordering_or_relabeling_sc
             else {
                 panic!()
             };
-            let AttributeElement::F64(tangent) = p
+            let AttributeElement::F64(tangent) = primitive
                 .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
                 .unwrap()
                 .element(0)
@@ -2010,10 +1945,10 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
                 assert_eq!(space.front_face_winding, target_winding);
                 assert_eq!(space.handedness, handedness);
                 assert!(!conversion.matches_scene(&scene));
-                let p = scene
-                    .primitive(common::geometry(&report).target(0).unwrap().output_target())
+                let primitive = common::geometry(&report)
+                    .resolve_primitive(&scene, ids[0])
                     .unwrap();
-                assert_eq!(p.indices().unwrap(), indices);
+                assert_eq!(primitive.indices().unwrap(), indices);
                 let normal_sign = if winding == FrontFaceWinding::Clockwise {
                     -1.0
                 } else {
@@ -2021,7 +1956,7 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
                 };
                 let tangent_sign = if reflected { -1.0 } else { 1.0 };
                 for corner in 0..3 {
-                    let AttributeElement::F64(normal) = p
+                    let AttributeElement::F64(normal) = primitive
                         .normals(AttributeDomain::Corner)
                         .unwrap()
                         .element(corner)
@@ -2029,7 +1964,7 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
                     else {
                         panic!()
                     };
-                    let AttributeElement::F64(tangent) = p
+                    let AttributeElement::F64(tangent) = primitive
                         .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
                         .unwrap()
                         .element(corner)
@@ -2051,21 +1986,36 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
 #[test]
 fn single_normal_call_reports_generated_tangent_and_tangent_only_replacement_truthfully() {
     let (mut scene, _) = import(Fixture::lists(1)).into_parts();
-    let target = targets(&scene)[0];
+    let input = targets(&scene)[0];
     let tangent = TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Vertex);
     let normal_report = generate_normals(
         &mut scene,
-        target,
+        input,
         recipe().normals.unwrap(),
         TangentPolicy::Generate(tangent),
         PostProcessControl::default(),
     )
     .unwrap();
-    let normal = common::first_target(&normal_report);
-    let normal_id = normal.output_normal_attribute().unwrap();
-    let tangent_id = normal.output_tangent_attribute().unwrap();
-    assert_eq!(normal_id, normal.output_target().attribute(1));
-    assert_eq!(tangent_id, normal.output_target().attribute(2));
+    let normal_geometry = common::geometry(&normal_report);
+    assert_eq!(normal_geometry.geometry_reconstruction_count(), 1);
+    assert_eq!(normal_geometry.remaps().len(), 0);
+    assert_eq!(
+        normal_geometry.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            tangent_writes: 1,
+            ..Default::default()
+        }
+    );
+    let primitive = normal_geometry.resolve_primitive(&scene, input).unwrap();
+    let target = primitive.id();
+    let normal_id = primitive.normals(AttributeDomain::Corner).unwrap().id();
+    let tangent_id = primitive
+        .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+        .unwrap()
+        .id();
+    assert_eq!(normal_id, target.attribute(1));
+    assert_eq!(tangent_id, target.attribute(2));
     assert_eq!(
         scene.attribute(normal_id).unwrap().semantic(),
         AttributeSemanticRef::Normal
@@ -2074,11 +2024,6 @@ fn single_normal_call_reports_generated_tangent_and_tangent_only_replacement_tru
         scene.attribute(tangent_id).unwrap().semantic(),
         AttributeSemanticRef::Tangent
     );
-    assert_eq!(
-        common::geometry(&normal_report).geometry_reconstruction_count(),
-        1
-    );
-    let target = normal.output_target();
     let before = field_bits(&scene);
     let report = generate_normals(
         &mut scene,
@@ -2099,16 +2044,40 @@ fn single_normal_call_reports_generated_tangent_and_tangent_only_replacement_tru
         report.outcome(),
         baozi_postprocess::PostProcessOutcome::Geometry(_)
     ));
-    let prepared = common::geometry(&report).target(0).unwrap();
-    assert_eq!(prepared.normal_mode(), None);
-    assert!(prepared.output_normal_attribute().is_none());
-    assert!(!prepared.replaced_authored_normals());
-    assert!(prepared.replaced_authored_tangents());
-    let replacement_tangent = prepared.output_tangent_attribute().unwrap();
-    assert_eq!(replacement_tangent, prepared.output_target().attribute(2));
+    let tangent_geometry = common::geometry(&report);
+    assert_eq!(tangent_geometry.remaps().len(), 0);
+    assert_eq!(
+        tangent_geometry.field_effects(),
+        GeometryFieldEffects {
+            tangent_writes: 1,
+            tangent_replacements: 1,
+            ..Default::default()
+        }
+    );
+    let primitive = tangent_geometry.resolve_primitive(&scene, target).unwrap();
+    let output = primitive.id();
+    assert_ne!(output.generation(), target.generation());
+    assert_eq!(output.generation(), scene.generation());
+    let replacement_tangent = primitive
+        .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+        .unwrap()
+        .id();
+    assert_eq!(
+        primitive.normals(AttributeDomain::Corner).unwrap().id(),
+        output.attribute(1)
+    );
+    assert_eq!(replacement_tangent, output.attribute(2));
     assert_eq!(
         scene.attribute(replacement_tangent).unwrap().semantic(),
         AttributeSemanticRef::Tangent
+    );
+    assert_eq!(
+        normal_geometry.resolve_primitive(&scene, input).err(),
+        Some(SceneLookupError::GenerationMismatch {
+            kind: SceneEntityKind::Primitive,
+            expected: scene.generation(),
+            actual: target.generation(),
+        })
     );
     for attribute in [normal_id, tangent_id] {
         assert!(matches!(
@@ -2117,11 +2086,4 @@ fn single_normal_call_reports_generated_tangent_and_tangent_only_replacement_tru
         ));
     }
     assert_eq!(field_bits(&scene), before);
-    drop(scene);
-    assert_eq!(normal.output_normal_attribute(), Some(normal_id));
-    assert_eq!(normal.output_tangent_attribute(), Some(tangent_id));
-    assert_eq!(
-        prepared.output_tangent_attribute(),
-        Some(replacement_tangent)
-    );
 }

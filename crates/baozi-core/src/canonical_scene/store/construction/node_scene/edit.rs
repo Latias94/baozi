@@ -20,7 +20,4 @@ pub enum SceneEditCompileError {
     /// The retained source did not satisfy the edit plan's invariants.
     #[error("the validated Scene cannot support the requested edit")]
     InvalidSource,
-    /// A checked edit shape calculation overflowed.
-    #[error("the Scene edit shape exceeded its checked bounds")]
-    SizeOverflow,
 }

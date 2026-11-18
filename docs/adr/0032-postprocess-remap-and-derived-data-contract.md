@@ -70,18 +70,15 @@ construct the same owned `GeometryPreparationReport` directly from completed sel
 Space conversion retains its source/target declarations and conversion effects in its own outcome.
 Common `operation()`, `resources()`, `input_generation()`, `output_generation()`, `disposition()`
 and `matches_scene()` remain on the report. The concrete operation describes the request; callers
-match actual outcomes and inspect target effects rather than inferring changes from that request.
+match actual outcomes and inspect field counts.
 
-`GeometryPreparationReport::target()` and `targets()` lend `PreparedPrimitiveReport<'_>` rows.
-Each row retains input/output IDs and disposition, actual optional `normal_mode()`, optional
-generated-field `output_normal_attribute()` and `output_tangent_attribute()` IDs,
-`replaced_authored_normals()`, `replaced_authored_tangents()` and `removed_tangents()`.
-Normal mode is present only when a Normal was actually generated; preserved fields have no
-generated ID. A Normal request that preserves authored Normals but generates Tangents is a changed
-`Geometry` result with no Normal mode or generated Normal ID and an actual generated Tangent ID.
-`GeometryPreparationReport::removed_metadata_entries()` counts actual removed metadata across the
-complete selection; no per-target metadata count is inferred. Reports and returned typed errors
-retain their evidence and source chains independently of source/runtime lifetimes.
+`GeometryPreparationReport::field_effects()` counts actual Normal and Tangent writes,
+replacements and removals. A replacement counts as a write. A Tangent-only edit reports zero
+Normal writes. `selected_target_count()` and `removed_metadata_entries()` describe the entire
+selection. `resolve_primitive` qualifies the input and output generations and reads the same
+surviving primitive from the final Scene. The final field readers supply its current field IDs.
+Reports and returned typed errors own their effects and source chains independently of
+source and runtime lifetimes.
 
 Core's `SceneEditTransaction` owns the actual `&mut ValidatedScene` and one `DirectStoreOperation` with its
 original coordinator, ledger, execution policy and control. Startup uses the edit's independent
@@ -192,7 +189,7 @@ an unwind does not fabricate completion. Read-only discovery exposes its actual 
 without constructing a canonical operation.
 
 Public terminal live/reservation and administrative audits, Scene-publication counts and
-evidence-member mirrors are removed. Disposition, generations, target rows and remap lengths expose
+evidence-member mirrors are removed. Disposition, generations, field counts and remap lengths expose
 their own semantic facts. Space facts remain inline. The private evidence-storage byte limit,
 `CapacityPlan` admission and returned-capacity checks remain hard boundaries.
 The current work contract is `typed-scene-preparation-actions/v1`.
@@ -355,18 +352,13 @@ unknown-winding assumption. This affects generated Normal direction, retaining t
 indices and SceneSpace declaration. Whole-Scene basis/winding conversion remains a separate
 `convert_scene_space` transaction.
 
-One `RetainedStorage<SelectionEvidenceBuffers>` owns typed target rows, flattened `Vec<u32>` Corner
-origins and `Vec<u32>` Face offsets. Each row carries checked optional ranges into those arrays.
-Capacity admission and reconciliation use their actual element types and observed Vec capacities;
-partial failure destroys the buffers before releasing their reservation. Evidence copying is bounded,
-metered and cancellable on the same direct operation. Remap lengths derive from actual buffers,
-without a resource member-count mirror, root/count record or encoded header.
-Every selected target exposes input/output IDs and its Changed/Unchanged disposition, with
-origins and generated-field indices only for actual effects. In a mixed selection, an unchanged
-target receives its final-generation ID without acquiring fabricated edit provenance. An entirely
-unchanged selection returns the original Scene and keeps its input IDs valid. A Normal
-preservation request that only generates Tangents reports those geometry effects without claiming
-that a Normal was generated. Normal/Tangent delta dependencies reject invalidating base edits at
+For topology edits, one `StoreBuiltOutput` stages remap descriptors, flattened Corner origins
+and Face offsets. Each descriptor indexes its actual ranges. Capacity admission uses actual
+element types and reconciles observed Vec capacities. Partial failure destroys the buffers before
+releasing the reservation. The original operation meters copying and checks cancellation.
+Field-only edits return inline effect counts. The caller can resolve both changed and unchanged
+input primitives in the accepted generation. An entirely unchanged selection keeps its input
+IDs valid. Normal/Tangent delta dependencies reject invalidating base edits at
 the common transaction seam, including explicitly empty sparse descriptors. Preserve-existing
 no-ops and Position-only morphs retain their meanings.
 
@@ -451,9 +443,8 @@ deleted descriptors.
 Postprocess retains generated values in charged scratch while the closed selected writer consumes
 that exact borrowed replacement and validates actual destination relations. It drops scratch before
 consuming direct completion. Source projection, scalar bits and precision remain writer obligations;
-no duplicate value-correspondence replay is performed. The shared `GeometryPreparationReport` owns
-selected evidence; borrowed target rows expose actual Normal and Tangent effects without duplicating
-decoded payloads. Targets whose topology did not change have no Corner/Face origin range.
+the writer's accepted values supply the final field reads. `GeometryPreparationReport` owns the
+actual Normal and Tangent counts and lends correspondence for actual topology lowerings.
 
 ### Direct Tangent Generation
 
@@ -626,8 +617,8 @@ executed-test result.
 ### Remap Contract
 
 A direct structural edit's `GeometryPreparationReport` owns its actual input-to-final relation.
-`PreparedPrimitiveReport::triangulation_remap()` returns `Some(TriangulationRemap<'a>)` only when
-that target lowered topology. The remap borrows the report's typed origin buffers, independently
+`GeometryPreparationReport::remaps()` iterates the primitives that lowered topology.
+Each `TriangulationRemap` borrows the report's typed origin buffers, independently
 of the Scene and temporary kernel scratch. `source_corner_origins()` and
 `source_face_triangle_offsets()` return slices borrowed from the report that can outlive a temporary
 remap view. Dropping either Scene or performing later edits leaves these origins usable while the
@@ -635,10 +626,9 @@ report lives; final evidence destruction releases storage through ADR 0044.
 
 Corner origins retain one input Corner ordinal per output Corner in triangle order, including repeated
 occurrences. Face offsets retain one endpoint per source Face plus the final endpoint, describing each
-contiguous output-triangle range, including empty ranges. Target rows retain input IDs, source/output
-domain counts, generated Normal/Tangent indices and actual lowering/replacement/removal/smooth flags.
-Every selected target receives the final output generation when any target changes, including targets
-whose own geometry is unchanged.
+contiguous output-triangle range, including empty ranges. Remap descriptors retain input IDs,
+source vertex and Corner bounds, source-field preservation and offsets into the relation.
+Each output primitive ID belongs to the accepted generation.
 
 Vertex, Corner and Face query endpoints are `(PrimitiveId, domain_index)`; the primitive includes
 its Scene generation, logical-mesh owner and local identity. `corner_origin()` maps output to source,

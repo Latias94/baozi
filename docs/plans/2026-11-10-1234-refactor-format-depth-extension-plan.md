@@ -20,7 +20,19 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current complete qualification — final-writer string admission, 2026-11-18**
+**Current complete qualification — topology-only edit evidence, 2026-11-18**
+
+Geometry reports summarize actual field writes, replacements and removals.
+The Scene supplies final field IDs and the report resolves surviving input
+primitives in the accepted generation. Actual topology changes retain detached
+Corner and Face correspondence. Workspace 2,938/six skips, 29 doctests, strict
+lint, consumers, fuzz and ten exact archives pass. Both complete rounds pass
+correctness on all 110 paths. Baozi is faster on 59/57 and within 1.2x on 66/69.
+The same three small-input paths exceed 3x in both rounds. Five RSS cases pass.
+U9 remains open on timing.
+[Implementation and absolute results](../reviews/2026-11-18-topology-only-edit-evidence.md)
+
+**Previous complete qualification — final-writer string admission, 2026-11-18**
 
 Core owns one final-text quota for STL, OBJ/MTL, PLY and glTF. Temporary source
 copies use work and scratch limits. glTF counts shared texture names at their

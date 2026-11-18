@@ -68,20 +68,15 @@ fn prepare(scene: &mut ValidatedScene) -> Result<PostProcessReport, PostProcessR
 }
 ```
 
-After a changed success, use the report's output target IDs with the updated Scene.
-All selected targets receive the final generation, including targets whose geometry was unchanged.
-Within a `Geometry` outcome, `target(index)` and `targets()` borrow `PreparedPrimitiveReport<'_>`
-rows. Each row exposes input/output IDs and its own disposition. `normal_mode()` is present only
-when a Normal was generated. `output_normal_attribute()` and `output_tangent_attribute()` return
-optional generated-field IDs, not IDs for preserved fields. `replaced_authored_normals()` and
-`replaced_authored_tangents()` record actual replacements; `removed_tangents()` records deletion.
-A Normal request that preserves authored Normals but generates Tangents is a changed `Geometry`
-outcome with `normal_mode() == None`, no generated Normal ID and a generated Tangent ID.
-`GeometryPreparationReport::removed_metadata_entries()` is the aggregate removed metadata count
-for the selection; targets do not invent individual metadata counts.
+In a changed `Geometry` outcome, `field_effects()` counts actual Normal and Tangent writes,
+replacements and Tangent removals. A replacement also counts as a write. A Tangent-only
+edit reports zero Normal writes. `selected_target_count()` and `removed_metadata_entries()`
+describe the whole selection. For field-level details, call `resolve_primitive(scene, input_id)`
+and read the actual field and its ID from the final Scene. Callers can record these values if
+they need per-target history after the Scene is dropped.
 
-A target's `triangulation_remap()` returns `Some(TriangulationRemap<'_>)` only when topology was
-lowered. This view borrows the preparation report. `corner_origin()` and `corner_images()` retain
+`remaps()` lends `TriangulationRemap<'_>` views for the primitives that lowered topology.
+`corner_origin()` and `corner_images()` retain
 the forward and inverse Corner relation, including repeated images; `face_range()` and
 `face_origin()` retain contiguous Face ranges, including empty source ranges. Queries reject
 foreign generations or primitive owners with `TriangulationRemapError::ForeignOwner`, and invalid
@@ -92,12 +87,12 @@ preserves authored fields; a combined result's `preserves_source_fields()` refle
 replacement or removal. Adding a previously absent field preserves existing source values.
 `invalidates_bounds()` declares an effect without creating a cache.
 
-For whole-Scene preparation, a changed report includes retained points and lines as unchanged
-targets in that final generation. The constant-time `scene.topologies().has_surfaces()` query
-lets empty and point/line-only Scenes return unchanged between initial and final control,
-with zero work actions, allocation or canonical publication.
-On error, the original target IDs remain valid for the preserved Scene. Selected evidence owns typed
-target rows, Corner origins and Face offsets independently of Scene lifetime and later edits. Resource
+For whole-Scene preparation, `resolve_primitive` also resolves retained points and lines in
+the accepted generation. The constant-time `scene.topologies().has_surfaces()` query lets empty
+and point/line-only Scenes return unchanged between initial and final control with zero work
+actions, allocation or canonical publication.
+On error, the original target IDs remain valid for the preserved Scene. The report owns actual
+Corner origins and Face offsets independently of Scene lifetime and later edits. Resource
 evidence copies attempted/completed work and live/staging storage peaks from the original completed
 operation, without a dimension snapshot backing. Dispositions, generations and remap slices describe
 the actual result. The current work contract is `typed-scene-preparation-actions/v1`.

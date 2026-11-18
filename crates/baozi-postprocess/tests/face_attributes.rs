@@ -371,17 +371,18 @@ fn f64_colors_keep_literal_bits_through_selected_triangulation_and_numeric_space
         )
         .unwrap();
         let mut prepared = scene;
-        let remap = common::geometry(&report).target(0).unwrap();
-        assert_eq!(remap.source_face_triangle_offsets().unwrap(), &[0, 2, 3]);
+        let remap = common::first_remap(&report);
+        assert_eq!(remap.source_face_triangle_offsets(), &[0, 2, 3]);
         let corners: Vec<_> = remap
             .source_corner_origins()
-            .unwrap()
             .iter()
-            .map(|&c| c as usize)
+            .map(|&corner| corner as usize)
             .collect();
         let source_indices = [0, 1, 2, 3, 0, 2, 3];
         let vertices: Vec<_> = corners.iter().map(|&c| source_indices[c]).collect();
-        let prepared_primitive = primitive(&prepared, 0);
+        let prepared_primitive = common::geometry(&report)
+            .resolve_primitive(&prepared, target)
+            .unwrap();
         assert_color_fields(prepared_primitive, &corners, &[0, 0, 1], sparse);
         assert_draw_colors(
             prepared_primitive,
@@ -548,14 +549,13 @@ fn replacing_face_normals_keeps_custom_keys_colors_and_binds_tangents_to_vertex_
     )
     .unwrap();
     let output = scene;
-    let selected = primitive(&output, 0);
-    let corners: Vec<_> = common::geometry(&report)
-        .target(0)
-        .unwrap()
+    let selected = common::geometry(&report)
+        .resolve_primitive(&output, target)
+        .unwrap();
+    let corners: Vec<_> = common::first_remap(&report)
         .source_corner_origins()
-        .unwrap()
         .iter()
-        .map(|&c| c as usize)
+        .map(|&corner| corner as usize)
         .collect();
     assert_color_fields(selected, &corners, &[0, 0, 1], true);
     assert!(selected.normals(AttributeDomain::Face).is_none());

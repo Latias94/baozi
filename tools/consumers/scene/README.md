@@ -9,8 +9,8 @@ The `postprocess` feature with OBJ imports a textured polygon, triangulates it t
 checks winding, area and authored UV/normal origins, preserves existing normals by default, and
 explicitly replaces them through `generate_normals`. It then converts the complete static Scene
 to left-handed centimeters with explicit source assumptions, checking reflected positions and
-triangle index/UV lane pairing. UVs survive all three operations and each report's retained
-evidence remains readable after Scene teardown.
+triangle index/UV lane pairing. UVs survive all three operations. The consumer resolves the
+generated Normal in the final Scene and reads field counts and topology remaps after Scene teardown.
 Every postprocess entry point borrows the same `&mut ValidatedScene` and returns an owned
 `PostProcessReport` with resource evidence and effects. Successful calls update that variable to
 the final generation, including unchanged results; `PostProcessRunError` returns directly on

@@ -52,7 +52,6 @@ pub struct SceneGeometryReplacement<'a> {
     pub normals: Option<VectorValues<'a, 3>>,
     pub tangents: Option<VectorValues<'a, 4>>,
     pub remove_tangents: bool,
-    pub smooth: bool,
     /// Generated Normal domain (Vertex or Corner) when `normals` is present.
     /// Otherwise selects the authored Normal dependency for tangent generation.
     pub normal_domain: AttributeDomain,
@@ -68,12 +67,22 @@ impl SceneGeometryReplacement<'_> {
             normals: None,
             tangents: None,
             remove_tangents: false,
-            smooth: false,
             normal_domain: AttributeDomain::Corner,
             uv_set: 0,
             uv_domain: AttributeDomain::Vertex,
         }
     }
+}
+
+/// Counts actual field writes and removals in one geometry edit.
+/// Each replacement also counts as a write.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GeometryFieldEffects {
+    pub normal_writes: usize,
+    pub normal_replacements: usize,
+    pub tangent_writes: usize,
+    pub tangent_replacements: usize,
+    pub tangent_removals: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -88,8 +97,6 @@ pub(in crate::canonical_scene::store) struct LocalMapping {
     pub tangent: Option<u32>,
     pub output_normal: Option<u32>,
     pub output_tangent: Option<u32>,
-    pub corner_offset: usize,
-    pub face_offset: usize,
 }
 
 impl LocalMapping {
@@ -104,8 +111,6 @@ impl LocalMapping {
         tangent: None,
         output_normal: None,
         output_tangent: None,
-        corner_offset: 0,
-        face_offset: 0,
     };
 }
 
@@ -134,6 +139,8 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     row_capacity: Option<CapacityPlan>,
     reconstructed_primitive_count: usize,
     first_reconstructed: usize,
+    field_effects: GeometryFieldEffects,
+    remap_counts: (usize, usize, usize),
 }
 
 impl<'a> GeometrySelectionPlan<'a> {
@@ -144,8 +151,10 @@ impl<'a> GeometrySelectionPlan<'a> {
     ) -> EditResult<Self, C::Error> {
         let rows = scratch.into_rows();
         let mut previous = None;
-        let mut corner_offset = 0_usize;
-        let mut face_offset = 0_usize;
+        let mut remap_count = 0_usize;
+        let mut corner_count = 0_usize;
+        let mut face_count = 0_usize;
+        let mut field_effects = GeometryFieldEffects::default();
         let mut output_attribute_count = source.attribute_count();
         let mut reconstructed_primitive_count = 0_usize;
         let mut first_reconstructed = 0;
@@ -161,8 +170,6 @@ impl<'a> GeometrySelectionPlan<'a> {
                         .then(|| mesh.primitives.start() + edit.target.local() as usize)?;
                     *mapping = LocalMapping {
                         row,
-                        corner_offset,
-                        face_offset,
                         ..LocalMapping::EMPTY
                     };
                     Some(row)
@@ -176,6 +183,16 @@ impl<'a> GeometrySelectionPlan<'a> {
             validate_local(source, edit, row, control)?;
             let primitive = &source.primitives()[row];
             plan_local(primitive, edit, mapping, control)?;
+            let writes_normal = edit.normals.is_some();
+            let writes_tangent = edit.tangents.is_some();
+            field_effects.normal_writes += usize::from(writes_normal);
+            field_effects.normal_replacements +=
+                usize::from(writes_normal && mapping.normal.is_some());
+            field_effects.tangent_writes += usize::from(writes_tangent);
+            field_effects.tangent_replacements +=
+                usize::from(writes_tangent && mapping.tangent.is_some());
+            field_effects.tangent_removals +=
+                usize::from(!writes_tangent && edit.remove_tangents && mapping.tangent.is_some());
             output_attribute_count = output_attribute_count
                 .checked_sub(mapping.source_count)
                 .and_then(|count| count.checked_add(mapping.output_count))
@@ -195,12 +212,19 @@ impl<'a> GeometrySelectionPlan<'a> {
                     capacity::<StoredAttribute, C::Error>(secondary.as_ref().attributes().len())?;
                 }
             }
-            if let Some(o) = edit.origins {
-                corner_offset = corner_offset
-                    .checked_add(o.triangles.len().checked_mul(3).ok_or_else(overflow)?)
+            if let Some(origins) = edit.origins {
+                remap_count += 1;
+                corner_count = corner_count
+                    .checked_add(
+                        origins
+                            .triangles
+                            .len()
+                            .checked_mul(3)
+                            .ok_or_else(overflow)?,
+                    )
                     .ok_or_else(overflow)?;
-                face_offset = face_offset
-                    .checked_add(o.face_offsets.len())
+                face_count = face_count
+                    .checked_add(origins.face_offsets.len())
                     .ok_or_else(overflow)?;
             }
         }
@@ -223,6 +247,8 @@ impl<'a> GeometrySelectionPlan<'a> {
             row_capacity,
             reconstructed_primitive_count,
             first_reconstructed,
+            field_effects,
+            remap_counts: (remap_count, corner_count, face_count),
         })
     }
 
@@ -235,6 +261,12 @@ impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) const fn len(self) -> usize {
         self.rows.len()
     }
+    pub(in crate::canonical_scene::store) const fn field_effects(self) -> GeometryFieldEffects {
+        self.field_effects
+    }
+    pub(in crate::canonical_scene::store) const fn remap_counts(self) -> (usize, usize, usize) {
+        self.remap_counts
+    }
     pub(in crate::canonical_scene::store) fn replacement(
         self,
         index: usize,
@@ -244,11 +276,6 @@ impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) fn mapping(self, index: usize) -> LocalMapping {
         self.rows[index].mapping
     }
-    pub(in crate::canonical_scene::store) fn changed(self, index: usize) -> bool {
-        let row = &self.rows[index];
-        mapping_changed(&row.replacement, row.mapping)
-    }
-
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,

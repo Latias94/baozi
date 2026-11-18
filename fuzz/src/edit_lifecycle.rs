@@ -105,7 +105,7 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
             ..TrianglePreparationOptions::default()
         };
         let result = prepare_triangles(&mut scene, &targets, options, control(cancelled));
-        preparation = Some(finish_edit(&scene, result, before, cancelled));
+        preparation = Some(finish_edit(&scene, result, before, cancelled, &targets));
     }
 
     if operations & 8 == 0
@@ -120,7 +120,13 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
         let before = SceneState::capture(&scene, selected);
         let cancelled = cancellation == 1;
         let result = triangulate_primitive(&mut scene, target, control(cancelled));
-        triangulation = Some(finish_edit(&scene, result, before, cancelled));
+        triangulation = Some(finish_edit(
+            &scene,
+            result,
+            before,
+            cancelled,
+            std::slice::from_ref(&target),
+        ));
     }
 
     // Reacquire a current-generation ID after triangulation, including failed/unchanged attempts.
@@ -140,7 +146,13 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
             TangentPolicy::Preserve,
             control(cancelled),
         );
-        normals = Some(finish_edit(&scene, result, before, cancelled));
+        normals = Some(finish_edit(
+            &scene,
+            result,
+            before,
+            cancelled,
+            std::slice::from_ref(&target),
+        ));
     }
 
     if operations & 4 != 0 {
@@ -163,7 +175,7 @@ pub fn run(data: &[u8]) -> Option<LifecycleRun> {
             source_assumptions: (policy & 8 == 0).then_some(TargetSpace::STANDARD),
         };
         let result = convert_scene_space(&mut scene, options, control(cancelled));
-        conversion = Some(finish_edit(&scene, result, before, cancelled));
+        conversion = Some(finish_edit(&scene, result, before, cancelled, &[]));
     }
 
     // Final reads enumerate fresh handles, never an ID retained across a publication.
@@ -250,6 +262,7 @@ fn finish_edit(
     result: Result<PostProcessReport, PostProcessRunError>,
     before: SceneState,
     cancelled: bool,
+    targets: &[PrimitiveId],
 ) -> Result<PostProcessReport, PostProcessRunError> {
     match result {
         Ok(report) => {
@@ -261,7 +274,8 @@ fn finish_edit(
                 report.resources().work_action_contract(),
                 "typed-scene-preparation-actions/v1"
             );
-            match report.outcome() {
+            let outcome = report.outcome();
+            match outcome {
                 PostProcessOutcome::Geometry(_) | PostProcessOutcome::SpaceConversion(_) => {
                     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
                     assert_ne!(scene.generation(), before.generation);
@@ -270,6 +284,26 @@ fn finish_edit(
                             scene.primitive(stale),
                             Err(SceneLookupError::GenerationMismatch { .. })
                         ));
+                    }
+                    if let PostProcessOutcome::Geometry(geometry) = outcome {
+                        assert_eq!(geometry.selected_target_count(), targets.len());
+                        let mut remaps = geometry.remaps().peekable();
+                        for &input in targets {
+                            let output = geometry
+                                .resolve_primitive(scene, input)
+                                .expect("selected input must resolve after publication")
+                                .id();
+                            assert_eq!(output.generation(), report.output_generation());
+                            if let Some(remap) =
+                                remaps.next_if(|remap| remap.input_target() == input)
+                            {
+                                assert_eq!(remap.output_target(), output);
+                            }
+                        }
+                        assert!(
+                            remaps.next().is_none(),
+                            "remaps must follow the selection order"
+                        );
                     }
                     read_digest(scene);
                 }

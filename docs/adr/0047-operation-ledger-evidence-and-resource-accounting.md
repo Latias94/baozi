@@ -425,10 +425,10 @@ success still checks work-row shape, handled failures, final control and control
 without reserving a generation. Missing required import output still fails.
 
 Typed geometry and Space candidates each keep changed tables in one `StoreBuiltOutput` root through
-terminal completion. Selected evidence owns typed target rows, corner origins and face offsets in
-its separate reservation-bound `StoreBuiltOutput` during staging. After accepted original completion,
-the public handoff unwraps ordinary buffers and retires their inactive attribution. Remap lengths
-come from those same buffers; Space report facts are inline.
+terminal completion. Geometry field effects are inline. Actual topology lowerings stage their
+remap descriptors, Corner origins and Face offsets in a reservation-bound `StoreBuiltOutput`.
+After acceptance, the public handoff moves the buffers into the report and retires their
+attribution. Remap lengths come from those same buffers. Space report facts are inline.
 Their fixed `SceneTableChanges` has nine optional owner slots; appearance payloads and profile
 sources stay in the Scene and have no edit slots. All construction, actual relations, budget and
 cancellation checks, terminal progress and final polling, extension/control-owner disposal,

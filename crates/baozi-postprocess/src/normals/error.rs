@@ -108,8 +108,6 @@ pub enum NormalCause {
     CompileSemanticRead,
     #[error("the validated Scene cannot support the requested edit")]
     CompileInvalidSource,
-    #[error("the Scene edit shape exceeded its checked bounds")]
-    CompileSizeOverflow,
     #[error("scene conversion cannot preserve a present semantic: {issue}")]
     Space {
         #[source]
@@ -230,7 +228,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for NormalFailure {
             EditCause::CompileInvalidTarget => NormalCause::CompileInvalidTarget,
             EditCause::CompileSemanticRead => NormalCause::CompileSemanticRead,
             EditCause::CompileInvalidSource => NormalCause::CompileInvalidSource,
-            EditCause::CompileSizeOverflow => NormalCause::CompileSizeOverflow,
             EditCause::PrecisionLoss { semantic } => NormalCause::PrecisionLoss { semantic },
             EditCause::MorphDependency { semantic } => NormalCause::MorphDeltas { semantic },
             EditCause::SpaceIssue { issue } => NormalCause::Space { issue },

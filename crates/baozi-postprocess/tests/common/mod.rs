@@ -65,12 +65,13 @@ pub fn geometry(
     }
 }
 
-pub fn first_target(
+pub fn first_remap(
     report: &baozi_postprocess::PostProcessReport,
-) -> baozi_postprocess::PreparedPrimitiveReport<'_> {
+) -> baozi_postprocess::TriangulationRemap<'_> {
     geometry(report)
-        .target(0)
-        .expect("expected the first geometry target")
+        .remaps()
+        .next()
+        .expect("expected a topology remap")
 }
 
 pub fn space(

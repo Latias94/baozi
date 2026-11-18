@@ -164,7 +164,7 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
         .take(2)
         .collect();
     let calls = Cell::new(0);
-    let smooth = Cell::new(false);
+    let remove_tangents = Cell::new(false);
     let (mut operation, policy, evidence_dimension) =
         direct_scene_edit_operation(&mut input, OperationControl::default());
     let mut selection = operation
@@ -175,7 +175,7 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
                 targets.iter().copied().map(|target| {
                     calls.set(calls.get() + 1);
                     SceneGeometryReplacement {
-                        smooth: smooth.get(),
+                        remove_tangents: remove_tangents.get(),
                         ..SceneGeometryReplacement::new(target)
                     }
                 }),
@@ -183,13 +183,13 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
         })
         .unwrap();
     assert_eq!(calls.get(), 2);
-    smooth.set(true);
+    remove_tangents.set(true);
     for _ in 0..2 {
         assert!(
             selection
                 .scratch()
                 .replacements()
-                .all(|replacement| !replacement.smooth)
+                .all(|replacement| !replacement.remove_tangents)
         );
     }
     let candidate = operation
@@ -214,9 +214,14 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
         .complete_geometry(candidate, final_progress())
         .unwrap();
     let evidence = completed.evidence.unwrap();
-    assert_eq!(evidence.len(), 2);
-    for (index, target) in targets.into_iter().enumerate() {
-        assert_eq!(evidence.target(index).unwrap().input_target(), target);
+    assert_eq!(evidence.selected_target_count(), 2);
+    assert_eq!(evidence.field_effects(), GeometryFieldEffects::default());
+    assert_eq!(evidence.remaps().len(), 0);
+    for target in targets {
+        assert_eq!(
+            evidence.resolve_primitive(&input, target).unwrap().id(),
+            target.rebind(input.generation())
+        );
     }
     assert_eq!(calls.get(), 2);
 }
@@ -400,9 +405,7 @@ fn run(
                     execution,
                 )
                 .unwrap();
-                let row = target_row(b, 0).unwrap();
-                assert_eq!(row.corner_range, Some(0..6));
-                assert_eq!(row.face_range, Some(0..3));
+                assert_eq!(b.remap_counts(), (1, 6, 3));
                 assert!(
                     GeometrySelectionPlan::try_new(
                         source.as_node_scene().read_geometry(),
@@ -511,13 +514,7 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
             at.store(cancellation_at, Ordering::Relaxed);
         }
         let result = operation.operation.with_action_execution(|execution| {
-            evidence::build_selection_evidence(
-                execution,
-                built.plan,
-                built.facts,
-                built.source_generation,
-                evidence_dimension,
-            )
+            evidence::build_selection_remaps(execution, built.plan, evidence_dimension)
         });
         if cancelled {
             assert!(matches!(
@@ -529,7 +526,8 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
                 )))
             ));
         } else {
-            let evidence::SelectionEvidenceDraft { buffers, .. } = result.unwrap();
+            let buffers = result.unwrap();
+            assert_eq!(buffers.as_ref().rows.len(), 2);
 
             assert_eq!(
                 buffers.as_ref().corners,
@@ -605,20 +603,18 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
         std::ptr::from_ref(&scene.as_node_scene().read_geometry().primitives()[2]),
         unchanged_primitive
     );
-    for (index, expected) in [strip, fan].iter().enumerate() {
-        let target = evidence.target(index).unwrap();
+    assert_eq!(evidence.field_effects().normal_writes, 2);
+    assert_eq!(evidence.field_effects().tangent_writes, 0);
+    assert_eq!(evidence.remaps().len(), 2);
+    for (index, (target, expected)) in evidence.remaps().zip([strip, fan]).enumerate() {
         assert_eq!(target.input_target(), ids[index]);
         assert_eq!(target.output_target().generation(), scene.generation());
-        let normal = target.normal_attribute().unwrap();
+        let primitive = evidence.resolve_primitive(&scene, ids[index]).unwrap();
+        let normal = primitive.normals(AttributeDomain::Corner).unwrap().id();
         assert_eq!(normal, target.output_target().attribute(1));
         assert_eq!(
-            scene
-                .primitive(target.output_target())
-                .unwrap()
-                .normals(AttributeDomain::Corner)
-                .unwrap()
-                .id(),
-            normal
+            scene.primitive(target.output_target()).unwrap().id(),
+            primitive.id()
         );
         assert_eq!(
             scene.attribute(normal).unwrap().semantic(),
@@ -628,9 +624,8 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
             scene.attribute(ids[index].attribute(1)),
             Err(crate::SceneLookupError::GenerationMismatch { .. })
         ));
-        assert!(target.tangent_attribute().is_none());
-        assert_eq!(target.corner_origins().unwrap(), expected.as_flattened());
-        assert_eq!(target.face_offsets().unwrap(), [0, 1, 2]);
+        assert_eq!(target.corner_origins(), expected.as_flattened());
+        assert_eq!(target.face_offsets(), [0, 1, 2]);
         assert_eq!(
             scene
                 .primitive(target.output_target())
@@ -641,17 +636,12 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
         );
     }
     drop(scene);
+    let remap = evidence.remaps().nth(1).unwrap();
+    assert_eq!(remap.corner_origins(), fan.as_flattened());
+    assert_eq!(remap.face_offsets(), [0, 1, 2]);
     assert_eq!(
-        evidence.target(1).unwrap().corner_origins().unwrap(),
-        fan.as_flattened()
-    );
-    assert_eq!(
-        evidence.target(1).unwrap().face_offsets(),
-        Some([0, 1, 2].as_slice())
-    );
-    assert_eq!(
-        evidence.target(1).unwrap().normal_attribute(),
-        Some(ids[1].rebind(evidence.output_generation()).attribute(1))
+        remap.output_target(),
+        ids[1].rebind(evidence.output_generation())
     );
     drop(evidence);
 }
@@ -799,10 +789,9 @@ fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload()
         std::ptr::from_ref(geometry.primitives()[0].attributes()[0].payload.as_ref()),
         position_payload
     );
-    let row = evidence.target(0).unwrap();
-    assert!(row.changed());
-    assert_eq!(row.input_target(), target);
-    let output_target = row.output_target();
+    assert_eq!(evidence.field_effects().normal_writes, 1);
+    assert_eq!(evidence.remaps().len(), 0);
+    let output_target = evidence.resolve_primitive(&scene, target).unwrap().id();
     assert_eq!(output_target.generation(), scene.generation());
 
     let mesh = scene.meshes().next().unwrap();
@@ -847,7 +836,8 @@ fn selected_normal_edits_preserve_implicit_defaults_and_exact_position_payload()
         Err(crate::SceneLookupError::GenerationMismatch { .. })
     ));
     drop(scene);
-    assert_eq!(evidence.target(0).unwrap().output_target(), output_target);
+    assert_eq!(evidence.output_generation(), output_target.generation());
+    assert_eq!(evidence.field_effects().normal_writes, 1);
     drop(evidence);
 }
 
@@ -869,18 +859,15 @@ fn selected_unchanged_fan_and_empty_list_keep_topology_and_final_identity() {
         face_offsets: &[0, 1, 2],
     });
     let evidence = run(&mut scene, &edits, false, None).unwrap();
-    assert_eq!(evidence.len(), 3);
-    assert!(evidence.target(0).unwrap().changed());
+    assert_eq!(evidence.selected_target_count(), 3);
+    assert_eq!(evidence.remaps().len(), 1);
+    assert_eq!(evidence.remaps().next().unwrap().input_target(), ids[0]);
     for (index, topology) in [
         (1, TopologyKind::TriangleFan),
         (2, TopologyKind::TriangleList),
     ] {
-        let target = evidence.target(index).unwrap();
-        assert!(!target.changed());
-        assert_eq!(target.input_target(), ids[index]);
-        assert_eq!(target.output_target().generation(), scene.generation());
-        assert!(target.corner_origins().is_none());
-        let primitive = scene.primitive(target.output_target()).unwrap();
+        let primitive = evidence.resolve_primitive(&scene, ids[index]).unwrap();
+        assert_eq!(primitive.id().generation(), scene.generation());
         assert_eq!(primitive.topology(), topology);
     }
     drop(evidence);
@@ -888,7 +875,9 @@ fn selected_unchanged_fan_and_empty_list_keep_topology_and_final_identity() {
 }
 
 #[test]
-fn field_only_evidence_retains_only_the_target_buffer_in_either_scene_drop_order() {
+fn field_only_edit_accepts_zero_evidence_capacity_and_reports_owned_counts() {
+    use baozi_operation::DimensionPolicy;
+
     for evidence_first in [false, true] {
         let original = source(true, false);
         let mut input = ValidatedScene::from_node_scene(original.scene);
@@ -906,20 +895,47 @@ fn field_only_evidence_retains_only_the_target_buffer_in_either_scene_drop_order
             remove_tangents: true,
             ..SceneGeometryReplacement::new(target)
         }];
-        let evidence = run(&mut input, &edits, false, None).unwrap();
+        let (mut operation, policy, evidence_dimension) =
+            direct_scene_edit_operation(&mut input, OperationControl::default());
+        let mut mappings = operation
+            .with_action_execution(|_, execution| {
+                execution.tighten_dimension_policy(
+                    evidence_dimension,
+                    DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0),
+                )?;
+                SceneGeometryPlanStorage::try_new(
+                    execution,
+                    policy.scratch_dimension,
+                    edits.iter().copied(),
+                )
+            })
+            .unwrap();
+        let candidate = operation
+            .build_geometry(
+                mappings.scratch(),
+                SceneValidationLimits::default(),
+                evidence_dimension,
+            )
+            .unwrap();
+        assert!(candidate.evidence.remaps.is_none());
+        drop(mappings);
+        let finished = operation
+            .complete_geometry(candidate, final_progress())
+            .unwrap();
+        let evidence = finished.evidence.unwrap();
 
-        let row = evidence.target(0).unwrap();
-        assert!(row.changed());
-        assert!(row.removed_tangent());
-        let normal = row.normal_attribute().unwrap();
-        assert_eq!(normal, row.output_target().attribute(1));
-        assert!(row.tangent_attribute().is_none());
+        let effects = evidence.field_effects();
+        assert_eq!(effects.normal_writes, 1);
+        assert_eq!(effects.tangent_writes, 0);
+        assert_eq!(effects.tangent_removals, 1);
+        let primitive = evidence.resolve_primitive(&input, target).unwrap();
+        let normal = primitive.normals(AttributeDomain::Corner).unwrap().id();
+        assert_eq!(normal, primitive.id().attribute(1));
         assert_eq!(
             input.attribute(normal).unwrap().semantic(),
             crate::AttributeSemanticRef::Normal
         );
-        assert!(row.corner_origins().is_none());
-        assert!(row.face_offsets().is_none());
+        assert_eq!(evidence.remaps().len(), 0);
         if evidence_first {
             drop(evidence);
             assert!(input.primitive(target.rebind(input.generation())).is_ok());
@@ -928,11 +944,8 @@ fn field_only_evidence_retains_only_the_target_buffer_in_either_scene_drop_order
             let output_generation = input.generation();
             drop(input);
 
-            assert_eq!(
-                evidence.target(0).unwrap().output_target().generation(),
-                output_generation
-            );
-            assert_eq!(evidence.target(0).unwrap().normal_attribute(), Some(normal));
+            assert_eq!(evidence.output_generation(), output_generation);
+            assert_eq!(evidence.field_effects(), effects);
             drop(evidence);
         }
     }
@@ -959,21 +972,14 @@ fn an_empty_lowered_target_keeps_the_real_face_endpoint_without_a_corner_buffer(
     }];
     let evidence = run(&mut input, &edits, false, None).unwrap();
 
-    let row = evidence.target(0).unwrap();
-    assert!(row.changed());
-    assert!(row.lowered());
+    let row = evidence.remaps().next().unwrap();
+    assert_eq!(row.input_target(), target);
     assert_eq!(row.source_corner_count(), 0);
-    assert_eq!(row.source_face_count(), 0);
-    assert_eq!(row.output_corner_count(), 0);
-    assert_eq!(row.output_face_count(), 0);
-    assert_eq!(row.corner_origins(), Some([].as_slice()));
-    assert_eq!(row.face_offsets(), Some([0].as_slice()));
-    assert!(evidence.target(1).is_none());
+    assert!(row.corner_origins().is_empty());
+    assert_eq!(row.face_offsets(), [0]);
+    assert_eq!(evidence.remaps().len(), 1);
     drop(input);
-    assert_eq!(
-        evidence.target(0).unwrap().face_offsets(),
-        Some([0].as_slice())
-    );
+    assert_eq!(evidence.remaps().next().unwrap().face_offsets(), [0]);
     drop(evidence);
 }
 
@@ -1094,9 +1100,18 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
 #[test]
 fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
     use baozi_operation::{
-        DimensionPolicy, LedgerCause, StorePreparationFailureClass, StoreTerminalCause,
+        CapacityPlan, DimensionPolicy, LedgerCause, StorePreparationFailureClass,
+        StoreTerminalCause,
     };
 
+    let bytes = [
+        CapacityPlan::for_type::<super::super::evidence::TopologyRemapRow>(0, 0, 1),
+        CapacityPlan::for_type::<u32>(0, 0, 6),
+        CapacityPlan::for_type::<u32>(0, 0, 3),
+    ]
+    .map(|capacity| capacity.unwrap().envelope_delta_bytes().unwrap())
+    .into_iter()
+    .sum::<u64>();
     let original = source(false, false);
     let mut input = ValidatedScene::from_node_scene(original.scene);
     let generation = input.generation();
@@ -1126,7 +1141,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         .with_action_execution(|_, execution| {
             execution.tighten_dimension_policy(
                 evidence_dimension,
-                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0),
+                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, bytes - 1),
             )?;
             SceneGeometryPlanStorage::try_new(
                 execution,
@@ -1148,8 +1163,10 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         cause,
         SceneEditRejection::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
             dimension: TestDimension::OutcomeEvidence,
+            value,
+            limit,
             ..
-        }))
+        })) if value == bytes && limit == bytes - 1
     ));
     drop(mappings);
     let completed = operation
@@ -1174,6 +1191,10 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
         direct_scene_edit_operation(&mut input, OperationControl::default());
     let mut mappings = sibling
         .with_action_execution(|_, execution| {
+            execution.tighten_dimension_policy(
+                evidence_dimension,
+                DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, bytes),
+            )?;
             SceneGeometryPlanStorage::try_new(
                 execution,
                 policy.scratch_dimension,
@@ -1196,11 +1217,11 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
     assert!(completed.control_cause.is_none());
     let evidence = completed.evidence.as_ref().unwrap();
     assert_ne!(input.generation(), generation);
-    let row = evidence.target(0).unwrap();
+    let row = evidence.remaps().next().unwrap();
     assert_eq!(row.input_target(), target);
     assert_eq!(row.output_target().generation(), input.generation());
-    assert_eq!(row.corner_origins(), Some([0, 1, 2, 1, 3, 2].as_slice()));
-    assert_eq!(row.face_offsets(), Some([0, 1, 2].as_slice()));
+    assert_eq!(row.corner_origins(), [0, 1, 2, 1, 3, 2]);
+    assert_eq!(row.face_offsets(), [0, 1, 2]);
     assert_eq!(
         input.primitive(row.output_target()).unwrap().topology(),
         TopologyKind::TriangleList

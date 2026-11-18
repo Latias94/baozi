@@ -345,19 +345,18 @@ for a changed candidate.
 
 Direct operations borrow `&mut ValidatedScene`, build affected replacements and qualify their
 actual destination relations in a private candidate. Accepted changed completion publishes at
-most one final generation. Every selected output target receives that generation, including
-targets whose own geometry was unchanged. Unchanged results and all returned errors preserve the
+most one final generation. Resolve surviving input primitives with the geometry report and
+read their fields in that generation. Unchanged results and all returned errors preserve the
 caller's original Scene and generation. Failed private candidates expose no output or remap.
 
 The nongeneric `PostProcessReport::outcome()` distinguishes `Unchanged`,
 `Geometry(GeometryPreparationReport)` and `SpaceConversion(SpaceConversionReport)`. Operation,
 resource, generation and disposition facts remain common report methods. All geometry entries
-use one owned preparation report, whose borrowed target rows describe actual optional generated
-Normal/Tangent IDs, Normal mode, authored-field replacements and Tangent removal. Removed metadata
-is an aggregate preparation count. A Normal request that changes only Tangents is a changed
-`Geometry` result. Report evidence and typed error source chains survive source/runtime destruction.
+use one owned preparation report with actual field write, replacement, removal and metadata
+counts. A request that changes only Tangents is a changed `Geometry` result with zero Normal
+writes. Report evidence and typed error source chains survive source/runtime destruction.
 
-A lowered target lends `TriangulationRemap<'_>` with report-owned Corner origins and Face offsets.
+The report lends `TriangulationRemap<'_>` with Corner origins and Face offsets for actual lowerings.
 Corner origins include repeated images; Face offsets include empty ranges. The four mapping queries
 check generation, primitive owner and range on `(PrimitiveId, domain_index)` endpoints.
 Slices borrow the report and remain usable after Scene destruction while the report lives.

@@ -1,13 +1,13 @@
 #![cfg(feature = "format-obj")]
 
 use baozi::postprocess::{
-    ExistingNormals, NormalMode, NormalOptions, PostProcessBudgets, PostProcessControl,
-    PostProcessOutcome, PostProcessRunDisposition, TrianglePreparationOptions,
+    ExistingNormals, GeometryFieldEffects, NormalMode, NormalOptions, PostProcessBudgets,
+    PostProcessControl, PostProcessOutcome, PostProcessRunDisposition, TrianglePreparationOptions,
     prepare_scene_triangles,
 };
 use baozi::{
-    AssetPath, ImportConfigOverlay, ImportOperationControl, ImportRequest, ImportRequestLayer,
-    Importer, OptionCompileLimits, ResourceLimitsOverlay,
+    AssetPath, AttributeDomain, ImportConfigOverlay, ImportOperationControl, ImportRequest,
+    ImportRequestLayer, Importer, OptionCompileLimits, ResourceLimitsOverlay,
 };
 
 #[test]
@@ -46,31 +46,44 @@ fn retained_edit_reports_do_not_reuse_the_import_budget_as_a_lifetime_quota() {
     };
     let mut reports = Vec::new();
     for _ in 0..512 {
-        let input_generation = scene.generation();
+        let target = scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
         let report = prepare_scene_triangles(&mut scene, options, PostProcessControl::default())
             .expect("each edit uses its own budget regardless of retained prior reports");
         assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-        assert_eq!(report.input_generation(), input_generation);
+        assert_eq!(report.input_generation(), target.generation());
         assert!(report.matches_scene(&scene));
         assert!(report.resources().peak_live_bytes() <= budgets.storage_bytes);
         assert!(report.resources().attempted_work_actions() <= budgets.max_work_actions);
+        let PostProcessOutcome::Geometry(preparation) = report.outcome() else {
+            panic!("retained normal write must report geometry");
+        };
+        let primitive = preparation.resolve_primitive(&scene, target).unwrap();
+        let normal = primitive.normals(AttributeDomain::Corner).unwrap();
+        assert_eq!(normal.id().generation(), report.output_generation());
         reports.push(report);
     }
     assert_eq!(scene.meshes().next().unwrap().primitives().count(), 1);
     drop(scene);
-    for report in &reports {
+    for (index, report) in reports.iter().enumerate() {
         let PostProcessOutcome::Geometry(preparation) = report.outcome() else {
-            panic!("retained normal replacement must report geometry");
+            panic!("retained normal write must report geometry");
         };
-        assert_eq!(preparation.len(), 1);
-        let normals = preparation.target(0).unwrap();
+        assert_eq!(preparation.selected_target_count(), 1);
+        assert_eq!(preparation.remaps().len(), 0);
         assert_eq!(
-            normals.input_target().generation(),
-            report.input_generation()
-        );
-        assert_eq!(
-            normals.output_target().generation(),
-            report.output_generation()
+            preparation.field_effects(),
+            GeometryFieldEffects {
+                normal_writes: 1,
+                normal_replacements: usize::from(index != 0),
+                ..GeometryFieldEffects::default()
+            }
         );
     }
 }

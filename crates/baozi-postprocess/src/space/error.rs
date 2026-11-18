@@ -48,8 +48,6 @@ pub enum SpaceConversionCause {
     CompileSemanticRead,
     #[error("the validated Scene cannot support the requested edit")]
     CompileInvalidSource,
-    #[error("the Scene edit shape exceeded its checked bounds")]
-    CompileSizeOverflow,
     #[error("normal replacement invalidates a dependent tangent")]
     TangentDependency,
     #[error("the Scene edit would narrow its {semantic:?} precision dependency")]
@@ -121,7 +119,6 @@ impl From<crate::scene_edit::EditSemanticFailure> for SpaceConversionFailure {
             EditCause::CompileInvalidTarget => SpaceConversionCause::CompileInvalidTarget,
             EditCause::CompileSemanticRead => SpaceConversionCause::CompileSemanticRead,
             EditCause::CompileInvalidSource => SpaceConversionCause::CompileInvalidSource,
-            EditCause::CompileSizeOverflow => SpaceConversionCause::CompileSizeOverflow,
             EditCause::PrecisionLoss { semantic } => {
                 SpaceConversionCause::PrecisionLoss { semantic }
             }

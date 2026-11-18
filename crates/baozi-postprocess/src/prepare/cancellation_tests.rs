@@ -55,7 +55,7 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
         }
         .unwrap();
         assert_eq!(
-            crate::test_fixtures::geometry(&baseline).len(),
+            crate::test_fixtures::geometry(&baseline).selected_target_count(),
             targets.len()
         );
         drop(baseline);

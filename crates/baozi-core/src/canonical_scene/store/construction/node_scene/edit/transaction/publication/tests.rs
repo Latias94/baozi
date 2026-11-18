@@ -176,7 +176,12 @@ fn late_scene_attachment_keeps_original_work_and_live_scratch() {
         .unwrap();
     assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
     let evidence = finished.evidence.unwrap();
-    assert_eq!(evidence.target(0).unwrap().input_target(), target);
+    assert_eq!(evidence.field_effects().normal_writes, 1);
+    assert_eq!(evidence.remaps().len(), 0);
+    assert_eq!(
+        evidence.resolve_primitive(&input, target).unwrap().id(),
+        target.rebind(input.generation())
+    );
     assert!(finished.resources.consumed_work() > 1);
     assert!(finished.resources.peak_staging_bytes() >= bytes);
     assert_ne!(input.generation(), generation);

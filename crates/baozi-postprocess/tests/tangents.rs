@@ -28,10 +28,11 @@ use baozi_import::{
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
 use baozi_postprocess::{
-    ExistingNormals, ExistingTangents, NormalOptions, PostProcessCancellationToken,
-    PostProcessControl, PostProcessControlCause, PostProcessOperation, PostProcessRunDisposition,
-    PostProcessRunError, SpaceConversionOptions, TangentCause, TangentIssue, TangentOptions,
-    convert_scene_space, generate_normals, generate_tangents,
+    ExistingNormals, ExistingTangents, GeometryFieldEffects, NormalOptions,
+    PostProcessCancellationToken, PostProcessControl, PostProcessControlCause,
+    PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, SpaceConversionOptions,
+    TangentCause, TangentIssue, TangentOptions, convert_scene_space, generate_normals,
+    generate_tangents,
 };
 use std::sync::Arc;
 
@@ -204,15 +205,17 @@ fn ordinary_and_mirrored_uvs_publish_corner_tangents_and_detached_evidence() {
         assert!(report.matches_scene(&scene));
         assert!(!import_evidence.matches_scene(&scene));
         assert_eq!(scene.attribute_count(), input_count + 1);
-        let evidence = common::first_target(&report);
-        assert_eq!(evidence.input_target(), input);
-        assert!(!evidence.replaced_authored_tangents());
-        let output = scene.primitive(evidence.output_target()).unwrap();
+        let geometry = common::geometry(&report);
+        let output = geometry.resolve_primitive(&scene, input).unwrap();
+        assert_eq!(output.id(), primitive(&scene).id());
+        assert!(matches!(
+            geometry.resolve_primitive(&scene, output.id()),
+            Err(SceneLookupError::GenerationMismatch { .. })
+        ));
         let tangent = output
             .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
             .unwrap();
-        let tangent_id = evidence.output_tangent_attribute().unwrap();
-        assert_eq!(tangent_id, tangent.id());
+        let tangent_id = tangent.id();
         assert_eq!(tangent_id.primitive(), output.id());
         assert_eq!(scene.attribute(tangent_id).unwrap().id(), tangent.id());
         assert!(matches!(
@@ -229,14 +232,16 @@ fn ordinary_and_mirrored_uvs_publish_corner_tangents_and_detached_evidence() {
                 local: tangent_id.local(),
             }
         );
-        let output = evidence.output_target();
         drop(scene);
         drop(import_evidence);
-        assert_eq!(common::first_target(&report).input_target(), input);
-        assert_eq!(common::first_target(&report).output_target(), output);
+        assert_eq!(geometry.selected_target_count(), 1);
+        assert_eq!(geometry.remaps().len(), 0);
         assert_eq!(
-            common::first_target(&report).output_tangent_attribute(),
-            Some(tangent_id)
+            geometry.field_effects(),
+            GeometryFieldEffects {
+                tangent_writes: 1,
+                ..Default::default()
+            }
         );
     }
 }
@@ -263,9 +268,10 @@ fn changed_tangent_generation_fits_a_one_mib_caller_stack() {
     let (scene, report) = success;
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
     assert_ne!(scene.generation(), target.generation());
-    let evidence = common::first_target(&report);
-    assert_eq!(evidence.input_target(), target);
-    let output = scene.primitive(evidence.output_target()).unwrap();
+    let output = common::geometry(&report)
+        .resolve_primitive(&scene, target)
+        .unwrap();
+    drop(report);
     assert_eq!(generated_tangents(output).len(), 6);
 }
 
@@ -1251,15 +1257,24 @@ fn explicit_replace_removes_the_single_authored_domain_and_publishes_corner_outp
     )
     .unwrap();
     assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-    assert!(common::first_target(&report).replaced_authored_tangents());
+    let geometry = common::geometry(&report);
+    assert_eq!(
+        geometry.field_effects(),
+        GeometryFieldEffects {
+            tangent_writes: 1,
+            tangent_replacements: 1,
+            ..Default::default()
+        }
+    );
+    let output = geometry.resolve_primitive(&scene, target).unwrap();
     assert_eq!(scene.attribute_count(), attribute_count);
-    assert_eq!(non_tangent_fields(primitive(&scene)), before);
+    assert_eq!(non_tangent_fields(output), before);
     assert!(
-        primitive(&scene)
+        output
             .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Vertex)
             .is_none()
     );
-    for tangent in generated_tangents(primitive(&scene)) {
+    for tangent in generated_tangents(output) {
         assert_tangent(tangent, [1.0, 0.0, 0.0, 1.0]);
     }
 }

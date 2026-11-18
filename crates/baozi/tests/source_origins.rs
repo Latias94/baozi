@@ -366,8 +366,8 @@ fn facade_rejects_tokens_from_another_scene_even_when_the_origin_is_absent() {
 #[test]
 fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion() {
     use baozi::postprocess::{
-        ExistingNormals, NormalMode, NormalOptions, PostProcessControl, PostProcessOutcome,
-        PostProcessRunDisposition, SpaceConversionOptions, TangentPolicy,
+        ExistingNormals, GeometryFieldEffects, NormalMode, NormalOptions, PostProcessControl,
+        PostProcessOutcome, PostProcessRunDisposition, SpaceConversionOptions, TangentPolicy,
         TrianglePreparationOptions, convert_scene_space, prepare_triangles, triangulate_primitive,
     };
     use baozi::{
@@ -391,7 +391,8 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
     let PostProcessOutcome::Geometry(geometry) = triangulated.outcome() else {
         panic!("changed triangulation must report geometry");
     };
-    let remap = geometry.target(0).unwrap().triangulation_remap().unwrap();
+    assert_eq!(geometry.remaps().len(), 1);
+    let remap = geometry.remaps().next().unwrap();
     assert_eq!(remap.input_target(), target);
     assert_eq!(remap.source_face_triangle_offsets(), &[0, 2]);
     assert_eq!(remap.source_corner_origins().len(), 6);
@@ -401,7 +402,8 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
             .iter()
             .all(|&corner| corner < 4)
     );
-    let primitive = scene.primitive(remap.output_target()).unwrap();
+    let primitive = geometry.resolve_primitive(&scene, target).unwrap();
+    assert_eq!(primitive.id(), remap.output_target());
     assert_eq!(primitive.topology(), TopologyKind::TriangleList);
     assert_eq!(primitive.indices(), Some(remap.source_corner_origins()));
     assert_source_payloads(&scene, primitive.metadata_owner());
@@ -449,13 +451,28 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
         scene.source_origin(tangent_owner),
         Err(SourceOriginLookupError::GenerationMismatch { .. })
     ));
-    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    let PostProcessOutcome::Geometry(geometry) = generated.outcome() else {
+        panic!("normal replacement and tangent removal must report geometry");
+    };
+    assert_eq!(geometry.selected_target_count(), 1);
+    assert_eq!(geometry.remaps().len(), 0);
+    assert_eq!(
+        geometry.field_effects(),
+        GeometryFieldEffects {
+            normal_writes: 1,
+            normal_replacements: 1,
+            tangent_removals: 1,
+            ..GeometryFieldEffects::default()
+        }
+    );
+    let primitive = geometry.resolve_primitive(&scene, target).unwrap();
     assert!(
         primitive
             .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Vertex)
             .is_none()
     );
-    assert!(primitive.normals(AttributeDomain::Corner).is_some());
+    assert!(primitive.normals(AttributeDomain::Vertex).is_none());
+    let normal = primitive.normals(AttributeDomain::Corner).unwrap();
     assert!(
         scene
             .metadata_entries()
@@ -471,7 +488,7 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
     assert_namespaced_tangent_source(&scene, untouched);
     // Removing an entity annotation leaves source-owned bytes and the surviving origins intact.
     assert_source_payloads(&scene, primitive.metadata_owner());
-    let normal = primitive.normals(AttributeDomain::Corner).unwrap();
+    let normal = scene.attribute(normal.id()).unwrap();
     assert!(
         scene
             .source_origin(normal.metadata_owner())
