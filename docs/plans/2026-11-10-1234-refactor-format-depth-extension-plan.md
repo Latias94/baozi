@@ -20,6 +20,32 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
+## Assimp implementation guidance — 2026-11-18
+
+The user makes Assimp's actual implementation the primary reference when Baozi's
+design, documentation, tests and implementation disagree. Trace the corresponding
+Assimp producer, stored representation and consumer before choosing a correction.
+Prefer its established responsibility placement and simpler execution where they
+meet the real use case. An old Baozi assertion or ADR does not justify preserving
+obsolete machinery or adding a rejection by itself; update the affected contract
+and remove its superseded implementation together.
+
+Retain a difference when a format requirement or an exercised Baozi capability
+needs it, and state the concrete reason. Assimp's acceptance alone does not prove
+an additional numerical or animation guarantee that its implementation does not
+provide. Avoid introducing scans, proofs, compatibility branches or public
+options solely to make Baozi stricter. Resolve common ownership and execution
+responsibilities in their common owner; keep actual format rules in the adapter.
+
+Ordinary performance comparisons continue to use Assimp 6.0.6 at the recorded
+`assimp_reference`. The local reference checkout can advance independently;
+identify its exact revision for a design comparison and distinguish any later
+behavior from the pinned comparison. This guidance does not change workloads,
+precision, measured endpoints, current acceptance results or the v1-only policy
+for Baozi's unpublished contracts. The user's separate, ongoing library review
+remains independently owned; its draft findings require reconciliation rather
+than automatic implementation.
+
 **Current complete qualification — completed evidence and custom-field conversion, 2026-11-18**
 
 Import implementation `f1639b59` retires completed top-level accounting tokens

@@ -39,6 +39,14 @@ callers, including a practical independent-format example, before implementation
 medians, before/after changes and the separate Darwin RSS evidence. Earlier threshold-only status
 statements below record historical checkpoints and do not override this decision.
 
+The [2026-11-18 Assimp implementation guidance](2026-11-10-1234-refactor-format-depth-extension-plan.md#assimp-implementation-guidance--2026-11-18)
+now governs conflicting design, documentation and tests. Use Assimp's actual
+producer/storage/consumer behavior as the primary reference, prefer its simpler
+responsibility placement, and justify any additional Baozi restriction by a real
+format requirement or exercised capability. An outdated internal contract is
+not a reason to add validation or retain compatibility machinery. Keep the
+pinned performance comparison distinct from later reference-checkout changes.
+
 The [invocation-local storage plan](2026-11-15-0300-refactor-invocation-local-storage-plan.md)
 now replaces this plan's persistent physical-account, factory/slot, quota/lease, lineage and
 public terminal-audit responsibilities. Three executed public reproductions establish a plan
