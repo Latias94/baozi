@@ -3582,7 +3582,11 @@ fn read_asset_snapshot(
         if observed != 0 {
             charge_asset_consumed(exec, dimension, observed)?;
         }
-        let count = read?.map_err(ScopeAbortCause::AssetRead)?;
+        let count = match read? {
+            Ok(count) => count,
+            Err(error) if error.kind() == AssetReadErrorKind::Interrupted => continue,
+            Err(error) => return Err(ScopeAbortCause::AssetRead(error)),
+        };
         let count_u64 = count as u64;
         if count_u64 != observed {
             return Err(ScopeAbortCause::TrustedExtension {
@@ -3869,7 +3873,7 @@ mod tests {
     use baozi_io::AssetPath;
     use baozi_io::{AssetLength, AuthorityDomain};
     use baozi_operation::DimensionPolicy;
-    use std::io::Cursor;
+    use std::io::{Cursor, Read};
     use std::sync::atomic::{AtomicU64, Ordering};
 
     struct TestStore {
@@ -4625,12 +4629,149 @@ mod tests {
         }
     }
 
-    struct InterruptedAssetReader {
+    struct InterruptOnceReader {
+        calls: Arc<AtomicU64>,
+        interrupt_at: u64,
+        bytes: Cursor<&'static [u8]>,
+        cancel: Option<baozi_operation::CancellationToken>,
+    }
+
+    impl Read for InterruptOnceReader {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.calls.fetch_add(1, Ordering::AcqRel) == self.interrupt_at {
+                if let Some(cancel) = &self.cancel {
+                    cancel.cancel();
+                }
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            self.bytes.read(buffer)
+        }
+    }
+
+    #[test]
+    fn interrupted_reads_retry_the_same_stream_without_readmitting_byte_credit() {
+        for (dimension, phase) in [
+            (
+                ImportDimension::PrimaryBytes,
+                ImportProgressPhase::AcquirePrimary,
+            ),
+            (
+                ImportDimension::DependencyBytes,
+                ImportProgressPhase::AcquireDependency,
+            ),
+        ] {
+            for interrupt_at in [0, 1] {
+                with_store_root_body(
+                    ResourceLimits::default(),
+                    ImportOperationControl::default(),
+                    |host| {
+                        let baseline = current_live_bytes(host);
+                        let calls = Arc::new(AtomicU64::new(0));
+                        let opened = OpenedAsset::new(
+                            AuthorityDomain::new(),
+                            AssetPath::new("retry.bin").unwrap(),
+                            InterruptOnceReader {
+                                calls: Arc::clone(&calls),
+                                interrupt_at,
+                                bytes: Cursor::new(b"abc".as_slice()),
+                                cancel: None,
+                            },
+                            None,
+                        );
+                        let work_before = host.dimension_state(ImportDimension::WorkUnits).unwrap();
+                        let snapshot = read_opened_asset(
+                            host,
+                            OpenedAssetOwner::new(opened),
+                            phase,
+                            dimension,
+                            4,
+                            4,
+                        )
+                        .expect("Interrupted must retry on the same reader");
+                        assert_eq!(&*snapshot, b"abc");
+                        assert_eq!(calls.load(Ordering::Acquire), 3);
+                        for dimension in [dimension, ImportDimension::TotalAssetBytes] {
+                            let state = host.dimension_state(dimension).unwrap();
+                            assert_eq!(state.attempted(), 4);
+                            assert_eq!(state.consumed(), 3);
+                        }
+                        let work = host.dimension_state(ImportDimension::WorkUnits).unwrap();
+                        assert_eq!(work.attempted() - work_before.attempted(), 3);
+                        assert_eq!(work.consumed() - work_before.consumed(), 3);
+                        drop(snapshot);
+                        assert_eq!(current_live_bytes(host), baseline);
+                    },
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_read_retry_obeys_cancellation_and_work_before_calling_the_backend() {
+        for cancel in [false, true] {
+            let token = baozi_operation::CancellationToken::new();
+            with_store_root_body(
+                ResourceLimits::default(),
+                ImportOperationControl::default().with_cancellation(token.clone()),
+                |host| {
+                    let baseline = current_live_bytes(host);
+                    let calls = Arc::new(AtomicU64::new(0));
+                    let opened = OpenedAsset::new(
+                        AuthorityDomain::new(),
+                        AssetPath::new("retry-controlled.bin").unwrap(),
+                        InterruptOnceReader {
+                            calls: Arc::clone(&calls),
+                            interrupt_at: 0,
+                            bytes: Cursor::new(b"abc".as_slice()),
+                            cancel: cancel.then_some(token),
+                        },
+                        None,
+                    );
+                    let work_before = host.dimension_state(ImportDimension::WorkUnits).unwrap();
+                    let work_limit = work_before.attempted() + 1;
+                    host.tighten_dimension_policy(
+                        ImportDimension::WorkUnits,
+                        DimensionPolicy::counter(work_limit, work_before.consumed() + 1),
+                    )
+                    .unwrap();
+                    let cause = read_opened_asset(
+                        host,
+                        OpenedAssetOwner::new(opened),
+                        ImportProgressPhase::AcquirePrimary,
+                        ImportDimension::PrimaryBytes,
+                        4,
+                        4,
+                    )
+                    .expect_err("retry must retain the existing control and work admission");
+                    assert!(
+                        matches!(cause, ScopeAbortCause::Control(_)) && cancel
+                            || matches!(cause, ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                                dimension: ImportDimension::WorkUnits, limit, ..
+                            }) if limit == work_limit)
+                                && !cancel
+                    );
+                    assert_eq!(calls.load(Ordering::Acquire), 1);
+                    let primary = host.dimension_state(ImportDimension::PrimaryBytes).unwrap();
+                    assert_eq!(primary.attempted(), 4);
+                    assert_eq!(primary.consumed(), 0);
+                    let work = host.dimension_state(ImportDimension::WorkUnits).unwrap();
+                    assert_eq!(
+                        work.attempted() - work_before.attempted(),
+                        if cancel { 1 } else { 2 }
+                    );
+                    assert_eq!(work.consumed() - work_before.consumed(), 1);
+                    assert_eq!(current_live_bytes(host), baseline);
+                },
+            );
+        }
+    }
+
+    struct FailingAssetReader {
         calls: Arc<AtomicU64>,
         panics: bool,
     }
 
-    impl baozi_io::AssetReader for InterruptedAssetReader {
+    impl baozi_io::AssetReader for FailingAssetReader {
         fn read_chunk(&mut self, buffer: &mut [u8]) -> Result<usize, baozi_io::AssetReadError> {
             let calls = self.calls.fetch_add(1, Ordering::AcqRel);
             if calls == 0 {
@@ -4645,7 +4786,7 @@ mod tests {
     }
 
     #[test]
-    fn interrupted_asset_reads_preserve_only_completed_byte_and_call_prefixes() {
+    fn failed_asset_reads_preserve_only_completed_byte_and_call_prefixes() {
         for panics in [false, true] {
             with_store_root_body(
                 ResourceLimits::default(),
@@ -4656,7 +4797,7 @@ mod tests {
                     let opened = OpenedAsset::new(
                         AuthorityDomain::new(),
                         AssetPath::new("interrupted.bin").unwrap(),
-                        InterruptedAssetReader {
+                        FailingAssetReader {
                             calls: Arc::clone(&calls),
                             panics,
                         },
@@ -4726,7 +4867,7 @@ mod tests {
                 let opened = OpenedAsset::new(
                     AuthorityDomain::new(),
                     AssetPath::new("controlled.bin").unwrap(),
-                    InterruptedAssetReader {
+                    FailingAssetReader {
                         calls: Arc::clone(&calls),
                         panics: true,
                     },

@@ -46,7 +46,19 @@ for Baozi's unpublished contracts. The user's separate, ongoing library review
 remains independently owned; its draft findings require reconciliation rather
 than automatic implementation.
 
-**Current complete qualification — completed evidence and custom-field conversion, 2026-11-18**
+**Subsequent shared IO correction — interrupted reads, 2026-11-18**
+
+The [shared acquisition repair](../reviews/2026-11-18-interrupted-asset-reads.md)
+retries Rust Interrupted errors on the same primary/dependency reader through
+the existing control and work admission. Two actual regressions fail before
+the correction and pass afterward; all 487 Import tests, strict affected lint,
+formatting and diff checks pass. Existing byte credit, completed prefixes,
+other errors and storage release remain. There is no new full110/RSS/archive
+or elapsed-time claim. The complete qualification below remains associated
+with its original `c00b1615` source; integrated final qualification and U9 stay
+open.
+
+**Latest complete qualification — completed evidence and custom-field conversion, 2026-11-18**
 
 Import implementation `f1639b59` retires completed top-level accounting tokens
 without allocating replacement output. Core `c00b1615` removes the blanket
