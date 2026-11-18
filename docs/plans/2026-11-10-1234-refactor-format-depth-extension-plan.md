@@ -34,6 +34,18 @@ zero qualifying repeated gains or regressions; no principal latency repair is
 claimed. U9 and the parent goal remain active.
 [Current implementation and absolute results](../reviews/2026-11-18-source-bound-node-construction.md)
 
+**Subsequent bounded experiment — unique fresh-Scene root, 2026-11-18:**
+The [valid ownership trial](../reviews/2026-11-18-unique-scene-root-trial.md)
+admits one fallible unique root and transports that same owner through fresh
+completion. Affected nextest passes 1,827 tests/six existing skips and strict
+checks pass. Both reversed original32 comparisons pass all semantic/precision
+oracles, with zero qualifying repeated gains or regressions. The ten-path
+treatment is removed; all 1,069 qualification and 602 ordinary inputs match
+the accepted source. Current native STL1 has 84,676 instructions against
+Assimp's 85,477, but 39/3 main-code fault pages; these diagnostic values do not
+price removable time. Runtime `a6e782a0` and its complete qualification remain
+unchanged. U9 and the original timing goal stay active.
+
 **Previous complete qualification — topology-only edit evidence, 2026-11-18**
 
 Geometry reports summarize actual field writes, replacements and removals.
