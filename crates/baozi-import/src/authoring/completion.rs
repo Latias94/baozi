@@ -9,67 +9,52 @@ pub(crate) fn submit<E: Copy + FormatFailureEvidenceProducer>(
     acquired: &[crate::scope::AuthoringResource<'_>],
 ) -> ParseResult<()> {
     let profile = input.profile();
-    if !acquired.is_empty() && (!profile.resources().is_empty() || !profile.snapshots().is_empty())
-    {
-        return Err(context.descriptor_contract_failure("authoring-resource-tables-mixed"));
+    if !profile.resources().is_empty() {
+        return if acquired.is_empty() {
+            context.publish_scene(input)
+        } else {
+            Err(context.descriptor_contract_failure("authoring-resource-tables-mixed"))
+        };
     }
     let has_resource_images = input
         .appearance()
         .images()
         .iter()
         .any(|image| image.resource().is_some());
-    let session_resources = profile.resources().is_empty()
-        && profile.snapshots().is_empty()
-        && (!acquired.is_empty() || has_resource_images || !profile.source_identities().is_empty());
-    if !session_resources {
+    if acquired.is_empty() && !has_resource_images && profile.source_identities().is_empty() {
         return context.publish_scene(input);
     }
 
     context.poll()?;
     let primary = context.primary_resource_identity()?;
+    let mut primary_row = ObservedResourceAuthoring::session_opaque(&primary.value, primary.reason);
+    if has_resource_images {
+        primary_row = primary_row.with_snapshot_bytes(context.primary_bytes());
+    }
     if acquired.is_empty() {
-        let resources = [ObservedResourceAuthoring::session_opaque(
-            &primary.value,
-            primary.reason,
-        )];
-        let snapshots = [ResourceSnapshotAuthoring::snapshotted(
-            context.primary_bytes(),
-        )];
+        let resources = [primary_row];
         let completed =
             ProfileAuthoringBatch::new(&resources, profile.source_identities(), profile.metadata())
-                .with_source_origins(profile.source_origins())
-                .with_resource_snapshots(&snapshots);
+                .with_source_origins(profile.source_origins());
         return context.publish_scene(input.with_profile(completed));
     }
     let mut resources = context.vec("scene-session-resources");
-    let mut snapshots = context.vec("scene-session-resource-snapshots");
-    context.push(
-        &mut resources,
-        ObservedResourceAuthoring::session_opaque(&primary.value, primary.reason),
-    )?;
-    context.push(
-        &mut snapshots,
-        ResourceSnapshotAuthoring::snapshotted(context.primary_bytes()),
-    )?;
+    context.push(&mut resources, primary_row)?;
     for resource in acquired {
-        context.push(
-            &mut resources,
-            ObservedResourceAuthoring::session_opaque(
-                &resource.identity.value,
-                resource.identity.reason,
-            ),
-        )?;
-        context.push(
-            &mut snapshots,
-            ResourceSnapshotAuthoring::snapshotted(resource.snapshot.bytes()),
-        )?;
+        let mut row = ObservedResourceAuthoring::session_opaque(
+            &resource.identity.value,
+            resource.identity.reason,
+        );
+        if has_resource_images {
+            row = row.with_snapshot_bytes(resource.snapshot.bytes());
+        }
+        context.push(&mut resources, row)?;
     }
     let completed = ProfileAuthoringBatch::new(
         resources.as_slice(),
         profile.source_identities(),
         profile.metadata(),
     )
-    .with_source_origins(profile.source_origins())
-    .with_resource_snapshots(snapshots.as_slice());
+    .with_source_origins(profile.source_origins());
     context.publish_scene(input.with_profile(completed))
 }

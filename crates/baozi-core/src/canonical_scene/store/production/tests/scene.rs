@@ -408,13 +408,9 @@ fn scene_remainder_accepts_exact_limits_and_rejects_each_one_short() {
     assert_eq!(node_batch.edge_count(), 1 + 2);
     assert_eq!(node_batch.reference_count(), 1 + 2);
     assert_eq!(node_batch.semantic_cell_count(), 10 + 2 + 2);
-    let appearance_batch = AppearanceConstruction::measure(
-        appearance_input,
-        super::super::ResourceSnapshotAuthoringTable::empty(),
-        defaults,
-        &mut control,
-    )
-    .expect("empty appearance domain validates independently");
+    let appearance_batch =
+        AppearanceConstruction::measure(appearance_input, &[], defaults, &mut control)
+            .expect("empty appearance domain validates independently");
     let geometry_construction =
         GeometryConstruction::measure(geometry_input, defaults, &mut control)
             .expect("empty geometry construction metrics are representable");

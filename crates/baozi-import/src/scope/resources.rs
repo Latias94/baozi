@@ -28,10 +28,11 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
     /// dense IDs starting at one, in first-registration order. Repeated references to the same
     /// cached snapshot return the same ID. The snapshot must belong to this parse session.
     ///
-    /// Submission supplies resource rows and transient bytes. Do not
-    /// also supply an explicit resource or snapshot table; direct source and origin rows may refer
-    /// to these IDs without being renumbered. Suitable logical paths remain session-opaque labels;
-    /// generated session-local ordinals distinguish rejected or colliding labels.
+    /// Submission supplies resource rows and borrows their snapshot bytes when images reference
+    /// session resources. Registering a dependency precludes explicit profile resource rows.
+    /// Source identities can refer to these IDs without renumbering. Suitable logical paths remain
+    /// session-opaque labels. Generated session-local ordinals distinguish rejected or colliding
+    /// labels.
     pub fn resource(
         &mut self,
         dependency: &DependencySnapshot<'session>,

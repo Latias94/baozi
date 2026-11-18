@@ -18,22 +18,23 @@ use baozi_import::authoring::{
     ExtensionValueRef, FormatId, GeometryAuthoringBatch, ImageAuthoring, MetadataAuthoringBatch,
     MetadataAuthoringEntry, NodeAuthoringBatch, ObservedResourceAuthoring, Presence,
     ProfileAuthoringBatch, ProfileOwner, ResourceIdentity, ResourceIdentityLocalId,
-    ResourceSnapshotAuthoring, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
-    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
-    SourceOriginAuthoring, SpatialAuthoringBatch, StaticSceneBuilder,
+    SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, SourceIdentityAuthoring,
+    SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring,
+    SpatialAuthoringBatch, StaticSceneBuilder,
 };
 use baozi_import::{
     CauseOwner, CompiledOptions, DependencyRequirement, DependencyRoleId, DetectionOutcome,
     DetectionResult, DetectionScope, Format, FormatDescriptor, FormatEncoding, ImportCause,
-    ImportOperationControl, ImportReport, ImportRequest, ImportResult, NoFormatOptions,
-    OptionCompileError, OptionCompileLimits, ParseContext, ParseResult, ReadConfidence, ReadHint,
-    RegistryBuildLimits, RegistryBuildScope, RegistryBuilder, ScopeAbortCause,
+    ImportConfigOverlay, ImportOperationControl, ImportReport, ImportRequest, ImportRequestLayer,
+    ImportResult, NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext,
+    ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
+    RegistryBuilder, ResourceLimitsOverlay, ScopeAbortCause,
 };
 use baozi_io::{
     AssetIo, AssetOpenError, AssetOpenWorkError, AssetPath, AuthorityDomain,
     ImmutableMemoryAssetIo, OpenedAsset,
 };
-use baozi_operation::{CancellationToken, ControlCause};
+use baozi_operation::{CancellationToken, ControlCause, CounterClass, LedgerCause};
 
 const FORMAT: &str = "dev.baozi.test.acquired-resources";
 const PRIMARY: &str = "models/asset.resources";
@@ -56,7 +57,6 @@ enum Mode {
     InvalidMetadataSource,
     InvalidIdentities,
     MixedResources,
-    MixedSnapshots,
     RequiredFailure,
     Cancellation,
     SubmitThenFail,
@@ -258,7 +258,6 @@ impl Format for ResourceImporter {
             &explicit_identity,
             SessionOpaqueReason::CallerLabel,
         )];
-        let explicit_snapshots = [ResourceSnapshotAuthoring::snapshotted(b"explicit")];
         let fine = self.mode == Mode::FineImage;
         let fine_key = NamespacedName::new("fixture:temperature").unwrap();
         let fine_metadata = [MetadataAuthoringEntry::for_source(
@@ -275,12 +274,7 @@ impl Format for ResourceImporter {
             if fine { &fine_sources } else { &[] },
             MetadataAuthoringBatch::new(if fine { &fine_metadata } else { &[] }),
         )
-        .with_source_origins(if fine { &fine_origins } else { &[] })
-        .with_resource_snapshots(if self.mode == Mode::MixedSnapshots {
-            &explicit_snapshots
-        } else {
-            &[]
-        });
+        .with_source_origins(if fine { &fine_origins } else { &[] });
         if self.mode == Mode::BulkInput {
             context.submit_complete(SceneAuthoringBatch::new(
                 SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
@@ -307,6 +301,13 @@ impl Format for ResourceImporter {
 }
 
 fn run(mode: Mode) -> (ImportResult<ImportReport>, Arc<Observation>) {
+    run_with_limits(mode, ResourceLimitsOverlay::default())
+}
+
+fn run_with_limits(
+    mode: Mode,
+    limits: ResourceLimitsOverlay,
+) -> (ImportResult<ImportReport>, Arc<Observation>) {
     let observation = Arc::new(Observation::default());
     let cancellation = CancellationToken::new();
     let material: Arc<[u8]> = if mode == Mode::InvalidIdentities {
@@ -352,8 +353,11 @@ fn run(mode: Mode) -> (ImportResult<ImportReport>, Arc<Observation>) {
         .unwrap();
     let registry = builder.freeze(RegistryBuildLimits::default()).unwrap();
     drop(builder);
+    let request = ImportRequest::new().with_caller_layer(ImportRequestLayer::new(
+        ImportConfigOverlay::default().with_resource_limits(limits),
+    ));
     let plan = registry
-        .plan(&ImportRequest::new(), OptionCompileLimits::default())
+        .plan(&request, OptionCompileLimits::default())
         .unwrap();
     let result = plan.read_asset(
         &io,
@@ -438,6 +442,38 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
     let bytes = scene.images().nth(1).unwrap().encoded_bytes().to_vec();
     drop(scene);
     assert_eq!(bytes, IMAGE);
+}
+
+#[test]
+fn acquired_image_submission_obeys_the_exact_live_byte_budget() {
+    let (baseline, _) = run(Mode::Default);
+    let peak = baseline.unwrap().resource_usage().peak_live_bytes();
+    let mut limits = ResourceLimitsOverlay::default();
+    limits.max_live_bytes = Some(peak);
+    let (exact, _) = run_with_limits(Mode::Default, limits.clone());
+    let exact = exact.unwrap();
+    assert_eq!(exact.resource_usage().peak_live_bytes(), peak);
+    assert_eq!(
+        exact.scene().images().nth(1).unwrap().encoded_bytes(),
+        IMAGE
+    );
+
+    limits.max_live_bytes = Some(peak - 1);
+    let (denied, _) = run_with_limits(Mode::Default, limits);
+    let failure = denied.unwrap_err().into_operation_failure().unwrap();
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort)
+            if matches!(
+                abort.cause(),
+                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                    class: CounterClass::Live,
+                    value,
+                    limit,
+                    ..
+                }) if *value == peak && *limit == peak - 1
+            )
+    ));
 }
 
 #[test]
@@ -537,14 +573,12 @@ fn automatic_resource_labels_are_generated_dense_ordinals() {
 
 #[test]
 fn registered_and_explicit_resource_tables_cannot_be_mixed_or_renumbered() {
-    for mode in [Mode::MixedResources, Mode::MixedSnapshots] {
-        let (failure, observation) = run(mode);
-        let failure = failure.unwrap_err().into_operation_failure().unwrap();
-        assert!(
-            matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::DescriptorContract { code: "authoring-resource-tables-mixed" }))
-        );
-        assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
-    }
+    let (failure, observation) = run(Mode::MixedResources);
+    let failure = failure.unwrap_err().into_operation_failure().unwrap();
+    assert!(
+        matches!(failure.cause(), ImportCause::Scope(abort) if matches!(abort.cause(), ScopeAbortCause::DescriptorContract { code: "authoring-resource-tables-mixed" }))
+    );
+    assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
 }
 
 #[test]

@@ -37,13 +37,6 @@ pub(in crate::canonical_scene::store) enum AppearanceAuthoringSemanticError {
         maximum: usize,
     },
     #[error(
-        "session resource snapshot table has {snapshot_count} rows; the profile declares {resource_count} resources"
-    )]
-    ResourceSnapshotCardinalityMismatch {
-        snapshot_count: usize,
-        resource_count: usize,
-    },
-    #[error(
         "image {image} references session resource {resource}; the profile declares {resource_count} resources"
     )]
     ImageResourceOutOfRange {

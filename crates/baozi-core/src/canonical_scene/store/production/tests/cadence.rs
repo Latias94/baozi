@@ -17,7 +17,7 @@ use crate::canonical_scene::store::production::control::ScopedAuthoringControl;
 use crate::canonical_scene::store::production::{
     AnimationAuthoringBatch, AnimationClipAuthoring, AppearanceAuthoringBatch, AuthoringRange,
     ImageAuthoring, NodeAuthoringBatch, NodeAuthoringFailure, NodeAuthoringSemanticError,
-    NodeLocalId, Presence, ResourceSnapshotAuthoringTable,
+    NodeLocalId, Presence,
 };
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::appearance::construction::AppearanceConstruction;
@@ -125,7 +125,7 @@ fn descriptor_cancellation_uses_the_original_operation_prefix_without_scratch() 
                             let result = if appearance {
                                 AppearanceConstruction::measure(
                                     AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
-                                    ResourceSnapshotAuthoringTable::empty(),
+                                    &[],
                                     SceneValidationLimits::default(),
                                     &mut control,
                                 )

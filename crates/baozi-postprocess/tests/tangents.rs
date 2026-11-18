@@ -15,10 +15,10 @@ use baozi_import::authoring::{
     MorphDeltaPayloadAuthoring, MorphTargetDefinitionAuthoring, MorphTargetIdentity,
     NodeAuthoringBatch, ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring,
     PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch, ProfileOwner, ResourceIdentity,
-    ResourceIdentityLocalId, ResourceSnapshotAuthoring, SceneAuthoringBatch, SceneSpace,
-    SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind,
-    SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch, StaticSceneBuilder,
-    TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
+    ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
+    SourceOriginAuthoring, SpatialAuthoringBatch, StaticSceneBuilder, TangentBasisConvention,
+    TangentConventions, TangentHandednessEncoding,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -1073,9 +1073,6 @@ impl Format for FieldImporter {
             ProfileOwner::Scene,
             SourceIdentityLocalId::new(0),
         )];
-        let snapshots = [ResourceSnapshotAuthoring::snapshotted(
-            context.primary_bytes(),
-        )];
         context.submit_complete(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
@@ -1084,8 +1081,7 @@ impl Format for FieldImporter {
             DeformationAuthoringBatch::new(&[], &definitions, &logical_morphs, &deformation, &[]),
             AnimationAuthoringBatch::empty(),
             ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
-                .with_source_origins(&origins)
-                .with_resource_snapshots(&snapshots),
+                .with_source_origins(&origins),
         ))
     }
 }

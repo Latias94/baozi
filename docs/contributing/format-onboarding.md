@@ -123,11 +123,13 @@ the public parser interface.
   outcome, after it records bounded diagnostic/loss evidence under descriptor and caller policy.
 - Stage owned authoring payloads and borrowed descriptor tables, then call `ParseContext::submit`
   with a `StaticSceneBuilder`, or `submit_complete` with a `SceneAuthoringBatch`. Both use one
-  completion path: absent deformation tables and actual resource snapshots come from the host;
-  metadata, animation and optional direct declaration origins are supplied only when present.
+  completion path. The host supplies default deformation input and resolves
+  automatically registered resources. Supply metadata, animation and optional
+  direct declaration origins when present.
   Reuse `selected_format_id()` for declarations belonging to this registered parser. Source-only
-  profiles can leave resource/snapshot tables empty and refer to primary resource zero; completion
-  supplies its actual bytes and sanitized session label without inventing source declarations.
+  profiles can leave the resource rows empty and refer to primary resource zero.
+  Completion supplies its sanitized session label and lends the actual bytes if
+  an image needs to resolve the primary resource.
   No producer or host constructs all-owner provenance or a derivation graph. Return
   `ParseResult<()>`. The session retains the candidate and owns central validation, final control
   reconciliation and publication of `ValidatedScene` by consuming its original direct operation.

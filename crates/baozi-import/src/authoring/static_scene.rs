@@ -17,7 +17,7 @@ static UNKNOWN_SPACE: SceneSpace = SceneSpace::UNKNOWN;
 ///
 /// Construction allocates nothing. Space declarations default to unknown; geometry and
 /// appearance default to empty. Core construction writes geometry-aligned final defaults for
-/// each omitted deformation table. Submission resolves actual session-resource snapshots without manufacturing source origins.
+/// each omitted deformation table. Submission resolves image bytes through their resource rows.
 /// A producer may supply direct declaration origins for actual source objects; omitted origins
 /// remain absent.
 ///
@@ -164,7 +164,12 @@ impl<'input, E: Copy> StaticSceneBuilder<'input, E> {
         self
     }
 
-    /// Supplies finer source identities and only the owner rows whose source is known.
+    /// Supplies explicit resource rows, source identities, metadata, and known source origins.
+    ///
+    /// Explicit resource rows can carry image bytes through
+    /// [`super::ObservedResourceAuthoring::with_snapshot_bytes`].
+    /// Registering a dependency with [`crate::ParseContext::resource`] lets the session
+    /// supply the resource rows instead.
     pub const fn with_profile(mut self, profile: ProfileAuthoringBatch<'input>) -> Self {
         self.profile = profile;
         self

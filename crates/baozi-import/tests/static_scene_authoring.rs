@@ -15,8 +15,8 @@ use baozi_import::authoring::{
     MaterialBindingAuthoring, MaterialFactors, MaterialLocalId, MetadataAuthoringBatch,
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
     Presence, ProfileAuthoringBatch, ProfileOwner, ResourceIdentity, ResourceIdentityLocalId,
-    ResourceSnapshotAuthoring, SamplerAuthoring, SamplerLocalId, SamplerState, SceneAuthoringBatch,
-    SceneSpace, SessionOpaqueReason, ShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
+    SamplerAuthoring, SamplerLocalId, SamplerState, SceneAuthoringBatch, SceneSpace,
+    SessionOpaqueReason, ShadingModel, SourceIdentityAuthoring, SourceIdentityLocalId,
     SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
     StaticSceneBuilder, TextureAuthoring, TextureBlendOperation, TextureChannelSwizzle,
     TextureLocalId, TextureRole, TextureStrength, TextureTransform,
@@ -58,10 +58,10 @@ enum Input {
     PrimarySource,
     FineProfile,
     InvalidSourceOrigin,
-    FullPrimaryProfile,
-    FullPrimaryAbsentSnapshot,
-    FullPrimaryExplicitSnapshot,
-    ExplicitSnapshotWithoutResources,
+    ExplicitResourceImage {
+        resource: u32,
+        snapshot_bytes: Option<&'static [u8]>,
+    },
 }
 
 struct CustomImporter {
@@ -122,18 +122,20 @@ impl Format for CustomImporter {
             );
         }
 
-        if matches!(
-            self.input,
-            Input::FullPrimaryProfile
-                | Input::FullPrimaryAbsentSnapshot
-                | Input::FullPrimaryExplicitSnapshot
-                | Input::ExplicitSnapshotWithoutResources
-        ) {
+        if let Input::ExplicitResourceImage {
+            resource,
+            snapshot_bytes,
+        } = self.input
+        {
             let identity = ResourceIdentity::new(PATH).unwrap();
-            let resources = [ObservedResourceAuthoring::session_opaque(
+            let row = ObservedResourceAuthoring::session_opaque(
                 &identity,
                 SessionOpaqueReason::CallerLabel,
-            )];
+            );
+            let resources = [match snapshot_bytes {
+                Some(bytes) => row.with_snapshot_bytes(bytes),
+                None => row,
+            }];
             let format = FormatId::new(FORMAT).unwrap();
             let locator = SourceObjectLocator::indexed(SourceObjectKind::Image, 17);
             let sources =
@@ -149,35 +151,11 @@ impl Format for CustomImporter {
                 ProfileOwner::Image(0),
                 SourceIdentityLocalId::new(0),
             )];
-            let snapshots = [
-                if matches!(
-                    self.input,
-                    Input::FullPrimaryExplicitSnapshot | Input::ExplicitSnapshotWithoutResources
-                ) {
-                    ResourceSnapshotAuthoring::snapshotted(IMAGE)
-                } else {
-                    ResourceSnapshotAuthoring::absent()
-                },
-            ];
-            let profile = ProfileAuthoringBatch::new(
-                if matches!(self.input, Input::ExplicitSnapshotWithoutResources) {
-                    &[]
-                } else {
-                    &resources
-                },
-                &sources,
-                MetadataAuthoringBatch::empty(),
-            )
-            .with_source_origins(&origins)
-            .with_resource_snapshots(
-                if matches!(self.input, Input::FullPrimaryProfile) {
-                    &[]
-                } else {
-                    &snapshots
-                },
-            );
+            let profile =
+                ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
+                    .with_source_origins(&origins);
             let images = [ImageAuthoring::session_resource(
-                ResourceIdentityLocalId::new(0),
+                ResourceIdentityLocalId::new(resource),
                 Presence::Absent,
             )];
             return scope.submit(
@@ -639,7 +617,16 @@ fn implicit_sampler_retains_its_real_default_state_without_an_origin() {
 
 #[test]
 fn primary_document_resource_references_use_the_session_snapshot() {
-    let report = import(Input::PrimaryImage);
+    let report = {
+        let bytes = SOURCE.to_vec();
+        import_with(
+            Input::PrimaryImage,
+            PATH,
+            &bytes,
+            ResourceLimitsOverlay::default(),
+        )
+        .unwrap()
+    };
     assert_eq!(
         report.scene().images().next().unwrap().encoded_bytes(),
         SOURCE
@@ -713,8 +700,11 @@ fn source_only_profiles_use_primary_completion_without_invented_origins() {
 }
 
 #[test]
-fn explicit_resource_profiles_require_snapshots_and_preserve_supplied_bytes() {
-    let report = import(Input::FullPrimaryExplicitSnapshot);
+fn explicit_resource_rows_supply_their_own_image_bytes() {
+    let report = import(Input::ExplicitResourceImage {
+        resource: 0,
+        snapshot_bytes: Some(IMAGE),
+    });
     assert_eq!(
         report.scene().images().next().unwrap().encoded_bytes(),
         IMAGE,
@@ -897,25 +887,32 @@ fn static_submission_preserves_central_semantic_errors_and_their_source_chain() 
             },
         ),
         (
-            Input::FullPrimaryProfile,
+            Input::ExplicitResourceImage {
+                resource: 0,
+                snapshot_bytes: None,
+            },
             SceneValidationError::ImageResourceSnapshotAbsent {
                 image: 0,
                 resource: 0,
             },
         ),
         (
-            Input::FullPrimaryAbsentSnapshot,
-            SceneValidationError::ImageResourceSnapshotAbsent {
+            Input::ExplicitResourceImage {
+                resource: 1,
+                snapshot_bytes: Some(IMAGE),
+            },
+            SceneValidationError::ImageResourceOutOfRange {
                 image: 0,
-                resource: 0,
+                resource: 1,
+                resource_count: 1,
             },
         ),
         (
-            Input::ExplicitSnapshotWithoutResources,
-            SceneValidationError::ResourceSnapshotCardinalityMismatch {
-                snapshot_count: 1,
-                resource_count: 0,
+            Input::ExplicitResourceImage {
+                resource: 0,
+                snapshot_bytes: Some(&[]),
             },
+            SceneValidationError::EmptyEncodedPayload { image: 0 },
         ),
     ] {
         let failure = import_with(input, PATH, SOURCE, ResourceLimitsOverlay::default())

@@ -32,7 +32,7 @@ pub use super::super::production::input::spatial::{
 };
 pub use super::super::production::input::{
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, Presence,
-    ProfileAuthoringBatch, ResourceSnapshotAuthoring, SceneAuthoringBatch,
+    ProfileAuthoringBatch, SceneAuthoringBatch,
 };
 pub use crate::animation::{AnimationExtrapolation, AnimationInterpolation, AnimationTimeDomain};
 pub use crate::appearance::{

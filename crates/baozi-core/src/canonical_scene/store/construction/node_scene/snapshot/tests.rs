@@ -26,9 +26,8 @@ use crate::canonical_scene::store::production::{
     MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, MetadataAuthoringEntry,
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
     Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner,
-    ResourceIdentityLocalId, ResourceSnapshotAuthoring, SamplerAuthoring, SceneAuthoringBatch,
-    SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId, SourceOriginAuthoring,
-    SpatialAuthoringBatch,
+    ResourceIdentityLocalId, SamplerAuthoring, SceneAuthoringBatch, SessionOpaqueReason,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceOriginAuthoring, SpatialAuthoringBatch,
 };
 use crate::entity::{
     AuthoredTransform, CameraProjection, LightDefinition, LightEmission, LightKind,
@@ -1857,7 +1856,7 @@ fn stl_unspecified_shading_remains_unspecified_in_canonical_semantics() {
 
 fn image_scene<'input>(
     image: ImageAuthoring<'input>,
-    resource_snapshots: &'input [ResourceSnapshotAuthoring<'input>],
+    resources: &'input [ObservedResourceAuthoring<'input>],
 ) -> NodeSceneSuccessParts {
     let roots = [NodeLocalId::new(0)];
     let nodes = [NodeAuthoringNode::new(
@@ -1873,11 +1872,6 @@ fn image_scene<'input>(
     let geometry = GeometryAuthoringBatch::empty();
     let deformation = DeformationAuthoringBatch::empty();
     let animations = AnimationAuthoringBatch::empty();
-    let resource = ResourceIdentity::new("fixtures/image.png").expect("image resource identity");
-    let resources = [ObservedResourceAuthoring::session_opaque(
-        &resource,
-        SessionOpaqueReason::CallerLabel,
-    )];
     publish_scene_input(SceneAuthoringBatch::new(
         spatial,
         nodes,
@@ -1885,33 +1879,30 @@ fn image_scene<'input>(
         geometry,
         deformation,
         animations,
-        ProfileAuthoringBatch::new(&resources, &[], MetadataAuthoringBatch::empty())
-            .with_resource_snapshots(resource_snapshots),
+        ProfileAuthoringBatch::new(resources, &[], MetadataAuthoringBatch::empty()),
     ))
-}
-
-fn session_resource_image_scene(snapshotted_bytes: &[u8]) -> NodeSceneSuccessParts {
-    let resource_snapshots = [ResourceSnapshotAuthoring::snapshotted(snapshotted_bytes)];
-    image_scene(
-        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(0), Presence::Absent),
-        &resource_snapshots,
-    )
-}
-
-fn inline_image_scene(encoded_bytes: &[u8]) -> NodeSceneSuccessParts {
-    image_scene(
-        ImageAuthoring::encoded(encoded_bytes, Presence::Absent),
-        &[],
-    )
 }
 
 #[test]
 fn session_resource_image_publishes_only_snapshotted_bytes() {
     let first_payload = [0x89, b'P', b'N', b'G', 1];
     let second_payload = [0x89, b'P', b'N', b'G', 2];
-    let first = session_resource_image_scene(&first_payload);
-    let second = session_resource_image_scene(&second_payload);
-    let inline = inline_image_scene(&first_payload);
+    let (first, second, inline) = {
+        let identity =
+            ResourceIdentity::new("fixtures/image.png").expect("image resource identity");
+        let resource =
+            ObservedResourceAuthoring::session_opaque(&identity, SessionOpaqueReason::CallerLabel);
+        let image =
+            ImageAuthoring::session_resource(ResourceIdentityLocalId::new(0), Presence::Absent);
+        let first_bytes = first_payload.to_vec();
+        let first = image_scene(image, &[resource.with_snapshot_bytes(&first_bytes)]);
+        let second = image_scene(image, &[resource.with_snapshot_bytes(&second_payload)]);
+        let inline = image_scene(
+            ImageAuthoring::encoded(&first_payload, Presence::Absent),
+            &[resource],
+        );
+        (first, second, inline)
+    };
 
     {
         let view = first.scene.semantic_view().expect("resource image view");

@@ -520,7 +520,7 @@ pub(super) fn submit<'session>(
         let argument_0 = ctx.source().as_str();
         uri::profile_identity(ctx, argument_0)
     }?;
-    let (resource_count, resources, snapshots, locators) = {
+    let (resource_count, resources, locators) = {
         let ctx = &mut *context;
         let resource_count = buffers
             .external_resource_count()
@@ -528,22 +528,18 @@ pub(super) fn submit<'session>(
             .and_then(|count| count.checked_add(1))
             .ok_or_else(|| ctx.allocation_failure("gltf-profile-resource-count"))?;
         let mut resources = ctx.vec("gltf-complete-batch-resources");
-        let mut snapshots = ctx.vec("gltf-complete-batch-resource-snapshots");
         let mut locators = ctx.vec("gltf-complete-batch-source-locators");
         ctx.reserve(&mut resources, resource_count)?;
-        ctx.reserve(&mut snapshots, resource_count)?;
         ctx.reserve(&mut locators, resource_count - 1)?;
         resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
             primary_identity.value(),
             SessionOpaqueReason::CallerLabel,
         ))?;
-        snapshots.try_push_reserved(ResourceSnapshotAuthoring::absent())?;
         for (buffer_index, identity) in buffers.external_resources() {
             resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
                 identity,
                 SessionOpaqueReason::UnregisteredResolver,
             ))?;
-            snapshots.try_push_reserved(ResourceSnapshotAuthoring::absent())?;
             locators.try_push_reserved(SourceObjectLocator::indexed(
                 SourceObjectKind::Buffer,
                 u64::try_from(buffer_index)
@@ -551,13 +547,13 @@ pub(super) fn submit<'session>(
             ))?;
         }
         for resource in external_images.values.as_slice() {
-            resources.try_push_reserved(ObservedResourceAuthoring::session_opaque(
-                resource.identity.value(),
-                SessionOpaqueReason::UnregisteredResolver,
-            ))?;
-            snapshots.try_push_reserved(ResourceSnapshotAuthoring::snapshotted(
-                resource.snapshot.bytes(),
-            ))?;
+            resources.try_push_reserved(
+                ObservedResourceAuthoring::session_opaque(
+                    resource.identity.value(),
+                    SessionOpaqueReason::UnregisteredResolver,
+                )
+                .with_snapshot_bytes(resource.snapshot.bytes()),
+            )?;
             locators.try_push_reserved(SourceObjectLocator::indexed(
                 SourceObjectKind::Image,
                 u64::try_from(resource.image_index)
@@ -565,7 +561,7 @@ pub(super) fn submit<'session>(
             ))?;
         }
 
-        (resource_count, resources, snapshots, locators)
+        (resource_count, resources, locators)
     };
 
     let format = {
@@ -701,8 +697,7 @@ pub(super) fn submit<'session>(
         source_identities.as_slice(),
         MetadataAuthoringBatch::new(metadata.as_slice()),
     )
-    .with_source_origins(selected_sources.origins())
-    .with_resource_snapshots(snapshots.as_slice());
+    .with_source_origins(selected_sources.origins());
     let animations = animation_storage.authoring_tables(context)?;
     context.submit_complete(SceneAuthoringBatch::new(
         spatial,

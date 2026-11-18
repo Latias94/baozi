@@ -56,9 +56,9 @@ Both STL authoring paths borrow the selected registered format identity from a l
 and direct LogicalMesh/Primitive origins, all associated with primary resource zero. No Document
 source or unrelated owner origin is synthesized.
 
-STL submits empty profile resource and snapshot tables through `StaticSceneBuilder` and
-`ParseContext::submit`. The existing host completion path supplies primary resource zero and
-its actual input-byte snapshot. The builder defaults to unknown space and absent spatial,
+STL leaves profile resource rows empty in `StaticSceneBuilder` and calls
+`ParseContext::submit`. The host supplies the identity of primary resource zero.
+The builder defaults to unknown space and absent spatial,
 deformation, and animation input. STL still owns its numerical sources, mesh tables, material
 factors, and optional Face color channel.
 

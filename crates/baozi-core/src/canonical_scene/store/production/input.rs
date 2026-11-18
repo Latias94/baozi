@@ -138,14 +138,13 @@ pub struct NodeAuthoringBatch<'a> {
     nodes: &'a [NodeAuthoringNode<'a>],
 }
 
-/// Real source identities, optional direct origins, descriptive metadata and resource snapshots.
+/// Observed resources, source identities, optional direct origins, and descriptive metadata.
 #[derive(Debug, Clone, Copy)]
 pub struct ProfileAuthoringBatch<'a> {
     resources: &'a [source::ObservedResourceAuthoring<'a>],
     source_identities: &'a [source::SourceIdentityAuthoring<'a>],
     source_origins: &'a [source::SourceOriginAuthoring],
     metadata: metadata::MetadataAuthoringBatch<'a>,
-    resource_snapshots: &'a [ResourceSnapshotAuthoring<'a>],
 }
 
 impl<'a> ProfileAuthoringBatch<'a> {
@@ -163,7 +162,6 @@ impl<'a> ProfileAuthoringBatch<'a> {
             source_identities,
             source_origins: &[],
             metadata,
-            resource_snapshots: &[],
         }
     }
 
@@ -180,15 +178,6 @@ impl<'a> ProfileAuthoringBatch<'a> {
         self
     }
 
-    /// Injects transient session bytes for same-session image resolution.
-    pub const fn with_resource_snapshots(
-        mut self,
-        snapshots: &'a [ResourceSnapshotAuthoring<'a>],
-    ) -> Self {
-        self.resource_snapshots = snapshots;
-        self
-    }
-
     pub const fn resources(self) -> &'a [source::ObservedResourceAuthoring<'a>] {
         self.resources
     }
@@ -200,73 +189,6 @@ impl<'a> ProfileAuthoringBatch<'a> {
     }
     pub const fn metadata(self) -> metadata::MetadataAuthoringBatch<'a> {
         self.metadata
-    }
-    pub const fn snapshots(self) -> &'a [ResourceSnapshotAuthoring<'a>] {
-        self.resource_snapshots
-    }
-
-    pub(in crate::canonical_scene::store) const fn resource_snapshots(
-        self,
-    ) -> ResourceSnapshotAuthoringTable<'a> {
-        ResourceSnapshotAuthoringTable::new(self.resources.len(), self.resource_snapshots)
-    }
-}
-
-/// One transient session-owned byte snapshot aligned with a profile resource identity.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ResourceSnapshotAuthoring<'a> {
-    bytes: Presence<&'a [u8]>,
-}
-
-impl<'a> ResourceSnapshotAuthoring<'a> {
-    pub const fn absent() -> Self {
-        Self {
-            bytes: Presence::Absent,
-        }
-    }
-
-    pub const fn snapshotted(bytes: &'a [u8]) -> Self {
-        Self {
-            bytes: Presence::Present(bytes),
-        }
-    }
-
-    pub(in crate::canonical_scene::store) const fn bytes(self) -> Presence<&'a [u8]> {
-        self.bytes
-    }
-}
-
-/// Narrow appearance-facing view of the session resource snapshot table.
-#[derive(Debug, Clone, Copy)]
-pub(in crate::canonical_scene::store) struct ResourceSnapshotAuthoringTable<'a> {
-    resource_count: usize,
-    snapshots: &'a [ResourceSnapshotAuthoring<'a>],
-}
-
-impl<'a> ResourceSnapshotAuthoringTable<'a> {
-    pub(in crate::canonical_scene::store) const fn new(
-        resource_count: usize,
-        snapshots: &'a [ResourceSnapshotAuthoring<'a>],
-    ) -> Self {
-        Self {
-            resource_count,
-            snapshots,
-        }
-    }
-
-    #[cfg(test)]
-    pub(in crate::canonical_scene::store) const fn empty() -> Self {
-        Self::new(0, &[])
-    }
-
-    pub(in crate::canonical_scene::store) const fn resource_count(self) -> usize {
-        self.resource_count
-    }
-
-    pub(in crate::canonical_scene::store) const fn snapshots(
-        self,
-    ) -> &'a [ResourceSnapshotAuthoring<'a>] {
-        self.snapshots
     }
 }
 

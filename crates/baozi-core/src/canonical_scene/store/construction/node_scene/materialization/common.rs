@@ -149,7 +149,7 @@ impl<'input> SceneHead<'input> {
             .map_err(NodeSceneConstructionRejection::Aggregate)?;
         let appearance = AppearanceConstruction::measure(
             input.appearance,
-            input.profile.resource_snapshots(),
+            input.profile.resources(),
             remaining,
             &mut ScopedAuthoringControl::new(execution.execution()),
         )

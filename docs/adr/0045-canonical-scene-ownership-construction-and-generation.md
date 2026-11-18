@@ -514,7 +514,8 @@ semantic(), tangent_conventions(), metadata_owner() and data() getters are runti
 domain(), lanes(), len() and is_empty() remain const. Construction and semantic snapshot traversal
 keep their own real qualification obligations.
 
-Appearance construction binds the original immutable appearance input and resource snapshot table.
+Appearance construction borrows the original immutable appearance input and resource rows.
+A resource-backed image reads the optional snapshot on its referenced resource.
 It measures descriptor lengths and factor presence without a resolved-image directory or semantic
 prepass, then writes the two real row/payload owners. Private material-factor leaves, alpha cutoffs,
 texture transforms/strengths, swizzles and source keys are qualified by their constructors or legal

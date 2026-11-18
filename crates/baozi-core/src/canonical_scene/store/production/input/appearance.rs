@@ -59,10 +59,9 @@ impl<'a> ImageAuthoring<'a> {
         }
     }
 
-    /// References bytes snapshotted by the owning import session for one profile resource.
+    /// References the snapshot bytes of the indexed resource in the same `ProfileAuthoringBatch`.
     ///
-    /// `resource` must index the resource table in the same `ProfileAuthoringBatch`. The
-    /// format producer supplies no stable-identity authority and need not load the resource bytes.
+    /// The owning import session can supply the resource row and its bytes.
     pub const fn session_resource(
         resource: ResourceIdentityLocalId,
         media_type: Presence<&'a ExtensionMediaType>,

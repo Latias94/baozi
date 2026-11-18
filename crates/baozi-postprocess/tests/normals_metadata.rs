@@ -19,10 +19,9 @@ use baozi_import::authoring::{
     LogicalMorphAuthoring, MeshInstanceDeformationAuthoring, MetadataAuthoringBatch,
     MetadataAuthoringEntry, NamespacedName, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
     ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring, ProfileAuthoringBatch,
-    ProfileOwner, ResourceIdentity, ResourceIdentityLocalId, ResourceSnapshotAuthoring,
-    SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, SourceIdentityAuthoring,
-    SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring,
-    SpatialAuthoringBatch,
+    ProfileOwner, ResourceIdentity, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
+    SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind,
+    SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -315,9 +314,6 @@ impl Format for MetadataImporter {
             ),
         ]);
         let space = SceneSpace::UNKNOWN;
-        let snapshots = [ResourceSnapshotAuthoring::snapshotted(
-            context.primary_bytes(),
-        )];
         context.submit_complete(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&space, &[], &[]),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
@@ -336,8 +332,7 @@ impl Format for MetadataImporter {
                 &sources,
                 MetadataAuthoringBatch::new(&metadata),
             )
-            .with_source_origins(&origins)
-            .with_resource_snapshots(&snapshots),
+            .with_source_origins(&origins),
         ))
     }
 }

@@ -527,13 +527,6 @@ pub enum SceneValidationError {
         maximum: usize,
     },
     #[error(
-        "session resource snapshot table has {snapshot_count} rows; the profile declares {resource_count} resources"
-    )]
-    ResourceSnapshotCardinalityMismatch {
-        snapshot_count: usize,
-        resource_count: usize,
-    },
-    #[error(
         "image {image} references session resource {resource}; the profile declares {resource_count} resources"
     )]
     ImageResourceOutOfRange {
@@ -1102,7 +1095,6 @@ impl SceneValidationError {
             Self::CollectionDomainTooLarge { domain, .. } => *domain,
             Self::EmptyEncodedPayload { .. }
             | Self::EncodedPayloadTooLarge { .. }
-            | Self::ResourceSnapshotCardinalityMismatch { .. }
             | Self::ImageResourceOutOfRange { .. }
             | Self::ImageResourceSnapshotAbsent { .. }
             | Self::MaterialBindingRangeOrder { .. }
@@ -1250,9 +1242,6 @@ impl SceneValidationError {
             Self::CollectionDomainTooLarge { .. } => "scene.collection-domain-too-large",
             Self::EmptyEncodedPayload { .. } => "appearance.empty-encoded-payload",
             Self::EncodedPayloadTooLarge { .. } => "appearance.encoded-payload-too-large",
-            Self::ResourceSnapshotCardinalityMismatch { .. } => {
-                "appearance.resource-snapshot-cardinality-mismatch"
-            }
             Self::ImageResourceOutOfRange { .. } => "appearance.image-resource-out-of-range",
             Self::ImageResourceSnapshotAbsent { .. } => "appearance.image-resource-snapshot-absent",
             Self::MaterialBindingRangeOrder { .. } => "appearance.material-binding-range-order",

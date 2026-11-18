@@ -564,13 +564,6 @@ pub(super) fn appearance_validation_error(
             actual: *actual,
             maximum: *maximum,
         },
-        Source::ResourceSnapshotCardinalityMismatch {
-            snapshot_count,
-            resource_count,
-        } => SceneValidationError::ResourceSnapshotCardinalityMismatch {
-            snapshot_count: *snapshot_count,
-            resource_count: *resource_count,
-        },
         Source::ImageResourceOutOfRange {
             image,
             resource,

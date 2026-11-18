@@ -42,12 +42,12 @@ use crate::entity::{EntityNameError, MAX_ENTITY_NAME_BYTES};
 use crate::extension::ExtensionMediaType;
 use crate::image::{MAX_ENCODED_IMAGE_BYTES, SamplerState};
 use crate::math::{Color, Vec2, Vec3};
+use crate::provenance::ResourceIdentity;
 
 use super::super::{
     AppearanceAuthoringBatch, AuthoringRange, ImageAuthoring, ImageLocalId, MaterialAuthoring,
-    MaterialBindingAuthoring, Presence, ResourceIdentityLocalId, ResourceSnapshotAuthoring,
-    ResourceSnapshotAuthoringTable, SamplerAuthoring, SamplerLocalId, TextureAuthoring,
-    TextureLocalId,
+    MaterialBindingAuthoring, ObservedResourceAuthoring, Presence, ResourceIdentityLocalId,
+    SamplerAuthoring, SamplerLocalId, SessionOpaqueReason, TextureAuthoring, TextureLocalId,
 };
 use super::{SceneValidationLimits, TestControl, TestControlError};
 
@@ -122,11 +122,11 @@ impl TypedStorageValidationControl for RelationControl {
 
 fn write(
     input: AppearanceAuthoringBatch<'_>,
-    snapshots: ResourceSnapshotAuthoringTable<'_>,
+    resources: &[ObservedResourceAuthoring<'_>],
 ) -> (AppearanceRows, AppearancePayloads) {
     let construction = AppearanceConstruction::measure(
         input,
-        snapshots,
+        resources,
         SceneValidationLimits::default(),
         &mut TestControl::default(),
     )
@@ -291,17 +291,22 @@ fn with_direct_execution<R>(
 }
 
 fn with_input<T>(
-    action: impl FnOnce(AppearanceAuthoringBatch<'_>, ResourceSnapshotAuthoringTable<'_>) -> T,
+    action: impl FnOnce(AppearanceAuthoringBatch<'_>, &[ObservedResourceAuthoring<'_>]) -> T,
 ) -> T {
     // Equal bytes are two source identities, resolved from different authorities.
     let encoded = vec![0_u8, 255, 2];
-    let resource = vec![0_u8, 255, 2];
+    let resource_bytes = vec![0_u8, 255, 2];
     let media = ExtensionMediaType::new("image/png").unwrap();
     let images = [
         ImageAuthoring::encoded(&encoded, Presence::Present(&media)),
         ImageAuthoring::session_resource(ResourceIdentityLocalId::new(0), Presence::Absent),
     ];
-    let snapshots = [ResourceSnapshotAuthoring::snapshotted(&resource)];
+    let identity = ResourceIdentity::new("fixtures/appearance.png").unwrap();
+    let resources =
+        [
+            ObservedResourceAuthoring::session_opaque(&identity, SessionOpaqueReason::CallerLabel)
+                .with_snapshot_bytes(&resource_bytes),
+        ];
     let samplers = [SamplerAuthoring::new(SamplerState::CANONICAL_DEFAULT)];
     let textures = [
         TextureAuthoring::new(ImageLocalId::new(1), SamplerLocalId::new(0)),
@@ -382,20 +387,20 @@ fn with_input<T>(
     ];
     action(
         AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials),
-        ResourceSnapshotAuthoringTable::new(1, &snapshots),
+        &resources,
     )
 }
 
 #[test]
 fn measurement_is_allocation_free_and_writers_report_actual_backing() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let mut control = TestControl::default();
         let mut result = None;
         let allocation = allocation_counter::measure(|| {
             result = Some(
                 AppearanceConstruction::measure(
                     input,
-                    snapshots,
+                    resources,
                     SceneValidationLimits::default().with_max_scratch_bytes(0),
                     &mut control,
                 )
@@ -520,14 +525,14 @@ fn actual_writers_own_original_bytes_and_preserve_source_order_after_source_drop
 
 #[test]
 fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let exact = SceneValidationLimits::default()
             .with_max_entities(11)
             .with_max_edges(10)
             .with_max_references(10)
             .with_max_payload_cells(58)
             .with_max_scratch_bytes(0);
-        AppearanceConstruction::measure(input, snapshots, exact, &mut TestControl::default())
+        AppearanceConstruction::measure(input, resources, exact, &mut TestControl::default())
             .unwrap();
         for (limit, limits) in [
             (
@@ -547,7 +552,7 @@ fn exact_measurement_limits_accept_and_each_one_short_boundary_rejects() {
             let mut control = TestControl::default();
             let allocation = allocation_counter::measure(|| {
                 let result =
-                    AppearanceConstruction::measure(input, snapshots, limits, &mut control);
+                    AppearanceConstruction::measure(input, resources, limits, &mut control);
                 assert!(
                     matches!(result,
                     Err(AppearanceAuthoringFailure::Semantic(
@@ -612,15 +617,10 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
             )
             .unwrap()];
             let input = AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials);
-            let snapshots = ResourceSnapshotAuthoringTable::empty();
             let exact = SceneValidationLimits::default().with_max_payload_cells(cells);
-            let construction = AppearanceConstruction::measure(
-                input,
-                snapshots,
-                exact,
-                &mut TestControl::default(),
-            )
-            .unwrap();
+            let construction =
+                AppearanceConstruction::measure(input, &[], exact, &mut TestControl::default())
+                    .unwrap();
             assert_eq!(construction.semantic_cell_count(), cells);
             let (rows, _) = construction
                 .build_rows(&mut WriteControl::default())
@@ -639,7 +639,7 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
             assert!(matches!(
                 AppearanceConstruction::measure(
                     input,
-                    snapshots,
+                    &[],
                     exact.with_max_payload_cells(cells - 1),
                     &mut TestControl::default(),
                 ),
@@ -667,7 +667,7 @@ fn empty_appearance_has_zero_writer_work_and_one_actual_relation_action() {
     let allocation = allocation_counter::measure(|| {
         let construction = AppearanceConstruction::measure(
             AppearanceAuthoringBatch::empty(),
-            ResourceSnapshotAuthoringTable::empty(),
+            &[],
             limits,
             &mut control,
         )
@@ -709,7 +709,7 @@ fn initial_cancellation_and_known_shape_denial_precede_image_resolution() {
     assert!(matches!(
         AppearanceConstruction::measure(
             input,
-            ResourceSnapshotAuthoringTable::empty(),
+            &[],
             SceneValidationLimits::default(),
             &mut cancelled,
         ),
@@ -723,7 +723,7 @@ fn initial_cancellation_and_known_shape_denial_precede_image_resolution() {
     assert!(matches!(
         AppearanceConstruction::measure(
             input,
-            ResourceSnapshotAuthoringTable::empty(),
+            &[],
             SceneValidationLimits::default().with_max_entities(0),
             &mut control,
         ),
@@ -736,21 +736,16 @@ fn initial_cancellation_and_known_shape_denial_precede_image_resolution() {
 }
 
 #[test]
-fn original_resource_table_bounds_and_absent_snapshots_keep_source_coordinates() {
+fn resource_row_bounds_and_absent_snapshots_keep_source_coordinates() {
     let bytes = [1_u8];
-    let absent = [ResourceSnapshotAuthoring::absent()];
-    let present = [ResourceSnapshotAuthoring::snapshotted(&bytes)];
-    let extra = [
-        ResourceSnapshotAuthoring::snapshotted(&bytes),
-        ResourceSnapshotAuthoring::absent(),
+    let present = ResourceIdentity::new("fixtures/present.png").unwrap();
+    let absent = ResourceIdentity::new("fixtures/absent.png").unwrap();
+    let resources = [
+        ObservedResourceAuthoring::session_opaque(&present, SessionOpaqueReason::CallerLabel)
+            .with_snapshot_bytes(&bytes),
+        ObservedResourceAuthoring::session_opaque(&absent, SessionOpaqueReason::CallerLabel),
     ];
-    for (resource, table, expected_work) in [
-        (0, ResourceSnapshotAuthoringTable::new(1, &absent), 2),
-        (0, ResourceSnapshotAuthoringTable::new(1, &[]), 2),
-        (1, ResourceSnapshotAuthoringTable::new(1, &present), 2),
-        (u32::MAX, ResourceSnapshotAuthoringTable::new(1, &[]), 2),
-        (0, ResourceSnapshotAuthoringTable::new(1, &extra), 0),
-    ] {
+    for resource in [1, 2, u32::MAX] {
         let images = [
             ImageAuthoring::encoded(&bytes, Presence::Absent),
             ImageAuthoring::session_resource(
@@ -761,40 +756,39 @@ fn original_resource_table_bounds_and_absent_snapshots_keep_source_coordinates()
         let mut control = TestControl::default();
         let result = AppearanceConstruction::measure(
             AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
-            table,
+            &resources,
             SceneValidationLimits::default(),
             &mut control,
         );
-        match result {
-            Err(AppearanceAuthoringFailure::Semantic(
-                AppearanceAuthoringSemanticError::ImageResourceSnapshotAbsent {
-                    image: 1,
-                    resource: 0,
-                },
-            )) => assert_eq!(resource, 0),
-            Err(AppearanceAuthoringFailure::Semantic(
-                AppearanceAuthoringSemanticError::ImageResourceOutOfRange {
-                    image: 1,
-                    resource: actual,
-                    resource_count: 1,
-                },
-            )) => assert_eq!(actual, resource),
-            Err(AppearanceAuthoringFailure::Semantic(
-                AppearanceAuthoringSemanticError::ResourceSnapshotCardinalityMismatch {
-                    snapshot_count: 2,
-                    resource_count: 1,
-                },
-            )) => assert_eq!(expected_work, 0),
-            other => panic!("wrong original resource outcome: {other:?}"),
+        match (resource, result) {
+            (
+                1,
+                Err(AppearanceAuthoringFailure::Semantic(
+                    AppearanceAuthoringSemanticError::ImageResourceSnapshotAbsent {
+                        image: 1,
+                        resource: 1,
+                    },
+                )),
+            ) => {}
+            (
+                2 | u32::MAX,
+                Err(AppearanceAuthoringFailure::Semantic(
+                    AppearanceAuthoringSemanticError::ImageResourceOutOfRange {
+                        image: 1,
+                        resource: actual,
+                        resource_count: 2,
+                    },
+                )),
+            ) => assert_eq!(actual, resource),
+            (_, other) => panic!("wrong outcome for resource {resource}: {other:?}"),
         }
-        assert_eq!(control.work, expected_work);
+        assert_eq!(control.work, 2);
         assert_eq!(control.reserves, 0);
     }
-    // A declared resource that no image uses needs no snapshot table.
     let images = [ImageAuthoring::encoded(&bytes, Presence::Absent)];
     let (rows, payloads) = write(
         AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
-        ResourceSnapshotAuthoringTable::new(1, &[]),
+        &resources[1..],
     );
     assert_eq!(rows.images.len(), 1);
     assert_eq!(payloads.image_bytes, bytes);
@@ -806,18 +800,33 @@ fn last_original_resource_and_reused_snapshot_keep_each_image_media_and_row() {
     let last = [20_u8, 30];
     let png = ExtensionMediaType::new("image/png").unwrap();
     let jpeg = ExtensionMediaType::new("image/jpeg").unwrap();
-    let snapshots = [
-        ResourceSnapshotAuthoring::snapshotted(&first),
-        ResourceSnapshotAuthoring::snapshotted(&last),
+    let [first_identity, unused_identity, last_identity] = [
+        "fixtures/first.png",
+        "fixtures/unused.png",
+        "fixtures/last.png",
+    ]
+    .map(|path| ResourceIdentity::new(path).unwrap());
+    let resources = [
+        ObservedResourceAuthoring::session_opaque(
+            &first_identity,
+            SessionOpaqueReason::CallerLabel,
+        )
+        .with_snapshot_bytes(&first),
+        ObservedResourceAuthoring::session_opaque(
+            &unused_identity,
+            SessionOpaqueReason::CallerLabel,
+        ),
+        ObservedResourceAuthoring::session_opaque(&last_identity, SessionOpaqueReason::CallerLabel)
+            .with_snapshot_bytes(&last),
     ];
     let images = [
-        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(1), Presence::Present(&png)),
+        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(2), Presence::Present(&png)),
         ImageAuthoring::session_resource(ResourceIdentityLocalId::new(0), Presence::Absent),
-        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(1), Presence::Present(&jpeg)),
+        ImageAuthoring::session_resource(ResourceIdentityLocalId::new(2), Presence::Present(&jpeg)),
     ];
     let (rows, payloads) = write(
         AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
-        ResourceSnapshotAuthoringTable::new(2, &snapshots),
+        &resources,
     );
     assert_eq!(payloads.image_bytes, [20, 30, 10, 20, 30]);
     assert_eq!(
@@ -835,7 +844,12 @@ fn last_original_resource_and_reused_snapshot_keep_each_image_media_and_row() {
 fn encoded_and_snapshotted_empty_payloads_fail_at_actual_image_writes() {
     let bytes = [9_u8];
     let empty = [];
-    let snapshots = [ResourceSnapshotAuthoring::snapshotted(&empty)];
+    let identity = ResourceIdentity::new("fixtures/empty.png").unwrap();
+    let resources =
+        [
+            ObservedResourceAuthoring::session_opaque(&identity, SessionOpaqueReason::CallerLabel)
+                .with_snapshot_bytes(&empty),
+        ];
     for image in [
         ImageAuthoring::encoded(&empty, Presence::Absent),
         ImageAuthoring::session_resource(ResourceIdentityLocalId::new(0), Presence::Absent),
@@ -844,7 +858,7 @@ fn encoded_and_snapshotted_empty_payloads_fail_at_actual_image_writes() {
         let mut measured = TestControl::default();
         let construction = AppearanceConstruction::measure(
             AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
-            ResourceSnapshotAuthoringTable::new(1, &snapshots),
+            &resources,
             SceneValidationLimits::default(),
             &mut measured,
         )
@@ -880,7 +894,7 @@ fn opaque_encoded_bytes_change_capacity_and_copy_work_without_a_measurement_scan
         let mut control = TestControl::default();
         let construction = AppearanceConstruction::measure(
             AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
-            ResourceSnapshotAuthoringTable::empty(),
+            &[],
             SceneValidationLimits::default(),
             &mut control,
         )
@@ -900,11 +914,11 @@ fn opaque_encoded_bytes_change_capacity_and_copy_work_without_a_measurement_scan
 
 #[test]
 fn measurement_control_denial_and_each_poll_preserve_the_exact_prefix_without_scratch() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let mut complete = TestControl::default();
         AppearanceConstruction::measure(
             input,
-            snapshots,
+            resources,
             SceneValidationLimits::default(),
             &mut complete,
         )
@@ -919,7 +933,7 @@ fn measurement_control_denial_and_each_poll_preserve_the_exact_prefix_without_sc
                 assert!(matches!(
                     AppearanceConstruction::measure(
                         input,
-                        snapshots,
+                        resources,
                         SceneValidationLimits::default(),
                         &mut control,
                     ),
@@ -940,7 +954,7 @@ fn measurement_control_denial_and_each_poll_preserve_the_exact_prefix_without_sc
             assert!(matches!(
                 AppearanceConstruction::measure(
                     input,
-                    snapshots,
+                    resources,
                     SceneValidationLimits::default(),
                     &mut control,
                 ),
@@ -957,10 +971,10 @@ fn measurement_control_denial_and_each_poll_preserve_the_exact_prefix_without_sc
 
 #[test]
 fn each_actual_writer_action_releases_partial_buffers_on_error_and_unwind() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let construction = AppearanceConstruction::measure(
             input,
-            snapshots,
+            resources,
             SceneValidationLimits::default(),
             &mut TestControl::default(),
         )
@@ -1047,7 +1061,7 @@ fn relations_have_exact_actual_work_and_distinguish_denial_from_absent_actions()
 
 #[test]
 fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         for (range, out_of_bounds) in [
             (AuthoringRange::new(1, 0), false),
             (AuthoringRange::new(0, u32::MAX), true),
@@ -1065,7 +1079,7 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
                     input.bindings(),
                     &materials,
                 ),
-                snapshots,
+                resources,
             );
             match relation_error(&rows) {
                 AppearanceAuthoringSemanticError::MaterialBindingRangeOrder {
@@ -1097,7 +1111,7 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
                     input.bindings(),
                     &materials,
                 ),
-                snapshots,
+                resources,
             );
             assert!(matches!(relation_error(&rows),
                 AppearanceAuthoringSemanticError::MaterialBindingRangeOrder {
@@ -1121,7 +1135,7 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
                 input.bindings(),
                 &materials,
             ),
-            snapshots,
+            resources,
         );
         assert!(matches!(
             relation_error(&rows),
@@ -1138,7 +1152,7 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
                 input.bindings(),
                 &input.materials()[..2],
             ),
-            snapshots,
+            resources,
         );
         let mut control = RelationControl::default();
         let error = rows
@@ -1156,7 +1170,7 @@ fn material_ranges_close_only_over_actual_rows_with_original_coordinates() {
 
 #[test]
 fn duplicate_roles_use_material_local_indices_and_stop_at_the_actual_duplicate() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let bindings = [input.bindings()[0]; 4];
         let materials = [
             MaterialAuthoring::try_from_semantics(
@@ -1178,7 +1192,7 @@ fn duplicate_roles_use_material_local_indices_and_stop_at_the_actual_duplicate()
                 &bindings,
                 &materials,
             ),
-            snapshots,
+            resources,
         );
         let mut control = RelationControl::default();
         let error = rows
@@ -1206,7 +1220,7 @@ fn duplicate_roles_use_material_local_indices_and_stop_at_the_actual_duplicate()
 
 #[test]
 fn combined_metallic_roles_conflict_in_both_orders_regardless_of_descriptive_keys() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let key_a = TextureSourceKey::try_new("source:combined").unwrap();
         let key_b = TextureSourceKey::try_new("source:separate").unwrap();
         for separate in [TextureRole::Metallic, TextureRole::Roughness] {
@@ -1264,7 +1278,7 @@ fn combined_metallic_roles_conflict_in_both_orders_regardless_of_descriptive_key
                         &bindings,
                         &materials,
                     ),
-                    snapshots,
+                    resources,
                 );
                 assert!(matches!(relation_error(&rows),
                     AppearanceAuthoringSemanticError::InvalidMaterialBindingSemantics {
@@ -1335,7 +1349,7 @@ fn each_binding_cross_field_error_is_rejected_at_construction() {
 
 #[test]
 fn actual_writes_preserve_complete_binding_closed_values_and_unbounded_uv_set_identity() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let transform = TextureTransform::try_new(
             Vec2::new(-0.0, f32::from_bits(1)),
             -0.0,
@@ -1370,7 +1384,7 @@ fn actual_writes_preserve_complete_binding_closed_values_and_unbounded_uv_set_id
                 &bindings,
                 &materials,
             ),
-            snapshots,
+            resources,
         );
         let row = rows.bindings[0];
         assert_eq!(row.texture.0, 0);
@@ -1427,7 +1441,7 @@ fn material_factor_requirements_are_checked_at_construction() {
 
 #[test]
 fn material_name_errors_belong_to_original_material_writes() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let exact_name = "名".repeat(MAX_ENTITY_NAME_BYTES / 3) + "a";
         assert_eq!(exact_name.len(), MAX_ENTITY_NAME_BYTES);
         let too_long = String::from("\n") + &"x".repeat(MAX_ENTITY_NAME_BYTES);
@@ -1446,7 +1460,7 @@ fn material_name_errors_belong_to_original_material_writes() {
                     input.bindings(),
                     &materials,
                 ),
-                snapshots,
+                resources,
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
             )
@@ -1493,7 +1507,7 @@ fn material_name_errors_belong_to_original_material_writes() {
 
 #[test]
 fn target_bounds_are_checked_by_relations_with_original_global_source_indices() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         for invalid in 0..3 {
             for wide in [false, true] {
                 let image = if invalid == 0 {
@@ -1543,7 +1557,7 @@ fn target_bounds_are_checked_by_relations_with_original_global_source_indices() 
                         &bindings,
                         &materials,
                     ),
-                    snapshots,
+                    resources,
                 );
                 match (invalid, relation_error(&rows)) {
                     (
@@ -1592,10 +1606,10 @@ fn retained_appearance_keeps_one_pending_root_and_refunds_actual_bytes_after_dro
     }
     let (startup, rows, payloads) = with_direct_execution(u64::MAX, |operation| {
         let baseline = live_bytes(operation);
-        let storage = with_input(|input, snapshots| {
+        let storage = with_input(|input, resources| {
             let construction = AppearanceConstruction::measure(
                 input,
-                snapshots,
+                resources,
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
             )
@@ -1629,10 +1643,10 @@ fn retained_appearance_keeps_one_pending_root_and_refunds_actual_bytes_after_dro
     .unwrap();
     for maximum in [startup + rows - 1, startup + rows + payloads - 1] {
         let result: Result<(), _> = with_direct_execution(maximum, |operation| {
-            let result = with_input(|input, snapshots| {
+            let result = with_input(|input, resources| {
                 let construction = AppearanceConstruction::measure(
                     input,
-                    snapshots,
+                    resources,
                     SceneValidationLimits::default(),
                     &mut TestControl::default(),
                 )
@@ -1659,10 +1673,10 @@ fn retained_appearance_keeps_one_pending_root_and_refunds_actual_bytes_after_dro
     for payload_first in [false, true] {
         let allocations = allocation_counter::measure(|| {
             let mut operation = fixture_operation();
-            let storage = with_input(|input, snapshots| {
+            let storage = with_input(|input, resources| {
                 let construction = AppearanceConstruction::measure(
                     input,
-                    snapshots,
+                    resources,
                     SceneValidationLimits::default(),
                     &mut TestControl::default(),
                 )
@@ -1698,7 +1712,7 @@ fn retained_appearance_keeps_one_pending_root_and_refunds_actual_bytes_after_dro
 )]
 fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_tables() {
     let result: Result<(), _> = with_direct_execution(u64::MAX, |operation| {
-        let result = with_input(|input, snapshots| {
+        let result = with_input(|input, resources| {
             let materials = [
                 input.materials()[0],
                 input.materials()[1],
@@ -1712,7 +1726,7 @@ fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_
                     input.bindings(),
                     &materials,
                 ),
-                snapshots,
+                resources,
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
             )
@@ -1740,10 +1754,10 @@ fn retained_local_semantic_failure_releases_its_owner_without_claiming_complete_
     reason = "real retained admission preserves the original inline runtime cause"
 )]
 fn retained_combined_admission_preserves_action_prefix_and_checks_bytes_before_allocation() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let construction = AppearanceConstruction::measure(
             input,
-            snapshots,
+            resources,
             SceneValidationLimits::default(),
             &mut TestControl::default(),
         )
@@ -1766,7 +1780,7 @@ fn retained_combined_admission_preserves_action_prefix_and_checks_bytes_before_a
         ] {
             let construction = AppearanceConstruction::measure(
                 input,
-                snapshots,
+                resources,
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
             )
@@ -1940,7 +1954,7 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
         );
         let construction = AppearanceConstruction::measure(
             batch,
-            ResourceSnapshotAuthoringTable::empty(),
+            &[],
             SceneValidationLimits::default(),
             &mut TestControl::default(),
         )
@@ -1967,7 +1981,7 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
             for one_short in [false, true] {
                 let construction = AppearanceConstruction::measure(
                     batch,
-                    ResourceSnapshotAuthoringTable::empty(),
+                    &[],
                     SceneValidationLimits::default(),
                     &mut TestControl::default(),
                 )
@@ -2091,7 +2105,7 @@ fn retained_exact_final_bytes_and_one_short_keep_scratch_and_retained_independen
     reason = "the real writer keeps both admission precedence and original semantic detail"
 )]
 fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause() {
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let materials = [
             input.materials()[0],
             input.materials()[1],
@@ -2107,7 +2121,7 @@ fn retained_row_admission_and_semantic_rejection_preserve_the_first_actual_cause
         for (work, text) in [(10, 32), (56, 32), (57, 31), (57, 32)] {
             let construction = AppearanceConstruction::measure(
                 batch,
-                snapshots,
+                resources,
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
             )
@@ -2239,7 +2253,7 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
         }
     }
 
-    with_input(|input, snapshots| {
+    with_input(|input, resources| {
         let encoded = vec![7_u8; baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS * 4];
         let media = ExtensionMediaType::new("image/png").unwrap();
         let images = [
@@ -2256,7 +2270,7 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
         for unwind in [false, true] {
             let construction = AppearanceConstruction::measure(
                 batch,
-                snapshots,
+                resources,
                 SceneValidationLimits::default(),
                 &mut TestControl::default(),
             )

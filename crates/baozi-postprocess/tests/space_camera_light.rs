@@ -16,9 +16,9 @@ use baozi_import::authoring::{
     MeshInstanceDeformationAuthoring, MetadataAuthoringBatch, NodeAuthoringBatch,
     NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring, Presence,
     PrimitiveDeformationAuthoring, ProfileAuthoringBatch, ProfileOwner, Quat, ResourceIdentity,
-    ResourceIdentityLocalId, ResourceSnapshotAuthoring, SceneAuthoringBatch, SceneSpace,
-    SessionOpaqueReason, SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind,
-    SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch, Vec3,
+    ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason,
+    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
+    SourceOriginAuthoring, SpatialAuthoringBatch, Vec3,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -272,9 +272,6 @@ impl Format for CameraLightImporter {
             ProfileOwner::Scene,
             SourceIdentityLocalId::new(0),
         )];
-        let snapshots = [ResourceSnapshotAuthoring::snapshotted(
-            context.primary_bytes(),
-        )];
         context.submit_complete(SceneAuthoringBatch::new(
             SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &cameras, &lights),
             NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
@@ -289,8 +286,7 @@ impl Format for CameraLightImporter {
             ),
             AnimationAuthoringBatch::new(&clips, &channels),
             ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
-                .with_source_origins(&origins)
-                .with_resource_snapshots(&snapshots),
+                .with_source_origins(&origins),
         ))
     }
 }

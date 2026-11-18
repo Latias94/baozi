@@ -123,6 +123,7 @@ impl ResourceIdentityLocalId {
 pub struct ObservedResourceAuthoring<'input> {
     identity: &'input ResourceIdentity,
     stability: &'static ResourceIdentityStability,
+    snapshot_bytes: Option<&'input [u8]>,
 }
 
 impl<'input> ObservedResourceAuthoring<'input> {
@@ -133,6 +134,7 @@ impl<'input> ObservedResourceAuthoring<'input> {
         Self {
             identity: evidence.identity,
             stability: evidence.stability,
+            snapshot_bytes: None,
         }
     }
 
@@ -143,11 +145,24 @@ impl<'input> ObservedResourceAuthoring<'input> {
         Self {
             identity,
             stability: session_opaque_stability(reason),
+            snapshot_bytes: None,
         }
+    }
+
+    /// Attaches transient bytes for images that reference this resource.
+    ///
+    /// An empty slice is a present snapshot.
+    pub const fn with_snapshot_bytes(mut self, bytes: &'input [u8]) -> Self {
+        self.snapshot_bytes = Some(bytes);
+        self
     }
 
     pub const fn identity(self) -> &'input ResourceIdentity {
         self.identity
+    }
+
+    pub(in crate::canonical_scene::store) const fn snapshot_bytes(self) -> Option<&'input [u8]> {
+        self.snapshot_bytes
     }
 
     pub(in crate::canonical_scene::store) const fn stability(

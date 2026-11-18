@@ -19,11 +19,11 @@ use baozi_import::authoring::{
     MorphDeltaPayloadAuthoring, MorphTargetDefinitionAuthoring, MorphTargetIdentity,
     NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, NodeParent, ObservedResourceAuthoring,
     Presence, PrimitiveDeformationAuthoring, PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch,
-    ProfileOwner, ResourceIdentity, ResourceIdentityLocalId, ResourceSnapshotAuthoring,
-    SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, SkinAuthoring, SkinLocalId,
-    SourceIdentityAuthoring, SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator,
-    SourceOriginAuthoring, SpatialAuthoringBatch, TangentBasisConvention, TangentConventions,
-    TangentHandednessEncoding, UvOrigin,
+    ProfileOwner, ResourceIdentity, ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace,
+    SessionOpaqueReason, SkinAuthoring, SkinLocalId, SourceIdentityAuthoring,
+    SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring,
+    SpatialAuthoringBatch, TangentBasisConvention, TangentConventions, TangentHandednessEncoding,
+    UvOrigin,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -522,9 +522,6 @@ impl Format for DeformationAnimationImporter {
             ProfileOwner::Scene,
             SourceIdentityLocalId::new(0),
         )];
-        let snapshots = [ResourceSnapshotAuthoring::snapshotted(
-            context.primary_bytes(),
-        )];
         let space = SceneSpace {
             uv_origin: UvOrigin::LowerLeft,
             ..SceneSpace::STANDARD_TARGET
@@ -546,8 +543,7 @@ impl Format for DeformationAnimationImporter {
             ),
             AnimationAuthoringBatch::new(&clips, &channels),
             ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
-                .with_source_origins(&origins)
-                .with_resource_snapshots(&snapshots),
+                .with_source_origins(&origins),
         ))
     }
 }

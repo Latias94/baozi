@@ -169,7 +169,7 @@ fn appearance_relation_limits_reject_each_one_short() {
     let mut edge_control = RelationControl;
     let edge_error = expect_appearance_semantic(AppearanceConstruction::measure(
         input,
-        crate::canonical_scene::store::production::ResourceSnapshotAuthoringTable::empty(),
+        &[],
         SceneValidationLimits::default().with_max_edges(1),
         &mut edge_control,
     ));
@@ -184,7 +184,7 @@ fn appearance_relation_limits_reject_each_one_short() {
     let mut reference_control = RelationControl;
     let reference_error = expect_appearance_semantic(AppearanceConstruction::measure(
         input,
-        crate::canonical_scene::store::production::ResourceSnapshotAuthoringTable::empty(),
+        &[],
         SceneValidationLimits::default().with_max_references(1),
         &mut reference_control,
     ));

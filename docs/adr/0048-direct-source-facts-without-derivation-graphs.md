@@ -57,8 +57,9 @@ complete source SHA digests remain real facts. Acquisition authorization,
 origin-relative dependency outcomes and immutable snapshots remain with the
 existing session/report mechanism.
 
-`ProfileAuthoringBatch` directly borrows resources, source identities, metadata,
-optional non-Attribute `SourceOriginAuthoring` rows and transient resource snapshots.
+`ProfileAuthoringBatch` directly borrows resources, source identities, metadata
+and optional non-Attribute `SourceOriginAuthoring` rows. An observed resource
+can borrow its snapshot bytes for image authoring during construction.
 An Attribute supplies its optional direct declaration through
 `GeometryAttributeAuthoring::with_source_origin`. Each supplied origin names one
 real declaration for one owner. Reject duplicate flat owners and invalid

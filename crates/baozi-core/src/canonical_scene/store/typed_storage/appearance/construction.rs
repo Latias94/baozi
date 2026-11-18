@@ -1,12 +1,12 @@
-//! Constant-size appearance measurement bound to the original input and snapshots.
+//! Constant-size appearance measurement bound to the original input and resource rows.
 
 use baozi_operation::StorePlanError;
 
 use crate::SceneValidationLimits;
-use crate::canonical_scene::store::production::input::ResourceSnapshotAuthoringTable;
 use crate::canonical_scene::store::production::input::appearance::{
     AppearanceAuthoringBatch, ImageAuthoring, ImagePayloadAuthoring,
 };
+use crate::canonical_scene::store::production::input::source::ObservedResourceAuthoring;
 use crate::canonical_scene::store::production::{CanonicalAuthoringControl, Presence};
 use crate::extension::ExtensionMediaType;
 
@@ -20,7 +20,7 @@ use super::{
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) struct AppearanceConstruction<'input> {
     pub(super) input: AppearanceAuthoringBatch<'input>,
-    resource_snapshots: ResourceSnapshotAuthoringTable<'input>,
+    resources: &'input [ObservedResourceAuthoring<'input>],
     pub(super) shape: AppearanceStoragePlan,
     semantic_cells: u64,
 }
@@ -28,14 +28,13 @@ pub(in crate::canonical_scene::store) struct AppearanceConstruction<'input> {
 impl<'input> AppearanceConstruction<'input> {
     pub(in crate::canonical_scene::store) fn measure<C: CanonicalAuthoringControl>(
         input: AppearanceAuthoringBatch<'input>,
-        resource_snapshots: ResourceSnapshotAuthoringTable<'input>,
+        resources: &'input [ObservedResourceAuthoring<'input>],
         limits: SceneValidationLimits,
         control: &mut C,
     ) -> Result<Self, AppearanceAuthoringFailure<C::Error>> {
         control
             .poll()
             .map_err(AppearanceAuthoringFailure::Control)?;
-        validate_resource_snapshot_table(resource_snapshots)?;
         let rows = [
             collection_count(input.images().len(), "images")?,
             collection_count(input.samplers().len(), "samplers")?,
@@ -50,8 +49,7 @@ impl<'input> AppearanceConstruction<'input> {
         for (image_index, &image) in input.images().iter().enumerate() {
             let (image_bytes, text_bytes) = control
                 .run_copy_unit(|| {
-                    let (bytes, media) =
-                        resolve_image_payload(image_index, image, resource_snapshots)?;
+                    let (bytes, media) = resolve_image_payload(image_index, image, resources)?;
                     Ok((
                         length(bytes.len())?,
                         match media {
@@ -107,7 +105,7 @@ impl<'input> AppearanceConstruction<'input> {
             .map_err(AppearanceAuthoringFailure::Control)?;
         Ok(Self {
             input,
-            resource_snapshots,
+            resources,
             shape,
             semantic_cells,
         })
@@ -148,7 +146,7 @@ impl<'input> AppearanceConstruction<'input> {
                 dimension: "bound appearance image index",
             },
         )?;
-        resolve_image_payload(image, authored, self.resource_snapshots)
+        resolve_image_payload(image, authored, self.resources)
     }
 }
 
@@ -187,27 +185,10 @@ fn check_shape(
     AppearanceStoragePlan::for_shape(rows, payloads).map_err(plan_error)
 }
 
-fn validate_resource_snapshot_table(
-    snapshots: ResourceSnapshotAuthoringTable<'_>,
-) -> Result<(), AppearanceAuthoringSemanticError> {
-    let snapshot_count = snapshots.snapshots().len();
-    let resource_count = snapshots.resource_count();
-    if snapshot_count == 0 || snapshot_count == resource_count {
-        Ok(())
-    } else {
-        Err(
-            AppearanceAuthoringSemanticError::ResourceSnapshotCardinalityMismatch {
-                snapshot_count,
-                resource_count,
-            },
-        )
-    }
-}
-
 fn resolve_image_payload<'input>(
     image: usize,
     authored: ImageAuthoring<'input>,
-    snapshots: ResourceSnapshotAuthoringTable<'input>,
+    resources: &'input [ObservedResourceAuthoring<'input>],
 ) -> Result<(&'input [u8], Presence<&'input ExtensionMediaType>), AppearanceAuthoringSemanticError>
 {
     match authored.payload() {
@@ -216,24 +197,19 @@ fn resolve_image_payload<'input>(
             resource,
             media_type,
         } => {
-            let index = usize::try_from(resource.index()).map_err(|_| overflow())?;
-            if index >= snapshots.resource_count() {
-                return Err(AppearanceAuthoringSemanticError::ImageResourceOutOfRange {
+            let resource = resource.index();
+            let index = usize::try_from(resource).map_err(|_| overflow())?;
+            let row = resources.get(index).ok_or(
+                AppearanceAuthoringSemanticError::ImageResourceOutOfRange {
                     image,
-                    resource: resource.index(),
-                    resource_count: snapshots.resource_count(),
-                });
-            }
-            let bytes = snapshots.snapshots().get(index).map(|row| row.bytes());
-            match bytes {
-                Some(Presence::Present(bytes)) => Ok((bytes, media_type)),
-                Some(Presence::Absent) | None => Err(
-                    AppearanceAuthoringSemanticError::ImageResourceSnapshotAbsent {
-                        image,
-                        resource: resource.index(),
-                    },
-                ),
-            }
+                    resource,
+                    resource_count: resources.len(),
+                },
+            )?;
+            let bytes = row.snapshot_bytes().ok_or(
+                AppearanceAuthoringSemanticError::ImageResourceSnapshotAbsent { image, resource },
+            )?;
+            Ok((bytes, media_type))
         }
     }
 }

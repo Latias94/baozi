@@ -9,13 +9,14 @@ use crate::appearance::{
 };
 use crate::canonical_scene::store::production::{
     AppearanceAuthoringBatch, AuthoringRange, CanonicalAuthoringControl, ImageAuthoring,
-    ImageLocalId, MaterialAuthoring, MaterialBindingAuthoring, ResourceIdentityLocalId,
-    ResourceSnapshotAuthoring, ResourceSnapshotAuthoringTable, SamplerAuthoring, SamplerLocalId,
+    ImageLocalId, MaterialAuthoring, MaterialBindingAuthoring, ObservedResourceAuthoring,
+    ResourceIdentityLocalId, SamplerAuthoring, SamplerLocalId, SessionOpaqueReason,
     TextureAuthoring, TextureLocalId,
 };
 use crate::extension::ExtensionMediaType;
 use crate::image::{MipmapFilter, TexelFilter, TextureAddressMode};
 use crate::math::{Color, Vec2, Vec3};
+use crate::provenance::ResourceIdentity;
 
 use super::*;
 
@@ -147,7 +148,12 @@ fn with_fixture<T>(action: impl FnOnce(&AppearanceConstruction<'_>) -> T) -> T {
         ImageAuthoring::session_resource(ResourceIdentityLocalId::new(0), Presence::Absent),
         ImageAuthoring::encoded(&image_c, Presence::Present(&jpeg)),
     ];
-    let snapshots = [ResourceSnapshotAuthoring::snapshotted(&resource_bytes)];
+    let identity = ResourceIdentity::new("fixtures/appearance-build.png").unwrap();
+    let resources =
+        [
+            ObservedResourceAuthoring::session_opaque(&identity, SessionOpaqueReason::CallerLabel)
+                .with_snapshot_bytes(&resource_bytes),
+        ];
     let sampler = SamplerState::new(
         TexelFilter::Nearest,
         TexelFilter::Linear,
@@ -274,7 +280,7 @@ fn with_fixture<T>(action: impl FnOnce(&AppearanceConstruction<'_>) -> T) -> T {
     let mut control = AuthoringControl;
     let batch = AppearanceConstruction::measure(
         AppearanceAuthoringBatch::new(&images, &samplers, &textures, &bindings, &materials),
-        ResourceSnapshotAuthoringTable::new(1, &snapshots),
+        &resources,
         SceneValidationLimits::default(),
         &mut control,
     )
@@ -703,7 +709,7 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
     let mut authoring = AuthoringControl;
     let batch = AppearanceConstruction::measure(
         AppearanceAuthoringBatch::empty(),
-        ResourceSnapshotAuthoringTable::empty(),
+        &[],
         SceneValidationLimits::default(),
         &mut authoring,
     )
@@ -758,7 +764,7 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
     let materials = [material, material.with_name(""), material];
     let batch = AppearanceConstruction::measure(
         AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
-        ResourceSnapshotAuthoringTable::empty(),
+        &[],
         SceneValidationLimits::default(),
         &mut AuthoringControl,
     )

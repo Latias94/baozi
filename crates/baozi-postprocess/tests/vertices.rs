@@ -15,10 +15,10 @@ use baozi_import::authoring::{
     MorphTargetIdentity, NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId,
     ObservedResourceAuthoring, Presence, PrimitiveDeformationAuthoring,
     PrimitiveMorphTargetAuthoring, ProfileAuthoringBatch, ProfileOwner, ResourceIdentity,
-    ResourceIdentityLocalId, ResourceSnapshotAuthoring, SceneAuthoringBatch, SceneSpace,
-    SessionOpaqueReason, SkinAuthoring, SkinLocalId, SkinMatrixSpaces, SourceIdentityAuthoring,
-    SourceIdentityLocalId, SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring,
-    SpatialAuthoringBatch, StaticSceneBuilder,
+    ResourceIdentityLocalId, SceneAuthoringBatch, SceneSpace, SessionOpaqueReason, SkinAuthoring,
+    SkinLocalId, SkinMatrixSpaces, SourceIdentityAuthoring, SourceIdentityLocalId,
+    SourceObjectKind, SourceObjectLocator, SourceOriginAuthoring, SpatialAuthoringBatch,
+    StaticSceneBuilder,
 };
 use baozi_import::{
     CapabilityStatus, CompiledOptions, DetectionOutcome, DetectionResult, DetectionScope, Format,
@@ -518,9 +518,6 @@ fn submit_deformed(
         ProfileOwner::Scene,
         SourceIdentityLocalId::new(0),
     )];
-    let snapshots = [ResourceSnapshotAuthoring::snapshotted(
-        context.primary_bytes(),
-    )];
     context.submit_complete(SceneAuthoringBatch::new(
         SpatialAuthoringBatch::new(&SceneSpace::STANDARD_TARGET, &[], &[]),
         NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
@@ -535,8 +532,7 @@ fn submit_deformed(
         ),
         AnimationAuthoringBatch::empty(),
         ProfileAuthoringBatch::new(&resources, &sources, MetadataAuthoringBatch::empty())
-            .with_source_origins(&origins)
-            .with_resource_snapshots(&snapshots),
+            .with_source_origins(&origins),
     ))
 }
 
