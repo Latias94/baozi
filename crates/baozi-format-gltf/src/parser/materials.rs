@@ -3,9 +3,8 @@
 use baozi_import::ParseContext;
 
 use super::{
-    AppearanceStorage, BindingStorage, ContentError, ExternalImageResources, ImageSource,
-    MaterialStorage, ResolvedTextureUris, ResourceClosure, Result, authoring_u32, gltf_parse_error,
-    is_data_uri, owned_name, poll_parser_loop, to_u64,
+    AppearanceStorage, BindingStorage, ContentError, MaterialStorage, ResourceClosure, Result,
+    authoring_u32, gltf_parse_error, owned_name, poll_parser_loop, to_u64,
 };
 use crate::GltfFailure;
 use crate::document::KHR_TEXTURE_TRANSFORM;
@@ -436,48 +435,18 @@ fn require_texture_transform_declaration(
 pub(super) fn add_authoring<'scope, 'document>(
     ctx: &mut ParseContext<'scope, '_>,
     storage: &mut AppearanceStorage<'scope>,
-    gltf: &crate::document::Document<'document>,
     material: crate::document::Material<'document>,
-    resolved_texture_uris: &ResolvedTextureUris<'_>,
-    external_images: &ExternalImageResources<'scope>,
     contracts: &MaterialContracts<'_>,
 ) -> Result<()> {
     let material_index = material.index();
     let contract = contracts.material(ctx, material_index)?;
-    let name_bytes = material.name().map_or(0, str::len);
-    let source_name = if name_bytes == 0 {
-        material.name()
-    } else {
-        ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes))])?;
-        material.name()
-    };
     let binding_offset =
         authoring_u32(ctx, storage.bindings.len(), "gltf-material-binding-offset")?;
 
     for (ordinal, binding) in contracts.bindings(ctx, material_index)?.iter().enumerate() {
         poll_parser_loop(ctx, ordinal)?;
-        let valid = {
-            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-            gltf.tables().textures.get(binding.source_texture).is_some()
-        };
-        if !valid {
-            return Err(ContentError::from(GltfFailure::internal(
-                "glTF compiled binding texture index is invalid",
-            )));
-        }
-        let texture = gltf.textures().nth(binding.source_texture).ok_or_else(|| {
-            ContentError::from(GltfFailure::internal(
-                "glTF compiled binding texture is missing",
-            ))
-        })?;
-        add_texture_binding(
-            ctx,
-            storage,
-            resolved_texture_uris,
-            external_images,
-            texture,
-            binding,
-        )?;
+        ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+        add_texture_binding(ctx, storage, binding)?;
     }
 
     let binding_count = storage
@@ -487,7 +456,7 @@ pub(super) fn add_authoring<'scope, 'document>(
         .ok_or_else(|| ctx.allocation_failure("gltf-material-binding-range"))?;
     storage.materials.try_push_reserved(MaterialStorage {
         shading_model: contract.shading_model,
-        name: owned_name(ctx, source_name, "gltf-normalized-material-name")?,
+        name: owned_name(ctx, material.name(), "gltf-normalized-material-name")?,
         bindings: AuthoringRange::new(
             binding_offset,
             authoring_u32(ctx, binding_count, "gltf-material-binding-count")?,
@@ -532,55 +501,22 @@ pub(super) fn add_default_authoring<'scope>(
     Ok(())
 }
 
-fn add_texture_binding<'scope, 'document>(
+fn add_texture_binding<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     storage: &mut AppearanceStorage<'scope>,
-    resolved_texture_uris: &ResolvedTextureUris<'_>,
-    external_images: &ExternalImageResources<'scope>,
-    texture: crate::document::Texture<'document>,
     contract: &BindingContract,
 ) -> Result<()> {
-    let image = texture.source();
-    let image_index = image.index();
-    let resolved_uri_len = match image.source() {
-        ImageSource::Uri { uri, .. } if !is_data_uri(uri) => {
-            let resolved = resolved_texture_uris.get(&image_index).ok_or_else(|| {
-                gltf_parse_error(format_args!(
-                    "glTF texture resolution plan is missing image {image_index}"
-                ))
-            })?;
-            if external_images.get(ctx, image_index)?.is_none() {
-                return Err(gltf_parse_error(format_args!(
-                    "glTF texture resource is missing image {image_index}"
-                )));
-            }
-            resolved.len()
-        }
-        ImageSource::Uri { .. } | ImageSource::View { .. } => 0,
-    };
-    let canonical_string_bytes = resolved_uri_len
-        .checked_add(contract.source_key.len())
-        .and_then(|bytes| bytes.checked_add(texture.name().map_or(0, str::len)))
-        .ok_or_else(|| ctx.allocation_failure("gltf-texture-canonical-strings"))?;
-    let source_key = if canonical_string_bytes == 0 {
-        TextureSourceKey::try_new(contract.source_key)
-    } else {
-        ctx.charge_batch([(
-            ImportWorkClass::CanonicalStringBytes,
-            to_u64(canonical_string_bytes),
-        )])?;
-        TextureSourceKey::try_new(contract.source_key)
-    };
+    let source_key = TextureSourceKey::try_new(contract.source_key);
     let texture_id = storage
         .texture_ids
         .as_slice()
-        .get(texture.index())
+        .get(contract.source_texture)
         .copied()
         .flatten()
         .ok_or_else(|| {
             gltf_parse_error(format_args!(
                 "glTF texture {} is outside the closure",
-                texture.index()
+                contract.source_texture
             ))
         })?;
     let source_key =

@@ -465,7 +465,7 @@ fn metadata_ordering_cancellation_stops_between_admitted_comparison_batches() ->
     const SOURCE: &str = "metadata-sort.ply";
     let document = short_metadata_document(256, 256);
 
-    // Header strings fit; admitting metadata copies exceeds this calibration cap.
+    // Header strings fit; actual metadata text exceeds this preflight cap.
     let mut string_limits = ResourceLimits::default();
     string_limits.max_canonical_string_bytes = 1_024;
     let calibration = expected_error(import_bytes_forced_result(
@@ -473,10 +473,10 @@ fn metadata_ordering_cancellation_stops_between_admitted_comparison_batches() ->
         document.as_bytes(),
         string_limits,
     )?)?;
-    assert_ledger_limit(&calibration, ImportDimension::CanonicalStringBytes, 1_024);
+    assert_scope_resource_limit(&calibration, "max_canonical_string_bytes", 1_024);
     let work_before_metadata = calibration.resource_usage().attempted_work();
 
-    // String admission precedes the metadata work charge in the same batch.
+    // String preflight precedes metadata append work admission.
     let mut metadata_limits = ResourceLimits::default();
     metadata_limits.max_work_units = work_before_metadata;
     let metadata_admission = expected_error(import_bytes_forced_result(

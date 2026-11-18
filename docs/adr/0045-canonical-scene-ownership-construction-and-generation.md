@@ -607,6 +607,10 @@ Real Corner/Face projection still rewrites affected fields. Name-preserving edit
 retain its ranges; removing a namespaced Tangent compacts only the spatial text. Fresh construction
 retains source attribute/name/numeric error order while separately admitting descriptor blocks and
 name capacities. Physical shared headers do not become semantic string bytes.
+The original import operation admits final text through these Core writers, including source
+and metadata pools. Parser-side normalization adds no second cumulative final-text debit.
+Geometry's parent admission covers its complete name pool; child factories that receive zero
+semantic bytes rely on that same parent, rather than skipping the actual string quota.
 Generated Smooth normals may use V Vertex rows instead of C Corner rows when their actual
 vertex accumulators establish full vertex coverage and smoothing groups are absent or uniformly
 nonzero. Generated

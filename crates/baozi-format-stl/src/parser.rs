@@ -143,27 +143,14 @@ fn default_material(
     )
     .map_err(|_| canonical_contract_failure(context, "stl-default-material"))?
     .with_name(MATERIAL_NAME);
-    context.charge(
-        ImportWorkClass::CanonicalStringBytes,
-        usize_amount(context, MATERIAL_NAME.len(), "stl-material-name")?,
-    )?;
     Ok(material)
 }
 
 fn declare_mesh(
     context: &mut ParseContext<'_, '_>,
-    name: Option<&str>,
     attribute_stream_count: u64,
 ) -> ParseResult<()> {
-    let canonical_name_bytes = name
-        .map_or(0, str::len)
-        .checked_mul(2)
-        .ok_or_else(|| context.allocation_failure("stl-string-byte-counter"))?;
     context.charge_batch([
-        (
-            ImportWorkClass::CanonicalStringBytes,
-            usize_amount(context, canonical_name_bytes, "stl-canonical-string-bytes")?,
-        ),
         (ImportWorkClass::Primitives, 1),
         (ImportWorkClass::AttributeStreams, attribute_stream_count),
         (ImportWorkClass::GraphNodes, 1),
@@ -183,7 +170,7 @@ fn scene_from_one_mesh<'input>(
         mesh.colors.is_some(),
     )?];
     let attribute_count: u32 = if mesh.colors.is_some() { 3 } else { 2 };
-    declare_mesh(context, mesh.name, u64::from(attribute_count))?;
+    declare_mesh(context, u64::from(attribute_count))?;
     let node_id = NodeLocalId::new(0);
     let mut node = NodeAuthoringNode::new(
         Presence::Absent,
@@ -265,7 +252,7 @@ fn authoring_tables<'session, 'input>(
         let mesh = MeshInput::from_parsed(parsed);
         let local_id = u32::try_from(mesh_index)
             .map_err(|_| context.allocation_failure("stl-authoring-local-id"))?;
-        declare_mesh(context, mesh.name, 2)?;
+        declare_mesh(context, 2)?;
         let attribute_offset = u32::try_from(attributes.len())
             .map_err(|_| context.allocation_failure("stl-authoring-attribute-offset"))?;
         let attribute_range = AuthoringRange::new(attribute_offset, 2);
@@ -382,14 +369,6 @@ fn scene_from_parsed_meshes<'session>(
 
 fn profile_index(context: &ParseContext<'_, '_>, index: usize) -> Result<u32, ParseFailure> {
     u32::try_from(index).map_err(|_| context.allocation_failure("stl-profile-owner-index"))
-}
-
-fn usize_amount(
-    context: &ParseContext<'_, '_>,
-    value: usize,
-    resource: &'static str,
-) -> Result<u64, ParseFailure> {
-    u64::try_from(value).map_err(|_| context.allocation_failure(resource))
 }
 
 fn canonical_contract_failure(

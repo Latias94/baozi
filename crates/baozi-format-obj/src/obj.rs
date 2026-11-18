@@ -404,9 +404,6 @@ fn parse_state_name<'session>(
             text,
             "obj-state-name-comparison",
         )? {
-            for chunk in text.as_bytes().chunks(parser::SCAN_CHUNK_BYTES) {
-                context.charge(ImportWorkClass::StringBytes, chunk.len() as u64)?;
-            }
             return Ok(Some(current));
         }
     }

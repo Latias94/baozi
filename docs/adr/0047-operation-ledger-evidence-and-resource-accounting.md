@@ -624,6 +624,12 @@ after completion, a descriptor keeps text alive independently of its old primiti
 introduce no byte-copy actions; descriptor visits, actual new names,
 numeric output and publication retain their real actions and control frontiers. Unchanged
 mesh/instance/text directories also contribute no planning/copy/text actions or semantic-byte charges.
+Import's `CanonicalStringBytes` dimension is admitted by those actual Core text writers once,
+before final allocation. It includes retained names, binding keys, resource/source labels and
+metadata text. Parser predictions and normalized copies do not debit that same output quota.
+Complete source-string bounds, selected predependency lower bounds, actual byte-copy work and
+temporary physical capacity remain independent obligations. The removed parser `StringBytes`
+and `CanonicalStringBytes` work classes have no compatibility variants.
 The direct uniform route now admits V arithmetic/provenance states and V output rows instead of
 the C-row Normal staging, F-row face cache and C+V order storage. Its fused face cost includes the
 three accumulations and provenance accesses. Actual vertex-finalization and necessary Corner

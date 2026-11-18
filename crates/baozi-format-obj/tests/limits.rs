@@ -922,7 +922,6 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
         limits.max_records = 1;
         limits.max_vertices = 0;
         limits.max_string_bytes = name.len();
-        limits.max_canonical_string_bytes = name.len();
         let (control, polls) = controlled_import(None);
         let calibration = expected_failure(import_assets_result_with_control(
             "name.obj",
@@ -932,13 +931,34 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
             control,
         )?);
         assert_ledger_limit_values(&calibration, ImportDimension::Records, 2, 1);
+        let mut before_copy_limits = limits.clone();
+        before_copy_limits.max_string_bytes -= 1;
+        let before_copy = expected_failure(import_bytes_result(
+            "name.obj",
+            document.as_bytes(),
+            before_copy_limits,
+        )?);
+        assert!(matches!(
+            before_copy.cause(),
+            ImportCause::Scope(abort)
+                if matches!(
+                    abort.cause(),
+                    ScopeAbortCause::ResourceLimit { resource, limit }
+                        if *resource == "string-bytes" && *limit == name_bytes - 1
+                )
+        ));
+        let completed_copy_work = before_copy
+            .resource_usage()
+            .attempted_work()
+            .checked_add(name_bytes)
+            .expect("fixture copy work fits u64");
         let mut sentinel_limits = limits.clone();
-        sentinel_limits.max_canonical_string_bytes -= 1;
+        sentinel_limits.max_work_units = completed_copy_work - 1;
         let last_chunk_poll = first_limit_after_cancellation(
             polls.load(Ordering::SeqCst),
-            ImportDimension::CanonicalStringBytes,
-            name_bytes,
-            name_bytes - 1,
+            ImportDimension::WorkUnits,
+            completed_copy_work,
+            completed_copy_work - 1,
             |cancel_on| {
                 let (control, _) = controlled_import(Some(cancel_on));
                 Ok(expected_failure(import_assets_result_with_control(
@@ -972,7 +992,7 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
         assert_cancelled(&before_admission);
         if name.len() > SCAN_CHUNK_BYTES {
             let mut previous_limits = limits.clone();
-            previous_limits.max_canonical_string_bytes = name.len() - SCAN_CHUNK_BYTES - 1;
+            previous_limits.max_work_units = completed_copy_work - SCAN_CHUNK_BYTES as u64 - 1;
             let previous = expected_failure(import_bytes_result(
                 "name.obj",
                 document.as_bytes(),
@@ -984,18 +1004,18 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
                     if matches!(
                         abort.cause(),
                         ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                            dimension: ImportDimension::CanonicalStringBytes,
+                            dimension: ImportDimension::WorkUnits,
                             value,
                             limit,
                             ..
-                        }) if *limit == name_bytes - SCAN_CHUNK_BYTES as u64 - 1
-                            && *value < name_bytes
-                            && name_bytes - *value <= SCAN_CHUNK_BYTES as u64
+                        }) if *limit == completed_copy_work - SCAN_CHUNK_BYTES as u64 - 1
+                            && *value < completed_copy_work
+                            && completed_copy_work - *value <= SCAN_CHUNK_BYTES as u64
                     )
             ));
         }
 
-        limits.max_canonical_string_bytes -= 1;
+        limits.max_work_units = completed_copy_work - 1;
         let rejected = expected_failure(import_bytes_result(
             "name.obj",
             document.as_bytes(),
@@ -1003,9 +1023,9 @@ fn owned_string_chunks_obey_admission_and_cancellation_before_the_next_record() 
         )?);
         assert_ledger_limit_values(
             &rejected,
-            ImportDimension::CanonicalStringBytes,
-            name_bytes,
-            name_bytes - 1,
+            ImportDimension::WorkUnits,
+            completed_copy_work,
+            completed_copy_work - 1,
         );
         for failure in [&calibration, &cancelled, &before_admission, &rejected] {
             assert!(failure.diagnostics().is_empty());
@@ -1791,7 +1811,6 @@ fn canonical_string_budget_includes_group_ranges_without_inventing_meshes() -> T
         let group = if segment.is_multiple_of(2) { "a" } else { "b" };
         document.push_str(&format!("g {group}\nf 1 2 3\n"));
     }
-    let parsed_name_bytes = NAME_BYTES + SEGMENT_COUNT;
     let group_bytes = "a".len();
     let group_metadata_bytes = (0..SEGMENT_COUNT)
         .map(|index| {
@@ -1801,8 +1820,7 @@ fn canonical_string_budget_includes_group_ranges_without_inventing_meshes() -> T
                 + format!("obj:group{index}_count").len()
         })
         .sum::<usize>();
-    let exact_bytes = parsed_name_bytes
-        + group_metadata_bytes
+    let exact_bytes = group_metadata_bytes
         + ("obj:object".len() + NAME_BYTES)
         + "obj:ordinal".len()
         + 2 * NAME_BYTES
@@ -1819,7 +1837,12 @@ fn canonical_string_budget_includes_group_ranges_without_inventing_meshes() -> T
     excess.max_string_bytes = NAME_BYTES;
     excess.max_canonical_string_bytes = exact_bytes - 1;
     let failure = expected_failure(import_bytes_result(SOURCE, document.as_bytes(), excess)?);
-    assert_ledger_limit(&failure, ImportDimension::CanonicalStringBytes);
+    assert_ledger_limit_values(
+        &failure,
+        ImportDimension::CanonicalStringBytes,
+        exact_bytes as u64,
+        (exact_bytes - 1) as u64,
+    );
     Ok(())
 }
 

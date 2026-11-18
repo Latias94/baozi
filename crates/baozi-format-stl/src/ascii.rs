@@ -302,9 +302,14 @@ impl<'session> AsciiParser<'session> {
             .map(|name| usize_amount(context, name.len(), "stl-solid-name"))
             .transpose()?
             .unwrap_or(0);
+        context.enforce_resource_limit(
+            "string-bytes",
+            name_bytes,
+            usize_amount(context, context.limits().max_string_bytes, "string-bytes")?,
+        )?;
         context.charge_batch([
             (ImportWorkClass::Solids, 1),
-            (ImportWorkClass::StringBytes, name_bytes),
+            (ImportWorkClass::WorkUnits, name_bytes),
         ])?;
         let source_ordinal = self.next_solid_ordinal;
         self.next_solid_ordinal = source_ordinal

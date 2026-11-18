@@ -951,30 +951,45 @@ fn effective_text_limits_gate_decoding_replacement_metadata_tokens_and_canonical
             )
     ));
 
-    let obj = b"mtllib m.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
-    let mtl = b"newmtl material-name-exceeds-budget\n";
+    let material_name = "m".repeat(128);
+    let obj = format!("mtllib m.mtl\nusemtl {material_name}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    let mtl = format!("newmtl {material_name}\n");
+    let run = |limits| {
+        import_assets_result_with_text_policy(
+            "model.obj",
+            [("model.obj", obj.as_bytes()), ("m.mtl", mtl.as_bytes())],
+            limits,
+            false,
+            None,
+            ConformancePolicy::Strict,
+            false,
+        )
+    };
+    let retained = expected_success(run(ResourceLimits::default())?);
+    assert!(
+        retained
+            .scene()
+            .materials()
+            .any(|material| material.name() == Some(material_name.as_str()))
+    );
     let mut mtl_canonical_limit = ResourceLimits::default();
-    mtl_canonical_limit.max_canonical_string_bytes = 8;
-    let mtl_failure = expected_failure(import_assets_result_with_text_policy(
-        "model.obj",
-        [("model.obj", obj.as_slice()), ("m.mtl", mtl.as_slice())],
-        mtl_canonical_limit,
-        false,
-        None,
-        ConformancePolicy::Strict,
-        false,
-    )?);
-    assert!(matches!(
-        mtl_failure.cause(),
-        ImportCause::Scope(abort)
-            if matches!(
-                abort.cause(),
-                ScopeAbortCause::Ledger(baozi_operation::LedgerCause::LimitExceeded {
-                    dimension: ImportDimension::CanonicalStringBytes,
-                    ..
-                })
-            )
-    ));
+    mtl_canonical_limit.max_canonical_string_bytes = 64;
+    let mtl_failure = expected_failure(run(mtl_canonical_limit)?);
+    assert!(
+        matches!(
+            mtl_failure.cause(),
+            ImportCause::Scope(abort)
+                if matches!(
+                    abort.cause(),
+                    ScopeAbortCause::Ledger(baozi_operation::LedgerCause::LimitExceeded {
+                        dimension: ImportDimension::CanonicalStringBytes,
+                        ..
+                    })
+                )
+        ),
+        "{:?}",
+        mtl_failure.cause()
+    );
     Ok(())
 }
 

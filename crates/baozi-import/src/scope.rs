@@ -125,7 +125,6 @@ pub enum ImportWorkClass {
     DataUriBytes,
     LineBytes,
     TokenBytes,
-    StringBytes,
     Tokens,
     Records,
     Meshes,
@@ -142,7 +141,6 @@ pub enum ImportWorkClass {
     InfluenceCells,
     MorphCells,
     AnimationCells,
-    CanonicalStringBytes,
 }
 
 impl ImportWorkClass {
@@ -158,10 +156,6 @@ impl ImportWorkClass {
             Self::TokenBytes => (
                 ImportDimension::WorkUnits,
                 Some(("token-bytes", count(limits.max_token_bytes))),
-            ),
-            Self::StringBytes => (
-                ImportDimension::CanonicalStringBytes,
-                Some(("string-bytes", count(limits.max_string_bytes))),
             ),
             Self::Tokens => (ImportDimension::Tokens, None),
             Self::Records => (ImportDimension::Records, None),
@@ -179,7 +173,6 @@ impl ImportWorkClass {
             Self::InfluenceCells => (ImportDimension::InfluenceCells, None),
             Self::MorphCells => (ImportDimension::MorphCells, None),
             Self::AnimationCells => (ImportDimension::AnimationCells, None),
-            Self::CanonicalStringBytes => (ImportDimension::CanonicalStringBytes, None),
         }
     }
 }

@@ -187,13 +187,12 @@ pub(crate) fn parse<'input>(
     } else {
         None
     };
-    context.charge_batch([
-        (ImportWorkClass::Meshes, 1),
-        (
-            ImportWorkClass::StringBytes,
-            usize_amount(context, MESH_NAME.len(), "stl-binary-name")?,
-        ),
-    ])?;
+    context.enforce_resource_limit(
+        "string-bytes",
+        usize_amount(context, MESH_NAME.len(), "stl-binary-name")?,
+        usize_amount(context, context.limits().max_string_bytes, "string-bytes")?,
+    )?;
+    context.charge(ImportWorkClass::Meshes, 1)?;
     context.poll()?;
     Ok(BinaryStl {
         positions: BinaryField {

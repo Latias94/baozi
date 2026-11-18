@@ -154,16 +154,6 @@ pub(super) fn prepare<'scope>(
                 enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
             }?;
         }
-        let name = match name {
-            Some(name) if !name.is_empty() => {
-                ctx.charge_batch([(
-                    ImportWorkClass::CanonicalStringBytes,
-                    super::to_u64(name.len()),
-                )])?;
-                source.name.as_ref().map(|name| name.as_str())
-            }
-            name => name,
-        };
         let id = LightLocalId::new(authoring_u32(
             ctx,
             storage.authored.len(),

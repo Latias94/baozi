@@ -1585,17 +1585,19 @@ fn scene_from_parsed<'session>(
     )?;
 
     let canonical_string_bytes = canonical_string_bytes(ctx, &header)?;
+    if canonical_string_bytes > limits.max_canonical_string_bytes {
+        ctx.poll()?;
+        return Err(resource_limit_failure(
+            ctx,
+            "max_canonical_string_bytes",
+            limits.max_canonical_string_bytes,
+        ));
+    }
     let metadata_count = metadata_entry_count(ctx, &header)?;
-    ctx.charge_batch([
-        (
-            ImportWorkClass::CanonicalStringBytes,
-            usize_amount(ctx, canonical_string_bytes, "ply-canonical-string-bytes")?,
-        ),
-        (
-            ImportWorkClass::WorkUnits,
-            usize_amount(ctx, metadata_count, "ply-metadata-append-work")?,
-        ),
-    ])?;
+    ctx.charge(
+        ImportWorkClass::WorkUnits,
+        usize_amount(ctx, metadata_count, "ply-metadata-append-work")?,
+    )?;
     let mut pending_metadata = ctx.vec("ply-complete-batch-pending-metadata");
     ctx.reserve(&mut pending_metadata, metadata_count)?;
     // Fixed keys and disjoint indexed prefixes make every generated key unique.
@@ -2169,6 +2171,10 @@ fn custom_accumulators<'session>(
                 Some("custom-attribute-slot"),
             ));
         }
+        ctx.charge(
+            ImportWorkClass::WorkUnits,
+            usize_amount(ctx, name.len(), "ply-custom-attribute-name")?,
+        )?;
         let mut semantic_name = ctx.string("ply-custom-attribute-semantic");
         ctx.append(&mut semantic_name, "ply:")?;
         ctx.append(&mut semantic_name, name.as_str())?;
@@ -2178,10 +2184,6 @@ fn custom_accumulators<'session>(
                 "PLY custom property name exceeds the admitted custom attribute identity profile",
             ).with_context("custom-attribute-name").at_byte(source_location.byte_range().start()))
         })?;
-        ctx.charge(
-            ImportWorkClass::CanonicalStringBytes,
-            usize_amount(ctx, semantic.as_str().len(), "ply-custom-attribute-name")?,
-        )?;
         let data = match ty {
             ScalarType::F32 => {
                 let mut values = ctx.vec("ply-custom-f32-values");
@@ -2545,8 +2547,13 @@ fn bounded_string<'session>(
     value: &str,
     label: &'static str,
 ) -> ParseResult<MeteredString<'session>> {
+    let limit = ctx.limits().max_string_bytes;
+    if value.len() > limit {
+        ctx.poll()?;
+        return Err(resource_limit_failure(ctx, "string-bytes", limit));
+    }
     ctx.charge(
-        ImportWorkClass::StringBytes,
+        ImportWorkClass::WorkUnits,
         usize_amount(ctx, value.len(), "ply-string-bytes")?,
     )?;
     if value.is_empty() {

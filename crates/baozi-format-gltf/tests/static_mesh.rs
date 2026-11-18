@@ -1,6 +1,6 @@
 mod common;
 
-use baozi_core::{AttributeElement, AttributeSemanticRef};
+use baozi_core::{AttributeElement, AttributeSemanticRef, MetadataOwnerRef, MetadataValueRef};
 use baozi_format_gltf::GltfFailureCode;
 use baozi_import::{ImportCause, ScopeAbortCause};
 use base64::Engine as _;
@@ -56,6 +56,88 @@ fn repeated_external_texture_uri_uses_one_canonical_path() -> TestResult<()> {
     )?;
 
     assert!(diagnostics.is_empty());
+    Ok(())
+}
+
+fn repeated_texture_document(name: &str) -> TestResult<Vec<u8>> {
+    let mut document: serde_json::Value = serde_json::from_slice(&triangle_gltf())?;
+    document["textures"][0]["name"] = serde_json::json!(name);
+    document["materials"][0] = serde_json::json!({
+        "pbrMetallicRoughness": {
+            "baseColorTexture": {"index": 0},
+            "metallicRoughnessTexture": {"index": 0}
+        },
+        "emissiveTexture": {"index": 0},
+        "occlusionTexture": {"index": 0}
+    });
+    Ok(serde_json::to_vec(&document)?)
+}
+
+#[test]
+fn shared_texture_name_is_admitted_once_across_material_bindings() -> TestResult<()> {
+    let name = "t".repeat(4096);
+    let document = repeated_texture_document(&name)?;
+    let mut options = sidecar_options();
+    options.limits.max_canonical_string_bytes = 8192;
+    let (report, diagnostics) = import_assets(
+        "models/shared-name.gltf",
+        [
+            ("models/shared-name.gltf", document),
+            ("models/triangle.bin", triangle_bin()),
+            ("models/textures/base.png", triangle_png()),
+        ],
+        options,
+    )?;
+    assert!(diagnostics.is_empty());
+    assert!(report.loss_evidence().is_empty());
+    let scene = report.scene();
+    assert_eq!((scene.texture_count(), scene.image_count()), (1, 1));
+    let texture = scene.textures().next().unwrap();
+    let material = scene.materials().next().unwrap();
+    assert_eq!(material.binding_count(), 4);
+    let mut keys = material
+        .bindings()
+        .map(|binding| {
+            assert_eq!(binding.texture().id(), texture.id());
+            binding.source_key().unwrap()
+        })
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "baseColorTexture",
+            "emissiveTexture",
+            "metallicRoughnessTexture",
+            "occlusionTexture"
+        ]
+    );
+    let names = scene
+        .metadata_entries()
+        .filter(|entry| {
+            entry.owner() == MetadataOwnerRef::Entity(texture.metadata_owner())
+                && entry.key() == "org.baozi.gltf:source-name"
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 1);
+    assert!(matches!(names[0].value(), MetadataValueRef::String(value) if value == name));
+    Ok(())
+}
+
+#[test]
+fn actual_shared_texture_name_limit_rejects_before_dependency_io() -> TestResult<()> {
+    let document = repeated_texture_document(&"t".repeat(4096))?;
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_canonical_string_bytes = 4095;
+    let (result, diagnostics) = import_assets_result(
+        "models/shared-name.gltf",
+        [("models/shared-name.gltf", document)],
+        options,
+    )?;
+    let error = expected_error(result)?;
+    assert!(diagnostics.is_empty());
+    assert!(error.source_scope_record().is_none());
+    assert_resource_limit(&error, "max_canonical_string_bytes");
     Ok(())
 }
 

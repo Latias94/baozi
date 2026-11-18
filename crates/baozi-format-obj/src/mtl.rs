@@ -1259,7 +1259,7 @@ fn owned_format<'session>(
         .map_err(|_| context.allocation_failure("obj-mtl-formatted-string-length"))?;
     parser::enforce_text_value_limit(context, counter.bytes, "obj-mtl-formatted-string-bytes")?;
     let amount = usize_amount(context, counter.bytes, "obj-mtl-formatted-string-bytes")?;
-    context.charge(ImportWorkClass::StringBytes, amount)?;
+    context.charge(ImportWorkClass::WorkUnits, amount)?;
     let mut output = context.string("obj-mtl-formatted-string");
     context.reserve_string(&mut output, counter.bytes)?;
     context.write_fmt(&mut output, arguments)?;

@@ -20,7 +20,20 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Latest format correction — actual glTF mesh names, 2026-11-18:**
+**Current complete qualification — final-writer string admission, 2026-11-18**
+
+Core owns one final-text quota for STL, OBJ/MTL, PLY and glTF. Temporary source
+copies use work and scratch limits. glTF counts shared texture names at their
+actual owner and removes its provisional resolved-URI directory. The original
+8,192-byte cap accepts the complete shared name and all four material bindings.
+The exact boundary test accepts 304 bytes and returns the typed Ledger denial
+at 303. Workspace 2,938/six skips, 29 doctests, strict lint, formatting, consumers,
+fuzz and ten exact package archives pass. Both 110-path rounds pass correctness
+checks. Each has 57 faster paths, with 65/67 at or below 1.2x. Three paths exceed
+3x in both rounds and five RSS cases pass. U9 remains open on timing.
+[Implementation and absolute results](../reviews/2026-11-18-single-retained-string-admission.md)
+
+**Previous format correction — actual glTF mesh names, 2026-11-18:**
 The [format-specific correction](../reviews/2026-11-18-gltf-actual-mesh-names.md)
 removes a per-primitive length check for synthetic names that current production
 never writes. One logical mesh retains its original name; both actual string

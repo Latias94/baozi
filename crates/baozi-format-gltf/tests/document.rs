@@ -1,7 +1,7 @@
 mod common;
 
 use baozi_format_gltf::GltfFailureCode;
-use baozi_import::{ImportCause, MetadataValueRef, ScopeAbortCause};
+use baozi_import::{ImportCause, ImportDimension, LedgerCause, MetadataValueRef, ScopeAbortCause};
 use baozi_operation::{CancellationOrigin, ControlCause};
 use common::{
     GltfTestOptions, TestResult, assert_gltf_failure, assert_resource_limit, controlled_import,
@@ -9,6 +9,50 @@ use common::{
     import_assets_result_with_control,
 };
 use std::sync::atomic::Ordering;
+
+#[test]
+fn canonical_string_budget_admits_exact_retained_text_and_rejects_one_byte_less() -> TestResult<()>
+{
+    const SOURCE: &str = "q.gltf";
+    let name = "n".repeat(256);
+    let document = serde_json::to_vec(&serde_json::json!({
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": name}]
+    }))?;
+    let required = name.len() + SOURCE.len() + 3 * baozi_format_gltf::FORMAT_ID.len();
+    let mut options = GltfTestOptions::memory();
+    options.limits.max_canonical_string_bytes = required;
+    let (report, diagnostics) =
+        import_assets(SOURCE, [(SOURCE, document.clone())], options.clone())?;
+    assert!(diagnostics.is_empty());
+    assert!(report.loss_evidence().is_empty());
+    assert_eq!(report.scene().source_identity_count(), 3);
+    assert_eq!(
+        report.scene().nodes().next().unwrap().name(),
+        Some(name.as_str())
+    );
+
+    options.limits.max_canonical_string_bytes = required - 1;
+    let (result, diagnostics) = import_assets_result(SOURCE, [(SOURCE, document)], options)?;
+    let failure = expected_error(result)?;
+    assert!(diagnostics.is_empty());
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::Scope(abort)
+            if matches!(
+                abort.cause(),
+                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                    dimension: ImportDimension::CanonicalStringBytes,
+                    value,
+                    limit,
+                    ..
+                }) if *value == required as u64 && *limit == (required - 1) as u64
+            )
+    ));
+    Ok(())
+}
 
 #[test]
 fn indexed_unknown_values_keep_exact_extras_and_escaped_names_keep_presence() -> TestResult<()> {

@@ -342,6 +342,10 @@ Each source mesh retains one logical mesh name across all its primitives.
 `max_string_bytes` limits that actual name, and `max_canonical_string_bytes`
 counts it once. Import does not construct or limit synthetic per-primitive name
 suffixes. Actual selected mesh names remain checked before dependency I/O.
+Final text is admitted once by Core. Shared image identities and image/sampler/texture
+names retain their own owners; material bindings add their actual source keys and texture
+references. They do not multiply an image URI or texture name for each usage. Source-string
+checks and selected predependency lower bounds remain separate from that final quota.
 
 Draw Corner count comes from the index accessor when present, otherwise from the vertex attributes.
 glTF requires nonempty points, complete nonempty line/triangle lists, at least two Corners for line

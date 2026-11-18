@@ -284,7 +284,7 @@ pub(crate) fn owned_string<'session>(
     while start < value.len() {
         let end = str_chunk_end(value, start);
         context.charge(
-            ImportWorkClass::StringBytes,
+            ImportWorkClass::WorkUnits,
             usize_amount(context, end - start, resource)?,
         )?;
         context.append(&mut output, &value[start..end])?;

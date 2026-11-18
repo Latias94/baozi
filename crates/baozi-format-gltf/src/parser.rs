@@ -17,10 +17,9 @@ use baozi_import::authoring::{
     TexelFilter, TextureAddressMode, TextureAuthoring, TextureLocalId, Vec3,
 };
 use baozi_import::{
-    DiagnosticCode, DiagnosticSeverity, ImportWorkClass, MeteredOrderedMap, MeteredString,
-    MeteredVec, ParseContext, ParseFailure, ParseResult, SourceScopeDisposition,
-    SourceScopeEntityKind, SourceScopeRecordBuilder, SourceScopeSelectionOutcome,
-    SourceScopeSelectionRequest,
+    DiagnosticCode, DiagnosticSeverity, ImportWorkClass, MeteredString, MeteredVec, ParseContext,
+    ParseFailure, ParseResult, SourceScopeDisposition, SourceScopeEntityKind,
+    SourceScopeRecordBuilder, SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::{DecodeError, DecodeSliceError, Engine as _};
@@ -155,7 +154,6 @@ struct PreparedDocument<'scope, 'document> {
     resource_closure: ResourceClosure<'scope>,
     material_contracts: MaterialContracts<'scope>,
     geometry_contracts: GeometryContracts<'scope>,
-    resolved_texture_uris: ResolvedTextureUris<'scope>,
     animation_contracts: animation::AnimationContracts<'scope, 'document>,
     morph_contracts: morph::MorphContracts<'scope>,
 }
@@ -189,12 +187,12 @@ fn read_and_submit_gltf<'scope>(
     )?;
     report_uninterpreted_extension_declarations(ctx, gltf.tables())?;
     let lights = lights::prepare(ctx, &gltf, resource_closure.lights.as_slice())?;
-    let repeated_mesh_string_bytes =
+    let base_string_bytes =
         preflight_canonical_base_strings(ctx, &gltf, &node_graph, &resource_closure, &lights)?;
-    let resolved_texture_uris = preflight_texture_strings(
+    preflight_appearance_strings(
         ctx,
         &gltf,
-        repeated_mesh_string_bytes,
+        base_string_bytes,
         &resource_closure,
         &material_contracts,
     )?;
@@ -220,7 +218,6 @@ fn read_and_submit_gltf<'scope>(
         resource_closure,
         material_contracts,
         geometry_contracts,
-        resolved_texture_uris,
         animation_contracts,
         morph_contracts,
     };
@@ -393,42 +390,52 @@ fn preflight_canonical_base_strings(
     }
 }
 
-struct ResolvedTextureUris<'scope> {
-    values: MeteredOrderedMap<'scope, usize, MeteredString<'scope>>,
-}
-
-impl ResolvedTextureUris<'_> {
-    fn get(&self, image_index: &usize) -> Option<&str> {
-        self.values.get(image_index).map(MeteredString::as_str)
-    }
-}
-
-fn preflight_texture_strings<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
+fn preflight_appearance_strings(
+    ctx: &mut ParseContext<'_, '_>,
     gltf: &crate::document::Document<'_>,
-    repeated_mesh_string_bytes: usize,
+    base_string_bytes: usize,
     closure: &ResourceClosure<'_>,
     materials: &MaterialContracts<'_>,
-) -> Result<ResolvedTextureUris<'scope>> {
+) -> Result<()> {
     ctx.poll()?;
     let value = {
-        let mut bytes = repeated_mesh_string_bytes;
+        let mut bytes = base_string_bytes;
         let limit = ctx.limits().max_canonical_string_bytes;
-        let image_count = { gltf.images().len() };
-        let mut resolved_uris = ctx.ordered_map("gltf-resolved-texture-uris");
+        let string_limit = ctx.limits().max_string_bytes;
 
         for (index, image) in gltf.images().enumerate() {
             let selected = {
                 ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
                 closure.images.as_slice()[index]
             };
-            if selected && let Some(name) = image.name() {
+            if !selected {
+                continue;
+            }
+            if let Some(name) = image.name() {
                 {
                     let argument_0 = ctx.limits().max_string_bytes;
                     enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
                 }?;
                 add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
             }
+            let ImageSource::Uri { uri, .. } = image.source() else {
+                continue;
+            };
+            enforce_usize_limit(ctx, "max_string_bytes", uri.len(), string_limit)?;
+            if is_data_uri(uri) {
+                continue;
+            }
+            let reference = uri::relative_path(ctx, uri, uri::Resource::Image(index))?;
+            let reference = reference.as_str();
+            let resolution_bytes = texture_path_resolution_allowance(ctx, reference)?;
+            let _resolution_allowance = ctx.backend_allowance(resolution_bytes)?;
+            let source = ctx.source();
+            let amount = to_u64(source.as_str().len().saturating_add(reference.len()));
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, amount)])?;
+            let resolved = source.resolve_from_file(reference).map_err(|error| {
+                GltfFailure::invalid_reference("texture-uri", Some(index), error)
+            })?;
+            add_repeated_string_bytes(ctx, &mut bytes, resolved.as_str().len(), limit)?;
         }
         for (index, sampler) in gltf.samplers().enumerate() {
             let selected = {
@@ -440,6 +447,16 @@ fn preflight_texture_strings<'scope>(
                     let argument_0 = ctx.limits().max_string_bytes;
                     enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
                 }?;
+                add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
+            }
+        }
+
+        for (index, texture) in gltf.textures().enumerate() {
+            ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+            if closure.textures.as_slice()[index]
+                && let Some(name) = texture.name()
+            {
+                enforce_usize_limit(ctx, "max_string_bytes", name.len(), string_limit)?;
                 add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
             }
         }
@@ -463,116 +480,17 @@ fn preflight_texture_strings<'scope>(
                 add_repeated_string_bytes(ctx, &mut bytes, name.len(), limit)?;
             }
             for binding in materials.bindings(ctx, material_index)? {
-                let texture_index = {
-                    ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
-                    binding.source_texture
-                };
-                let texture = gltf.textures().nth(texture_index).ok_or_else(|| {
-                    gltf_parse_error("compiled material texture reference is missing")
-                })?;
-                preflight_texture_reference(
-                    ctx,
-                    &mut bytes,
-                    limit,
-                    texture,
-                    binding.source_key,
-                    &mut resolved_uris,
-                    image_count,
-                )?;
+                ctx.charge_batch([(ImportWorkClass::WorkUnits, 1)])?;
+                add_repeated_string_bytes(ctx, &mut bytes, binding.source_key.len(), limit)?;
             }
         }
 
-        Ok(ResolvedTextureUris {
-            values: resolved_uris,
-        })
+        Ok(())
     };
     {
         ctx.poll()?;
         value
     }
-}
-
-fn preflight_texture_reference<'scope>(
-    ctx: &mut ParseContext<'scope, '_>,
-    bytes: &mut usize,
-    limit: usize,
-    texture: crate::document::Texture<'_>,
-    source_key: &'static str,
-    resolved_uris: &mut MeteredOrderedMap<'scope, usize, MeteredString<'scope>>,
-    image_count: usize,
-) -> Result<()> {
-    let image = texture.source();
-    let image_name = image.name();
-    if let Some(name) = image_name {
-        {
-            let argument_0 = ctx.limits().max_string_bytes;
-            enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
-        }?;
-    }
-    if let ImageSource::Uri { uri, .. } = image.source() {
-        {
-            let argument_0 = ctx.limits().max_string_bytes;
-            enforce_usize_limit(ctx, "max_string_bytes", uri.len(), argument_0)
-        }?;
-    }
-
-    let image_index = image.index();
-    if image_index >= image_count {
-        return Err(gltf_parse_error(format_args!(
-            "glTF texture references missing image {image_index}"
-        )));
-    }
-    let resolved_uri_len = match image.source() {
-        ImageSource::Uri { uri, .. } if !is_data_uri(uri) => {
-            if !resolved_uris.contains_key(&image_index) {
-                let reference = uri::relative_path(ctx, uri, uri::Resource::Image(image_index))?;
-                let reference = reference.as_str();
-                let resolution_bytes = texture_path_resolution_allowance(ctx, reference)?;
-                let _resolution_allowance = ctx.backend_allowance(resolution_bytes)?;
-                let source = ctx.source();
-                let amount = to_u64(source.as_str().len().saturating_add(reference.len()));
-                let resolved = {
-                    {
-                        ctx.charge_batch([(ImportWorkClass::WorkUnits, amount)])?;
-                        source.resolve_from_file(reference)
-                    }
-                    .map_err(|error| {
-                        GltfFailure::invalid_reference("texture-uri", Some(image_index), error)
-                    })?
-                };
-                let mut resolved_uri = ctx.string("gltf-resolved-texture-uri");
-                ctx.append(&mut resolved_uri, resolved.as_str())?;
-                ctx.insert(&mut *resolved_uris, image_index, resolved_uri)?;
-            }
-            Some(
-                resolved_uris
-                    .get(&image_index)
-                    .ok_or_else(|| {
-                        gltf_parse_error(format_args!(
-                            "glTF texture resolution plan is missing image {image_index}"
-                        ))
-                    })?
-                    .len(),
-            )
-        }
-        ImageSource::Uri { .. } | ImageSource::View { .. } => None,
-    };
-
-    let texture_name = texture.name();
-    if let Some(name) = texture_name {
-        {
-            let argument_0 = ctx.limits().max_string_bytes;
-            enforce_usize_limit(ctx, "max_string_bytes", name.len(), argument_0)
-        }?;
-    }
-    if let Some(name) = texture_name {
-        add_repeated_string_bytes(ctx, bytes, name.len(), limit)?;
-    }
-    if let Some(resolved_uri_len) = resolved_uri_len {
-        add_repeated_string_bytes(ctx, bytes, resolved_uri_len, limit)?;
-    }
-    add_repeated_string_bytes(ctx, bytes, source_key.len(), limit)?;
-    Ok(())
 }
 
 fn texture_path_resolution_allowance(
@@ -941,7 +859,6 @@ fn normalize_document<'scope, 'bytes>(
     let external_images = load_external_image_resources(
         ctx,
         gltf,
-        &prepared.resolved_texture_uris,
         &prepared.resource_closure,
         external_image_resource_offset,
     )?;
@@ -1032,12 +949,10 @@ fn normalize_document<'scope, 'bytes>(
 fn load_external_image_resources<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
-    resolved_texture_uris: &ResolvedTextureUris<'_>,
     closure: &ResourceClosure<'_>,
     resource_offset: u32,
 ) -> Result<ExternalImageResources<'scope>> {
     let mut values = ctx.vec("gltf-external-image-resources");
-    ctx.reserve(&mut values, resolved_texture_uris.values.len())?;
     for (ordinal, image) in gltf.images().enumerate() {
         poll_parser_loop(ctx, ordinal)?;
         if !closure
@@ -1052,7 +967,7 @@ fn load_external_image_resources<'scope>(
         let ImageSource::Uri { uri, .. } = image.source() else {
             continue;
         };
-        if resolved_texture_uris.get(&image.index()).is_none() {
+        if is_data_uri(uri) {
             continue;
         }
         let reference = uri::relative_path(ctx, uri, uri::Resource::Image(image.index()))?;
@@ -1060,11 +975,14 @@ fn load_external_image_resources<'scope>(
         let outcome = ctx.dependency(&origin, &external_image_role(), reference.as_str())?;
         let snapshot = ctx.into_available_dependency(outcome)?;
         let identity = uri::profile_identity(ctx, snapshot.identity().path().as_str())?;
-        values.try_push_reserved(ExternalImageResource {
-            image_index: image.index(),
-            identity,
-            snapshot,
-        })?;
+        ctx.push(
+            &mut values,
+            ExternalImageResource {
+                image_index: image.index(),
+                identity,
+                snapshot,
+            },
+        )?;
     }
     Ok(ExternalImageResources {
         values,
@@ -1079,7 +997,6 @@ fn build_appearance_storage<'scope>(
     external_images: &ExternalImageResources<'scope>,
     prepared: &PreparedDocument<'_, '_>,
 ) -> Result<AppearanceStorage<'scope>> {
-    let resolved_texture_uris = &prepared.resolved_texture_uris;
     let material_contracts = &prepared.material_contracts;
     let closure = &prepared.resource_closure;
     let material_count = { gltf.materials().count() };
@@ -1100,15 +1017,7 @@ fn build_appearance_storage<'scope>(
         default_material: None,
         material_ids: try_vec_filled(ctx, material_count, None, "gltf-material-id-map")?,
     };
-    build_shared_appearance_resources(
-        ctx,
-        gltf,
-        buffers,
-        resolved_texture_uris,
-        external_images,
-        closure,
-        &mut storage,
-    )?;
+    build_shared_appearance_resources(ctx, gltf, buffers, external_images, closure, &mut storage)?;
     let selected_material_count = selected_count(ctx, closure.materials.as_slice())?;
     let material_count = selected_material_count
         .checked_add(usize::from(
@@ -1133,15 +1042,7 @@ fn build_appearance_storage<'scope>(
             storage.materials.len(),
             "gltf-authoring-material-id",
         )?);
-        materials::add_authoring(
-            ctx,
-            &mut storage,
-            gltf,
-            material,
-            resolved_texture_uris,
-            external_images,
-            material_contracts,
-        )?;
+        materials::add_authoring(ctx, &mut storage, material, material_contracts)?;
         let Some(slot) = storage.material_ids.as_mut_slice().get_mut(material_index) else {
             return Err(gltf_parse_error("glTF material id map is incomplete"));
         };
@@ -1157,7 +1058,6 @@ fn build_shared_appearance_resources<'scope>(
     ctx: &mut ParseContext<'scope, '_>,
     gltf: &crate::document::Document<'_>,
     buffers: &[Option<BufferData<'_>>],
-    resolved_texture_uris: &ResolvedTextureUris<'_>,
     external_images: &ExternalImageResources<'scope>,
     closure: &ResourceClosure<'_>,
     storage: &mut AppearanceStorage<'scope>,
@@ -1195,11 +1095,6 @@ fn build_shared_appearance_resources<'scope>(
                 )
             }
             ImageSource::Uri { mime_type, .. } => {
-                let resolved = resolved_texture_uris.get(&image_index).ok_or_else(|| {
-                    gltf_parse_error(format_args!(
-                        "glTF texture resolution plan is missing image {image_index}"
-                    ))
-                })?;
                 let (resource_index, _) =
                     external_images.get(ctx, image_index)?.ok_or_else(|| {
                         gltf_parse_error(format_args!(
@@ -1215,21 +1110,9 @@ fn build_shared_appearance_resources<'scope>(
                                 "glTF image {image_index} has an invalid media type"
                             ))
                         })?;
-                let payload = if resolved.is_empty() {
-                    ImagePayloadStorage::SessionResource(ResourceIdentityLocalId::new(
-                        resource_index,
-                    ))
-                } else {
-                    ctx.charge_batch([(
-                        ImportWorkClass::CanonicalStringBytes,
-                        to_u64(resolved.len()),
-                    )])?;
-                    {
-                        ImagePayloadStorage::SessionResource(ResourceIdentityLocalId::new(
-                            resource_index,
-                        ))
-                    }
-                };
+                let payload = ImagePayloadStorage::SessionResource(ResourceIdentityLocalId::new(
+                    resource_index,
+                ));
                 (payload, media_type)
             }
             ImageSource::View { view, mime_type } => {
@@ -1252,16 +1135,9 @@ fn build_shared_appearance_resources<'scope>(
                 media_type,
             },
         )?;
-        let name_bytes = image.name().map_or(0, str::len);
-        let name = if name_bytes == 0 {
-            image.name()
-        } else {
-            ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes))])?;
-            image.name()
-        };
         storage.image_names.try_push_reserved(owned_name(
             ctx,
-            name,
+            image.name(),
             "gltf-normalized-image-name",
         )?)?;
         let Some(slot) = storage.image_ids.as_mut_slice().get_mut(image_index) else {
@@ -1296,16 +1172,9 @@ fn build_shared_appearance_resources<'scope>(
             &mut storage.samplers,
             SamplerAuthoring::new(map_sampler(sampler)),
         )?;
-        let name_bytes = sampler.name().map_or(0, str::len);
-        let name = if name_bytes == 0 {
-            sampler.name()
-        } else {
-            ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes))])?;
-            sampler.name()
-        };
         storage.sampler_names.try_push_reserved(owned_name(
             ctx,
-            name,
+            sampler.name(),
             "gltf-normalized-sampler-name",
         )?)?;
         let Some(slot) = storage.sampler_ids.as_mut_slice().get_mut(sampler_index) else {
@@ -1317,7 +1186,8 @@ fn build_shared_appearance_resources<'scope>(
     let selected_texture_count = selected_count(ctx, closure.textures.as_slice())?;
     ctx.reserve(&mut storage.textures, selected_texture_count)?;
     ctx.reserve(&mut storage.texture_names, selected_texture_count)?;
-    for (texture_index, texture) in gltf.textures().enumerate() {
+    for texture in gltf.textures() {
+        let texture_index = texture.index();
         poll_parser_loop(ctx, texture_index)?;
         if !closure
             .textures
@@ -1945,12 +1815,8 @@ fn build_geometry_storage<'scope, 'bytes>(
             return Err(gltf_parse_error("glTF logical mesh id map is incomplete"));
         };
         *slot = Some(logical_mesh_id);
-        let name_bytes = mesh.name().map_or(0, str::len);
         let name = {
-            ctx.charge_batch([
-                (ImportWorkClass::Meshes, 1),
-                (ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes)),
-            ])?;
+            ctx.charge_batch([(ImportWorkClass::Meshes, 1)])?;
             mesh.name()
         };
         let primitive_count = { mesh.primitives().len() };
@@ -2302,17 +2168,11 @@ fn build_scene_nodes<'scope, 'document>(
             camera.map_or(Presence::Absent, Presence::Present),
             light.map_or(Presence::Absent, Presence::Present),
         );
-        let name = { node.name() };
-        let name = match name {
-            Some(name) if !name.is_empty() => {
-                ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name.len()))])?;
-                node.name()
-            }
-            name => name,
-        };
-        storage
-            .names
-            .try_push_reserved(owned_name(ctx, name, "gltf-normalized-node-name")?)?;
+        storage.names.try_push_reserved(owned_name(
+            ctx,
+            node.name(),
+            "gltf-normalized-node-name",
+        )?)?;
         storage.nodes.try_push_reserved(authored)?;
 
         let skin_index = { node.skin() }.map(|skin| skin.index());
@@ -3459,14 +3319,7 @@ fn build_skins<'scope>(
         let inverse_bind_matrices =
             collect_inverse_bind_matrices(ctx, buffers, &skin, mapped_joints.len())?;
 
-        let name_bytes = skin.name().map_or(0, str::len);
-        let source_name = if name_bytes == 0 {
-            skin.name()
-        } else {
-            ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name_bytes))])?;
-            skin.name()
-        };
-        let name = owned_name(ctx, source_name, "gltf-normalized-skin-name")?;
+        let name = owned_name(ctx, skin.name(), "gltf-normalized-skin-name")?;
         let local_id = SkinLocalId::new(authoring_u32(
             ctx,
             storage.skins.len(),
@@ -3721,13 +3574,6 @@ fn build_cameras<'scope>(
                     "camera name exceeded max_string_bytes and was ignored",
                 )?;
                 None
-            }
-            name => name,
-        };
-        let name = match name {
-            Some(name) if !name.is_empty() => {
-                ctx.charge_batch([(ImportWorkClass::CanonicalStringBytes, to_u64(name.len()))])?;
-                camera.name()
             }
             name => name,
         };

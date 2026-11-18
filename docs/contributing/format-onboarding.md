@@ -94,6 +94,12 @@ the public parser interface.
   Use fixed byte/element chunks and `poll` at bounded frontiers. Actual host IO and canonical work
   retain their own completed-work evidence. Parsers do not compose execution lanes, guards,
   parent/child roles, completion arrays or raw storage accounting.
+- Core admits actual retained text against `max_canonical_string_bytes` when writing final
+  names, binding keys, source labels and metadata. Formats do not debit this quota for
+  predictions, temporary copies or repeated references. Bound each complete source string
+  before copying it, charge actual copying/scanning to `WorkUnits`, and let scratch services
+  admit its physical capacity. Keep necessary selected-string lower bounds before dependency
+  I/O as explicit source checks; they do not consume the final writer's cumulative quota.
 - Scratch containers and text/source cursors may retain session input, values and storage
   reservations. Pass the current context when they grow or advance. Their session identity is
   checked even when capacity already fits or a cursor is exhausted; they retain no mutable host.

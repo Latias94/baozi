@@ -671,11 +671,7 @@ pub(super) fn build_storage<'scope>(
                         }
                         let (chunk, tail) = rest.split_at(end);
                         {
-                            ctx.charge_batch([
-                                (ImportWorkClass::WorkUnits, 0),
-                                (ImportWorkClass::AnimationCells, 0),
-                                (ImportWorkClass::CanonicalStringBytes, to_u64(chunk.len())),
-                            ])?;
+                            ctx.charge_batch([(ImportWorkClass::WorkUnits, to_u64(chunk.len()))])?;
                             ctx.append(&mut owned, chunk)
                         }?;
                         rest = tail;
