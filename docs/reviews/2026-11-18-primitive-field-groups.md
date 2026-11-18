@@ -175,3 +175,47 @@ exact bytes.
 This completes the field-group implementation and its current-source
 qualification. It does not identify or repair the principal remaining
 small-call latency. The parent U9 and original timing goal remain open.
+
+## Current native follow-up
+
+Two subsequent native captures use the exact accepted `d6386fae` executable on
+original STL1 memory Import and OBJ1 memory Prepare. Both pass the original
+model/precision checks, exit successfully and have zero endpoint trace gaps.
+STL1 executes 84,839 instructions, including 56,272 main-image self instructions,
+with 38 distinct main-code fault pages. OBJ1 executes 28,471 instructions,
+including 16,260 main-image self instructions, with 18 such pages. These
+perturbed native observations are not ordinary latency or removable savings.
+
+Actual main-image parent PCs, direct branch targets and the original indirect
+symbol table qualify 11,622 STL1 instructions at external `memcpy` sites.
+Of these, 7,090 belong to 34 distinct session callsites; 1,400 belong to the
+materializer, 880 to submission, 850 to the tail and 634 to its construction
+callback. Bounded static windows show actual immediate copy arguments between
+1,352 and 2,312 bytes at several large session sites. Neither these sizes nor
+the number of sites identifies source types, dynamic call counts, total copied
+bytes or a price for deleting a particular owner.
+
+Two bounded source analyses follow these observations. The early construction
+analysis closes a possible source-level deletion: build the seven domains as
+lexical locals in the existing storage callback and remove the fixed head/tail
+function table and intermediate carriers. This needs no partial Scene, new
+container or proof protocol. It intentionally removes the existing common
+code-specialization boundary, and does not establish a useful physical-copy
+or ordinary timing reduction.
+
+The separate terminal analysis selects zero complete ownership cuts. Staging
+values move the original evidence and combine distinct parser acceptance,
+Scene completion and detailed Import facts; no duplicate complete result owner
+is established. Existing failure storage is a reservation/capture capability,
+not a general preallocated result cell. The format envelope has its own typed
+bounded backing and can independently outlive the session. Boxing a complete
+error afterward would need a new fallible allocation that cannot replace the
+original detailed failure. The observed 7,090 instructions do not justify
+discarding these actual responsibilities.
+
+Both full source reports are read and their agents are closed. No further
+production treatment is selected from this evidence. Machine-local
+`primitive-field-groups-native-20261118-*` retains captures, qualified function
+and external-callsite attribution and static windows. The two bounded consumer
+audits remain under `.git/baozi-review/format-depth-execution/`. Runtime, full
+timing and package qualification remain those recorded above.
