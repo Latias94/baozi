@@ -645,8 +645,20 @@ fn primary_document_resource_references_use_the_session_snapshot() {
 
 #[test]
 fn source_only_profiles_use_primary_completion_without_invented_origins() {
+    let at_byte_limit = format!("a{}.static", "é".repeat(252));
+    let over_byte_limit = format!("a{at_byte_limit}");
     for (path, identity, reason) in [
         (PATH, PATH, SessionOpaqueReason::CallerLabel),
+        (
+            &at_byte_limit,
+            &at_byte_limit,
+            SessionOpaqueReason::CallerLabel,
+        ),
+        (
+            &over_byte_limit,
+            "session/resource/0",
+            SessionOpaqueReason::Generated,
+        ),
         (
             "models/triangle#variant.static",
             "session/resource/0",

@@ -41,8 +41,8 @@ impl ResourceIdentity {
     }
 
     /// Returns the validated logical identity.
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub const fn as_str(&self) -> &str {
+        self.0.as_str()
     }
 
     /// Returns the backing allocation capacity for caller-owned storage accounting.

@@ -81,12 +81,7 @@ impl SourceStoragePlan {
         let resource_count = u32::try_from(p[0].desired_capacity())
             .map_err(|_| TypedStorageBuildError::Invariant)?;
         for resource in batch.resources().iter().copied() {
-            let identity = text(
-                &mut storage.text,
-                p[2],
-                resource.identity().as_str(),
-                control,
-            )?;
+            let identity = text(&mut storage.text, p[2], resource.identity(), control)?;
             let stability = match resource.stability() {
                 ResourceIdentityStability::Stable {
                     owner,

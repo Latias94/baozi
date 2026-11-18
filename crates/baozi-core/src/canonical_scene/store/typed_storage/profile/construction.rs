@@ -47,7 +47,7 @@ impl<'input, 'nodes> ProfileConstruction<'input, 'nodes> {
         for resource in input.resources() {
             let (text, logical) = control
                 .run_copy_unit(|| {
-                    let identity = length(resource.identity().as_str().len())?;
+                    let identity = length(resource.identity().len())?;
                     match resource.stability() {
                         ResourceIdentityStability::Stable { owner, schema, .. } => {
                             let text = sum([

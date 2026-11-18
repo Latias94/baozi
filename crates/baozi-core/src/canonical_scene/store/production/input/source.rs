@@ -4,7 +4,10 @@ use std::sync::OnceLock;
 
 use crate::FormatId;
 use crate::namespaced::NamespacedName;
-use crate::provenance::{ContentDigest, ResourceIdentity, SourceDisplayName, SourceObjectLocator};
+use crate::provenance::{
+    ContentDigest, ResourceIdentity, ResourceIdentityError, SourceDisplayName, SourceObjectLocator,
+    validate_resource_identity,
+};
 
 use super::NodeLocalId;
 
@@ -121,7 +124,7 @@ impl ResourceIdentityLocalId {
 /// One observed resource with an inseparable replay-stability classification.
 #[derive(Debug, Clone, Copy)]
 pub struct ObservedResourceAuthoring<'input> {
-    identity: &'input ResourceIdentity,
+    identity: &'input str,
     stability: &'static ResourceIdentityStability,
     snapshot_bytes: Option<&'input [u8]>,
 }
@@ -132,7 +135,7 @@ impl<'input> ObservedResourceAuthoring<'input> {
         evidence: StableResourceIdentityEvidence<'input>,
     ) -> Self {
         Self {
-            identity: evidence.identity,
+            identity: evidence.identity.as_str(),
             stability: evidence.stability,
             snapshot_bytes: None,
         }
@@ -142,6 +145,19 @@ impl<'input> ObservedResourceAuthoring<'input> {
         identity: &'input ResourceIdentity,
         reason: SessionOpaqueReason,
     ) -> Self {
+        Self::from_session_label(identity.as_str(), reason)
+    }
+
+    /// Validates and borrows a session-local logical label.
+    pub fn try_session_opaque_label(
+        identity: &'input str,
+        reason: SessionOpaqueReason,
+    ) -> Result<Self, ResourceIdentityError> {
+        validate_resource_identity(identity)?;
+        Ok(Self::from_session_label(identity, reason))
+    }
+
+    const fn from_session_label(identity: &'input str, reason: SessionOpaqueReason) -> Self {
         Self {
             identity,
             stability: session_opaque_stability(reason),
@@ -157,7 +173,7 @@ impl<'input> ObservedResourceAuthoring<'input> {
         self
     }
 
-    pub const fn identity(self) -> &'input ResourceIdentity {
+    pub const fn identity(self) -> &'input str {
         self.identity
     }
 

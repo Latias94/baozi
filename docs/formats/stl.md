@@ -57,7 +57,8 @@ and direct LogicalMesh/Primitive origins, all associated with primary resource z
 source or unrelated owner origin is synthesized.
 
 STL leaves profile resource rows empty in `StaticSceneBuilder` and calls
-`ParseContext::submit`. The host supplies the identity of primary resource zero.
+`ParseContext::submit`. The host validates and borrows the label of primary
+resource zero until the Scene writer retains it.
 The builder defaults to unknown space and absent spatial,
 deformation, and animation input. STL still owns its numerical sources, mesh tables, material
 factors, and optional Face color channel.

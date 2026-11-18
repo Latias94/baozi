@@ -208,10 +208,7 @@ fn stable_resource_identity_requires_fixture_authority_and_binds_exact_identity(
     let evidence =
         classify_stable_resource_identity_fixture(StableResourceIdentityFixture::ProfileModelV1);
     let observed = ObservedResourceAuthoring::stable(evidence);
-    assert_eq!(
-        observed.identity().as_str(),
-        "fixtures/profile/stable-model.glb"
-    );
+    assert_eq!(observed.identity(), "fixtures/profile/stable-model.glb");
     match observed.stability() {
         ResourceIdentityStability::Stable {
             owner,

@@ -26,8 +26,7 @@ pub(crate) fn submit<E: Copy + FormatFailureEvidenceProducer>(
     }
 
     context.poll()?;
-    let primary = context.primary_resource_identity()?;
-    let mut primary_row = ObservedResourceAuthoring::session_opaque(&primary.value, primary.reason);
+    let mut primary_row = context.primary_resource_row()?;
     if has_resource_images {
         primary_row = primary_row.with_snapshot_bytes(context.primary_bytes());
     }

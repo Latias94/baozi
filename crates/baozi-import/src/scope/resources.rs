@@ -2,12 +2,14 @@
 
 use super::*;
 use crate::authoring::{
-    MAX_RESOURCE_IDENTITY_LEN, ResourceIdentity, ResourceIdentityError, ResourceIdentityLocalId,
-    SessionOpaqueReason,
+    MAX_RESOURCE_IDENTITY_LEN, ObservedResourceAuthoring, ResourceIdentity, ResourceIdentityError,
+    ResourceIdentityLocalId, SessionOpaqueReason,
 };
 use crate::dependency::SharedDependencySnapshot;
 use crate::metered_storage::capacity_plan_cause;
 use crate::{MeteredOpaqueAllowance, MeteredVec};
+
+const GENERATED_PREFIX: &str = "session/resource/";
 
 pub(crate) struct AuthoringResource<'session> {
     pub(crate) identity: AuthoringResourceIdentity<'session>,
@@ -106,10 +108,21 @@ impl<'session, 'inv: 'session> ParseContext<'session, 'inv> {
         result
     }
 
-    pub(crate) fn primary_resource_identity(
-        &mut self,
-    ) -> ParseResult<AuthoringResourceIdentity<'session>> {
-        resource_identity(self, Some(self.primary.source().as_str()), 0)
+    pub(crate) fn primary_resource_row(&self) -> ParseResult<ObservedResourceAuthoring<'session>> {
+        let label = self.source().as_str();
+        if !label.starts_with(GENERATED_PREFIX)
+            && let Ok(row) = ObservedResourceAuthoring::try_session_opaque_label(
+                label,
+                SessionOpaqueReason::CallerLabel,
+            )
+        {
+            return Ok(row);
+        }
+        ObservedResourceAuthoring::try_session_opaque_label(
+            "session/resource/0",
+            SessionOpaqueReason::Generated,
+        )
+        .map_err(|_| self.descriptor_contract_failure("authoring-resource-identity-rejected"))
     }
 }
 
@@ -127,7 +140,6 @@ fn resource_identity<'session>(
     path: Option<&str>,
     ordinal: usize,
 ) -> ParseResult<AuthoringResourceIdentity<'session>> {
-    const GENERATED_PREFIX: &str = "session/resource/";
     if let Some(path) = path
         && !path.starts_with(GENERATED_PREFIX)
         && let Some(identity) = copy_identity(context, path, SessionOpaqueReason::CallerLabel)?
