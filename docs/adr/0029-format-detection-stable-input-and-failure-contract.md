@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-10
-updated: 2026-11-17
+updated: 2026-11-18
 authors:
   - Codex
 decision_type: architecture
@@ -53,8 +53,9 @@ implementation and executable evidence.
 The session is created before binding the source. Public logical source identity is governed by ADR
 0036 and is independent of the acquisition mechanism. Exactly one of these paths then runs:
 
-- An IO-backed request performs one ADR 0010-authorized open, enforces the primary byte limit while
-  reading, and stores the first immutable snapshot or terminal acquisition failure.
+- An IO-backed request performs one ADR 0010-authorized open. A pristine opened immutable Arc
+  is retained without copying its payload; an ordinary reader produces a bounded metered snapshot.
+  Both enforce actual logical input and backend limits before binding the primary.
 - A direct-byte request admits the logical input size under ADR 0047 and keeps the caller's shared
   slice borrow through detection, parsing and Scene submission. The caller allocation is not
   Baozi-owned live storage and needs no physical reservation. PrimaryBytes and TotalAssetBytes
@@ -82,8 +83,12 @@ The probe exposes only the admitted prefix/ranges and total source length needed
 beyond admitted probe bytes returns `Inconclusive(ProbeExhausted)` rather than EOF or `NoMatch`.
 Detectors cannot retain the borrowed probe after selection.
 
-An acquired primary snapshot's capacity is a live reservation under ADR 0047. Open/read/short-read/policy and
-allocation failures are primary failures, not importer-local detector faults.
+A reader-acquired primary snapshot's capacity is a live reservation under ADR 0047. A shared opened
+primary retains existing backend-owned backing and creates no payload allocation to reserve. Every
+invocation still admits its complete PrimaryBytes/TotalAssetBytes and real open/retention work.
+Shared acquisition reports one completed byte event rather than synthetic reads or EOF calls.
+Custom backend allocations remain outside Import's allocator; this does not bound all backend heap.
+Open/read/short-read/policy and allocation failures are primary failures, not detector faults.
 
 ### Detector Outcome
 
@@ -176,7 +181,8 @@ sequenceDiagram
 
     Facade->>Session: create from compiled request
     alt IO-backed source
-        Session->>IO: authorize, open, and read primary once
+        Session->>IO: authorize and open primary once
+        Session->>Session: retain shared backing or acquire reader snapshot
         IO-->>Session: immutable snapshot or terminal failure
     else direct bytes
         Facade->>Session: caller slice + public logical identity
@@ -206,7 +212,7 @@ fallback; forcing remains separate explicit caller authority.
 
 ### Option C: One immutable snapshot, typed outcomes, and deterministic aggregate evidence
 
-IO-backed imports retain one bounded primary buffer; direct-byte imports borrow the caller's
+IO-backed imports retain one bounded metered or backend-shared primary; direct-byte imports borrow the caller's
 immutable input for the synchronous session. Both remove cursor poisoning, reopen races, and
 string-based failure inference. Chosen.
 

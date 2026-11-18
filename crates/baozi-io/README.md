@@ -26,6 +26,14 @@ the complete content digest of each acquired snapshot and the original dependenc
 requests; IO supplies no replay or namespace-absence proof. `AssetIo` requires
 `Send`, `Sync` and `RefUnwindSafe`, and can borrow a local backend during an import.
 
+Both memory providers open their existing immutable payload through
+`OpenedAsset::from_shared_bytes`. Custom providers can use that same constructor
+with their own `Arc<[u8]>`. A pristine opened shared asset exposes its original
+backing through `shared_bytes`; Baozi retains it for the primary import without
+allocating another payload. Actual logical byte limits still apply to each
+invocation. Reader-backed primaries and dependency snapshots retain their normal
+bounded acquisition storage, and `read_chunk` works with either opened backing.
+
 Native filesystem experiments live in the separate, unpublished
 [`baozi-native-io-candidate` workspace](https://github.com/Latias94/baozi/tree/main/candidates/baozi-native-io).
 It implements these public IO contracts without adding native dependencies or

@@ -21,9 +21,12 @@ use baozi_import::{
 use baozi_io::{
     AssetIo, AssetLength, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError,
     AssetPath, AssetReadContractViolation, AssetReadError, AssetReadErrorKind, AssetReader,
-    AuthorityDomain, ImmutableMemoryAssetIo, OpenedAsset,
+    AuthorityDomain, ImmutableMemoryAssetIo, MemoryAssetIo, OpenedAsset,
 };
-use baozi_operation::{CancellationToken, LedgerCause, ProgressDecision};
+use baozi_operation::{
+    CancellationOrigin, CancellationToken, ControlCause, LedgerCause, ProgressDecision,
+    ProgressEvent,
+};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -1542,6 +1545,7 @@ struct VariableLengthIo {
     domain: AuthorityDomain,
     source: AssetPath,
     bytes: Arc<[u8]>,
+    shared: bool,
     length: Option<AssetLength>,
     max_chunk: usize,
     backend_limit: Option<u64>,
@@ -1555,6 +1559,7 @@ impl VariableLengthIo {
             domain: AuthorityDomain::new(),
             source,
             bytes: Arc::from(bytes),
+            shared: false,
             length,
             max_chunk: usize::MAX,
             backend_limit: None,
@@ -1575,19 +1580,27 @@ impl AssetIo for VariableLengthIo {
     }
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
-        assert_eq!(path, &self.source);
-        let opened = OpenedAsset::new(
-            self.domain.clone(),
-            self.source.clone(),
-            RecordingReader {
-                bytes: Arc::clone(&self.bytes),
-                offset: 0,
-                max_chunk: self.max_chunk,
-                requests: Arc::clone(&self.requests),
-                observed: Arc::clone(&self.observed),
-            },
-            self.length,
-        );
+        let opened = if self.shared {
+            OpenedAsset::from_shared_bytes(
+                self.domain.clone(),
+                self.source.clone(),
+                Arc::clone(&self.bytes),
+            )?
+        } else {
+            assert_eq!(path, &self.source);
+            OpenedAsset::new(
+                self.domain.clone(),
+                self.source.clone(),
+                RecordingReader {
+                    bytes: Arc::clone(&self.bytes),
+                    offset: 0,
+                    max_chunk: self.max_chunk,
+                    requests: Arc::clone(&self.requests),
+                    observed: Arc::clone(&self.observed),
+                },
+                self.length,
+            )
+        };
         Ok(match self.backend_limit {
             Some(limit) => opened.with_backend_hard_limit(limit),
             None => opened,
@@ -1690,6 +1703,168 @@ fn primary_is_opened_once_and_probe_and_parser_share_the_first_snapshot() {
         &[b"first".to_vec(), b"first".to_vec()]
     );
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
+}
+
+#[test]
+fn shared_primary_preserves_backing_progress_and_invocation_lifetimes() {
+    let source = AssetPath::new("asset.shared").unwrap();
+    let bytes: Arc<[u8]> = Arc::from(&b"shared primary"[..]);
+    let length = bytes.len() as u64;
+    let memory = MemoryAssetIo::new();
+    memory
+        .try_insert(source.clone(), Arc::clone(&bytes))
+        .unwrap();
+    let immutable =
+        ImmutableMemoryAssetIo::try_from_entries(vec![(source.clone(), Arc::clone(&bytes))])
+            .unwrap();
+    let mut external = VariableLengthIo::new(source.clone(), b"", None);
+    external.bytes = Arc::clone(&bytes);
+    external.shared = true;
+    for io in [&memory as &dyn AssetIo, &immutable, &external] {
+        for expected in [
+            None,
+            Some(ControlCause::Cancelled {
+                origin: CancellationOrigin::Observer,
+            }),
+            Some(ControlCause::ObserverPanicked),
+        ] {
+            let importer = RecordingImporter::plain("dev.baozi.test.shared", "shared");
+            let addresses = Arc::clone(&importer.primary_addresses);
+            let mut limits = ResourceLimits::default();
+            limits.max_primary_asset_bytes = length;
+            limits.max_total_asset_bytes = length;
+            let request = request_for_with_limits(importer, limits);
+            let baseline = Arc::strong_count(&bytes);
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let observed = Arc::clone(&events);
+            let panic_observer = expected == Some(ControlCause::ObserverPanicked);
+            let cancel = expected.is_some();
+            let control = ImportOperationControl::default().with_progress_observer(
+                move |event: ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+                    if event.phase() != ImportProgressPhase::AcquirePrimary {
+                        return ProgressDecision::Continue;
+                    }
+                    observed
+                        .lock()
+                        .unwrap()
+                        .push((event.unit(), event.completed(), event.total()));
+                    if panic_observer {
+                        panic!("shared primary observer panic");
+                    }
+                    if cancel {
+                        ProgressDecision::Cancel
+                    } else {
+                        ProgressDecision::Continue
+                    }
+                },
+            );
+            let result = read_asset(&request, io, source.clone(), control);
+            assert_eq!(Arc::strong_count(&bytes), baseline);
+            assert_eq!(
+                *events.lock().unwrap(),
+                [(ImportProgressUnit::Bytes, length, Some(length))]
+            );
+            let expected_visits = if let Some(expected) = expected {
+                let failure = result.unwrap_err();
+                assert!(matches!(failure.cause(), ImportCause::Scope(abort)
+                    if matches!(abort.cause(), ScopeAbortCause::Control(cause) if *cause == expected)));
+                assert_eq!(
+                    failure.last_completed().phase(),
+                    ImportPhase::SessionCreated
+                );
+                assert!(addresses.lock().unwrap().is_empty());
+                2
+            } else {
+                result.unwrap();
+                4
+            };
+            let report = read_asset(
+                &request.clone(),
+                io,
+                source.clone(),
+                ImportOperationControl::default(),
+            )
+            .expect("a cloned plan starts a fresh invocation");
+            assert_eq!(Arc::strong_count(&bytes), baseline);
+            assert_eq!(
+                *addresses.lock().unwrap(),
+                vec![bytes.as_ptr() as usize; expected_visits]
+            );
+            assert_eq!(report.resources().acquired()[0].byte_length(), length);
+        }
+    }
+}
+
+#[test]
+fn shared_primary_rejects_logical_and_backend_byte_limits_before_detection() {
+    for (primary_limit, total_limit, backend_limit) in
+        [(4, 64, None), (64, 4, None), (64, 64, Some(4))]
+    {
+        let source = AssetPath::new("asset.shared-limit").unwrap();
+        let mut io = VariableLengthIo::new(source.clone(), b"abcde", None);
+        io.shared = true;
+        io.backend_limit = backend_limit;
+        let baseline = Arc::strong_count(&io.bytes);
+        let importer = RecordingImporter::plain("dev.baozi.test.shared-limit", "shared-limit");
+        let addresses = Arc::clone(&importer.primary_addresses);
+        let mut limits = ResourceLimits::default();
+        limits.max_primary_asset_bytes = primary_limit;
+        limits.max_total_asset_bytes = total_limit;
+        let request = request_for_with_limits(importer, limits);
+        let failure =
+            read_asset(&request, &io, source, ImportOperationControl::default()).unwrap_err();
+        let ImportCause::Scope(abort) = failure.cause() else {
+            panic!("expected byte admission failure")
+        };
+        if backend_limit.is_some() {
+            assert!(matches!(
+                abort.cause(),
+                ScopeAbortCause::ResourceLimit {
+                    resource: "asset-bytes",
+                    limit: 4
+                }
+            ));
+        } else {
+            let expected = if primary_limit == 4 {
+                ImportDimension::PrimaryBytes
+            } else {
+                ImportDimension::TotalAssetBytes
+            };
+            assert!(
+                matches!(abort.cause(), ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                dimension, value: 5, limit: 4, ..
+            }) if *dimension == expected)
+            );
+        }
+        assert!(addresses.lock().unwrap().is_empty());
+        assert!(io.requests.lock().unwrap().is_empty());
+        assert_eq!(Arc::strong_count(&io.bytes), baseline);
+    }
+}
+
+#[test]
+fn shared_primary_wrong_opened_identity_is_rejected_by_the_host() {
+    let source = AssetPath::new("asset.shared-identity").unwrap();
+    let mut io = VariableLengthIo::new(
+        AssetPath::new("other.shared-identity").unwrap(),
+        b"primary",
+        None,
+    );
+    io.shared = true;
+    let baseline = Arc::strong_count(&io.bytes);
+    let importer = RecordingImporter::plain("dev.baozi.test.shared-identity", "shared-identity");
+    let addresses = Arc::clone(&importer.primary_addresses);
+    let request = request_for(importer);
+    let failure = read_asset(&request, &io, source, ImportOperationControl::default()).unwrap_err();
+    assert!(matches!(
+        failure.cause(),
+        ImportCause::TrustedExtension {
+            boundary: TrustedExtensionBoundary::AssetIo,
+            code: "primary-open-identity-mismatch",
+        }
+    ));
+    assert!(addresses.lock().unwrap().is_empty());
+    assert_eq!(Arc::strong_count(&io.bytes), baseline);
 }
 
 #[test]
@@ -2013,7 +2188,7 @@ fn direct_bytes_rejects_logical_byte_limits_before_input_work() {
 }
 
 #[test]
-fn direct_bytes_above_live_budget_reaches_a_bounded_parser_without_publishing() {
+fn direct_and_shared_primary_above_live_budget_reach_a_bounded_parser_without_publishing() {
     let input = vec![0x5a; 256 * 1024];
     let input_length = input.len() as u64;
     let visits = Arc::new(AtomicUsize::new(0));
@@ -2024,6 +2199,9 @@ fn direct_bytes_above_live_budget_reaches_a_bounded_parser_without_publishing() 
     limits.max_total_asset_bytes = input_length;
     limits.max_live_bytes = 128 * 1024;
     let request = request_for_with_limits(importer, limits);
+    let source = AssetPath::new("asset.lifecycle-failure").unwrap();
+    let mut io = VariableLengthIo::new(source.clone(), &input, None);
+    io.shared = true;
 
     let failure = read_bytes(
         &request,
@@ -2050,6 +2228,18 @@ fn direct_bytes_above_live_budget_reaches_a_bounded_parser_without_publishing() 
         failure.last_completed().phase(),
         ImportPhase::SelectionCompleted
     );
+    assert!(failure.resource_usage().peak_live_bytes() < input_length);
+
+    let failure = read_asset(
+        &request.clone(),
+        &io,
+        source,
+        ImportOperationControl::default(),
+    )
+    .expect_err("shared primary acquisition must fit without a payload allocation");
+    assert!(matches!(failure.cause(), ImportCause::Format(envelope)
+        if envelope.code() == "test.lifecycle_failure"));
+    assert_eq!(visits.load(Ordering::Acquire), 2);
     assert!(failure.resource_usage().peak_live_bytes() < input_length);
 }
 

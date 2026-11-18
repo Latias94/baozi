@@ -1,4 +1,7 @@
-use crate::{AssetOpenError, AssetPath, AssetReadContractViolation, AssetReadError};
+use crate::{
+    AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetPath, AssetReadContractViolation,
+    AssetReadError,
+};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -93,11 +96,16 @@ enum AssetReadState {
     ContractFailed(AssetReadError),
 }
 
-/// An already-open resource whose reader remains bound to the authorized object.
+enum AssetBackend {
+    Reader(Box<dyn AssetReader>),
+    SharedBytes(Arc<[u8]>),
+}
+
+/// An already-open resource whose backing remains bound to the authorized object.
 pub struct OpenedAsset {
     domain: AuthorityDomain,
     path: AssetPath,
-    reader: Box<dyn AssetReader>,
+    backend: AssetBackend,
     length: Option<AssetLength>,
     backend_hard_limit: Option<u64>,
     bytes_read: u64,
@@ -119,12 +127,42 @@ impl OpenedAsset {
         Self {
             domain,
             path,
-            reader: Box::new(reader),
+            backend: AssetBackend::Reader(Box::new(reader)),
             length,
             backend_hard_limit: None,
             bytes_read: 0,
             read_state: AssetReadState::Active,
         }
+    }
+
+    /// Binds an authorized identity to an existing immutable shared allocation.
+    ///
+    /// The authority domain and normalized path must match the producing `AssetIo`
+    /// operation, as with [`Self::new`]. The exact length is derived from the actual
+    /// bytes. Retaining this backing does not allocate or copy its payload.
+    ///
+    /// Returns a capacity error at [`AssetOpenStage::InspectObject`] if the byte
+    /// length cannot be represented by `u64`.
+    pub fn from_shared_bytes(
+        domain: AuthorityDomain,
+        path: AssetPath,
+        bytes: Arc<[u8]>,
+    ) -> Result<Self, AssetOpenError> {
+        let length = u64::try_from(bytes.len()).map_err(|_| {
+            AssetOpenError::new(
+                AssetOpenStage::InspectObject,
+                AssetOpenErrorKind::CapacityExceeded,
+            )
+        })?;
+        Ok(Self {
+            domain,
+            path,
+            backend: AssetBackend::SharedBytes(bytes),
+            length: Some(AssetLength::Exact(length)),
+            backend_hard_limit: None,
+            bytes_read: 0,
+            read_state: AssetReadState::Active,
+        })
     }
 
     /// Adds a backend-owned upper bound that the import layer must intersect
@@ -159,6 +197,18 @@ impl OpenedAsset {
         self.bytes_read
     }
 
+    /// Returns the complete shared backing only while the asset is active and unread.
+    ///
+    /// Empty-buffer reads preserve this capability. Reading any bytes, reaching EOF,
+    /// or failing the read contract makes it unavailable. Reader-backed assets
+    /// never expose shared backing.
+    pub fn shared_bytes(&self) -> Option<&Arc<[u8]>> {
+        match (&self.backend, &self.read_state, self.bytes_read) {
+            (AssetBackend::SharedBytes(bytes), AssetReadState::Active, 0) => Some(bytes),
+            _ => None,
+        }
+    }
+
     pub fn read_chunk(&mut self, buffer: &mut [u8]) -> Result<usize, AssetReadError> {
         // Match `Read` semantics without confusing an empty request with EOF or
         // an exact-length mismatch.
@@ -171,7 +221,16 @@ impl OpenedAsset {
             AssetReadState::ContractFailed(error) => return Err(error.clone()),
         }
 
-        let count = self.reader.read_chunk(buffer)?;
+        let count = match &mut self.backend {
+            AssetBackend::Reader(reader) => reader.read_chunk(buffer)?,
+            AssetBackend::SharedBytes(bytes) => {
+                let offset = usize::try_from(self.bytes_read).expect("shared offset fits usize");
+                let remaining = &bytes[offset..];
+                let count = buffer.len().min(remaining.len());
+                buffer[..count].copy_from_slice(&remaining[..count]);
+                count
+            }
+        };
         if count > buffer.len() {
             return Err(self.latch_contract_violation(
                 AssetReadContractViolation::CountExceedsBuffer {
@@ -425,6 +484,92 @@ mod tests {
     }
 
     #[test]
+    fn shared_bytes_preserve_allocation_identity_until_consumed() {
+        let bytes = Arc::<[u8]>::from(&b"data"[..]);
+        let domain = AuthorityDomain::new();
+        let path = AssetPath::new("model.bin").expect("valid path");
+        assert_eq!(Arc::strong_count(&bytes), 1);
+
+        let mut asset =
+            OpenedAsset::from_shared_bytes(domain.clone(), path.clone(), Arc::clone(&bytes))
+                .expect("shared asset")
+                .with_backend_hard_limit(8);
+
+        assert!(asset.matches_identity(&domain, &path));
+        assert!(!asset.matches_identity(&AuthorityDomain::new(), &path));
+        assert!(!asset.matches_identity(&domain, &AssetPath::new("other.bin").unwrap()));
+        assert_eq!(asset.length(), Some(AssetLength::Exact(4)));
+        assert_eq!(asset.backend_hard_limit(), Some(8));
+        assert_eq!(asset.bytes_read(), 0);
+        assert!(Arc::ptr_eq(asset.shared_bytes().unwrap(), &bytes));
+        assert_eq!(Arc::strong_count(&bytes), 2);
+
+        assert_eq!(asset.read_chunk(&mut []).expect("empty read"), 0);
+        assert_eq!(asset.bytes_read(), 0);
+        assert!(Arc::ptr_eq(asset.shared_bytes().unwrap(), &bytes));
+        assert_eq!(Arc::strong_count(&bytes), 2);
+
+        let retained = Arc::clone(asset.shared_bytes().unwrap());
+        assert_eq!(Arc::strong_count(&bytes), 3);
+        let mut chunk = [0_u8; 3];
+        assert_eq!(asset.read_chunk(&mut chunk).expect("partial read"), 3);
+        assert_eq!(&chunk, b"dat");
+        assert_eq!(asset.bytes_read(), 3);
+        assert!(asset.shared_bytes().is_none());
+        assert_eq!(asset.read_chunk(&mut []).expect("empty read"), 0);
+        assert_eq!(asset.bytes_read(), 3);
+        assert!(asset.shared_bytes().is_none());
+
+        assert_eq!(asset.read_chunk(&mut chunk).expect("remaining byte"), 1);
+        assert_eq!(chunk[0], b'a');
+        assert_eq!(asset.bytes_read(), 4);
+        assert!(asset.shared_bytes().is_none());
+        assert_eq!(asset.read_chunk(&mut chunk).expect("exact eof"), 0);
+        assert_eq!(asset.read_chunk(&mut []).expect("empty read after eof"), 0);
+        assert_eq!(asset.read_chunk(&mut chunk).expect("latched eof"), 0);
+        assert_eq!(asset.bytes_read(), 4);
+        assert!(asset.shared_bytes().is_none());
+        assert_eq!(Arc::strong_count(&bytes), 3);
+
+        drop(asset);
+        assert!(Arc::ptr_eq(&retained, &bytes));
+        assert_eq!(retained.as_ref(), b"data");
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        drop(retained);
+        assert_eq!(Arc::strong_count(&bytes), 1);
+    }
+
+    #[test]
+    fn empty_shared_bytes_remain_available_until_a_nonempty_read_observes_eof() {
+        let bytes = Arc::<[u8]>::from(&b""[..]);
+        let mut asset = OpenedAsset::from_shared_bytes(
+            AuthorityDomain::new(),
+            AssetPath::new("empty.bin").expect("valid path"),
+            Arc::clone(&bytes),
+        )
+        .expect("empty shared asset");
+        let mut chunk = [7_u8; 1];
+
+        assert_eq!(asset.length(), Some(AssetLength::Exact(0)));
+        assert!(Arc::ptr_eq(asset.shared_bytes().unwrap(), &bytes));
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        assert_eq!(asset.read_chunk(&mut []).expect("empty request"), 0);
+        assert!(Arc::ptr_eq(asset.shared_bytes().unwrap(), &bytes));
+        assert_eq!(asset.bytes_read(), 0);
+
+        assert_eq!(asset.read_chunk(&mut chunk).expect("empty payload eof"), 0);
+        assert!(asset.shared_bytes().is_none());
+        assert_eq!(asset.bytes_read(), 0);
+        assert_eq!(asset.read_chunk(&mut []).expect("empty read after eof"), 0);
+        assert!(asset.shared_bytes().is_none());
+        assert_eq!(asset.read_chunk(&mut chunk).expect("latched eof"), 0);
+        assert_eq!(chunk, [7]);
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        drop(asset);
+        assert_eq!(Arc::strong_count(&bytes), 1);
+    }
+
+    #[test]
     fn exact_length_is_checked_at_both_overrun_and_eof_boundaries() {
         let mut exact = opened_with_length(b"data", Some(AssetLength::Exact(4)));
         let mut chunk = [0_u8; 8];
@@ -532,9 +677,17 @@ mod tests {
         let mut empty = [];
         let mut chunk = [0_u8; 4];
 
+        assert!(asset.shared_bytes().is_none());
         assert_eq!(asset.read_chunk(&mut empty).expect("empty read"), 0);
+        assert_eq!(asset.bytes_read(), 0);
+        assert!(asset.shared_bytes().is_none());
         assert_eq!(asset.read_chunk(&mut chunk).expect("payload"), 4);
+        assert_eq!(&chunk, b"data");
+        assert_eq!(asset.bytes_read(), 4);
+        assert!(asset.shared_bytes().is_none());
         assert_eq!(asset.read_chunk(&mut chunk).expect("verified eof"), 0);
+        assert_eq!(asset.bytes_read(), 4);
+        assert!(asset.shared_bytes().is_none());
     }
 
     #[test]

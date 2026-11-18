@@ -46,7 +46,23 @@ for Baozi's unpublished contracts. The user's separate, ongoing library review
 remains independently owned; its draft findings require reconciliation rather
 than automatic implementation.
 
-**Current complete qualification — shared acquisition corrections, 2026-11-18**
+**Current complete qualification — opened shared primary, 2026-11-18**
+
+The common opened-object capability now retains the actual immutable primary
+Arc for both memory providers and third parties. Reader/dependency acquisition
+and detached Scene output keep their existing owners. Two reversed real
+sidecar-bundle rounds remove 128/262,144 bytes of actual primary capacity,
+without a latency difference beyond both IQRs. Current workspace passes
+2,956/six existing skips, 29 doctests, strict checks, public consumers and fuzz.
+Ten actual archives match 613 Rust members and ten READMEs; twelve feature
+configurations, independent-format eight and glTF eight/one ignore pass.
+The ordinary `09fd37cf` executable passes every original full110 oracle in
+both rounds: 59/57 paths are faster, 67/69 are within 1.2x and nine exceed
+3x in each round, with eight repeating. All five whole-child RSS cases pass.
+The principal first-call gap, U9 and original goal remain open.
+[Implementation, absolute values and limits](../reviews/2026-11-18-opened-shared-primary.md)
+
+**Previous complete qualification — shared acquisition corrections, 2026-11-18**
 
 Runtime `ab1927b8` qualifies the three shared IO corrections below. Workspace
 2,949/six existing skips, 29 doctests, strict workspace checks, public

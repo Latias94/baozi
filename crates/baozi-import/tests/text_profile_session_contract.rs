@@ -486,6 +486,7 @@ struct BackendCappedIo {
     domain: AuthorityDomain,
     source: AssetPath,
     bytes: Arc<[u8]>,
+    shared: bool,
     length: Option<AssetLength>,
     hard_limit: u64,
     reader_calls: Arc<AtomicUsize>,
@@ -503,17 +504,25 @@ impl AssetIo for BackendCappedIo {
 
     fn open(&self, path: &AssetPath) -> Result<OpenedAsset, AssetOpenError> {
         assert_eq!(path, &self.source);
-        Ok(OpenedAsset::new(
-            self.domain.clone(),
-            self.source.clone(),
-            CountingReader {
-                bytes: Arc::clone(&self.bytes),
-                offset: 0,
-                calls: Arc::clone(&self.reader_calls),
-            },
-            self.length,
-        )
-        .with_backend_hard_limit(self.hard_limit))
+        let opened = if self.shared {
+            OpenedAsset::from_shared_bytes(
+                self.domain.clone(),
+                self.source.clone(),
+                Arc::clone(&self.bytes),
+            )?
+        } else {
+            OpenedAsset::new(
+                self.domain.clone(),
+                self.source.clone(),
+                CountingReader {
+                    bytes: Arc::clone(&self.bytes),
+                    offset: 0,
+                    calls: Arc::clone(&self.reader_calls),
+                },
+                self.length,
+            )
+        };
+        Ok(opened.with_backend_hard_limit(self.hard_limit))
     }
 }
 
@@ -548,6 +557,7 @@ fn successful_primary_bind_freezes_backend_hard_cap_into_parse_scope_limits() {
         domain: AuthorityDomain::new(),
         source: source.clone(),
         bytes: Arc::from(SOURCE_BYTES),
+        shared: false,
         length: Some(AssetLength::Exact(SOURCE_BYTES.len() as u64)),
         hard_limit: BACKEND_HARD_CAP,
         reader_calls: Arc::clone(&reader_calls),
@@ -597,6 +607,7 @@ fn lower_backend_hard_cap_wins_on_primary_open_before_read_or_parse() {
         domain: AuthorityDomain::new(),
         source: source.clone(),
         bytes: Arc::from(SOURCE_BYTES),
+        shared: false,
         length: Some(AssetLength::Exact(SOURCE_BYTES.len() as u64)),
         hard_limit: 5,
         reader_calls: Arc::clone(&reader_calls),
@@ -632,10 +643,11 @@ fn selected_raw_cap_uses_verified_bytes_instead_of_unused_read_allowance() {
     const PROFILE_CAP: u64 = 1024;
     const REQUEST_CAP: u64 = 64 * 1024;
     for byte_count in [32, 1024, 1025] {
-        for length in [
-            Some(AssetLength::Exact(byte_count)),
-            Some(AssetLength::Hint(byte_count)),
-            None,
+        for (length, shared) in [
+            (Some(AssetLength::Exact(byte_count)), false),
+            (Some(AssetLength::Hint(byte_count)), false),
+            (None, false),
+            (Some(AssetLength::Exact(byte_count)), true),
         ] {
             let profile = text_profile([PROFILE_CAP, 4096, 4096, 4096, 4096], false);
             let (importer, parse_calls, captured_limits) = ContractImporter::new(
@@ -656,6 +668,7 @@ fn selected_raw_cap_uses_verified_bytes_instead_of_unused_read_allowance() {
                 domain: AuthorityDomain::new(),
                 source: source.clone(),
                 bytes: Arc::from(vec![b'a'; byte_count as usize]),
+                shared,
                 length,
                 hard_limit: REQUEST_CAP,
                 reader_calls: Arc::clone(&reader_calls),
@@ -665,7 +678,7 @@ fn selected_raw_cap_uses_verified_bytes_instead_of_unused_read_allowance() {
                 source,
                 ImportOperationControl::default(),
             ));
-            assert!(reader_calls.load(Ordering::Acquire) > 0);
+            assert_eq!(reader_calls.load(Ordering::Acquire) == 0, shared);
             assert_eq!(request.limits().max_primary_asset_bytes, REQUEST_CAP);
             if byte_count <= PROFILE_CAP {
                 let report = result.unwrap_or_else(|failure| {

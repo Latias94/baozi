@@ -1,8 +1,7 @@
 use crate::{
-    AssetIo, AssetLength, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError,
-    AssetPath, AuthorityDomain, ImmutableMemoryAssetBuildError, OpenedAsset,
+    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError, AssetPath,
+    AuthorityDomain, ImmutableMemoryAssetBuildError, OpenedAsset,
 };
-use std::io::Cursor;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -61,19 +60,14 @@ impl AssetIo for ImmutableMemoryAssetIo {
             .binary_search_by(|(candidate, _)| candidate.cmp(path))
             .map_err(|_| AssetOpenError::new(AssetOpenStage::Open, AssetOpenErrorKind::NotFound))?;
         let bytes = Arc::clone(&self.assets[index].1);
-        let exact_length = u64::try_from(bytes.len()).ok().map(AssetLength::Exact);
-        Ok(OpenedAsset::new(
-            self.domain.clone(),
-            retained_path,
-            Cursor::new(bytes),
-            exact_length,
-        ))
+        OpenedAsset::from_shared_bytes(self.domain.clone(), retained_path, bytes)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AssetLength;
 
     fn asset(path: &str, bytes: &'static [u8]) -> ImmutableMemoryAssetEntry {
         (
@@ -86,14 +80,16 @@ mod tests {
     fn open_work_bound_covers_empty_and_frozen_namespaces_without_changing_reads() {
         let path = AssetPath::new("shared/prefix/target.bin").unwrap();
         let missing = AssetPath::new("shared/prefix/missing.bin").unwrap();
+        let payload = Arc::<[u8]>::from(&b"target"[..]);
         let empty = ImmutableMemoryAssetIo::try_from_entries(Vec::new()).unwrap();
         let io = ImmutableMemoryAssetIo::try_from_entries(vec![
             asset("shared/prefix/first.bin", b"first"),
-            asset("shared/prefix/target.bin", b"target"),
+            (path.clone(), Arc::clone(&payload)),
             asset("shared/prefix/z.bin", b"last"),
         ])
         .unwrap();
         let mutable = crate::MemoryAssetIo::new();
+        assert_eq!(Arc::strong_count(&payload), 2);
 
         for requested in [&path, &missing] {
             let empty_weight = empty
@@ -113,10 +109,17 @@ mod tests {
         }
 
         let mut opened = io.open(&path).expect("query preserves the payload");
+        assert!(opened.matches_identity(&io.authority_domain(), &path));
+        assert_eq!(opened.length(), Some(AssetLength::Exact(6)));
+        assert!(Arc::ptr_eq(opened.shared_bytes().unwrap(), &payload));
+        assert_eq!(Arc::strong_count(&payload), 3);
         let mut bytes = [0_u8; 8];
         assert_eq!(opened.read_chunk(&mut bytes).unwrap(), 6);
         assert_eq!(&bytes[..6], b"target");
         assert_eq!(opened.read_chunk(&mut bytes).unwrap(), 0);
+        assert!(opened.shared_bytes().is_none());
+        drop(opened);
+        assert_eq!(Arc::strong_count(&payload), 2);
         assert_eq!(
             io.open(&missing).unwrap_err().kind(),
             AssetOpenErrorKind::NotFound
@@ -125,30 +128,37 @@ mod tests {
 
     #[test]
     fn immutable_namespace_is_order_independent_and_shared_by_clones() {
+        let first_payload = Arc::<[u8]>::from(&b"first"[..]);
+        let last_payload = Arc::<[u8]>::from(&b"last"[..]);
         let first = ImmutableMemoryAssetIo::try_from_entries(vec![
-            asset("z.bin", b"last"),
-            asset("a.bin", b"first"),
+            (AssetPath::new("z.bin").unwrap(), Arc::clone(&last_payload)),
+            (AssetPath::new("a.bin").unwrap(), Arc::clone(&first_payload)),
         ])
         .expect("unique namespace");
         let second = ImmutableMemoryAssetIo::try_from_entries(vec![
-            asset("a.bin", b"first"),
-            asset("z.bin", b"last"),
+            (AssetPath::new("a.bin").unwrap(), Arc::clone(&first_payload)),
+            (AssetPath::new("z.bin").unwrap(), Arc::clone(&last_payload)),
         ])
         .expect("unique namespace");
         let cloned = first.clone();
 
         assert_eq!(first.authority_domain(), cloned.authority_domain());
         assert_ne!(first.authority_domain(), second.authority_domain());
+        assert_eq!(Arc::strong_count(&first_payload), 3);
+        assert_eq!(Arc::strong_count(&last_payload), 3);
         for io in [&first, &second, &cloned] {
-            for (path, expected) in [
-                ("a.bin", b"first".as_slice()),
-                ("z.bin", b"last".as_slice()),
-            ] {
+            for (path, expected) in [("a.bin", &first_payload), ("z.bin", &last_payload)] {
                 let mut opened = io.open(&AssetPath::new(path).unwrap()).unwrap();
+                assert!(Arc::ptr_eq(opened.shared_bytes().unwrap(), expected));
+                assert_eq!(Arc::strong_count(expected), 4);
                 let mut bytes = [0; 5];
                 let count = opened.read_chunk(&mut bytes).unwrap();
-                assert_eq!(&bytes[..count], expected);
+                assert_eq!(&bytes[..count], expected.as_ref());
+                assert!(opened.shared_bytes().is_none());
                 assert_eq!(opened.read_chunk(&mut bytes).unwrap(), 0);
+                assert!(opened.shared_bytes().is_none());
+                drop(opened);
+                assert_eq!(Arc::strong_count(expected), 3);
             }
         }
         assert_eq!(
@@ -158,6 +168,11 @@ mod tests {
                 .kind(),
             AssetOpenErrorKind::NotFound
         );
+        drop(first);
+        drop(cloned);
+        drop(second);
+        assert_eq!(Arc::strong_count(&first_payload), 1);
+        assert_eq!(Arc::strong_count(&last_payload), 1);
     }
 
     #[test]

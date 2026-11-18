@@ -4,6 +4,7 @@
 )]
 
 use std::error::Error;
+use std::sync::Arc;
 
 use baozi_core::{AttributeData, SceneSnapshot, SceneSnapshotLimits};
 use baozi_import::authoring::{
@@ -24,13 +25,14 @@ use baozi_import::authoring::{
 use baozi_import::{
     CapabilityStatus, CauseOwner, CompiledOptions, DetectionOutcome, DetectionResult,
     DetectionScope, Format, FormatCapability, FormatDescriptor, FormatEncoding, ImportCause,
-    ImportConfigOverlay, ImportOperationControl, ImportReport, ImportRequest, ImportRequestLayer,
-    ImportResult, NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext,
-    ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
-    RegistryBuilder, ResourceLimitsOverlay, SceneValidationDomain, SceneValidationError,
-    SceneValidationLimit,
+    ImportConfigOverlay, ImportOperationControl, ImportPlan, ImportProgressPhase,
+    ImportProgressUnit, ImportReport, ImportRequest, ImportRequestLayer, ImportResult,
+    NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext, ParseResult,
+    ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope, RegistryBuilder,
+    ResourceLimitsOverlay, SceneValidationDomain, SceneValidationError, SceneValidationLimit,
 };
-use baozi_io::AssetPath;
+use baozi_io::{AssetIo, AssetPath, ImmutableMemoryAssetIo, MemoryAssetIo};
+use baozi_operation::{ProgressDecision, ProgressEvent};
 
 const FORMAT: &str = "dev.baozi.test.static-scene";
 const PATH: &str = "models/triangle.static";
@@ -386,16 +388,11 @@ impl Format for CustomImporter {
     }
 }
 
-fn import_with(
-    input: Input,
-    path: &str,
-    bytes: &[u8],
-    limits: ResourceLimitsOverlay,
-) -> ImportResult<ImportReport> {
+fn request_for(input: Input, limits: ResourceLimitsOverlay) -> ImportPlan {
     let mut builder = RegistryBuilder::new();
     builder.register(CustomImporter { input }).unwrap();
     let registry = builder.freeze(RegistryBuildLimits::default()).unwrap();
-    let request = registry
+    registry
         .plan(
             &ImportRequest::from_layers(
                 ImportRequestLayer::default(),
@@ -405,8 +402,16 @@ fn import_with(
             ),
             OptionCompileLimits::default(),
         )
-        .unwrap();
-    request.read_bytes(
+        .unwrap()
+}
+
+fn import_with(
+    input: Input,
+    path: &str,
+    bytes: &[u8],
+    limits: ResourceLimitsOverlay,
+) -> ImportResult<ImportReport> {
+    request_for(input, limits).read_bytes(
         AssetPath::new(path).unwrap(),
         bytes,
         ImportOperationControl::default(),
@@ -641,6 +646,63 @@ fn primary_document_resource_references_use_the_session_snapshot() {
             .unwrap()
             .is_none()
     );
+
+    for immutable in [false, true] {
+        let bytes: Arc<[u8]> = Arc::from(SOURCE);
+        let weak = Arc::downgrade(&bytes);
+        let source = AssetPath::new(PATH).unwrap();
+        let io: Box<dyn AssetIo> = if immutable {
+            Box::new(
+                ImmutableMemoryAssetIo::try_from_entries(vec![(
+                    source.clone(),
+                    Arc::clone(&bytes),
+                )])
+                .unwrap(),
+            )
+        } else {
+            let memory = MemoryAssetIo::new();
+            memory
+                .try_insert(source.clone(), Arc::clone(&bytes))
+                .unwrap();
+            Box::new(memory)
+        };
+        let request = request_for(Input::PrimaryImage, ResourceLimitsOverlay::default());
+        let report = request
+            .read_asset(
+                io.as_ref(),
+                source.clone(),
+                ImportOperationControl::default(),
+            )
+            .unwrap();
+        let control = ImportOperationControl::default().with_progress_observer(
+            |event: ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+                if event.phase() == ImportProgressPhase::Finalize {
+                    ProgressDecision::Cancel
+                } else {
+                    ProgressDecision::Continue
+                }
+            },
+        );
+        let failure = request
+            .clone()
+            .read_asset(io.as_ref(), source, control)
+            .expect_err("publication cancellation must release the primary backing")
+            .into_operation_failure()
+            .unwrap();
+        drop(io);
+        drop(bytes);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(
+            report.scene().images().next().unwrap().encoded_bytes(),
+            SOURCE
+        );
+        assert_eq!(report.scene().profile_resource_count(), 1);
+        assert_eq!(report.resources().primary().index(), 0);
+        assert_eq!(
+            failure.last_completed().phase(),
+            baozi_import::ImportPhase::Validated
+        );
+    }
 }
 
 #[test]

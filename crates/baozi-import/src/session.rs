@@ -23,7 +23,8 @@ use crate::registry::{ParseInvocationError, RegistryEntry};
 use crate::request::ImportPlan;
 use crate::resource_graph::{PendingImportResources, ResourceGraph};
 use crate::scope::{
-    FailureEvidenceStorage, ParseContext, ParseContextParts, ParseFailureKind, read_opened_asset,
+    FailureEvidenceStorage, ParseContext, ParseContextParts, ParseFailureKind,
+    acquire_primary_snapshot,
 };
 use crate::source_scope::PendingSourceScopeRecord;
 use crate::store::ImportParserOutcome;
@@ -333,11 +334,9 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         let snapshot = self
             .store
             .with_root_execution(|exec| {
-                read_opened_asset(
+                acquire_primary_snapshot(
                     exec,
                     opened,
-                    ImportProgressPhase::AcquirePrimary,
-                    ImportDimension::PrimaryBytes,
                     self.request.limits().max_primary_asset_bytes,
                     self.request.limits().max_total_asset_bytes,
                 )
@@ -350,7 +349,7 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
                     .as_mut()
                     .expect("session is active")
                     .get_mut()
-                    .bind_primary(exec, &self.data.source, snapshot.len())
+                    .bind_primary(exec, &self.data.source, snapshot.bytes().len())
                     .map_err(|cause| cause.into_scope_cause())
             })
             .map_err(Self::scope_cause)?;

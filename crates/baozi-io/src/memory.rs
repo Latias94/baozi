@@ -1,8 +1,7 @@
 use crate::{
-    AssetIo, AssetLength, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError,
-    AssetPath, AuthorityDomain, MemoryAssetInsertError, OpenedAsset,
+    AssetIo, AssetOpenError, AssetOpenErrorKind, AssetOpenStage, AssetOpenWorkError, AssetPath,
+    AuthorityDomain, MemoryAssetInsertError, OpenedAsset,
 };
-use std::io::Cursor;
 use std::num::NonZeroU64;
 use std::sync::{Arc, RwLock};
 
@@ -88,13 +87,7 @@ impl AssetIo for MemoryAssetIo {
                 })?;
             Arc::clone(&assets[index].1)
         };
-        let exact_length = u64::try_from(bytes.len()).ok().map(AssetLength::Exact);
-        Ok(OpenedAsset::new(
-            self.domain.clone(),
-            retained_path,
-            Cursor::new(bytes),
-            exact_length,
-        ))
+        OpenedAsset::from_shared_bytes(self.domain.clone(), retained_path, bytes)
     }
 }
 
@@ -119,6 +112,7 @@ pub(crate) fn memory_open_work_bound(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AssetLength;
 
     fn read_all(mut asset: OpenedAsset) -> Vec<u8> {
         let mut output = Vec::new();
@@ -210,37 +204,71 @@ mod tests {
     #[test]
     fn opens_inserted_memory_asset_with_stable_authority() {
         let path = AssetPath::new("models/triangle.stl").expect("valid path");
+        let bytes = Arc::<[u8]>::from(&b"solid test"[..]);
         let io = MemoryAssetIo::new();
-        io.try_insert(path.clone(), Arc::from(&b"solid test"[..]))
+        io.try_insert(path.clone(), Arc::clone(&bytes))
             .expect("asset inserted");
         let cloned = io.clone();
+        assert_eq!(Arc::strong_count(&bytes), 2);
 
-        let opened = cloned.open(&path).expect("asset opens");
+        let mut opened = cloned.open(&path).expect("asset opens");
 
         assert_eq!(opened.length(), Some(AssetLength::Exact(10)));
         assert_eq!(opened.authority_domain(), &io.authority_domain());
-        assert_eq!(read_all(opened), b"solid test");
+        assert!(opened.matches_identity(&io.authority_domain(), &path));
+        assert!(Arc::ptr_eq(opened.shared_bytes().unwrap(), &bytes));
+        assert_eq!(Arc::strong_count(&bytes), 3);
+        let mut chunk = [0_u8; 10];
+        assert_eq!(opened.read_chunk(&mut chunk).unwrap(), 10);
+        assert_eq!(&chunk, b"solid test");
+        assert_eq!(opened.read_chunk(&mut chunk).unwrap(), 0);
+        assert!(opened.shared_bytes().is_none());
+
+        drop(opened);
+        assert_eq!(Arc::strong_count(&bytes), 2);
+        drop(cloned);
+        drop(io);
+        assert_eq!(Arc::strong_count(&bytes), 1);
     }
 
     #[test]
     fn clones_share_namespace_mutations_but_independent_namespaces_do_not_alias() {
         let path = AssetPath::new("mutable.bin").expect("valid path");
+        let original = Arc::<[u8]>::from(&b"first"[..]);
+        let replacement = Arc::<[u8]>::from(&b"second"[..]);
         let first = MemoryAssetIo::new();
         let observer = first.clone();
         first
-            .try_insert(path.clone(), Arc::from(&b"first"[..]))
+            .try_insert(path.clone(), Arc::clone(&original))
             .expect("asset inserted");
 
         let opened_before_update = observer.open(&path).expect("shared asset");
+        assert!(Arc::ptr_eq(
+            opened_before_update.shared_bytes().unwrap(),
+            &original
+        ));
+        assert_eq!(Arc::strong_count(&original), 3);
 
         first
-            .try_insert(path.clone(), Arc::from(&b"second"[..]))
+            .try_insert(path.clone(), Arc::clone(&replacement))
             .expect("asset replaced");
+        assert!(Arc::ptr_eq(
+            opened_before_update.shared_bytes().unwrap(),
+            &original
+        ));
+        assert_eq!(Arc::strong_count(&original), 2);
+        assert_eq!(Arc::strong_count(&replacement), 2);
+
+        let opened_after_update = observer.open(&path).expect("shared update");
+        assert!(Arc::ptr_eq(
+            opened_after_update.shared_bytes().unwrap(),
+            &replacement
+        ));
+        assert_eq!(Arc::strong_count(&replacement), 3);
         assert_eq!(read_all(opened_before_update), b"first");
-        assert_eq!(
-            read_all(observer.open(&path).expect("shared update")),
-            b"second"
-        );
+        assert_eq!(Arc::strong_count(&original), 1);
+        assert_eq!(read_all(opened_after_update), b"second");
+        assert_eq!(Arc::strong_count(&replacement), 2);
 
         let independent = MemoryAssetIo::new();
         assert_ne!(first.authority_domain(), independent.authority_domain());
