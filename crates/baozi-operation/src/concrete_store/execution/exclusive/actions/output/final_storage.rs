@@ -6,6 +6,35 @@ use std::alloc::Layout;
 use std::sync::atomic::AtomicUsize;
 use triomphe::{Arc, UniqueArc};
 
+/// One fallibly allocated field with exclusive mutation and no sharing operation.
+pub struct UniqueOutputStorage<T> {
+    value: UniqueArc<T>,
+}
+
+impl<T> UniqueOutputStorage<T> {
+    fn try_new(value: T) -> Result<Self, ()> {
+        #[cfg(test)]
+        if crate::retained::take_injected_final_owner_allocation_failure() {
+            return Err(());
+        }
+        UniqueArc::try_new(value)
+            .map(|value| Self { value })
+            .map_err(|_| ())
+    }
+}
+
+impl<T> AsRef<T> for UniqueOutputStorage<T> {
+    fn as_ref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T> AsMut<T> for UniqueOutputStorage<T> {
+    fn as_mut(&mut self) -> &mut T {
+        &mut self.value
+    }
+}
+
 /// An ordinary immutable physical field. Its pending root owns construction accounting.
 pub struct SharedOutputStorage<T> {
     value: Arc<T>,
@@ -239,6 +268,38 @@ impl<
             SharedOutputStorage::<T>::header_bytes().ok_or(StoreRuntimeError::AccountingOverflow);
         let value = self.build_common(capacities, semantic_bytes, header_bytes, prepare, build)?;
         SharedOutputStorage::try_new(value).map_err(|()| StoreRuntimeError::AllocationFailed.into())
+    }
+
+    pub fn build_unique<T, R: Copy, const N: usize>(
+        &mut self,
+        capacities: [CapacityPlan; N],
+        semantic_bytes: u64,
+        build: impl FnOnce(
+            &mut StoreOutputExecution<'op, O, PP, U, D>,
+        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
+    ) -> Result<UniqueOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
+        self.build_unique_prepared(
+            capacities,
+            semantic_bytes,
+            |_| Ok(()),
+            |(), execution| build(execution),
+        )
+    }
+
+    pub fn build_unique_prepared<Prepared, T, R: Copy, const N: usize>(
+        &mut self,
+        capacities: [CapacityPlan; N],
+        semantic_bytes: u64,
+        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
+        build: impl FnOnce(
+            Prepared,
+            &mut StoreOutputExecution<'op, O, PP, U, D>,
+        ) -> Result<(T, u64), StoreOutputStorageBuildError<R, D>>,
+    ) -> Result<UniqueOutputStorage<T>, StoreOutputStorageBuildError<R, D>> {
+        let header_bytes =
+            SharedOutputStorage::<T>::header_bytes().ok_or(StoreRuntimeError::AccountingOverflow);
+        let value = self.build_common(capacities, semantic_bytes, header_bytes, prepare, build)?;
+        UniqueOutputStorage::try_new(value).map_err(|()| StoreRuntimeError::AllocationFailed.into())
     }
 
     fn build_common<Prepared, T, R: Copy, const N: usize>(

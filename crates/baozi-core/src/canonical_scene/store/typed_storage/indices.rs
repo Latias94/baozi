@@ -2,7 +2,7 @@
 
 use std::ops::Deref;
 
-use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
+use baozi_operation::__retained_store_integration::authority::UniqueOutputStorage;
 use baozi_operation::CapacityPlan;
 
 #[cfg(test)]
@@ -18,7 +18,9 @@ use crate::canonical_scene::store::production::input::geometry::GeometryValueSou
 
 mod attributes;
 
-pub(in crate::canonical_scene::store) use attributes::{PrimitiveAttributes, StoredAttributeBlock};
+pub(in crate::canonical_scene::store) use attributes::{
+    AttributeBlockChanges, PrimitiveAttributes, StoredAttributeBlock,
+};
 
 /// The vertex domain was checked before this span was written. Pool values cannot be mutated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,13 +47,44 @@ impl Deref for PrimitiveIndices {
 /// Readers borrow the descriptor; writers must supply a qualified index span with its domain.
 pub(in crate::canonical_scene::store) struct StoredPrimitive {
     row: StoredPrimitiveView,
-    topology: Option<SharedOutputStorage<StoredTopologyPayload>>,
+    topology: Option<UniqueOutputStorage<StoredTopologyPayload>>,
     primary: StoredAttributeBlock,
-    secondary: Option<SharedOutputStorage<StoredAttributeBlock>>,
+    secondary: Option<UniqueOutputStorage<StoredAttributeBlock>>,
+}
+
+pub(in crate::canonical_scene::store) struct PrimitiveFieldChanges {
+    pub(in crate::canonical_scene::store) row: StoredPrimitiveView,
+    pub(in crate::canonical_scene::store) primary: Option<AttributeBlockChanges>,
+    pub(in crate::canonical_scene::store) secondary: Option<Vec<StoredAttribute>>,
+    pub(in crate::canonical_scene::store) topology:
+        Option<Option<UniqueOutputStorage<StoredTopologyPayload>>>,
+}
+
+impl PrimitiveFieldChanges {
+    pub(in crate::canonical_scene::store) fn attribute_count(
+        &self,
+        source: &StoredPrimitive,
+    ) -> usize {
+        self.primary
+            .as_ref()
+            .map_or(source.primary.attributes().len(), |block| {
+                block.attributes.len()
+            })
+            + self.secondary.as_ref().map_or_else(
+                || {
+                    source
+                        .secondary
+                        .as_ref()
+                        .map_or(0, |block| block.as_ref().attributes().len())
+                },
+                Vec::len,
+            )
+    }
 }
 
 /// Both optional topology streams belong to this primitive, independently of all attributes.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(in crate::canonical_scene::store) struct StoredTopologyPayload {
     pub(in crate::canonical_scene::store) values: GeometryU32Pool,
     pub(in crate::canonical_scene::store) indices: Option<PrimitiveIndices>,
@@ -59,11 +92,23 @@ pub(in crate::canonical_scene::store) struct StoredTopologyPayload {
 }
 
 impl StoredPrimitive {
+    #[cfg(test)]
+    pub(in crate::canonical_scene::store) fn into_parts(
+        self,
+    ) -> (
+        StoredPrimitiveView,
+        Option<UniqueOutputStorage<StoredTopologyPayload>>,
+        StoredAttributeBlock,
+        Option<UniqueOutputStorage<StoredAttributeBlock>>,
+    ) {
+        (self.row, self.topology, self.primary, self.secondary)
+    }
+
     pub(in crate::canonical_scene::store) fn new<E>(
         row: StoredPrimitiveView,
-        topology: Option<SharedOutputStorage<StoredTopologyPayload>>,
+        topology: Option<UniqueOutputStorage<StoredTopologyPayload>>,
         primary: StoredAttributeBlock,
-        secondary: Option<SharedOutputStorage<StoredAttributeBlock>>,
+        secondary: Option<UniqueOutputStorage<StoredAttributeBlock>>,
     ) -> BuildResult<Self, E> {
         if topology
             .as_ref()
@@ -86,7 +131,7 @@ impl StoredPrimitive {
 
     pub(in crate::canonical_scene::store) fn secondary(
         &self,
-    ) -> Option<&SharedOutputStorage<StoredAttributeBlock>> {
+    ) -> Option<&UniqueOutputStorage<StoredAttributeBlock>> {
         self.secondary.as_ref()
     }
 
@@ -130,10 +175,35 @@ impl StoredPrimitive {
         self.row
     }
 
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) fn topology_payload(
         &self,
-    ) -> Option<&SharedOutputStorage<StoredTopologyPayload>> {
+    ) -> Option<&UniqueOutputStorage<StoredTopologyPayload>> {
         self.topology.as_ref()
+    }
+
+    pub(super) fn swap_fields(&mut self, changes: &mut PrimitiveFieldChanges) {
+        let secondary = if changes.secondary.is_some() {
+            Some(
+                self.secondary
+                    .as_mut()
+                    .expect("a checked secondary delta retains its source block")
+                    .as_mut()
+                    .attributes_mut(),
+            )
+        } else {
+            None
+        };
+        std::mem::swap(&mut self.row, &mut changes.row);
+        if let Some(primary) = &mut changes.primary {
+            primary.swap(&mut self.primary);
+        }
+        if let (Some(values), Some(target)) = (&mut changes.secondary, secondary) {
+            std::mem::swap(values, target);
+        }
+        if let Some(topology) = &mut changes.topology {
+            std::mem::swap(topology, &mut self.topology);
+        }
     }
 
     pub(in crate::canonical_scene::store) fn indices(&self) -> Option<&[u32]> {
@@ -194,6 +264,7 @@ impl std::ops::DerefMut for StoredPrimitive {
 /// Only this primitive's polygon boundaries and sealed index spans use this pool.
 /// Later appends cannot change an already checked index span.
 #[derive(Debug)]
+#[cfg_attr(test, derive(Clone))]
 pub(in crate::canonical_scene::store) struct GeometryU32Pool {
     values: Vec<u32>,
 }

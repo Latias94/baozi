@@ -3,6 +3,7 @@ use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     Dimension, GeometryFacts, GeometryFixture, GeometryFixtureData, GeometryFixtures,
     finish_geometry_edit, fixture_operation, geometry_facts,
 };
+use crate::canonical_scene::store::typed_storage::indices::PrimitiveFieldChanges;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{
@@ -79,7 +80,28 @@ fn converted(
             execution.with_output_storage(|storage| plan.retain(storage))
         })
         .unwrap();
-    (finish_geometry_edit(operation, source.data, value), facts)
+    let output = finish_geometry_edit(operation, source.data, value);
+    for (row, original) in output.primitives().iter().zip(facts.primitives()) {
+        assert_eq!(std::ptr::from_ref(row) as usize, original.owner_backing);
+        assert_eq!(
+            row.secondary()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            original.secondary_backing,
+        );
+        assert_eq!(
+            row.primary()
+                .names_owner()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            original.names_owner_backing[0],
+        );
+        assert_eq!(
+            row.secondary()
+                .and_then(|owner| owner.as_ref().names_owner())
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            original.names_owner_backing[1],
+        );
+    }
+    (output, facts)
 }
 fn attribute(
     fixtures: &mut GeometryFixtures,
@@ -689,10 +711,12 @@ fn precision_contract_space_conversion_rejects_true_f64_overflow_and_underflow()
             );
             source
         });
+        let facts = geometry_facts(&source);
         assert!(
             matches!(GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()),
             Err(GeometrySpacePlanError::Numeric { attribute: 0, source }) if source == expected)
         );
+        facts.assert_unchanged(&source);
     }
 }
 
@@ -1184,10 +1208,12 @@ fn mixed_primitives_keep_topology_and_attribute_payloads_independent_and_preserv
             source.primitives()[row].fields_backing[3]
         );
     }
-    assert!(std::ptr::eq(
-        source.primitives()[2].topology_payload().unwrap().as_ref(),
-        actual.primitives()[2].topology_payload().unwrap().as_ref()
-    ));
+    assert_eq!(
+        actual.primitives()[2]
+            .topology_payload()
+            .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+        source.primitives()[2].topology_backing,
+    );
     assert_eq!(
         source.primitives()[2].owner_backing,
         std::ptr::from_ref(&actual.primitives()[2]) as usize
@@ -1374,7 +1400,7 @@ fn winding_only_converts_all_seven_opaque_shapes_and_retains_explicit_defaults_a
 }
 
 #[test]
-fn no_flip_shares_strip_fan_polygon_and_linear_topologies_with_their_payloads() {
+fn no_flip_preserves_strip_fan_polygon_and_linear_topology_backings() {
     for topology in [
         TopologyKind::TriangleStrip,
         TopologyKind::TriangleFan,
@@ -1406,10 +1432,12 @@ fn no_flip_shares_strip_fan_polygon_and_linear_topologies_with_their_payloads() 
             actual.primitives()[0].indices(),
             source.primitives()[0].indices()
         );
-        assert!(std::ptr::eq(
-            source.primitives()[0].topology_payload().unwrap().as_ref(),
-            actual.primitives()[0].topology_payload().unwrap().as_ref()
-        ));
+        assert_eq!(
+            actual.primitives()[0]
+                .topology_payload()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            source.primitives()[0].topology_backing,
+        );
         assert!(std::ptr::eq(
             source.primitives()[0].attributes()[1].payload.as_ref(),
             actual.primitives()[0]
@@ -1431,10 +1459,12 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
         TopologyKind::Polygons,
     ] {
         let source = topology_fixture(topology, false);
+        let facts = geometry_facts(&source);
         assert!(
             matches!(GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()),
             Err(GeometrySpacePlanError::UnsupportedTopology { primitive: 0, topology: actual }) if actual == topology)
         );
+        facts.assert_unchanged(&source);
         let source = topology_fixture(topology, true);
         let (output, _source) = converted(source, reflected());
         assert_relations(&output);
@@ -1451,10 +1481,12 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
             output.primitives()[0].indices(),
             source.primitives()[0].indices()
         );
-        assert!(std::ptr::eq(
-            source.primitives()[0].topology_payload().unwrap().as_ref(),
-            output.primitives()[0].topology_payload().unwrap().as_ref()
-        ));
+        assert_eq!(
+            output.primitives()[0]
+                .topology_payload()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            source.primitives()[0].topology_backing,
+        );
         assert_relations(&output);
     }
 }
@@ -1462,10 +1494,12 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
 #[test]
 fn planning_rejects_custom_spatial_semantics_and_actual_dense_or_sparse_numeric_errors() {
     let source = opaque();
+    let facts = geometry_facts(&source);
     assert!(matches!(
         GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()),
         Err(GeometrySpacePlanError::CustomAttribute { attribute: 1 })
     ));
+    facts.assert_unchanged(&source);
     for (value, conversion, expected) in [
         (
             f32::MAX,
@@ -1487,10 +1521,12 @@ fn planning_rejects_custom_spatial_semantics_and_actual_dense_or_sparse_numeric_
                 ));
             })
         });
+        let facts = geometry_facts(&source);
         assert!(
             matches!(GeometrySpacePlan::try_new(&source, conversion, &mut Control::default()),
             Err(GeometrySpacePlanError::Numeric { attribute: 0, source }) if source == expected)
         );
+        facts.assert_unchanged(&source);
     }
     let source = fixture(|fixtures| {
         let mut source = empty();
@@ -1520,6 +1556,7 @@ fn planning_rejects_custom_spatial_semantics_and_actual_dense_or_sparse_numeric_
         source
     });
     assert_relations(&source);
+    let facts = geometry_facts(&source);
     assert!(matches!(
         GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()),
         Err(GeometrySpacePlanError::Numeric {
@@ -1527,11 +1564,13 @@ fn planning_rejects_custom_spatial_semantics_and_actual_dense_or_sparse_numeric_
             source: NumericConversionError::NonFiniteOutput
         })
     ));
+    facts.assert_unchanged(&source);
 }
 
 #[test]
 fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     let source = triangles(false);
+    let facts = geometry_facts(&source);
     let mut planned = None;
     let mut preflight = Control::default();
     let allocations = allocation_counter::measure(|| {
@@ -1551,6 +1590,7 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
             matches!(GeometrySpacePlan::try_new(&source, reflected(), &mut control), Err(GeometrySpacePlanError::Control(actual)) if actual == stop)
         );
         assert_eq!(control.completed, stop);
+        facts.assert_unchanged(&source);
     }
     let mut operation = fixture_operation();
     let result = operation.with_output_execution(|execution| {
@@ -1559,6 +1599,7 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     });
     assert!(matches!(result, Err(StoreRuntimeError::Ledger(_))));
     assert_eq!(source.primitives()[0].indices(), None);
+    facts.assert_unchanged(&source);
 
     let source = fixture(|fixtures| {
         triangle_data_with_fields(fixtures, true, |fixtures, attributes, _| {
@@ -1585,7 +1626,7 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     let mut operation = fixture_operation();
     let changes = operation
         .with_output_execution(|execution| {
-            execution.tighten_remaining_work(54)?;
+            execution.tighten_remaining_work(55)?;
             let changes = execution.with_output_storage(|storage| plan.retain(storage))?;
             assert_eq!(execution.consumed_work()?, 54);
             Ok::<_, StoreRuntimeError<Dimension>>(changes)
@@ -1613,16 +1654,19 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
                 .as_ref()
         ));
     }
-    assert!(std::ptr::eq(
-        facts.primitives()[0].topology_payload().unwrap().as_ref(),
-        output.primitives()[0].topology_payload().unwrap().as_ref()
-    ));
+    assert_eq!(
+        output.primitives()[0]
+            .topology_payload()
+            .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+        facts.primitives()[0].topology_backing,
+    );
     assert_relations(&output);
 }
 
 #[test]
 fn transformed_field_factories_preserve_exact_work_and_interrupted_prefixes() {
     let source = triangles(true);
+    let facts = geometry_facts(&source);
     let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
     for attribute in source.primitives()[0].attributes() {
         let remap = attribute.domain == AttributeDomain::Corner;
@@ -1643,6 +1687,7 @@ fn transformed_field_factories_preserve_exact_work_and_interrupted_prefixes() {
                 Err(TypedStorageBuildError::Control(actual)) if actual == stop)
             );
             assert_eq!(control.completed, stop);
+            facts.assert_unchanged(&source);
         }
     }
 }
@@ -1760,8 +1805,8 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
 }
 
 #[test]
-fn complete_space_conversion_builds_the_actual_owned_row_table() {
-    let source = fixture(|fixtures| {
+fn complete_space_conversion_retains_dense_field_groups_and_original_rows() {
+    let mut source = fixture(|fixtures| {
         let mut source = triangle_data(fixtures, false);
         let mut second = triangle_data(fixtures, false);
         source.primitives.append(&mut second.primitives);
@@ -1774,16 +1819,23 @@ fn complete_space_conversion_builds_the_actual_owned_row_table() {
     assert_eq!(capacity.desired_capacity(), 2);
     assert_eq!(
         capacity.envelope_delta_bytes().unwrap(),
-        (2 * std::mem::size_of::<StoredPrimitive>()) as u64
+        (2 * std::mem::size_of::<PrimitiveFieldChanges>()) as u64
     );
     let mut operation = fixture_operation();
-    let retained = operation
+    let mut retained = operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| plan.retain(storage))
         })
         .unwrap();
-    assert!(matches!(retained.as_ref(), GeometryChanges::Bulk(_)));
+    let GeometryChanges::Bulk { fields, stats } = retained.as_ref() else {
+        panic!("complete changed coverage retains dense field groups")
+    };
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields.capacity(), 2);
     let expected_attributes = source.attribute_count();
+    assert_eq!(stats.attribute_count, expected_attributes);
+    let facts = geometry_facts(&source);
+    facts.assert_reversible(&mut source.data, retained.as_mut());
     let output = finish_geometry_edit(operation, source.data, retained);
     assert_eq!(output.primitives().len(), 2);
     assert_eq!(output.attribute_count(), expected_attributes);
@@ -1791,11 +1843,21 @@ fn complete_space_conversion_builds_the_actual_owned_row_table() {
         output.primitives()[0].attributes()[0].element_count,
         output.primitives()[1].attributes()[0].element_count
     );
+    for (row, original) in output.primitives().iter().zip(facts.primitives()) {
+        assert_eq!(std::ptr::from_ref(row) as usize, original.owner_backing);
+        assert_eq!(
+            row.secondary()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            original.secondary_backing,
+        );
+        assert_eq!(row.field_backings()[1], original.fields_backing[1]);
+        assert_eq!(row.field_backings()[3], original.fields_backing[3]);
+    }
     assert_relations(&output);
 }
 
 #[test]
-fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_drop() {
+fn unit_only_conversion_shares_numeric_fields_and_preserves_topology_after_facts_drop() {
     let source = fixture(|fixtures| {
         let mut source = triangle_data_with_fields(fixtures, true, |_, attributes, _| {
             attributes[1].payload = attributes[0].payload.share();
@@ -1885,10 +1947,12 @@ fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_
             .payload
             .as_ref()
     ));
-    assert!(std::ptr::eq(
-        source.primitives()[0].topology_payload().unwrap().as_ref(),
-        actual.primitives()[0].topology_payload().unwrap().as_ref()
-    ));
+    assert_eq!(
+        actual.primitives()[0]
+            .topology_payload()
+            .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+        source.primitives()[0].topology_backing,
+    );
     assert_relations(actual);
     drop(source);
     assert_eq!(

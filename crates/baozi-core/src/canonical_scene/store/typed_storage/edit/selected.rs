@@ -7,7 +7,7 @@ mod storage;
 pub use storage::{SceneGeometryPlanScratch, SceneGeometryPlanStorage};
 
 mod writer;
-use writer::retain_primitive;
+use writer::retain_fields;
 
 const GENERATED_VECTORS_PER_ACTION: usize = 8;
 
@@ -25,8 +25,7 @@ use crate::geometry::TopologyKind;
 use crate::identity::PrimitiveId;
 
 use super::super::build::{allocate, finish, push};
-use super::super::geometry::{PrimitiveTable, PrimitiveTableBuilder};
-use super::super::indices::StoredAttributeBlock;
+use super::super::indices::{AttributeBlockChanges, PrimitiveFieldChanges, StoredAttributeBlock};
 use super::super::{
     GeometryChanges, PrimitiveRowChange, StoredAttributeSemantic as Semantic, StoredTangentBasis,
     StoredTangentConventions, StoredTangentEncoding, TextRange,
@@ -92,6 +91,7 @@ pub(in crate::canonical_scene::store) struct LocalMapping {
     pub output_count: usize,
     pub primary_output_count: usize,
     pub primary_name_bytes: usize,
+    pub primary_changed: bool,
     pub project_secondary: bool,
     pub normal: Option<u32>,
     pub tangent: Option<u32>,
@@ -106,6 +106,7 @@ impl LocalMapping {
         output_count: 0,
         primary_output_count: 0,
         primary_name_bytes: 0,
+        primary_changed: false,
         project_secondary: false,
         normal: None,
         tangent: None,
@@ -204,8 +205,10 @@ impl<'a> GeometrySelectionPlan<'a> {
                 reconstructed_primitive_count = reconstructed_primitive_count
                     .checked_add(1)
                     .ok_or_else(overflow)?;
-                capacity::<StoredAttribute, C::Error>(mapping.primary_output_count)?;
-                capacity::<u8, C::Error>(mapping.primary_name_bytes)?;
+                if mapping.primary_changed {
+                    capacity::<StoredAttribute, C::Error>(mapping.primary_output_count)?;
+                    capacity::<u8, C::Error>(mapping.primary_name_bytes)?;
+                }
                 if mapping.project_secondary
                     && let Some(secondary) = primitive.secondary()
                 {
@@ -233,7 +236,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         let row_capacity = if reconstructed_primitive_count <= 1 {
             None
         } else if full_replacement {
-            Some(capacity::<StoredPrimitive, C::Error>(
+            Some(capacity::<PrimitiveFieldChanges, C::Error>(
                 reconstructed_primitive_count,
             )?)
         } else {
@@ -292,46 +295,45 @@ impl<'a> GeometrySelectionPlan<'a> {
         if self.reconstructed_primitive_count == 1 {
             let index = self.first_reconstructed;
             let row = self.mapping(index).row;
-            let primitive = retain_primitive(self, index, storage)?;
+            let fields = retain_fields(self, index, storage)?;
             let stats = self
                 .source
                 .primitives()
                 .stats()
-                .with_replaced(&self.source.primitives()[row], &primitive)
+                .with_changed(&self.source.primitives()[row], &fields)
                 .ok_or_else(|| map_build(overflow()))?;
-            return Ok(GeometryChanges::Single {
-                row,
-                primitive,
-                stats,
-            });
+            return Ok(GeometryChanges::Single { row, fields, stats });
         }
         let capacity = self
             .row_capacity
             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+        let mut stats = self.source.primitives().stats();
         if self.reconstructed_primitive_count == self.source.primitives().len() {
-            let (rows, stats) = storage
+            let fields = storage
                 .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
                     [capacity],
                     0,
                     |storage| {
-                        let mut builder =
-                            PrimitiveTableBuilder::allocate(capacity).map_err(map_build)?;
-                        // Strict source ordering and complete coverage place every changed
-                        // row directly at its final ordinal.
+                        let mut fields = allocate(capacity).map_err(map_build)?;
                         for index in 0..self.len() {
-                            let primitive = retain_primitive(self, index, storage)?;
-                            builder
-                                .push(primitive, capacity, storage.execution())
+                            let changed = retain_fields(self, index, storage)?;
+                            stats = stats
+                                .with_changed(
+                                    &self.source.primitives()[self.mapping(index).row],
+                                    &changed,
+                                )
+                                .ok_or_else(|| map_build(overflow()))?;
+                            push(&mut fields, capacity, changed, storage.execution())
                                 .map_err(map_build)?;
                         }
-                        builder.finish(capacity).map_err(map_build)
+                        let bytes = finish(&fields, capacity).map_err(map_build)?;
+                        Ok((fields, bytes))
                     },
-                    |(rows, stats, bytes), _| Ok(((rows, stats), bytes)),
+                    |prepared, _| Ok(prepared),
                 )
                 .map_err(StoreOutputStorageBuildError::into_runtime)?;
-            return Ok(GeometryChanges::Bulk(PrimitiveTable::new(rows, stats)));
+            return Ok(GeometryChanges::Bulk { fields, stats });
         }
-        let mut stats = self.source.primitives().stats();
         let rows = storage
             .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
                 [capacity],
@@ -346,14 +348,14 @@ impl<'a> GeometrySelectionPlan<'a> {
                             continue;
                         }
                         let row = selection.mapping.row;
-                        let primitive = retain_primitive(self, index, storage)?;
+                        let fields = retain_fields(self, index, storage)?;
                         stats = stats
-                            .with_replaced(&self.source.primitives()[row], &primitive)
+                            .with_changed(&self.source.primitives()[row], &fields)
                             .ok_or_else(|| map_build(overflow()))?;
                         push(
                             &mut rows,
                             capacity,
-                            PrimitiveRowChange { row, primitive },
+                            PrimitiveRowChange { row, fields },
                             storage.execution(),
                         )
                         .map_err(map_build)?;
@@ -627,6 +629,9 @@ fn plan_local<C: TypedStorageBuildControl>(
             .map_err(TypedStorageBuildError::Control)??;
     }
     let changed = mapping_changed(edit, *mapping);
+    mapping.primary_changed = edit.normals.is_some()
+        || edit.tangents.is_some()
+        || edit.remove_tangents && mapping.tangent.is_some();
     for output in AttributeOutputs::new(attributes, edit) {
         let index = u32::try_from(mapping.output_count).map_err(|_| overflow())?;
         control
@@ -637,6 +642,8 @@ fn plan_local<C: TypedStorageBuildControl>(
                     AttributeOutput::Tangent(_) => mapping.output_tangent = Some(index),
                     AttributeOutput::Source(attribute) => {
                         if changed {
+                            mapping.primary_changed |=
+                                projection_origins(attribute, edit).is_some();
                             for name in attribute_names(attribute).into_iter().flatten() {
                                 plan_name(primary, name, &mut mapping.primary_name_bytes)?;
                             }
@@ -657,6 +664,7 @@ fn plan_local<C: TypedStorageBuildControl>(
             .map_err(TypedStorageBuildError::Control)??;
     }
     mapping.primary_output_count = mapping.output_count;
+    mapping.primary_changed |= changed && mapping.primary_name_bytes != primary.names().len();
     if let Some(secondary) = source.secondary() {
         let attributes = secondary.as_ref().attributes();
         mapping.output_count = mapping

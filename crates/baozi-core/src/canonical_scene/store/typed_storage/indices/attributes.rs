@@ -1,20 +1,34 @@
 use std::ops::Index;
 use std::slice;
 
-use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
+use baozi_operation::__retained_store_integration::authority::UniqueOutputStorage;
 
 use super::super::StoredAttribute;
 
-/// Descriptors own their backing; block-local immutable text can be shared independently.
+/// Descriptors and block-local text have one physical owner.
 pub(in crate::canonical_scene::store) struct StoredAttributeBlock {
     attributes: Vec<StoredAttribute>,
-    names: Option<SharedOutputStorage<Vec<u8>>>,
+    names: Option<UniqueOutputStorage<Vec<u8>>>,
+}
+
+pub(in crate::canonical_scene::store) struct AttributeBlockChanges {
+    pub(in crate::canonical_scene::store) attributes: Vec<StoredAttribute>,
+    pub(in crate::canonical_scene::store) names: Option<Option<UniqueOutputStorage<Vec<u8>>>>,
+}
+
+impl AttributeBlockChanges {
+    pub(super) fn swap(&mut self, target: &mut StoredAttributeBlock) {
+        std::mem::swap(&mut self.attributes, &mut target.attributes);
+        if let Some(names) = &mut self.names {
+            std::mem::swap(names, &mut target.names);
+        }
+    }
 }
 
 impl StoredAttributeBlock {
     pub(in crate::canonical_scene::store) fn new(
         attributes: Vec<StoredAttribute>,
-        names: Option<SharedOutputStorage<Vec<u8>>>,
+        names: Option<UniqueOutputStorage<Vec<u8>>>,
     ) -> Self {
         Self { attributes, names }
     }
@@ -29,10 +43,22 @@ impl StoredAttributeBlock {
             .map_or(&[], |names| names.as_ref().as_slice())
     }
 
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) fn names_owner(
         &self,
-    ) -> Option<&SharedOutputStorage<Vec<u8>>> {
+    ) -> Option<&UniqueOutputStorage<Vec<u8>>> {
         self.names.as_ref()
+    }
+
+    pub(super) fn attributes_mut(&mut self) -> &mut Vec<StoredAttribute> {
+        &mut self.attributes
+    }
+
+    #[cfg(test)]
+    pub(in crate::canonical_scene::store) fn into_parts(
+        self,
+    ) -> (Vec<StoredAttribute>, Option<UniqueOutputStorage<Vec<u8>>>) {
+        (self.attributes, self.names)
     }
 }
 

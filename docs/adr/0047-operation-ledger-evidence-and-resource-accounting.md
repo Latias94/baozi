@@ -595,16 +595,17 @@ prepared payloads, so prefix/current peak composition remains truthful. Removed
 canonical selection rebuilding, sorting and repeated field discovery receive no
 compatibility charges. Summary and all-unchanged requests create no ledger.
 Surviving allocation admission, completed prefixes, cleanup and first-failure rules remain.
-Selected batches use selected-row inspection,
-changed-owner pushes and one actual preterminal owner-swap action per changed row. The admitted
-row records hold displaced owners during completion. Failed publication restores the applied
+Selected and Space edits use actual changed-row inspection,
+delta pushes and one preterminal field-group-swap action per changed row. Single-row,
+sparse and complete-coverage requests use the same accounting and rollback path. The admitted
+delta records hold displaced groups during completion. Failed publication restores the applied
 prefix as infallible cleanup before candidate backing and its root attribution are destroyed;
 it never requests fresh budget or invokes callbacks during restoration. Removed sibling copies
 receive no synthetic actions or capacity charge. Detailed apply-time runtime causes survive
 terminal settlement beside their resource and supplemental-control observations.
-Complete changed coverage builds its actual final owner table and replaces that owner after
-acceptance, without sparse destination indices, repeated change inspection or reversible swaps.
-Its actual pushes remain counted. Single-row retention reuses planning's first changed index;
+Complete changed coverage builds dense deltas without sparse destination indices or a
+replacement primitive table. Its actual pushes and field-group swaps remain counted.
+Single-row retention reuses planning's first changed index;
 the deleted request rescan adds no synthetic work.
 Whole-Scene list-preserving requests with no normal/tangent change use the actual immutable
 topology summary and consume no discovery actions; the deleted per-primitive scan is not charged.

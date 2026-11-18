@@ -344,7 +344,7 @@ fn geometry_with(
 }
 
 #[test]
-fn removing_tangents_compacts_primary_text_and_shares_secondary_name_ranges() {
+fn removing_tangents_compacts_primary_text_and_preserves_secondary_name_owners() {
     let mut fixtures = GeometryFixtures::new();
     let basis = "test:removed-basis";
     let encoding = "test:removed-sign";
@@ -816,12 +816,16 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                     .collect::<Vec<_>>()
             );
             for (primitive, fields) in output_fields.iter().enumerate() {
-                if primitive != 1 {
-                    assert_eq!(
-                        std::ptr::from_ref(&output.primitives()[primitive]) as usize,
-                        source.primitives()[primitive].owner_backing
-                    );
-                }
+                assert_eq!(
+                    std::ptr::from_ref(&output.primitives()[primitive]) as usize,
+                    source.primitives()[primitive].owner_backing
+                );
+                assert_eq!(
+                    output.primitives()[primitive]
+                        .secondary()
+                        .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+                    source.primitives()[primitive].secondary_backing,
+                );
                 for (source_local, &output_local) in fields.iter().enumerate() {
                     let expected = if primitive != 1 || source_local == 0 {
                         Some(source_local as u32)
@@ -858,16 +862,12 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 ));
             }
             for primitive in [1, 2] {
-                assert!(std::ptr::eq(
+                assert_eq!(
                     output.primitives()[primitive]
                         .topology_payload()
-                        .unwrap()
-                        .as_ref(),
-                    source.primitives()[primitive]
-                        .topology_payload()
-                        .unwrap()
-                        .as_ref()
-                ));
+                        .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+                    source.primitives()[primitive].topology_backing,
+                );
             }
             for (row, expected) in [
                 (
@@ -1087,6 +1087,7 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
     let mut fixtures = GeometryFixtures::new();
     let data = geometry(&mut fixtures, true, false);
     let source = fixtures.finish(data);
+    let facts = geometry_facts(&source);
     for invalid in [
         [0.0; 3],
         [1.0 + 5.0 * f64::EPSILON, 0.0, 0.0],
@@ -1129,6 +1130,7 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         assert_eq!(indices, &[2]);
         assert_eq!(values[1].to_bits(), (-0.0_f32).to_bits());
         assert_eq!(default[0].to_bits(), (-0.0_f32).to_bits());
+        facts.assert_unchanged(&source);
     }
     for normal in [
         [1.0 / 3.0_f64.sqrt(); 3],
@@ -1323,6 +1325,7 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
     let mut fixtures = GeometryFixtures::new();
     let data = geometry(&mut fixtures, true, true);
     let source = fixtures.finish(data);
+    let facts = geometry_facts(&source);
     let mut edit = SceneGeometryReplacement::new(target(1));
     edit.normals = Some(VectorValues::F32(&NORMALS));
     edit.remove_tangents = true;
@@ -1352,6 +1355,7 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
             ),
             Err(TypedStorageBuildError::Invariant)
         ));
+        facts.assert_unchanged(&source);
     }
     for normals in [&NORMALS[..0], &NORMALS[..5], &[[0.0, 0.0, 1.0]; 7][..]] {
         let mut edit = SceneGeometryReplacement::new(target(1));
@@ -1366,6 +1370,7 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
             ),
             Err(TypedStorageBuildError::Invariant)
         ));
+        facts.assert_unchanged(&source);
     }
 }
 
@@ -1374,6 +1379,7 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
     let mut fixtures = GeometryFixtures::new();
     let data = geometry(&mut fixtures, true, true);
     let source = fixtures.finish(data);
+    let facts = geometry_facts(&source);
     for bad in [
         [0.0; 3],
         [0.0, 0.0, 0.999],
@@ -1407,6 +1413,7 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
             source.primitives()[1].attributes()[2].semantic,
             Semantic::Tangent
         );
+        facts.assert_unchanged(&source);
     }
     let rounded = [[1.0_f32 / 3.0_f32.sqrt(); 3]; 6];
     let mut edit = SceneGeometryReplacement::new(target(1));

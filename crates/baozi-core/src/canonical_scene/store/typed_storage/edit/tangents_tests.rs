@@ -412,12 +412,16 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             source.primitives()[2].fields_backing
         );
         for (primitive, fields) in output_fields.iter().enumerate() {
-            if primitive != 1 {
-                assert_eq!(
-                    std::ptr::from_ref(&output.primitives()[primitive]) as usize,
-                    source.primitives()[primitive].owner_backing
-                );
-            }
+            assert_eq!(
+                std::ptr::from_ref(&output.primitives()[primitive]) as usize,
+                source.primitives()[primitive].owner_backing
+            );
+            assert_eq!(
+                output.primitives()[primitive]
+                    .secondary()
+                    .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+                source.primitives()[primitive].secondary_backing,
+            );
             for (source_local, &output_local) in fields.iter().enumerate() {
                 let expected =
                     source_local + usize::from(primitive == 1 && source_local >= 3 && !had_tangent);
@@ -499,10 +503,12 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             output.primitives()[1].indices(),
             Some(&[0, 1, 2, 0, 2, 3][..])
         );
-        assert!(std::ptr::eq(
-            output.primitives()[1].topology_payload().unwrap().as_ref(),
-            source.primitives()[1].topology_payload().unwrap().as_ref()
-        ));
+        assert_eq!(
+            output.primitives()[1]
+                .topology_payload()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            source.primitives()[1].topology_backing,
+        );
         assert!(output.primitives()[0].indices().is_none());
         assert!(output.primitives()[2].indices().is_none());
         let Payload::SparseF32 {
@@ -672,6 +678,7 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
     let mut fixtures = GeometryFixtures::new();
     let data = geometry(&mut fixtures, true);
     let source = fixtures.finish(data);
+    let facts = geometry_facts(&source);
     for invalid in [
         [0.0; 4],
         [1.0 + 5.0 * f64::EPSILON, 0.0, 0.0, 1.0],
@@ -711,6 +718,7 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
             source.primitives()[1].indices(),
             Some(&[0, 1, 2, 0, 2, 3][..])
         );
+        facts.assert_unchanged(&source);
     }
     let tangents = [[1.0 + 3.0 * f64::EPSILON, 0.0, 0.0, 1.0]; 6];
     let mut edit = SceneGeometryReplacement::new(target());
@@ -858,6 +866,7 @@ fn selection_rejects_duplicate_source_tangents() {
         );
     });
     let source = fixtures.finish(data);
+    let facts = geometry_facts(&source);
     let mut edit = SceneGeometryReplacement::new(target());
     edit.tangents = Some(VectorValues::F32(&TANGENTS));
     edit.normal_domain = AttributeDomain::Vertex;
@@ -872,6 +881,7 @@ fn selection_rejects_duplicate_source_tangents() {
         ),
         Err(TypedStorageBuildError::Invariant)
     ));
+    facts.assert_unchanged(&source);
 }
 
 #[test]
@@ -879,6 +889,7 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
     let mut fixtures = GeometryFixtures::new();
     let data = geometry(&mut fixtures, true);
     let source = fixtures.finish(data);
+    let facts = geometry_facts(&source);
     for value in [
         [0.0; 4],
         [2.0, 0.0, 0.0, 1.0],
@@ -911,6 +922,7 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
             source.primitives()[1].attributes()[3].domain,
             AttributeDomain::Vertex
         );
+        facts.assert_unchanged(&source);
     }
     let mut edit = SceneGeometryReplacement::new(target());
     edit.tangents = Some(VectorValues::F32(&TANGENTS[..5]));
@@ -926,4 +938,5 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
         ),
         Err(TypedStorageBuildError::Invariant)
     ));
+    facts.assert_unchanged(&source);
 }

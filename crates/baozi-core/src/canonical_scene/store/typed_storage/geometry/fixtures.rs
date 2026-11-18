@@ -5,6 +5,7 @@ use std::ops::Deref;
 
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, SharedOutputStorage, StoreBuiltOutput, StoreExecutionPolicy,
+    UniqueOutputStorage,
 };
 use baozi_operation::{
     CapacityPlan, DimensionPolicy, FinalProgress, LedgerLimits, OperationControl, StoreRuntimeError,
@@ -106,25 +107,78 @@ pub(in crate::canonical_scene::store) fn finish_output<T>(
 }
 
 pub(in crate::canonical_scene::store) fn finish_geometry_edit(
-    operation: FixtureOperation,
-    source: GeometryStorage,
+    mut operation: FixtureOperation,
+    mut source: GeometryStorage,
     changes: StoreBuiltOutput<GeometryChanges>,
 ) -> GeometryStorage {
-    let changes = finish_output(operation, changes);
-    apply_geometry_changes(source, changes)
+    let origin = operation
+        .with_output_execution::<_, StoreRuntimeError<Dimension>>(
+            |execution| Ok(execution.origin()),
+        )
+        .unwrap();
+    let mut pending = PendingGeometryFixture {
+        source: &mut source,
+        changes: Some(changes),
+        applied: 0,
+    };
+    operation
+        .with_action_execution::<_, StoreRuntimeError<Dimension>>(|execution| {
+            let changes = pending.changes.as_mut().unwrap().as_mut();
+            for index in 0..changes.len() {
+                execution.begin_action(1)?;
+                changes.swap_at(pending.source, index);
+                pending.applied += 1;
+                execution.complete_action()?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut finished = operation
+        .finish_output(
+            Some((origin, pending)),
+            None,
+            FinalProgress::new(
+                SceneConstructionPhase::Validation,
+                SceneConstructionUnit::WorkUnits,
+                1,
+            ),
+            || Ok(()),
+        )
+        .unwrap();
+    let (mut pending, ()) = finished
+        .output
+        .take()
+        .expect("valid fixture edit publishes");
+    drop(finished);
+    let changes = pending.changes.take().unwrap().into_inner();
+    drop(changes.commit(pending.source));
+    drop(pending);
+    source
+}
+
+struct PendingGeometryFixture<'source> {
+    source: &'source mut GeometryStorage,
+    changes: Option<StoreBuiltOutput<GeometryChanges>>,
+    applied: usize,
+}
+
+impl Drop for PendingGeometryFixture<'_> {
+    fn drop(&mut self) {
+        let Some(changes) = &mut self.changes else {
+            return;
+        };
+        for index in (0..self.applied).rev() {
+            changes.as_mut().swap_at(self.source, index);
+        }
+    }
 }
 
 pub(in crate::canonical_scene::store) fn apply_geometry_changes(
     mut source: GeometryStorage,
     mut changes: GeometryChanges,
 ) -> GeometryStorage {
-    // Fixtures have no production publication guard to apply sparse owner swaps.
-    if let GeometryChanges::Batch { rows, .. } = &mut changes {
-        for change in rows {
-            source
-                .primitives
-                .swap_owner(change.row, &mut change.primitive);
-        }
+    for index in 0..changes.len() {
+        changes.swap_at(&mut source, index);
     }
     drop(changes.commit(&mut source));
     source
@@ -136,6 +190,7 @@ pub(in crate::canonical_scene::store) struct GeometryFacts {
     primitives: Vec<PrimitiveFacts>,
     mesh_instances: Vec<StoredMeshInstance>,
     names: Vec<u8>,
+    topologies: crate::PrimitiveTopologies,
     pub(in crate::canonical_scene::store) directory_backing: [usize; 3],
     pub(in crate::canonical_scene::store) primitives_backing: usize,
 }
@@ -153,17 +208,140 @@ impl GeometryFacts {
     pub(in crate::canonical_scene::store) fn names(&self) -> &[u8] {
         &self.names
     }
+
+    pub(in crate::canonical_scene::store) fn assert_reversible(
+        &self,
+        source: &mut GeometryStorage,
+        changes: &mut GeometryChanges,
+    ) {
+        for index in 0..changes.len() {
+            changes.swap_at(source, index);
+        }
+        for index in (0..changes.len()).rev() {
+            changes.swap_at(source, index);
+        }
+        self.assert_unchanged(source);
+    }
+
+    pub(in crate::canonical_scene::store) fn assert_unchanged(&self, source: &GeometryStorage) {
+        assert_eq!(
+            [
+                source.logical_meshes().as_ptr() as usize,
+                source.mesh_instances().as_ptr() as usize,
+                source.names().as_ptr() as usize,
+            ],
+            self.directory_backing,
+        );
+        assert_eq!(source.names(), self.names());
+        assert_eq!(source.logical_meshes().len(), self.logical_meshes.len());
+        for (actual, expected) in source.logical_meshes().iter().zip(&self.logical_meshes) {
+            assert_eq!(actual.primitives, expected.primitives);
+            assert_eq!(actual.name, expected.name);
+        }
+        assert_eq!(source.mesh_instances().len(), self.mesh_instances.len());
+        for (actual, expected) in source.mesh_instances().iter().zip(&self.mesh_instances) {
+            assert_eq!(actual.owner_node, expected.owner_node);
+            assert_eq!(actual.logical_mesh, expected.logical_mesh);
+        }
+        assert_eq!(source.primitives().len(), self.primitives.len());
+        assert_eq!(source.primitives().topologies(), self.topologies);
+        assert_eq!(
+            source.attribute_count(),
+            self.primitives
+                .iter()
+                .map(|row| row.attributes.len())
+                .sum::<usize>(),
+        );
+        for (actual, expected) in source.primitives().iter().zip(&self.primitives) {
+            assert_eq!(std::ptr::from_ref(actual) as usize, expected.owner_backing);
+            assert_eq!(actual.field_backings(), expected.fields_backing);
+            assert_eq!(
+                actual
+                    .topology_payload()
+                    .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+                expected.topology_backing,
+            );
+            assert_eq!(
+                actual
+                    .secondary()
+                    .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+                expected.secondary_backing,
+            );
+            assert_eq!(actual.topology, expected.row.topology);
+            assert_eq!(actual.vertex_count, expected.vertex_count);
+            assert_eq!(actual.corner_count, expected.corner_count);
+            assert_eq!(actual.face_count, expected.face_count);
+            assert_eq!(actual.material, expected.material);
+            assert_eq!(actual.indices(), expected.indices());
+            assert_eq!(actual.polygon_face_sizes(), expected.polygon_face_sizes());
+            match (actual.topology_payload(), expected.topology_payload()) {
+                (Some(actual), Some(expected)) => {
+                    assert_eq!(&actual.as_ref().values[..], &expected.values[..]);
+                }
+                (None, None) => {}
+                _ => panic!("topology presence changed"),
+            }
+            assert_eq!(actual.primary().attributes().len(), expected.primary_count);
+            assert_eq!(actual.primary().names(), expected.names[0]);
+            assert_eq!(
+                actual
+                    .primary()
+                    .names_owner()
+                    .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+                expected.names_owner_backing[0],
+            );
+            assert_eq!(
+                actual
+                    .secondary()
+                    .map_or(&[][..], |owner| owner.as_ref().names()),
+                expected.names[1],
+            );
+            assert_eq!(
+                actual
+                    .secondary()
+                    .and_then(|owner| owner.as_ref().names_owner())
+                    .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+                expected.names_owner_backing[1],
+            );
+            assert_eq!(actual.attributes().len(), expected.attributes.len());
+            for (local, (actual, original)) in actual
+                .attributes()
+                .iter()
+                .zip(&expected.attributes)
+                .enumerate()
+            {
+                assert_eq!(actual.semantic, original.semantic);
+                assert_eq!(actual.tangent_conventions, original.tangent_conventions);
+                assert_eq!(actual.source_origin, original.source_origin);
+                assert_eq!(actual.domain, original.domain);
+                assert_eq!(actual.lanes, original.lanes);
+                assert_eq!(actual.element_count, original.element_count);
+                assert!(std::ptr::eq(
+                    actual.payload.as_ref(),
+                    original.payload.as_ref(),
+                ));
+                assert_eq!(
+                    payload_bits(actual.payload.as_ref()),
+                    expected.payload_bits[local],
+                );
+            }
+        }
+    }
 }
 
 /// Assertion facts preserve descriptor values without rebuilding their physical owner.
 pub(in crate::canonical_scene::store) struct PrimitiveFacts {
     row: StoredPrimitiveView,
-    topology: Option<SharedOutputStorage<StoredTopologyPayload>>,
+    topology: Option<StoredTopologyPayload>,
     attributes: Vec<StoredAttribute>,
+    payload_bits: Vec<[Vec<u64>; 3]>,
     primary_count: usize,
     names: [Vec<u8>; 2],
     pub(in crate::canonical_scene::store) owner_backing: usize,
     pub(in crate::canonical_scene::store) fields_backing: [usize; 4],
+    pub(in crate::canonical_scene::store) topology_backing: Option<usize>,
+    pub(in crate::canonical_scene::store) secondary_backing: Option<usize>,
+    pub(in crate::canonical_scene::store) names_owner_backing: [Option<usize>; 2],
 }
 
 impl PrimitiveFacts {
@@ -182,17 +360,17 @@ impl PrimitiveFacts {
 
     pub(in crate::canonical_scene::store) fn topology_payload(
         &self,
-    ) -> Option<&SharedOutputStorage<StoredTopologyPayload>> {
+    ) -> Option<&StoredTopologyPayload> {
         self.topology.as_ref()
     }
 
     pub(in crate::canonical_scene::store) fn indices(&self) -> Option<&[u32]> {
-        let topology = self.topology_payload()?.as_ref();
+        let topology = self.topology_payload()?;
         topology.indices?.range().get(&topology.values)
     }
 
     pub(in crate::canonical_scene::store) fn polygon_face_sizes(&self) -> Option<&[u32]> {
-        let topology = self.topology_payload()?.as_ref();
+        let topology = self.topology_payload()?;
         topology.polygon_boundaries?.get(&topology.values)
     }
 }
@@ -220,10 +398,14 @@ pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage
                 payload: attribute.payload.share(),
             });
         }
-        let topology = row.topology_payload().map(SharedOutputStorage::share);
+        let topology = row.topology_payload().map(|owner| owner.as_ref().clone());
         primitives.push(PrimitiveFacts {
             row: row.view(),
             topology,
+            payload_bits: attributes
+                .iter()
+                .map(|attribute| payload_bits(attribute.payload.as_ref()))
+                .collect(),
             attributes,
             primary_count: row.primary().attributes().len(),
             names: [
@@ -233,6 +415,20 @@ pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage
             ],
             owner_backing: row as *const StoredPrimitive as usize,
             fields_backing: row.field_backings(),
+            topology_backing: row
+                .topology_payload()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            secondary_backing: row
+                .secondary()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            names_owner_backing: [
+                row.primary()
+                    .names_owner()
+                    .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+                row.secondary()
+                    .and_then(|owner| owner.as_ref().names_owner())
+                    .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            ],
         });
     }
     GeometryFacts {
@@ -240,6 +436,7 @@ pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage
         primitives,
         mesh_instances: source.mesh_instances().to_vec(),
         names: source.names().to_vec(),
+        topologies: source.primitives().topologies(),
         directory_backing: [
             source.logical_meshes().as_ptr() as usize,
             source.mesh_instances().as_ptr() as usize,
@@ -249,6 +446,86 @@ pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage
             .primitives()
             .get(0)
             .map_or(0, |row| std::ptr::from_ref(row) as usize),
+    }
+}
+
+fn payload_bits(payload: &StoredAttributePayload) -> [Vec<u64>; 3] {
+    use StoredAttributePayload as P;
+    match payload {
+        P::DenseF32(values) => [
+            values
+                .iter()
+                .map(|value| u64::from(value.to_bits()))
+                .collect(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        P::DenseF64(values) => [
+            values.iter().map(|value| value.to_bits()).collect(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        P::DenseU32(values) => [
+            values.iter().copied().map(u64::from).collect(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        P::DenseI32(values) => [
+            values
+                .iter()
+                .map(|&value| u64::from(value as u32))
+                .collect(),
+            Vec::new(),
+            Vec::new(),
+        ],
+        P::SparseF32 {
+            indices,
+            values,
+            default,
+        } => [
+            indices.iter().copied().map(u64::from).collect(),
+            values
+                .iter()
+                .map(|value| u64::from(value.to_bits()))
+                .collect(),
+            default
+                .iter()
+                .map(|value| u64::from(value.to_bits()))
+                .collect(),
+        ],
+        P::SparseF64 {
+            indices,
+            values,
+            default,
+        } => [
+            indices.iter().copied().map(u64::from).collect(),
+            values.iter().map(|value| value.to_bits()).collect(),
+            default.iter().map(|value| value.to_bits()).collect(),
+        ],
+        P::SparseU32 {
+            indices,
+            values,
+            default,
+        } => [
+            indices.iter().copied().map(u64::from).collect(),
+            values.iter().copied().map(u64::from).collect(),
+            default.iter().copied().map(u64::from).collect(),
+        ],
+        P::SparseI32 {
+            indices,
+            values,
+            default,
+        } => [
+            indices.iter().copied().map(u64::from).collect(),
+            values
+                .iter()
+                .map(|&value| u64::from(value as u32))
+                .collect(),
+            default
+                .iter()
+                .map(|&value| u64::from(value as u32))
+                .collect(),
+        ],
     }
 }
 
@@ -298,7 +575,7 @@ pub(in crate::canonical_scene::store) fn f64_bits(geometry: &GeometryStorage) ->
     bits
 }
 
-/// Completed source fields are shared into one pending directory and primitive-table output.
+/// Completed unique fields move into one pending directory and primitive-table output.
 pub(in crate::canonical_scene::store) struct GeometryFixtures {
     operation: FixtureOperation,
 }
@@ -420,7 +697,7 @@ impl GeometryFixtures {
         vertex_count: u32,
         indices: Option<&[u32]>,
         polygon_sizes: Option<&[u32]>,
-    ) -> Option<SharedOutputStorage<StoredTopologyPayload>> {
+    ) -> Option<UniqueOutputStorage<StoredTopologyPayload>> {
         if indices.is_none() && polygon_sizes.is_none() {
             return None;
         }
@@ -430,7 +707,7 @@ impl GeometryFixtures {
         let value = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| {
-                    storage.build_shared::<_, Infallible, 1>([plan], 0, |control| {
+                    storage.build_unique::<_, Infallible, 1>([plan], 0, |control| {
                         let mut values =
                             GeometryU32Pool::allocate::<StoreRuntimeError<Dimension>>(plan)
                                 .unwrap();
@@ -494,7 +771,7 @@ impl GeometryFixtures {
             let value = operation
                 .with_output_execution(|execution| {
                     execution.with_output_storage(|storage| {
-                        storage.build_shared::<_, Infallible, 1>([plan], 0, |control| {
+                        storage.build_unique::<_, Infallible, 1>([plan], 0, |control| {
                             let mut retained =
                                 allocate::<_, StoreRuntimeError<Dimension>>(plan).unwrap();
                             for attribute in secondary_attributes {
@@ -522,7 +799,7 @@ impl GeometryFixtures {
         &mut self,
         attributes: &mut [StoredAttribute],
         source: &[u8],
-    ) -> Option<SharedOutputStorage<Vec<u8>>> {
+    ) -> Option<UniqueOutputStorage<Vec<u8>>> {
         let count = attributes
             .iter_mut()
             .flat_map(attribute_text_ranges)
@@ -544,7 +821,7 @@ impl GeometryFixtures {
         let value = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| {
-                    storage.build_shared::<_, Infallible, 1>([plan], 0, |control| {
+                    storage.build_unique::<_, Infallible, 1>([plan], 0, |control| {
                         let mut retained =
                             allocate::<_, StoreRuntimeError<Dimension>>(plan).unwrap();
                         for range in attributes
@@ -620,10 +897,11 @@ impl GeometryFixtures {
                                 >(row_plan)
                                 .unwrap();
                                 for source in data.primitives {
-                                    let plan = capacity::<StoredAttribute>(
-                                        source.primary().attributes().len() as u64,
-                                    )
-                                    .unwrap();
+                                    let (row, topology, primary, secondary) = source.into_parts();
+                                    let (source_attributes, names) = primary.into_parts();
+                                    let plan =
+                                        capacity::<StoredAttribute>(source_attributes.len() as u64)
+                                            .unwrap();
                                     let primitive = storage
                                         .build_inline_prepared::<_, _, Infallible, 1>(
                                             [plan],
@@ -634,40 +912,20 @@ impl GeometryFixtures {
                                                         plan,
                                                     )
                                                     .unwrap();
-                                                for attribute in source.primary().attributes() {
-                                                    let payload = attribute.payload.share();
+                                                for attribute in source_attributes {
                                                     push(
                                                         &mut attributes,
                                                         plan,
-                                                        StoredAttribute {
-                                                            semantic: attribute.semantic,
-                                                            tangent_conventions: attribute
-                                                                .tangent_conventions,
-                                                            source_origin: attribute.source_origin,
-                                                            domain: attribute.domain,
-                                                            lanes: attribute.lanes,
-                                                            element_count: attribute.element_count,
-                                                            payload,
-                                                        },
+                                                        attribute,
                                                         storage.execution(),
                                                     )
                                                     .unwrap();
                                                 }
-                                                let names = source
-                                                    .primary()
-                                                    .names_owner()
-                                                    .map(SharedOutputStorage::share);
-                                                let secondary = source
-                                                    .secondary()
-                                                    .map(SharedOutputStorage::share);
-                                                let topology = source
-                                                    .topology_payload()
-                                                    .map(SharedOutputStorage::share);
                                                 let bytes =
                                                     finish::<_, Infallible>(&attributes, plan)
                                                         .unwrap();
                                                 let primitive = StoredPrimitive::new::<Infallible>(
-                                                    source.view(),
+                                                    row,
                                                     topology,
                                                     StoredAttributeBlock::new(attributes, names),
                                                     secondary,

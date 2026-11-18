@@ -248,7 +248,9 @@ impl<
 }
 
 mod final_storage;
-pub use final_storage::{SharedOutputStorage, StoreBuiltOutput, StoreOutputStorage};
+pub use final_storage::{
+    SharedOutputStorage, StoreBuiltOutput, StoreOutputStorage, UniqueOutputStorage,
+};
 
 #[cfg(test)]
 mod tests;

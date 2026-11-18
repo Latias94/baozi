@@ -39,8 +39,12 @@ owning primitive and local field in one Scene generation; generated-field report
 same handles accepted by `ValidatedScene::attribute`.
 
 Scene construction and edits admit actual storage capacity against one invocation's budget.
-Domain values are ordinary inline data; immutable shared fields use fallible
-`SharedOutputStorage<T>` backed by `Arc<T>`. Each candidate keeps one incremental
+Domain values are ordinary inline data. Actual numeric aliases use fallible
+`SharedOutputStorage<T>` backed by `Arc<T>`; names, topology and secondary descriptor
+blocks use a fallible unique owner. Edits keep unchanged groups in their existing
+primitive, and stage only replacement descriptors, compacted names or changed topology.
+All changed rows apply through the same reversible field-group guard before final
+completion, including one-row and complete-coverage requests. Each candidate keeps one incremental
 `StoreBuiltOutput<T>` storage owner through construction, relations, parser acceptance or edit
 evidence creation, and final control. Only consuming completion of the original operation unwraps
 that value. Rejection or unwind destroys its new fields before releasing the root reservation.

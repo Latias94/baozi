@@ -14,7 +14,7 @@ mod actions;
 pub(in crate::concrete_store) use actions::execute_store_output_parts;
 pub use actions::{
     SharedOutputStorage, StoreActionExecution, StoreBuiltOutput, StoreOutputExecution,
-    StoreOutputStorage,
+    StoreOutputStorage, UniqueOutputStorage,
 };
 mod copy_units;
 mod services;

@@ -179,7 +179,7 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
         attributes,
         Vec::new(),
     );
-    let source = fixtures.finish(data);
+    let mut source = fixtures.finish(data);
     let normals = vec![[0.0_f64, -0.0, 1.0]; CORNERS];
     let mut edits = requests(1);
     edits[0].normals = Some(VectorValues::F64(&normals));
@@ -198,18 +198,17 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     assert_eq!(plan.reconstructed_primitive_count(), 1);
     assert_eq!(plan.mapping(0).output_count, 2);
     let source_facts = fixtures::geometry_facts(&source);
-    let (retained, work) = retain(plan);
-    let GeometryChanges::Single {
-        row,
-        primitive,
-        stats,
-    } = &retained
-    else {
-        panic!("one changed row retains one actual primitive")
+    let (mut retained, work) = retain(plan);
+    let GeometryChanges::Single { row, fields, stats } = &retained else {
+        panic!("one changed row retains its field groups")
     };
     assert_eq!(*row, 0);
-    assert_eq!(primitive.attributes().len(), 2);
+    assert_eq!(fields.attribute_count(&source.primitives()[0]), 2);
+    assert!(fields.primary.is_some());
+    assert!(fields.secondary.is_none());
+    assert!(fields.topology.is_none());
     assert_eq!(stats.attribute_count, 2);
+    source_facts.assert_reversible(&mut source.data, &mut retained);
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
@@ -223,10 +222,20 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
         output.primitives()[0].attributes()[0].payload.as_ref(),
         source.primitives()[0].attributes()[0].payload.as_ref()
     ));
-    assert!(std::ptr::eq(
-        output.primitives()[0].topology_payload().unwrap().as_ref(),
-        source.primitives()[0].topology_payload().unwrap().as_ref(),
-    ));
+    assert_eq!(
+        output.primitives()[0]
+            .topology_payload()
+            .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+        source.primitives()[0].topology_backing,
+    );
+    assert_eq!(
+        std::ptr::from_ref(&output.primitives()[0]) as usize,
+        source.primitives()[0].owner_backing,
+    );
+    assert_eq!(
+        &output.primitives()[0].field_backings()[1..],
+        &source.primitives()[0].fields_backing[1..],
+    );
     assert_eq!(
         output.primitives()[0].attributes()[1].domain,
         AttributeDomain::Corner
@@ -319,10 +328,12 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
         output.primitives()[0].attributes()[1].payload.as_ref(),
         source.primitives()[0].attributes()[1].payload.as_ref()
     ));
-    assert!(std::ptr::eq(
-        output.primitives()[0].topology_payload().unwrap().as_ref(),
-        source.primitives()[0].topology_payload().unwrap().as_ref()
-    ));
+    assert_eq!(
+        output.primitives()[0]
+            .topology_payload()
+            .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+        source.primitives()[0].topology_backing,
+    );
     assert_eq!(
         source.primitives()[0].attributes()[1].domain,
         AttributeDomain::Corner
@@ -474,6 +485,7 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
         Vec::new(),
     );
     let source = fixtures.finish(data);
+    let facts = fixtures::geometry_facts(&source);
 
     let normals = [[0.0_f64, 0.0, 1.0]; 6];
     let tangents = [[1.0_f64, 0.0, 0.0, 1.0]; 6];
@@ -510,6 +522,7 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
         assert_eq!(source.primitives()[0].vertex_count, 4);
         assert_eq!(source.primitives()[0].corner_count, 4);
         assert_eq!(source.primitives()[0].indices(), Some(&[3, 0, 2, 1][..]));
+        facts.assert_unchanged(&source);
     }
 }
 
@@ -517,7 +530,7 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
 fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
     let mut previous = None;
     for count in [32, 128, 512] {
-        let source = source(count, TopologyKind::TriangleList);
+        let mut source = source(count, TopologyKind::TriangleList);
         let mut edits = requests(count);
         for edit in &mut edits {
             edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
@@ -535,13 +548,19 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         assert_eq!(plan.reconstructed_primitive_count(), count);
         assert!(plan.row_capacity.is_some());
         let source_facts = fixtures::geometry_facts(&source);
-        let (retained, work) = retain(plan);
-        let GeometryChanges::Bulk(table) = &retained else {
-            panic!("complete changed coverage builds its actual final owner table")
+        let (mut retained, work) = retain(plan);
+        let GeometryChanges::Bulk { fields, stats } = &retained else {
+            panic!("complete changed coverage retains dense field groups")
         };
-        assert_eq!(table.len(), count);
-        assert_eq!(table.capacity(), count);
-        assert_eq!(table.stats().attribute_count, count * 2);
+        assert_eq!(fields.len(), count);
+        assert_eq!(fields.capacity(), count);
+        assert_eq!(stats.attribute_count, count * 2);
+        for field in fields {
+            assert!(field.primary.is_some());
+            assert!(field.secondary.is_none());
+            assert!(field.topology.is_none());
+        }
+        source_facts.assert_reversible(&mut source.data, &mut retained);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
@@ -554,6 +573,14 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         }
         previous = Some(work);
         for index in 0..count {
+            assert_eq!(
+                std::ptr::from_ref(&output.primitives()[index]) as usize,
+                source.primitives()[index].owner_backing,
+            );
+            assert_eq!(
+                &output.primitives()[index].field_backings()[1..],
+                &source.primitives()[index].fields_backing[1..],
+            );
             assert!(std::ptr::eq(
                 output.primitives()[index].attributes()[0].payload.as_ref(),
                 source.primitives()[index].attributes()[0].payload.as_ref()
@@ -594,7 +621,7 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         (TopologyKind::TriangleStrip, [[0, 1, 2], [1, 3, 2]]),
         (TopologyKind::TriangleFan, [[1, 2, 0], [2, 3, 0]]),
     ] {
-        let source = source(1, topology);
+        let mut source = source(1, topology);
         let mut edits = requests(1);
         edits[0].origins = Some(SceneTriangleOrigins {
             triangles: &expected,
@@ -628,7 +655,8 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         );
         assert!(source.primitives().topologies().contains(topology));
         let source_facts = fixtures::geometry_facts(&source);
-        let (retained, _) = retain(plan);
+        let (mut retained, _) = retain(plan);
+        source_facts.assert_reversible(&mut source.data, &mut retained);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
@@ -720,6 +748,7 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
 #[test]
 fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
     let source = source(3, TopologyKind::TriangleList);
+    let facts = fixtures::geometry_facts(&source);
     let mut edits = requests(3);
     for edit in &mut edits {
         edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
@@ -743,6 +772,7 @@ fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
             },
         );
         assert!(matches!(result, Err(TypedStorageBuildError::Control(actual)) if actual == stop));
+        facts.assert_unchanged(&source);
     }
     assert_eq!(source.attribute_count(), 3);
     for attribute in source
@@ -777,6 +807,7 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
     }
 
     let source = source(3, TopologyKind::TriangleList);
+    let facts = fixtures::geometry_facts(&source);
     let mut edits = requests(3);
     for edit in &mut edits {
         edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
@@ -839,6 +870,7 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
         assert_eq!(allocations.count_current, 0);
         assert_eq!(allocations.bytes_current, 0);
         assert!(!generation_reserved.get());
+        facts.assert_unchanged(&source);
         (polls.get(), completed.get())
     };
     let (successful_polls, successful_work) = attempt(None);
@@ -867,7 +899,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
     for prefix in [0, 257] {
         for inspect_unchanged in [false, true] {
             let count = prefix + 5;
-            let source = source(count, TopologyKind::TriangleList);
+            let mut source = source(count, TopologyKind::TriangleList);
             let all_edits = requests(count);
             let mut edits = vec![all_edits[prefix], all_edits[prefix + 3]];
             for edit in &mut edits {
@@ -894,7 +926,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             assert_eq!(plan.reconstructed_primitive_count(), 2);
             assert_eq!(plan.row_capacity.unwrap().desired_capacity(), 2);
             let original = fixtures::geometry_facts(&source);
-            let (changes, work) = retain(plan);
+            let (mut changes, work) = retain(plan);
             let GeometryChanges::Batch { rows, stats } = &changes else {
                 panic!("two changed rows retain only their indexed owners")
             };
@@ -910,6 +942,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
                 *baseline = Some(measured);
             }
             assert_eq!(rows.capacity(), 2);
+            original.assert_reversible(&mut source.data, &mut changes);
 
             let output = fixtures::apply_geometry_changes(source.data, changes);
             assert_eq!(output.attribute_count(), count + 2);
@@ -920,6 +953,14 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             check_relations(&output);
             for (row, primitive) in output.primitives().iter().enumerate() {
                 let changed = row == prefix || row == prefix + 3;
+                assert_eq!(
+                    std::ptr::from_ref(primitive) as usize,
+                    original.primitives()[row].owner_backing,
+                );
+                assert_eq!(
+                    &primitive.field_backings()[1..],
+                    &original.primitives()[row].fields_backing[1..],
+                );
                 assert_eq!(primitive.attributes().len(), if changed { 2 } else { 1 });
                 assert!(std::ptr::eq(
                     primitive.attributes()[0].payload.as_ref(),
@@ -969,6 +1010,7 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
         Vec::new(),
     );
     let source = fixtures.finish(data);
+    let facts = fixtures::geometry_facts(&source);
     for invalid in [None, Some(0), Some(7), Some(8)] {
         for tangent in [false, true] {
             let mut normals = [[0.0_f64, -0.0, 1.0]; 9];
@@ -1002,12 +1044,17 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                 ));
             } else {
                 let changes = result.unwrap();
-                let GeometryChanges::Single { primitive, .. } = changes.as_ref() else {
-                    panic!("one changed row retains one actual primitive")
+                let GeometryChanges::Single { fields, .. } = changes.as_ref() else {
+                    panic!("one changed row retains its field groups")
                 };
-                assert_eq!(primitive.indices(), Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..]));
-                let Payload::DenseF64(values) =
-                    primitive.attributes().get(2).unwrap().payload.as_ref()
+                assert!(fields.topology.is_none());
+                assert_eq!(
+                    source.primitives()[0].indices(),
+                    Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..])
+                );
+                let Payload::DenseF64(values) = fields.primary.as_ref().unwrap().attributes[2]
+                    .payload
+                    .as_ref()
                 else {
                     panic!()
                 };
@@ -1024,6 +1071,7 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                 );
             }
             drop(operation);
+            facts.assert_unchanged(&source);
         }
     }
 }
@@ -1104,7 +1152,7 @@ fn selected_sparse_writes_reject_invalid_selectors_before_they_reach_the_field()
 }
 
 #[test]
-fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() {
+fn unchanged_topology_preserves_exact_presence_and_original_backings() {
     for (topology, indices, sizes) in [
         (TopologyKind::TriangleList, None, None),
         (TopologyKind::TriangleList, Some(&[][..]), None),
@@ -1139,6 +1187,7 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
+        source.assert_unchanged(output);
         assert_eq!(work, 0);
         assert_eq!(
             std::ptr::from_ref(&output.primitives()[0]) as usize,
@@ -1150,14 +1199,12 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
         );
         assert_eq!(output.primitives()[0].indices(), indices);
         assert_eq!(output.primitives()[0].polygon_face_sizes(), sizes);
-        match (
-            source.primitives()[0].topology_payload(),
-            output.primitives()[0].topology_payload(),
-        ) {
-            (Some(source), Some(output)) => assert!(std::ptr::eq(source.as_ref(), output.as_ref())),
-            (None, None) => {}
-            _ => panic!("topology presence changed"),
-        }
+        assert_eq!(
+            output.primitives()[0]
+                .topology_payload()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            source.primitives()[0].topology_backing,
+        );
         drop(source);
         assert_eq!(output.primitives()[0].indices(), indices);
         assert_eq!(output.primitives()[0].polygon_face_sizes(), sizes);
@@ -1313,7 +1360,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         attributes,
         b"cornerface".to_vec(),
     );
-    let source = fixtures.finish(data);
+    let mut source = fixtures.finish(data);
     let mut edits = requests(1);
     edits[0].origins = Some(SceneTriangleOrigins {
         triangles: &[[0, 1, 2], [0, 2, 3]],
@@ -1330,10 +1377,33 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         .map(|local| plan.output_attribute(0, local))
         .collect();
     let source_facts = fixtures::geometry_facts(&source);
-    let (retained, _) = retain(plan);
+    let (mut retained, _) = retain(plan);
+    source_facts.assert_reversible(&mut source.data, &mut retained);
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
+    assert_eq!(
+        std::ptr::from_ref(&output.primitives()[0]) as usize,
+        source.primitives()[0].owner_backing,
+    );
+    assert_eq!(
+        output.primitives()[0]
+            .secondary()
+            .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+        source.primitives()[0].secondary_backing,
+    );
+    assert_eq!(
+        output.primitives()[0].field_backings()[1],
+        source.primitives()[0].fields_backing[1],
+    );
+    assert_eq!(
+        output.primitives()[0].field_backings()[3],
+        source.primitives()[0].fields_backing[3],
+    );
+    assert_ne!(
+        output.primitives()[0].field_backings()[2],
+        source.primitives()[0].fields_backing[2],
+    );
     // Changed field descriptors, topology and three projected payloads; two Vertex fields keep their aliases.
     for index in 0..2 {
         assert!(std::ptr::eq(
@@ -1482,8 +1552,12 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         source.primitives()[0].fields_backing
     );
     assert_eq!(
-        &first.primitives()[0].field_backings()[2..],
-        &source.primitives()[0].fields_backing[2..],
+        &first.primitives()[0].field_backings()[1..],
+        &source.primitives()[0].fields_backing[1..],
+    );
+    assert_eq!(
+        std::ptr::from_ref(&first.primitives()[0]) as usize,
+        source.primitives()[0].owner_backing,
     );
 
     drop(source);
@@ -1513,8 +1587,12 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         first.primitives()[0].fields_backing
     );
     assert_eq!(
-        &second.primitives()[0].field_backings()[2..],
-        &first.primitives()[0].fields_backing[2..],
+        &second.primitives()[0].field_backings()[1..],
+        &first.primitives()[0].fields_backing[1..],
+    );
+    assert_eq!(
+        std::ptr::from_ref(&second.primitives()[0]) as usize,
+        first.primitives()[0].owner_backing,
     );
 
     drop(first);
@@ -1598,7 +1676,7 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         });
         data.primitives[0] =
             fixtures.primitive(data.primitives[0].view(), None, None, attributes, names);
-        let source = fixtures.finish(data);
+        let mut source = fixtures.finish(data);
         let mut edits = requests(1);
         edits[0].remove_tangents = !replace;
         edits[0].tangents = replace.then_some(VectorValues::F64(&[[0.0, 1.0, 0.0, 1.0]; 3]));
@@ -1614,9 +1692,20 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         assert_eq!(plan.output_attribute(0, 1), replace.then_some(1));
         assert_eq!(plan.output_attribute(0, 2), Some(custom_local));
         let facts = fixtures::geometry_facts(&source);
-        let (changes, _) = retain(plan);
+        let (mut changes, _) = retain(plan);
+        facts.assert_reversible(&mut source.data, &mut changes);
         let output = fixtures::apply_geometry_changes(source.data, changes);
         let primitive = &output.primitives()[0];
+        assert_eq!(
+            std::ptr::from_ref(primitive) as usize,
+            facts.primitives()[0].owner_backing,
+        );
+        assert_eq!(
+            primitive
+                .secondary()
+                .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize),
+            facts.primitives()[0].secondary_backing,
+        );
         assert!(primitive.primary().names().is_empty());
         assert!(primitive.primary().names_owner().is_none());
         assert_eq!(

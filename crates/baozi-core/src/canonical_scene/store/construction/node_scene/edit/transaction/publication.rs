@@ -114,13 +114,14 @@ where
             mut operation,
         } = self;
         let mut pending = PendingGeometryEdit::new(input, changes);
-        let runtime_cause = if pending.has_sparse_rows() && operation.owns_output_origin(&origin) {
-            operation
-                .with_action_execution(|execution| pending.apply(execution))
-                .err()
-        } else {
-            None
-        };
+        let runtime_cause =
+            if pending.has_geometry_changes() && operation.owns_output_origin(&origin) {
+                operation
+                    .with_action_execution(|execution| pending.apply(execution))
+                    .err()
+            } else {
+                None
+            };
         if let Some(cause) = runtime_cause {
             // Restore the original Scene and release candidate/evidence storage before the
             // same operation settles its recorded runtime failure and terminal control.

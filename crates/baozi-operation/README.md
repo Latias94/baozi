@@ -41,6 +41,9 @@ Domain values are ordinary inline data; `SharedOutputStorage<T>` uses a fallible
 allocation with its actual header layout admitted. Sharing an existing immutable allocation clones
 its ordinary Arc without a new capacity charge, numerical action or control service. Real factory
 entries, bounded row/descriptor actions and consuming completion retain cancellation checks.
+`UniqueOutputStorage<T>` uses the same fallible allocation layout with exclusive ownership.
+It permits immutable or exclusive projection and has no clone/share operation.
+Its factories use the same pending reservation, capacity reconciliation and failure cleanup.
 Zero-byte growable scratch reservations retain their original identity and must end before completion.
 
 `StoreOutputExecution::with_output_storage` builds one contained output on the existing executor.

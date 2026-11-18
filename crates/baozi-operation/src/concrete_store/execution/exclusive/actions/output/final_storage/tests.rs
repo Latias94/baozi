@@ -85,6 +85,75 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
 }
 
 #[test]
+fn failed_unique_header_drops_the_complete_field_before_the_root_refund() {
+    let (mut operation, _) = direct_operation(OperationControl::default(), 1);
+    let drops = DropLog::default();
+    crate::retained::fail_next_final_owner_allocation();
+    let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
+        execution.with_output_storage::<_, RuntimeError>(|storage| {
+            storage
+                .build_unique::<_, Infallible, 0>([], 0, |execution| {
+                    let ledger = ledger_probe(execution);
+                    let value = execution.run_unit(|| Payload {
+                        tag: 13,
+                        bytes: Vec::new(),
+                        ledger,
+                        drops: StdArc::clone(&drops),
+                    })?;
+                    Ok((value, 0))
+                })
+                .map_err(StoreOutputStorageBuildError::into_runtime)
+        })
+    });
+    assert!(matches!(result, Err(RuntimeError::AllocationFailed)));
+    let ledger = operation.test_shared_probe();
+    assert_eq!(
+        drops.lock().unwrap().as_slice(),
+        &[(13, SharedOutputStorage::<Payload>::header_bytes().unwrap())]
+    );
+    assert_eq!(ledger.current_live_bytes(), 0);
+    assert_eq!(ledger.active_reservations(), 0);
+    let finished = operation
+        .finish_without_output(Some(13), test_final_progress())
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert_eq!(finished.resources.attempted_work(), 1);
+    assert_eq!(finished.resources.consumed_work(), 1);
+}
+
+#[test]
+fn accepted_unique_field_preserves_backing_and_exclusive_mutation() {
+    let (mut operation, _) = direct_operation(OperationControl::default(), 1);
+    let (root, origin) = operation
+        .with_output_execution::<_, RuntimeError>(|execution| {
+            let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
+                storage
+                    .build_unique::<_, Infallible, 0>([], 0, |execution| {
+                        Ok((execution.run_unit(|| [3_u64, 5, 7])?, 0))
+                    })
+                    .map_err(StoreOutputStorageBuildError::into_runtime)
+            })?;
+            Ok((root, execution.origin()))
+        })
+        .unwrap();
+    let address = root.as_ref().as_ref() as *const [u64; 3];
+    let finished = operation
+        .finish_output(Some((origin, root)), None, test_final_progress(), || Ok(11))
+        .unwrap();
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    assert_eq!(
+        finished.resources.peak_live_bytes(),
+        SharedOutputStorage::<[u64; 3]>::header_bytes().unwrap()
+    );
+    let (root, generation) = finished.output.unwrap();
+    assert_eq!(generation, 11);
+    let mut field = root.into_inner();
+    assert_eq!(field.as_ref() as *const [u64; 3], address);
+    field.as_mut()[1] = 17;
+    assert_eq!(*field.as_ref(), [3, 17, 7]);
+}
+
+#[test]
 fn nested_fields_keep_the_parent_envelope_and_shrink_only_their_own_contribution() {
     let (mut operation, keys) = direct_operation(OperationControl::default(), 8);
     let independent_plan = CapacityPlan::for_type::<u8>(0, 0, 2).unwrap();

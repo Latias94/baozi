@@ -6,6 +6,7 @@ use super::super::StoredPrimitive;
 use super::super::build::{
     BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, finish, push,
 };
+use super::super::indices::PrimitiveFieldChanges;
 use crate::{PrimitiveTopologies, TopologyKind};
 
 const TOPOLOGIES: [TopologyKind; 8] = [
@@ -41,17 +42,22 @@ impl PrimitiveTableStats {
         Some(self)
     }
 
-    pub(in crate::canonical_scene::store) fn with_replaced(
+    pub(in crate::canonical_scene::store) fn with_changed(
         mut self,
         original: &StoredPrimitive,
-        replacement: &StoredPrimitive,
+        replacement: &PrimitiveFieldChanges,
     ) -> Option<Self> {
         self.attribute_count = self
             .attribute_count
             .checked_sub(original.attributes().len())?;
         let count = &mut self.topology_counts[original.topology as usize];
         *count = count.checked_sub(1)?;
-        self.with_added(replacement)
+        self.attribute_count = self
+            .attribute_count
+            .checked_add(replacement.attribute_count(original))?;
+        let count = &mut self.topology_counts[replacement.row.topology as usize];
+        *count = count.checked_add(1)?;
+        Some(self)
     }
 
     fn topologies(self) -> PrimitiveTopologies {
@@ -110,24 +116,12 @@ impl PrimitiveTable {
         self.stats.topologies()
     }
 
-    pub(in crate::canonical_scene::store) fn replace(
-        &mut self,
-        index: usize,
-        replacement: StoredPrimitive,
-        stats: PrimitiveTableStats,
-    ) -> (StoredPrimitive, PrimitiveTableStats) {
-        let original = std::mem::replace(&mut self.rows[index], replacement);
-        let original_stats = std::mem::replace(&mut self.stats, stats);
-        (original, original_stats)
-    }
-
-    /// Swaps one row without changing cached statistics during guarded publication.
-    pub(in crate::canonical_scene::store) fn swap_owner(
+    pub(in crate::canonical_scene::store) fn swap_fields(
         &mut self,
         row: usize,
-        replacement: &mut StoredPrimitive,
+        replacement: &mut PrimitiveFieldChanges,
     ) {
-        std::mem::swap(&mut self.rows[row], replacement);
+        self.rows[row].swap_fields(replacement);
     }
 
     pub(in crate::canonical_scene::store) fn replace_stats(

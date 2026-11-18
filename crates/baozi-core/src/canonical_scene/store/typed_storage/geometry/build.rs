@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 
 use baozi_operation::__retained_store_integration::authority::{
     SharedOutputStorage, StoreOutputExecution, StoreOutputStorage, StoreOutputStorageBuildError,
+    UniqueOutputStorage,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
@@ -679,7 +680,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         } else {
             Some(
                 storage
-                    .build_shared_prepared(
+                    .build_unique_prepared(
                         [plans[1][0]],
                         0,
                         |storage| match self
@@ -932,7 +933,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
         } else {
             Some(
                 storage
-                    .build_shared_prepared(
+                    .build_unique_prepared(
                         [plans[1]],
                         0,
                         |storage| match write_names(storage).map_err(map_geometry_build) {
@@ -1947,7 +1948,7 @@ fn write_payload<C: TypedStorageBuildControl, E>(
 }
 
 struct RetainedPrimitiveTopology {
-    payload: Option<SharedOutputStorage<StoredTopologyPayload>>,
+    payload: Option<UniqueOutputStorage<StoredTopologyPayload>>,
     boundary_corners: Option<u32>,
 }
 
@@ -1986,7 +1987,7 @@ where
         .map_err(TypedStorageBuildError::Control)?;
     let mut boundary_corners = None;
     let topology = storage
-        .build_shared([plan], 0, |control| {
+        .build_unique([plan], 0, |control| {
             let built = (|| {
                 let mut values = GeometryU32Pool::allocate(plan)?;
                 let polygon_boundaries = if let Some(boundaries) = boundaries {

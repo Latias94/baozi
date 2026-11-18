@@ -23,6 +23,9 @@ struct Original {
     directory: usize,
     rows: usize,
     owners: Vec<usize>,
+    field_groups: Vec<[usize; 4]>,
+    topology_owners: Vec<Option<usize>>,
+    numeric_owners: Vec<Vec<usize>>,
     bits: Vec<u64>,
     attributes: usize,
     profile_state: usize,
@@ -41,6 +44,29 @@ fn original(scene: &ValidatedScene) -> Original {
             .primitives
             .iter()
             .map(|row| row.primary().attributes().as_ptr() as usize)
+            .collect(),
+        field_groups: geometry
+            .primitives
+            .iter()
+            .map(|row| row.field_backings())
+            .collect(),
+        topology_owners: geometry
+            .primitives
+            .iter()
+            .map(|row| {
+                row.topology_payload()
+                    .map(|owner| std::ptr::from_ref(owner.as_ref()) as usize)
+            })
+            .collect(),
+        numeric_owners: geometry
+            .primitives
+            .iter()
+            .map(|row| {
+                row.attributes()
+                    .iter()
+                    .map(|attribute| std::ptr::from_ref(attribute.payload.as_ref()) as usize)
+                    .collect()
+            })
             .collect(),
         bits: f64_bits(geometry),
         attributes: geometry.attribute_count(),
@@ -69,6 +95,14 @@ fn build_batch(
     operation: &mut EditOperation<'_>,
     evidence_dimension: usize,
 ) -> SceneGeometryEditCandidate {
+    build_targets(operation, evidence_dimension, &[0, 4])
+}
+
+fn build_targets(
+    operation: &mut EditOperation<'_>,
+    evidence_dimension: usize,
+    ordinals: &[usize],
+) -> SceneGeometryEditCandidate {
     let targets = operation
         .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|input, _| {
             let targets: Vec<_> = input
@@ -78,11 +112,14 @@ fn build_batch(
                 .primitives()
                 .map(|p| p.id())
                 .collect();
-            Ok([targets[0], targets[4]])
+            Ok(ordinals
+                .iter()
+                .map(|&ordinal| targets[ordinal])
+                .collect::<Vec<_>>())
         })
         .unwrap();
     let normals = [[0.0_f64, -0.0, 1.0]; 3];
-    let replacements = targets.map(|target| SceneGeometryReplacement {
+    let replacements = targets.into_iter().map(|target| SceneGeometryReplacement {
         normals: Some(VectorValues::F64(&normals)),
         ..SceneGeometryReplacement::new(target)
     });
@@ -91,7 +128,7 @@ fn build_batch(
             SceneGeometryPlanStorage::try_new(
                 execution,
                 TestDimension::ScratchBytes as usize,
-                replacements.into_iter(),
+                replacements,
             )
         })
         .unwrap();
@@ -102,6 +139,101 @@ fn build_batch(
             evidence_dimension,
         )
         .unwrap()
+}
+
+#[test]
+fn single_and_bulk_publication_keep_unchanged_groups_and_restore_on_late_rejection() {
+    for ordinals in [&[0][..], &[0, 1, 2, 3, 4][..]] {
+        for outcome in [0, 1, 2] {
+            let mut scene = scene();
+            let before = original(&scene);
+            let armed = Arc::new(AtomicBool::new(false));
+            let observer = Arc::clone(&armed);
+            let control = OperationControl::default().with_progress_observer(move |_| {
+                if observer.load(Ordering::Relaxed) {
+                    ProgressDecision::Cancel
+                } else {
+                    ProgressDecision::Continue
+                }
+            });
+            let (mut transaction, _, dimension) = direct_scene_edit_operation(&mut scene, control);
+            let candidate = build_targets(&mut transaction, dimension, ordinals);
+            let work = completed_work(&mut transaction);
+            armed.store(outcome == 1, Ordering::Relaxed);
+            let completed = transaction
+                .complete_geometry_with_generation_source(candidate, final_progress(), || {
+                    if outcome == 2 {
+                        Err(crate::identity::SceneGenerationError::Exhausted)
+                    } else {
+                        SceneGenerationId::reserve()
+                    }
+                })
+                .unwrap();
+            assert_eq!(
+                completed.resources.consumed_work(),
+                work + ordinals.len() as u64
+            );
+            let after = original(&scene);
+            if outcome != 0 {
+                assert!(completed.evidence.is_none());
+                assert_eq!(after, before);
+                continue;
+            }
+            assert!(completed.evidence.is_some());
+            assert_ne!(after.generation, before.generation);
+            assert_eq!(after.directory, before.directory);
+            assert_eq!(after.rows, before.rows);
+            assert_eq!(after.topology_owners, before.topology_owners);
+            for index in 0..5 {
+                assert_eq!(
+                    after.numeric_owners[index][0],
+                    before.numeric_owners[index][0]
+                );
+                if ordinals.contains(&index) {
+                    assert_ne!(after.field_groups[index][0], before.field_groups[index][0]);
+                    assert_eq!(
+                        after.field_groups[index][1..],
+                        before.field_groups[index][1..]
+                    );
+                } else {
+                    assert_eq!(after.field_groups[index], before.field_groups[index]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn bulk_second_field_group_swap_denial_restores_the_first_row() {
+    let mut scene = scene();
+    let before = original(&scene);
+    let (mut transaction, _, dimension) =
+        direct_scene_edit_operation(&mut scene, OperationControl::default());
+    let candidate = build_targets(&mut transaction, dimension, &[0, 1, 2, 3, 4]);
+    let work = completed_work(&mut transaction);
+    transaction
+        .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
+            execution.tighten_dimension_policy(
+                TestDimension::Work as usize,
+                DimensionPolicy::reservable_bytes(work + 1, work + 1, 8 << 20),
+            )
+        })
+        .unwrap();
+    let completed = transaction
+        .complete_geometry_with_generation_source(candidate, final_progress(), || {
+            panic!("rejected Bulk publication cannot reserve a generation")
+        })
+        .unwrap();
+    assert_eq!(completed.resources.consumed_work(), work + 1);
+    assert!(
+        matches!(completed.runtime_cause, Some(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+            class: CounterClass::Attempted,
+            dimension: TestDimension::Work,
+            value,
+            limit
+        })) if value == work + 2 && limit == work + 1)
+    );
+    assert_eq!(original(&scene), before);
 }
 
 fn completed_work(operation: &mut EditOperation<'_>) -> u64 {

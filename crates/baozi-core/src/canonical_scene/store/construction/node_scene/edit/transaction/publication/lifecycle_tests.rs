@@ -112,7 +112,7 @@ fn spatial_evidence_and_resource_facts_survive_scene_release() {
 }
 
 #[test]
-fn actual_numeric_and_topology_aliases_outlive_the_edited_scene_and_reports() {
+fn numeric_aliases_outlive_the_scene_and_unchanged_topology_stays_in_place() {
     let original = try_build_geometry_scene(SceneGenerationId::reserve).unwrap();
     let mut scene = ValidatedScene::from_node_scene(original.scene);
     let target = scene
@@ -127,7 +127,12 @@ fn actual_numeric_and_topology_aliases_outlive_the_edited_scene_and_reports() {
     let input = &*operation.input;
     let geometry = input.as_node_scene().read_geometry();
     let positions = geometry.primitives()[0].attributes()[0].payload.share();
-    let topology = geometry.primitives()[0].topology_payload().unwrap().share();
+    let topology = std::ptr::from_ref(
+        geometry.primitives()[0]
+            .topology_payload()
+            .unwrap()
+            .as_ref(),
+    );
     drop(
         operation
             .finish_without_output(None, final_progress())
@@ -146,13 +151,15 @@ fn actual_numeric_and_topology_aliases_outlive_the_edited_scene_and_reports() {
         positions.as_ref(),
         geometry.primitives()[0].attributes()[0].payload.as_ref()
     ));
-    assert!(std::ptr::eq(
-        topology.as_ref(),
-        geometry.primitives()[0]
-            .topology_payload()
-            .unwrap()
-            .as_ref()
-    ));
+    assert_eq!(
+        topology,
+        std::ptr::from_ref(
+            geometry.primitives()[0]
+                .topology_payload()
+                .unwrap()
+                .as_ref()
+        )
+    );
     drop(scene);
     drop(report);
     let StoredAttributePayload::DenseF64(values) = positions.as_ref() else {
@@ -160,7 +167,6 @@ fn actual_numeric_and_topology_aliases_outlive_the_edited_scene_and_reports() {
     };
     assert_eq!(values[0].to_bits(), (-0.0_f64).to_bits());
     assert_eq!(&values[3..6], &[1.0, 0.0, 0.0]);
-    drop(topology);
     assert_eq!(values.len(), 9);
     drop(positions);
 }

@@ -61,7 +61,7 @@ impl TypedStorageBuildControl for Control {
 }
 
 #[test]
-fn explicit_references_alias_completed_primary_and_secondary_owners_across_primitives() {
+fn explicit_references_alias_numeric_payloads_across_unique_attribute_blocks() {
     use crate::canonical_scene::store::production::SourceIdentityLocalId;
 
     let mut values = [1.0_f64; 66];
@@ -157,6 +157,16 @@ fn explicit_references_alias_completed_primary_and_secondary_owners_across_primi
     let second = &geometry.primitives()[1];
     assert_eq!(first.primary().attributes().len(), 2);
     assert_eq!(second.primary().attributes().len(), 2);
+    for backing in [0, 2] {
+        assert_ne!(
+            first.field_backings()[backing],
+            second.field_backings()[backing]
+        );
+    }
+    assert!(!std::ptr::eq(
+        first.secondary().unwrap().as_ref(),
+        second.secondary().unwrap().as_ref(),
+    ));
     let position = &first.attribute(0).unwrap().0.payload;
     let texcoord = &first.attribute(2).unwrap().0.payload;
     assert!(!std::ptr::eq(position.as_ref(), texcoord.as_ref()));

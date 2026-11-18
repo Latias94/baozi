@@ -1,7 +1,7 @@
 //! Private typed Scene domains owned inline and replaced only when changed.
 //!
-//! Unchanged domain owners stay in the Scene. Numeric and topology payloads retain their
-//! independently shared physical storage when new field descriptors need the same values.
+//! Unchanged domain owners stay in the Scene. Numeric payloads retain their independently
+//! shared physical storage when new field descriptors need the same values.
 
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
@@ -113,47 +113,60 @@ pub(in crate::canonical_scene::store) enum GeometryChanges {
     Unchanged,
     Single {
         row: usize,
-        primitive: StoredPrimitive,
+        fields: indices::PrimitiveFieldChanges,
         stats: geometry::PrimitiveTableStats,
     },
     Batch {
         rows: Vec<PrimitiveRowChange>,
         stats: geometry::PrimitiveTableStats,
     },
-    Bulk(geometry::PrimitiveTable),
+    Bulk {
+        fields: Vec<indices::PrimitiveFieldChanges>,
+        stats: geometry::PrimitiveTableStats,
+    },
 }
 
 pub(in crate::canonical_scene::store) struct PrimitiveRowChange {
     pub(in crate::canonical_scene::store) row: usize,
-    pub(in crate::canonical_scene::store) primitive: StoredPrimitive,
+    pub(in crate::canonical_scene::store) fields: indices::PrimitiveFieldChanges,
 }
 
 impl GeometryChanges {
-    /// Batch rows must already have been swapped into storage by the publication guard.
-    /// Their records hold displaced owners; commit only installs the cached statistics.
-    fn commit(self, storage: &mut GeometryStorage) -> Self {
+    pub(in crate::canonical_scene::store) fn len(&self) -> usize {
         match self {
-            Self::Unchanged => Self::Unchanged,
-            Self::Single {
-                row,
-                primitive,
-                stats,
-            } => {
-                let (primitive, stats) = storage.primitives.replace(row, primitive, stats);
-                Self::Single {
-                    row,
-                    primitive,
-                    stats,
-                }
+            Self::Unchanged => 0,
+            Self::Single { .. } => 1,
+            Self::Batch { rows, .. } => rows.len(),
+            Self::Bulk { fields, .. } => fields.len(),
+        }
+    }
+
+    pub(in crate::canonical_scene::store) fn swap_at(
+        &mut self,
+        storage: &mut GeometryStorage,
+        index: usize,
+    ) {
+        match self {
+            Self::Unchanged => unreachable!("unchanged geometry has no publication actions"),
+            Self::Single { row, fields, .. } => storage.primitives.swap_fields(*row, fields),
+            Self::Batch { rows, .. } => {
+                let change = &mut rows[index];
+                storage
+                    .primitives
+                    .swap_fields(change.row, &mut change.fields);
             }
-            Self::Batch { rows, stats } => Self::Batch {
-                rows,
-                stats: storage.primitives.replace_stats(stats),
-            },
-            Self::Bulk(primitives) => {
-                Self::Bulk(std::mem::replace(&mut storage.primitives, primitives))
+            Self::Bulk { fields, .. } => storage.primitives.swap_fields(index, &mut fields[index]),
+        }
+    }
+
+    fn commit(mut self, storage: &mut GeometryStorage) -> Self {
+        match &mut self {
+            Self::Unchanged => {}
+            Self::Single { stats, .. } | Self::Batch { stats, .. } | Self::Bulk { stats, .. } => {
+                *stats = storage.primitives.replace_stats(*stats);
             }
         }
+        self
     }
 }
 

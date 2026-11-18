@@ -296,9 +296,10 @@ Mapping storage, replacement descriptors and prepared scratch end before the tra
 Every input-sized write, descriptor shift, metadata remap and required relation check is complete
 under bounded work/control before terminal completion. Terminal progress and final polling,
 extension/control-owner disposal, generation reservation, local ledger completion and qualified
-resource extraction all succeed before accepted source changes become visible. Selected batches
-first apply their sparse owner swaps under the original bounded executor while the Scene is
-exclusively borrowed. The same admitted row records hold displaced owners; a private guard
+resource extraction all succeed before accepted source changes become visible. Selected and Space
+first apply changed field groups under the original bounded executor while the Scene is
+exclusively borrowed. Single-row, sparse and complete-coverage requests use the same guard.
+The same admitted delta records hold displaced groups; a private guard
 restores the applied prefix on rejection or unwind. Cached statistics stay original until acceptance.
 Core then unwraps the accepted root, installs the fixed remaining domain owners/statistics, assigns
 the accepted generation, and only afterward destroys retired owners. It performs no input-sized
@@ -328,21 +329,21 @@ owns pending-root admission, independent leases and physical sharing.
 
 The private `SceneStorage` root owns `SceneTables`. Nodes, spatial, deformation, animation,
 geometry directory and primitive handles, appearance rows and payloads, and profile sources,
-state and metadata are ordinary inline values owning their Vec backing. Each primitive has one
-immutable `SharedOutputStorage<StoredPrimitive>` containing its field descriptors and their names.
-Complete fields beneath those descriptors use the same fallibly allocated ordinary `Arc<T>` sharing,
-with independent physical lifetime and no per-field ledger attribution.
+state and metadata are ordinary inline values owning their Vec backing. The primitive table
+owns rows directly. Their primary descriptors own a Vec; names, topology and secondary
+descriptor blocks have fallible unique physical owners. Actual numeric payload aliases use
+ordinary `Arc<T>` sharing, with independent physical lifetime and no per-field ledger attribution.
 Fresh construction builds all actual domains.
 
 Geometry edits own `SelectedSceneChanges`: their actual Geometry changes and the existing
 `ProfileChanges` state/metadata owners. Space edits own `SceneTableChanges`, whose optional owners
 cover changed node, spatial, deformation, animation, appearance-row and profile-state/metadata
-domains. Geometry carries one primitive replacement, admitted sparse changed rows, a complete
-replacement table, or no replacement.
+domains. Geometry carries one field-group delta, admitted sparse deltas, dense deltas in
+source order, or no change.
 Appearance payloads, profile sources and the mesh directory stay in the Scene; current edits
-do not replace them. Selected and Space use the same rollback guard for reversible sparse row
-swaps. Each concrete commit swaps the remaining existing
-child slots or prepared table and returns its own retired-owner type, then Core assigns generation
+do not replace them. Selected and Space use the same rollback guard for reversible field-group
+swaps. Each concrete commit swaps only the remaining fixed
+child slots and cached statistics and returns its own retired-owner type, then Core assigns generation
 before dropping retired owners. All allocations and fallible or cancellable traversal finish
 before this fixed commit.
 
@@ -548,11 +549,11 @@ construction admits the directory and handle backing before numerical source cal
 admits each primitive's actual descriptor/name backing before its writes. Selected and Space
 leave the directory in the Scene. Removing a named declaration compacts names only within its
 changed primitive; mesh and unrelated primitive names do not move. A one-target edit allocates
-no new primitive-handle table. A selected batch retains only changed owners and destination rows,
-then swaps those owners reversibly under the same invocation before terminal settlement. Its
+no new primitive-handle table. A selected batch retains only changed field groups and destination rows,
+then swaps those groups reversibly under the same invocation before terminal settlement. Its
 work/storage depends on selected/changed rows, not unrelated Scene siblings. Complete changed
-coverage and whole-space edits prepare their real final replacement table, without sparse row
-indices or reversible swaps. Single-row planning reuses its already located changed index.
+coverage and whole-space edits retain dense deltas without sparse row indices, applying them
+through the same reversible guard. Single-row planning reuses its already located changed index.
 Neither route retains an ancestor geometry
 owner or obsolete field.
 Removed directory planning, copying and text writes add no replacement charges.
@@ -599,13 +600,13 @@ it performs no source qualification or invocation restart. Candidate constructio
 still qualifies every actual replacement and its destination dependencies before
 consuming completion. First-item field discovery survives preparation rather than
 being discarded at early transaction creation.
-Primitive-local descriptors have a bounded Position/Normal/Tangent block and an independently
-shared remaining block, in the same checked canonical order. Each block resolves text against its
-own separate immutable name owner. Normal/Tangent edits without topology origins reconstruct only
-the spatial block and share the remaining descriptors once. Relevant dependency and precision
+Primitive-local descriptors have a bounded Position/Normal/Tangent block and a uniquely owned
+remaining block, in the same checked canonical order. Each block resolves text against its
+own separate unique name owner. Normal/Tangent edits without topology origins reconstruct only
+the spatial descriptors and leave the remaining block in place. Relevant dependency and precision
 checks inspect the spatial block and requested UV; unrelated custom fields do not add edit actions.
-Real Corner/Face projection still rewrites affected fields. Name-preserving edits share text and
-retain its ranges; removing a namespaced Tangent compacts only the spatial text. Fresh construction
+Real Corner/Face projection still rewrites affected descriptors and numeric payloads. Name-preserving
+edits leave text and its ranges in place; removing a namespaced Tangent compacts only the spatial text. Fresh construction
 retains source attribute/name/numeric error order while separately admitting descriptor blocks and
 name capacities. Physical shared headers do not become semantic string bytes.
 The original import operation admits final text through these Core writers, including source

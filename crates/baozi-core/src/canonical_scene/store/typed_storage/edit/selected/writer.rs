@@ -1,15 +1,17 @@
-use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
+use baozi_operation::__retained_store_integration::authority::{
+    SharedOutputStorage, UniqueOutputStorage,
+};
 
 use super::super::super::build::{TEXT_COPY_CHUNK_BYTES, backing_bytes, finish};
 use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
 use super::*;
 
-pub(super) fn retain_primitive<O, PP, U, D>(
+pub(super) fn retain_fields<O, PP, U, D>(
     plan: GeometrySelectionPlan<'_>,
     index: usize,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-) -> Result<StoredPrimitive, StoreRuntimeError<D>>
+) -> Result<PrimitiveFieldChanges, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -22,106 +24,115 @@ where
     let edit = plan
         .replacement(index)
         .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-    let share_names = mapping.primary_name_bytes == primary.names().len();
-    let capacities = [
-        capacity::<StoredAttribute, StoreRuntimeError<D>>(mapping.primary_output_count)
+    let primary = if !mapping.primary_changed {
+        None
+    } else {
+        let preserve_names = mapping.primary_name_bytes == primary.names().len();
+        let capacities = [
+            capacity::<StoredAttribute, StoreRuntimeError<D>>(mapping.primary_output_count)
+                .map_err(map_build)?,
+            capacity::<u8, StoreRuntimeError<D>>(if preserve_names {
+                0
+            } else {
+                mapping.primary_name_bytes
+            })
             .map_err(map_build)?,
-        capacity::<u8, StoreRuntimeError<D>>(if share_names {
-            0
-        } else {
-            mapping.primary_name_bytes
-        })
-        .map_err(map_build)?,
-    ];
-    storage
-        .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
-            [capacities[0]],
-            0,
-            |storage| {
-                let mut attributes = super::super::allocate(capacities[0]).map_err(map_build)?;
-                let names = if share_names || mapping.primary_name_bytes == 0 {
-                    let mut names = Vec::new();
-                    Writer::new(
-                        &mut attributes,
-                        if share_names { None } else { Some(&mut names) },
-                        capacities,
-                        storage,
-                    )
-                    .write_primary(primary, edit)
-                    .map_err(map_build)?;
-                    if share_names {
-                        primary.names_owner().map(SharedOutputStorage::share)
-                    } else {
-                        finish(&names, capacities[1]).map_err(map_build)?;
-                        None
-                    }
-                } else {
-                    Some(
-                        storage
-                            .build_shared_prepared::<_, _, std::convert::Infallible, 1>(
-                                [capacities[1]],
-                                0,
-                                |storage| {
-                                    storage
-                                        .execution()
-                                        .charge_semantic_bytes(mapping.primary_name_bytes as u64)?;
-                                    let mut names =
-                                        super::super::allocate(capacities[1]).map_err(map_build)?;
-                                    Writer::new(
-                                        &mut attributes,
-                                        Some(&mut names),
-                                        capacities,
-                                        storage,
-                                    )
-                                    .write_primary(primary, edit)
-                                    .map_err(map_build)?;
-                                    let bytes = finish(&names, capacities[1]).map_err(map_build)?;
-                                    Ok((names, bytes))
+        ];
+        Some(
+            storage
+                .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
+                    [capacities[0]],
+                    0,
+                    |storage| {
+                        let mut attributes =
+                            super::super::allocate(capacities[0]).map_err(map_build)?;
+                        let names = if preserve_names || mapping.primary_name_bytes == 0 {
+                            let mut names = Vec::new();
+                            Writer::new(
+                                &mut attributes,
+                                if preserve_names {
+                                    None
+                                } else {
+                                    Some(&mut names)
                                 },
-                                |prepared, _| Ok(prepared),
+                                capacities,
+                                storage,
                             )
-                            .map_err(StoreOutputStorageBuildError::into_runtime)?,
-                    )
-                };
-                let bytes = finish(&attributes, capacities[0]).map_err(map_build)?;
-                let secondary = match source.secondary() {
-                    Some(owner) if mapping.project_secondary => {
-                        Some(retain_secondary(owner.as_ref(), edit, storage)?)
-                    }
-                    Some(owner) => Some(owner.share()),
-                    None => None,
-                };
-                let mut row = source.view();
-                let topology = if let Some(origins) = edit.origins {
-                    let count = origins
-                        .triangles
-                        .len()
-                        .checked_mul(3)
-                        .ok_or_else(|| map_build(overflow()))?;
-                    row.topology = TopologyKind::TriangleList;
-                    row.corner_count = u32::try_from(count).map_err(|_| map_build(overflow()))?;
-                    row.face_count = u32::try_from(origins.triangles.len())
-                        .map_err(|_| map_build(overflow()))?;
-                    Some(retain_topology(source, origins, storage)?)
-                } else {
-                    source.topology_payload().map(SharedOutputStorage::share)
-                };
-                storage
-                    .execution()
-                    .run_unit(|| {
-                        StoredPrimitive::new(
-                            row,
-                            topology,
-                            StoredAttributeBlock::new(attributes, names),
-                            secondary,
-                        )
-                        .map(|primitive| (primitive, bytes))
-                    })?
-                    .map_err(map_build)
-            },
-            |built, _| Ok(built),
+                            .write_primary(primary, edit)
+                            .map_err(map_build)?;
+                            if preserve_names {
+                                None
+                            } else {
+                                finish(&names, capacities[1]).map_err(map_build)?;
+                                Some(None)
+                            }
+                        } else {
+                            Some(Some(
+                                storage
+                                    .build_unique_prepared::<_, _, std::convert::Infallible, 1>(
+                                        [capacities[1]],
+                                        0,
+                                        |storage| {
+                                            storage.execution().charge_semantic_bytes(
+                                                mapping.primary_name_bytes as u64,
+                                            )?;
+                                            let mut names = super::super::allocate(capacities[1])
+                                                .map_err(map_build)?;
+                                            Writer::new(
+                                                &mut attributes,
+                                                Some(&mut names),
+                                                capacities,
+                                                storage,
+                                            )
+                                            .write_primary(primary, edit)
+                                            .map_err(map_build)?;
+                                            let bytes =
+                                                finish(&names, capacities[1]).map_err(map_build)?;
+                                            Ok((names, bytes))
+                                        },
+                                        |prepared, _| Ok(prepared),
+                                    )
+                                    .map_err(StoreOutputStorageBuildError::into_runtime)?,
+                            ))
+                        };
+                        let bytes = finish(&attributes, capacities[0]).map_err(map_build)?;
+                        Ok((AttributeBlockChanges { attributes, names }, bytes))
+                    },
+                    |built, _| Ok(built),
+                )
+                .map_err(StoreOutputStorageBuildError::into_runtime)?,
         )
-        .map_err(StoreOutputStorageBuildError::into_runtime)
+    };
+    let secondary = match source.secondary() {
+        Some(owner) if mapping.project_secondary => {
+            Some(retain_secondary(owner.as_ref(), edit, storage)?)
+        }
+        _ => None,
+    };
+    let mut row = source.view();
+    let topology = if let Some(origins) = edit.origins {
+        let count = origins
+            .triangles
+            .len()
+            .checked_mul(3)
+            .ok_or_else(|| map_build(overflow()))?;
+        row.topology = TopologyKind::TriangleList;
+        row.corner_count = u32::try_from(count).map_err(|_| map_build(overflow()))?;
+        row.face_count =
+            u32::try_from(origins.triangles.len()).map_err(|_| map_build(overflow()))?;
+        Some(Some(retain_topology(source, origins, storage)?))
+    } else {
+        None
+    };
+    storage
+        .execution()
+        .run_unit(|| PrimitiveFieldChanges {
+            row,
+            primary,
+            secondary,
+            topology,
+        })
+        .map_err(StoreRuntimeError::from)
 }
 
 struct Writer<'borrow, 'storage, 'op, O, PP, U, D>
@@ -285,7 +296,7 @@ fn retain_secondary<O, PP, U, D>(
     source: &StoredAttributeBlock,
     edit: &SceneGeometryReplacement<'_>,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-) -> Result<SharedOutputStorage<StoredAttributeBlock>, StoreRuntimeError<D>>
+) -> Result<Vec<StoredAttribute>, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -295,7 +306,7 @@ where
     let plan = capacity::<StoredAttribute, StoreRuntimeError<D>>(source.attributes().len())
         .map_err(map_build)?;
     storage
-        .build_shared_prepared::<_, _, std::convert::Infallible, 1>(
+        .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
             [plan],
             0,
             |storage| {
@@ -314,9 +325,8 @@ where
                         .attribute(source, AttributeOutput::Source(attribute), edit)
                         .map_err(map_build)?;
                 }
-                let names = source.names_owner().map(SharedOutputStorage::share);
                 let bytes = finish(&attributes, plan).map_err(map_build)?;
-                Ok((StoredAttributeBlock::new(attributes, names), bytes))
+                Ok((attributes, bytes))
             },
             |built, _| Ok(built),
         )
@@ -327,7 +337,7 @@ fn retain_topology<O, PP, U, D>(
     source: &StoredPrimitive,
     origins: SceneTriangleOrigins<'_>,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-) -> Result<SharedOutputStorage<StoredTopologyPayload>, StoreRuntimeError<D>>
+) -> Result<UniqueOutputStorage<StoredTopologyPayload>, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -341,7 +351,7 @@ where
         .ok_or(StoreRuntimeError::AccountingOverflow)?;
     let plan = capacity::<u32, StoreRuntimeError<D>>(count).map_err(map_build)?;
     storage
-        .build_shared::<_, std::convert::Infallible, 1>([plan], 0, |control| {
+        .build_unique::<_, std::convert::Infallible, 1>([plan], 0, |control| {
             let mut build = || {
                 let mut values = GeometryU32Pool::allocate(plan)?;
                 let indices = values.append_indices(
