@@ -35,6 +35,28 @@ pub struct Influences {
     pub weights: Vec<f32>,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum UvKey {
+    Empty,
+    Single([u64; 2]),
+    Multiple(Vec<[u64; 2]>),
+}
+
+impl UvKey {
+    fn new(uvs: &[[f64; 2]]) -> Result<Self> {
+        match uvs {
+            [] => Ok(Self::Empty),
+            [uv] => Ok(Self::Single(uv.map(f64::to_bits))),
+            _ => {
+                let mut bits = Vec::new();
+                bits.try_reserve_exact(uvs.len())?;
+                bits.extend(uvs.iter().map(|uv| uv.map(f64::to_bits)));
+                Ok(Self::Multiple(bits))
+            }
+        }
+    }
+}
+
 // This key is local to one draw. Include the complete source identity and only the selected
 // application fields; Corner/Face seams must survive even when floating-point values compare equal.
 #[derive(PartialEq, Eq, Hash)]
@@ -44,22 +66,19 @@ struct VertexKey {
     position: [u64; 3],
     normal: Option<[u64; 3]>,
     tangent: Option<[u64; 4]>,
-    uvs: Vec<[u64; 2]>,
+    uvs: UvKey,
     color: Option<[u64; 4]>,
 }
 
 impl VertexKey {
     fn new(source: PrimitiveVertex, vertex: &Vertex, uvs: &[[f64; 2]]) -> Result<Self> {
-        let mut uv_bits = Vec::new();
-        uv_bits.try_reserve_exact(uvs.len())?;
-        uv_bits.extend(uvs.iter().map(|uv| uv.map(f64::to_bits)));
         Ok(Self {
             primitive: source.primitive,
             source_vertex: source.index,
             position: vertex.position.map(f64::to_bits),
             normal: vertex.normal.map(|v| v.map(f64::to_bits)),
             tangent: vertex.tangent.map(|v| v.map(f64::to_bits)),
-            uvs: uv_bits,
+            uvs: UvKey::new(uvs)?,
             color: vertex.color.map(|v| v.map(f64::to_bits)),
         })
     }
@@ -1238,6 +1257,34 @@ mod tests {
                     .map(|v| v.to_bits())
                     .collect::<Vec<_>>()
             );
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "allocation-metrics")]
+    #[test]
+    fn repeated_empty_and_single_uv_keys_do_not_allocate() -> Result<()> {
+        let source = PrimitiveVertex {
+            primitive: primitive_id()?,
+            index: 0,
+        };
+        let uv = [[-0.0, 16_777_217.0]];
+        for width in 0..=1 {
+            let mut packed = IndexedVertices::new(
+                1025,
+                false,
+                std::iter::once((0, AttributeDomain::Vertex)).take(width),
+            )?;
+            packed.push(source, vertex(), &uv[..width], None)?;
+            let allocations = allocation_counter::measure(|| {
+                for _ in 0..1024 {
+                    packed.push(source, vertex(), &uv[..width], None).unwrap();
+                }
+            });
+            assert_eq!(packed.vertices.len(), 1);
+            assert_eq!(packed.indices, vec![0; 1025]);
+            assert_eq!(allocations.count_total, 0, "UV sets: {width}");
+            assert_eq!(allocations.bytes_total, 0, "UV sets: {width}");
         }
         Ok(())
     }
