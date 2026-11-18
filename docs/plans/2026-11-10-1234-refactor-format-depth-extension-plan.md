@@ -48,6 +48,20 @@ than automatic implementation.
 
 **Implemented library follow-up — 2026-11-19**
 
+**Final source authority:** The subsequent one-file
+[direct spatial reader](../reviews/2026-11-19-direct-spatial-fields.md) copies
+camera/light/space fields from their validated owner while preserving live
+snapshot traversal. Core/Postprocess 1,114/six skips, strict Core and Assets
+all-feature 146/one skip pass. Ten actual archives match 613 Rust members and
+ten READMEs, with all twelve feature configurations and both external suites.
+The final `2bed7b76` executable passes both original110 model/precision rounds:
+59 paths faster in each, 68/66 within 1.2x, 42/44 above 1.2x with 42 repeating,
+and 7/10 above 3x with seven repeating. Five whole-child RSS ratios pass 3x.
+Current memory OBJ1 Prepare is 28.166/28.292 us versus 4.979/4.708 us; STL1
+Import is 58.229/66.709 us versus 14.063/15.584 us. No isolated spatial speedup
+is inferred from separate campaigns. U9 and the original timing goal remain
+active. The implementation and previous combined qualification follow below.
+
 The [opaque-byte correction](../reviews/2026-11-18-bounded-opaque-byte-copy.md)
 reuses the existing byte-weighted copy boundary for encoded images and metadata:
 the matched 4-MiB bundle changes from 22.2–22.8 ms to 0.68–0.73 ms with identical

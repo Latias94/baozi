@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::{ValidatedScene, checked_index, expect_validated};
+use super::{ValidatedScene, checked_index};
 use crate::entity::{CameraProjection, LightDefinition};
 use crate::identity::{CameraId, LightId, SceneEntityKind, SceneLookupError};
 use crate::scene_space::{Axis, FrontFaceWinding, Handedness, UvOrigin};
@@ -39,11 +39,13 @@ impl<'s> CameraRef<'s> {
         CameraId::new(self.scene.generation(), self.index as u32)
     }
     pub fn projection(self) -> CameraProjection {
-        expect_validated(
-            expect_validated(self.scene.as_node_scene().semantic_view()).camera_at(self.index),
-        )
-        .expect("validated camera row is absent")
-        .projection()
+        self.scene
+            .as_node_scene()
+            .read_spatial()
+            .cameras
+            .get(self.index)
+            .copied()
+            .expect("validated camera row is absent")
     }
 }
 
@@ -71,11 +73,13 @@ impl<'s> LightRef<'s> {
     }
     /// Returns the complete definition, including its intrinsic axes and emission.
     pub fn definition(self) -> LightDefinition {
-        expect_validated(
-            expect_validated(self.scene.as_node_scene().semantic_view()).light_at(self.index),
-        )
-        .expect("validated light row is absent")
-        .definition()
+        self.scene
+            .as_node_scene()
+            .read_spatial()
+            .lights
+            .get(self.index)
+            .copied()
+            .expect("validated light row is absent")
     }
 }
 
@@ -96,15 +100,14 @@ impl fmt::Debug for LightRef<'_> {
 
 impl ValidatedScene {
     pub fn space(&self) -> SceneSpaceRef {
-        let space =
-            expect_validated(expect_validated(self.as_node_scene().semantic_view()).scene_space());
+        let space = &self.as_node_scene().read_spatial().space;
         SceneSpaceRef {
-            handedness: space.handedness(),
-            up_axis: space.up_axis(),
-            front_axis: space.front_axis(),
-            unit_scale_to_meters: space.unit_scale_to_meters(),
-            front_face_winding: space.front_face_winding(),
-            uv_origin: space.uv_origin(),
+            handedness: space.handedness,
+            up_axis: space.up_axis,
+            front_axis: space.front_axis,
+            unit_scale_to_meters: space.unit_scale_to_meters,
+            front_face_winding: space.front_face_winding,
+            uv_origin: space.uv_origin,
         }
     }
 

@@ -1,5 +1,9 @@
 # Qualify the integrated library follow-up
 
+The subsequent [one-file spatial follow-up](2026-11-19-direct-spatial-fields.md)
+now owns the final source's complete archive/110/RSS values. This report
+preserves the preceding combined implementation and its exact measurements.
+
 Runtime `42f25f72` and test-only alias commit `5ad4465a` integrate bounded
 opaque-byte copies, direct node fields, inline application single-UV keys,
 owner-borrowed resource observations and shared primary/dependency input
