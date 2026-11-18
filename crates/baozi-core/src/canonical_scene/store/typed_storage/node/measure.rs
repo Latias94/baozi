@@ -4,14 +4,61 @@ use baozi_operation::CapacityPlan;
 
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::CanonicalAuthoringControl;
-use crate::canonical_scene::store::production::input::{NodeAuthoringBatch, NodeLocalId, Presence};
+use crate::canonical_scene::store::production::input::{
+    NodeAuthoringBatch, NodeAuthoringNode, NodeLocalId, Presence,
+};
 use crate::canonical_scene::store::schema::{
     NODE_SCENE_MATRIX_SCALAR_COUNT, NODE_SCENE_TRS_SCALAR_COUNT,
 };
 use crate::entity::AuthoredTransformKind;
 
-use super::build::{NodeBuildShape, NodeStorageShape};
+use super::build::NodeStorageShape;
 use super::{NodeAuthoringFailure, NodeAuthoringLimit, NodeAuthoringSemanticError};
+
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) struct NodeConstruction<'input> {
+    nodes: &'input [NodeAuthoringNode<'input>],
+    roots: &'input [NodeLocalId],
+    storage: NodeStorageShape,
+    reference_count: u64,
+    semantic_cells: u64,
+}
+
+impl<'input> NodeConstruction<'input> {
+    pub(super) const fn source(&self) -> (&[NodeAuthoringNode<'input>], &[NodeLocalId]) {
+        (self.nodes, self.roots)
+    }
+
+    pub(in crate::canonical_scene::store) const fn canonical_node_count(&self) -> u64 {
+        self.authored_node_count() as u64 + 1
+    }
+
+    pub(in crate::canonical_scene::store) const fn authored_node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub(in crate::canonical_scene::store) const fn source_root_count(&self) -> usize {
+        self.roots.len()
+    }
+
+    /// Includes synthetic-root/parent edges and camera/light attachment targets.
+    pub(in crate::canonical_scene::store) const fn reference_count(&self) -> u64 {
+        self.reference_count
+    }
+
+    pub(in crate::canonical_scene::store) const fn edge_count(&self) -> u64 {
+        self.reference_count
+    }
+
+    /// Transform scalars plus the spatial attachment contribution 2N + A.
+    pub(in crate::canonical_scene::store) const fn semantic_cell_count(&self) -> u64 {
+        self.semantic_cells
+    }
+
+    pub(in crate::canonical_scene::store) const fn storage_shape(&self) -> NodeStorageShape {
+        self.storage
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 enum VisitState {
@@ -100,12 +147,11 @@ impl<C: CanonicalAuthoringControl> MeasureContext<'_, C> {
     }
 }
 
-/// Only scalar allocation facts survive; the immutable batch is used again by the final writer.
-pub(in crate::canonical_scene::store) fn measure_nodes<C: CanonicalAuthoringControl>(
-    input: NodeAuthoringBatch<'_>,
+pub(in crate::canonical_scene::store) fn measure_nodes<'input, C: CanonicalAuthoringControl>(
+    input: NodeAuthoringBatch<'input>,
     limits: SceneValidationLimits,
     control: &mut C,
-) -> Result<NodeBuildShape, NodeAuthoringFailure<C::Error>> {
+) -> Result<NodeConstruction<'input>, NodeAuthoringFailure<C::Error>> {
     control.poll().map_err(NodeAuthoringFailure::Control)?;
     let mut context = MeasureContext {
         control,
@@ -177,26 +223,26 @@ pub(in crate::canonical_scene::store) fn measure_nodes<C: CanonicalAuthoringCont
     context.add_relations(u64::from(source_root_count))?;
     let storage = NodeStorageShape::for_shape(canonical_nodes, authored_nodes, name_bytes)
         .map_err(|_| overflow("typed node capacity shape"))?;
-    validate_graph(input, roots, &mut context)?;
+    validate_graph(nodes, roots, &mut context)?;
     // validate_graph has already destroyed its payload and then its reservation.
     context
         .control
         .poll()
         .map_err(NodeAuthoringFailure::Control)?;
-    Ok(NodeBuildShape {
+    Ok(NodeConstruction {
+        nodes,
+        roots,
         storage,
-        source_root_count,
         reference_count: context.references,
         semantic_cells: context.semantic_cells,
     })
 }
 
 fn validate_graph<C: CanonicalAuthoringControl>(
-    input: NodeAuthoringBatch<'_>,
+    nodes: &[NodeAuthoringNode<'_>],
     roots: &[NodeLocalId],
     context: &mut MeasureContext<'_, C>,
 ) -> MeasureResult<(), C> {
-    let nodes = input.nodes();
     if nodes.is_empty() {
         if let Some(root) = roots.first() {
             return context.run_semantic_unit(|| {

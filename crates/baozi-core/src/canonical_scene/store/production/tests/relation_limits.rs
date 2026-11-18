@@ -37,9 +37,7 @@ use crate::canonical_scene::store::production::{
 use crate::canonical_scene::store::typed_storage::animation::build::AnimationConstruction;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConstruction;
-use crate::canonical_scene::store::typed_storage::node::build::{
-    NodeBuildShape, build_nodes, measure_nodes,
-};
+use crate::canonical_scene::store::typed_storage::node::build::{NodeConstruction, measure_nodes};
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
 use crate::deform::SkinMatrixSpaces;
 use crate::entity::{
@@ -100,7 +98,7 @@ impl CanonicalAuthoringControl for RelationControl {
 }
 
 fn expect_node_semantic(
-    result: Result<NodeBuildShape, NodeAuthoringFailure<Infallible>>,
+    result: Result<NodeConstruction<'_>, NodeAuthoringFailure<Infallible>>,
 ) -> NodeAuthoringSemanticError {
     match result {
         Err(NodeAuthoringFailure::Semantic(error)) => error,
@@ -482,7 +480,8 @@ fn node_attachments_consume_scene_relation_limits_before_spatial_definitions() {
         .build(&mut control)
         .expect("actual definitions must build")
         .0;
-    let actual = build_nodes(node_input, shape, &spatial, &mut control)
+    let actual = shape
+        .build(&spatial, &mut control)
         .expect("node attachments bind the actual spatial tables")
         .0;
     assert_eq!(actual.nodes[1].camera, Some(0));

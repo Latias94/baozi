@@ -5,8 +5,7 @@ use super::build::TypedStorageBuildControl;
 use super::finite::FiniteScalarPool;
 use super::geometry::fixtures::{GeometryFixtureData, GeometryFixtures};
 use super::geometry::relations::GeometryRelationError;
-use super::node::build::NodeStorageShape;
-use super::node::build::{build_nodes, measure_nodes};
+use super::node::build::{NodeStorageShape, measure_nodes};
 use super::spatial::construction::SpatialConstruction;
 use super::validation::TypedStorageValidationControl;
 use super::*;
@@ -570,13 +569,7 @@ fn ordered_typed_children_and_authored_transform_variants_remain_explicit() {
     .build(&mut control)
     .unwrap()
     .0;
-    let (storage, bytes) = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &source_nodes),
-        construction,
-        &spatial,
-        &mut control,
-    )
-    .unwrap();
+    let (storage, bytes) = construction.build(&spatial, &mut control).unwrap();
     let shape = NodeStorageShape::for_storage(&storage).unwrap();
     assert_eq!(shape, construction.storage_shape());
     assert_eq!(

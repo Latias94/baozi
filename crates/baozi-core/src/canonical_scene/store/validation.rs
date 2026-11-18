@@ -3,12 +3,10 @@
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::StoreOutputExecution;
-use baozi_operation::{
-    OperationOwner, ProgressPhase, ProgressUnit, StorePlanError, StoreRuntimeError,
-};
+use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 use super::construction::node_scene::scratch::{
-    ScopedSceneRelationScratch, envelope_bytes, relation_scratch_capacities,
+    ScopedSceneRelationScratch, relation_scratch_capacities,
 };
 use super::typed_storage::SceneTables;
 use super::typed_storage::animation::validation::AnimationRelationError;
@@ -49,18 +47,18 @@ where
         .relation_requirements(execution)
         .map_err(|cause| SceneRelationFailure::Runtime(cause.into()))?
         .map_err(SceneRelationFailure::Deformation)?;
-    let capacities = relation_scratch_capacities(tables, deformation)
+    let (capacities, bytes) = relation_scratch_capacities(tables, deformation)
         .map_err(|cause| SceneRelationFailure::Runtime(StoreRuntimeError::Plan(cause)))?;
-    let bytes = envelope_bytes(&capacities).ok_or(SceneRelationFailure::Runtime(
-        StoreRuntimeError::Plan(StorePlanError::SizeOverflow),
-    ))?;
     if bytes > limits.max_scratch_bytes() {
         return Err(SceneRelationFailure::Scratch {
             actual: bytes,
             maximum: limits.max_scratch_bytes(),
         });
     }
-    let mut owner = ScopedSceneRelationScratch::try_allocate(execution, capacities)
+    let reservation = execution
+        .reserve(bytes)
+        .map_err(|cause| SceneRelationFailure::Runtime(cause.into()))?;
+    let mut owner = ScopedSceneRelationScratch::try_allocate(execution, capacities, reservation)
         .map_err(SceneRelationFailure::Runtime)?;
     if !owner
         .initialize(execution)

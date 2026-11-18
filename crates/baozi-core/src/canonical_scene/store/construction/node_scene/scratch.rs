@@ -23,28 +23,27 @@ use crate::canonical_scene::store::typed_storage::validation::TypedStorageValida
 pub(in crate::canonical_scene::store) fn relation_scratch_capacities(
     tables: &SceneTables,
     deformation: DeformationRelationRequirements,
-) -> Result<[CapacityPlan; 5], StorePlanError> {
+) -> Result<([CapacityPlan; 5], u64), StorePlanError> {
     let animation = AnimationValidationScratchRequirements::try_new(
         tables.animation.channels.len(),
         tables.nodes.nodes.len(),
         tables.geometry.mesh_instances().len(),
     )
     .ok_or(StorePlanError::SizeOverflow)?;
-    Ok([
+    let capacities = [
         capacity::<u32>(tables.spatial.cameras.len())?,
         capacity::<u32>(tables.spatial.lights.len())?,
         capacity::<Option<PaletteJointLocation>>(deformation.palette_maxima)?,
         capacity::<u64>(deformation.uniqueness_marks)?,
         capacity::<u32>(animation.target_marks)?,
-    ])
-}
-
-pub(in crate::canonical_scene::store) fn envelope_bytes(
-    capacities: &[CapacityPlan; 5],
-) -> Option<u64> {
-    capacities.iter().try_fold(0_u64, |sum, plan| {
-        sum.checked_add(plan.envelope_delta_bytes().ok()?)
-    })
+    ];
+    let bytes = capacities
+        .iter()
+        .try_fold(0_u64, |sum, plan| {
+            sum.checked_add(plan.envelope_delta_bytes().ok()?)
+        })
+        .ok_or(StorePlanError::SizeOverflow)?;
+    Ok((capacities, bytes))
 }
 
 /// Buffers precede their reservation, so physical destruction precedes refund on every exit.
@@ -73,14 +72,12 @@ where
     pub(in crate::canonical_scene::store) fn try_allocate<PP, U>(
         execution: &mut StoreOutputExecution<'_, O, PP, U, D>,
         capacities: [CapacityPlan; 5],
+        mut reservation: RetainedStoreReservation<O, D>,
     ) -> Result<Self, StoreRuntimeError<D>>
     where
         PP: ProgressPhase,
         U: ProgressUnit,
     {
-        let envelope = envelope_bytes(&capacities)
-            .ok_or(StoreRuntimeError::Plan(StorePlanError::SizeOverflow))?;
-        let mut reservation = execution.reserve(envelope)?;
         execution.validate_live_owner(&reservation)?;
         let camera_placements = allocate(capacities[0])?;
         let light_placements = allocate(capacities[1])?;

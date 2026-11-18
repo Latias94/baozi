@@ -16,7 +16,7 @@ use crate::canonical_scene::store::production::input::{
 use crate::canonical_scene::store::production::{
     AnimationAuthoringFailure, AppearanceConstruction, DeformationConstruction,
     ProfileOwnerCatalog, ProfileOwnerCounts, ScopedAuthoringControl, SpatialAuthoringFailure,
-    SpatialConstruction, animation_metrics, appearance_metrics, deformation_metrics, node_metrics,
+    SpatialConstruction, animation_metrics, appearance_metrics, deformation_metrics,
     profile_metrics, remaining_limits_after, spatial_metrics,
 };
 use crate::canonical_scene::store::typed_storage::animation::build::{
@@ -144,8 +144,8 @@ impl<'input> SceneHead<'input> {
                 ))
             }
         })?;
-        let (nodes, node_shape) = retain_nodes(execution, input.nodes, &spatial, remaining)?;
-        let remaining = remaining_limits_after(node_metrics(&node_shape), remaining)
+        let (nodes, node_facts) = retain_nodes(execution, input.nodes, &spatial, remaining)?;
+        let remaining = remaining_limits_after(node_facts, remaining)
             .map_err(NodeSceneConstructionRejection::Aggregate)?;
         let appearance = AppearanceConstruction::measure(
             input.appearance,

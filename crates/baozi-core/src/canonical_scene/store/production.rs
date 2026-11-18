@@ -90,8 +90,8 @@ pub(super) use input::spatial::{CameraLocalId, LightLocalId, SpatialAuthoringBat
 pub(super) use input::{NodeAuthoringNode, NodeLocalId, NodeParent};
 pub(super) use input::{Presence, SceneAuthoringBatch};
 pub(super) use scene::{
-    SceneAuthoringAggregateError, SceneAuthoringAggregateLimit, SceneInputEnvelopeError,
-    remaining_limits_after, validate_scene_input_envelope,
+    SceneAuthoringAggregateError, SceneAuthoringAggregateLimit, SceneDomainMetrics,
+    SceneInputEnvelopeError, remaining_limits_after, validate_scene_input_envelope,
 };
 
 pub(super) use scene::{

@@ -8,7 +8,7 @@ use crate::canonical_scene::store::typed_storage::profile::construction::Profile
 
 use super::input::{Presence, SceneAuthoringBatch};
 use crate::canonical_scene::store::typed_storage::deformation::construction::DeformationConstruction;
-use crate::canonical_scene::store::typed_storage::node::build::NodeBuildShape;
+use crate::canonical_scene::store::typed_storage::node::build::NodeConstruction;
 use crate::canonical_scene::store::typed_storage::spatial::construction::SpatialConstruction;
 
 /// Checks top-level count domains and input-envelope limits.
@@ -240,7 +240,7 @@ pub(in crate::canonical_scene::store) fn spatial_metrics(
 }
 
 pub(in crate::canonical_scene::store) fn node_metrics(
-    nodes: &NodeBuildShape,
+    nodes: &NodeConstruction<'_>,
 ) -> SceneDomainMetrics {
     SceneDomainMetrics {
         entities: nodes.canonical_node_count(),

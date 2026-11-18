@@ -1,9 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use super::build::{
-    NodeBuildShape, NodeStorageBuildError, NodeStorageShape, build_nodes, measure_nodes,
-};
+use super::build::{NodeConstruction, NodeStorageBuildError, NodeStorageShape, measure_nodes};
 use super::*;
 use crate::canonical_scene::store::production::CanonicalAuthoringControl;
 use crate::canonical_scene::store::production::input::spatial::{CameraLocalId, LightLocalId};
@@ -190,7 +188,7 @@ fn measure<'a>(
     nodes: &'a [NodeAuthoringNode<'a>],
     limits: SceneValidationLimits,
     control: &mut Control,
-) -> Result<NodeBuildShape, NodeAuthoringFailure<Interrupted>> {
+) -> Result<NodeConstruction<'a>, NodeAuthoringFailure<Interrupted>> {
     measure_nodes(NodeAuthoringBatch::new(roots, nodes), limits, control)
 }
 
@@ -252,14 +250,8 @@ fn final_local_rows_keep_declared_root_and_child_order_after_graph_scratch_drops
         released_scratch: Some(Rc::clone(&control.live)),
         ..Control::default()
     };
-    let (actual, bytes) = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        shape,
-        &spatial(),
-        &mut writer,
-    )
-    .unwrap();
-    assert_eq!(writer.work, 5 * nodes.len() as u64 + roots.len() as u64 + 2);
+    let (actual, bytes) = shape.build(&spatial(), &mut writer).unwrap();
+    assert_eq!(writer.work, 5 * nodes.len() as u64 + 2);
     assert_eq!(
         actual.roots().unwrap(),
         [StoredNodeIndex(3), StoredNodeIndex(2)]
@@ -333,13 +325,7 @@ fn descriptor_cells_keep_scalar_and_attachment_limits_without_scalar_work() {
     assert_eq!(shape.semantic_cell_count(), 10 + 2 + 2);
     assert_eq!(shape.edge_count(), 1 + 2);
     assert_eq!(shape.reference_count(), 1 + 2);
-    let (actual, _) = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        shape,
-        &spatial(),
-        &mut Control::default(),
-    )
-    .unwrap();
+    let (actual, _) = shape.build(&spatial(), &mut Control::default()).unwrap();
     assert_eq!(actual.nodes[1].camera, Some(0));
     assert_eq!(actual.nodes[1].light, Some(0));
     let exact = SceneValidationLimits::default()
@@ -398,12 +384,7 @@ fn non_topological_bad_names_and_attachment_ids_report_original_producer_coordin
             &mut Control::default(),
         )
         .unwrap();
-        let result = build_nodes(
-            NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-            shape,
-            &source_spatial,
-            &mut Control::default(),
-        );
+        let result = shape.build(&source_spatial, &mut Control::default());
         match failure {
             0 => assert!(matches!(
                 result,
@@ -470,13 +451,7 @@ fn writer_preserves_closed_matrix_trs_and_utf8_name_bits() {
     )
     .unwrap();
     let mut control = Control::default();
-    let (actual, _) = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        shape,
-        &spatial(),
-        &mut control,
-    )
-    .unwrap();
+    let (actual, _) = shape.build(&spatial(), &mut control).unwrap();
     assert_eq!(actual.names, "子🙂".as_bytes());
     assert_eq!(actual.nodes[2].name.unwrap().get(&actual.names), Some(""));
     assert_eq!(
@@ -536,13 +511,7 @@ fn explicit_empty_roots_and_synthetic_depth_are_preserved() {
     .unwrap();
     assert_eq!(shape.canonical_node_count(), 1);
     assert_eq!(shape.source_root_count(), 0);
-    let (actual, _) = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&[]), &[]),
-        shape,
-        &spatial(),
-        &mut Control::default(),
-    )
-    .unwrap();
+    let (actual, _) = shape.build(&spatial(), &mut Control::default()).unwrap();
     assert_eq!(actual.roots().unwrap(), []);
     let roots = [NodeLocalId::new(0)];
     let nodes = [trs(Presence::Absent), trs(parent(0, 0))];
@@ -624,7 +593,11 @@ fn root_parent_and_disconnected_cycle_failures_remain_in_graph_validation() {
             (expected, error),
             (
                 "root",
-                NodeAuthoringSemanticError::RootOutOfRange { root: 2, .. }
+                NodeAuthoringSemanticError::RootOutOfRange {
+                    root_index: 0,
+                    root: 2,
+                    node_count: 1
+                }
             ) | (
                 "duplicate root",
                 NodeAuthoringSemanticError::DuplicateRoot {
@@ -642,12 +615,12 @@ fn root_parent_and_disconnected_cycle_failures_remain_in_graph_validation() {
                 NodeAuthoringSemanticError::ParentOutOfRange {
                     node: 1,
                     parent: 2,
-                    ..
+                    node_count: 2
                 }
             ) | (
                 "self parent",
                 NodeAuthoringSemanticError::SelfParent { node: 1 }
-            ) | ("cycle", NodeAuthoringSemanticError::Cycle { .. })
+            ) | ("cycle", NodeAuthoringSemanticError::Cycle { node: 1 })
         );
         assert!(correct, "{expected}");
         assert_eq!(control.live.get(), 0);
@@ -670,8 +643,7 @@ fn final_adjacency_rejects_out_of_range_and_duplicate_child_ordinals() {
         assert_eq!(control.live.get(), 0);
         let mut writer = Control::default();
         let allocations = allocation_counter::measure(|| {
-            let Err(NodeStorageBuildError::Node(error)) =
-                build_nodes(input, shape, &source_spatial, &mut writer)
+            let Err(NodeStorageBuildError::Node(error)) = shape.build(&source_spatial, &mut writer)
             else {
                 panic!("invalid ordinal case {case}")
             };
@@ -702,109 +674,7 @@ fn final_adjacency_rejects_out_of_range_and_duplicate_child_ordinals() {
 }
 
 #[test]
-fn numeric_capacity_shape_does_not_replace_actual_root_and_parent_write_checks() {
-    let roots = [NodeLocalId::new(0)];
-    let good = [trs(Presence::Absent), trs(parent(0, 0)), trs(parent(0, 1))];
-    let shape = measure(
-        Presence::Present(&roots),
-        &good,
-        SceneValidationLimits::default(),
-        &mut Control::default(),
-    )
-    .unwrap();
-    let cases = [
-        ([NodeLocalId::new(3)], good, "root bounds"),
-        (
-            roots,
-            [
-                trs(Presence::Absent),
-                trs(Presence::Absent),
-                trs(parent(0, 0)),
-            ],
-            "missing root",
-        ),
-        (
-            roots,
-            [trs(parent(1, 0)), trs(Presence::Absent), trs(parent(1, 1))],
-            "root parent",
-        ),
-        (
-            roots,
-            [trs(Presence::Absent), trs(parent(3, 0)), trs(parent(0, 0))],
-            "parent bounds",
-        ),
-        (
-            roots,
-            [trs(Presence::Absent), trs(parent(1, 0)), trs(parent(0, 0))],
-            "self parent",
-        ),
-    ];
-    for (roots, nodes, expected) in cases {
-        let Err(NodeStorageBuildError::Node(error)) = build_nodes(
-            NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-            shape,
-            &spatial(),
-            &mut Control::default(),
-        ) else {
-            panic!("{expected}")
-        };
-        assert!(matches!(
-            (expected, error),
-            (
-                "root bounds",
-                NodeAuthoringSemanticError::RootOutOfRange { root: 3, .. }
-            ) | (
-                "missing root",
-                NodeAuthoringSemanticError::MissingRoot { node: 1 }
-            ) | (
-                "root parent",
-                NodeAuthoringSemanticError::RootHasParent { root: 0, parent: 1 }
-            ) | (
-                "parent bounds",
-                NodeAuthoringSemanticError::ParentOutOfRange {
-                    node: 1,
-                    parent: 3,
-                    ..
-                }
-            ) | (
-                "self parent",
-                NodeAuthoringSemanticError::SelfParent { node: 1 }
-            )
-        ));
-    }
-
-    let good_roots = [NodeLocalId::new(0), NodeLocalId::new(1)];
-    let nodes = [
-        trs(Presence::Absent),
-        trs(Presence::Absent),
-        trs(parent(0, 0)),
-    ];
-    let shape = measure(
-        Presence::Present(&good_roots),
-        &nodes,
-        SceneValidationLimits::default(),
-        &mut Control::default(),
-    )
-    .unwrap();
-    let duplicate = [NodeLocalId::new(0), NodeLocalId::new(0)];
-    assert!(matches!(
-        build_nodes(
-            NodeAuthoringBatch::new(Presence::Present(&duplicate), &nodes),
-            shape,
-            &spatial(),
-            &mut Control::default(),
-        ),
-        Err(NodeStorageBuildError::Node(
-            NodeAuthoringSemanticError::DuplicateRoot {
-                root: 0,
-                duplicate_index: 1,
-            }
-        ))
-    ));
-}
-
-#[test]
-fn final_owner_and_numeric_shape_outlive_the_original_batch() {
+fn final_owner_and_storage_shape_outlive_the_original_batch() {
     let (actual, shape) = {
         let name = String::from("owned 子🙂");
         let roots = [NodeLocalId::new(0)];
@@ -816,21 +686,24 @@ fn final_owner_and_numeric_shape_outlive_the_original_batch() {
         )
         .with_name(&name)];
         let input = NodeAuthoringBatch::new(Presence::Present(&roots), &nodes);
-        let shape = measure_nodes(
+        let construction = measure_nodes(
             input,
             SceneValidationLimits::default(),
             &mut Control::default(),
         )
         .unwrap();
-        let (actual, _) = build_nodes(input, shape, &spatial(), &mut Control::default()).unwrap();
-        (actual, shape)
+        let (actual, _) = construction
+            .build(&spatial(), &mut Control::default())
+            .unwrap();
+        (actual, construction.storage_shape())
     };
     assert_eq!(
         actual.nodes[1].name.unwrap().get(&actual.names),
         Some("owned 子🙂")
     );
     assert_eq!(actual.roots().unwrap(), [StoredNodeIndex(1)]);
-    assert_eq!(shape.authored_node_count(), 1);
+    assert_eq!(actual.authored_node_count(), 1);
+    assert_eq!(NodeStorageShape::for_storage(&actual).unwrap(), shape);
 }
 
 #[test]
@@ -912,22 +785,19 @@ fn measurement_control_failures_and_every_write_boundary_release_real_buffers() 
     }
     let source_spatial = spatial();
     let mut completed = Control::default();
-    build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        shape,
-        &source_spatial,
-        &mut completed,
-    )
-    .unwrap();
+    shape.build(&source_spatial, &mut completed).unwrap();
     for stop in 0..completed.work {
         let mut control = Control {
             stop: Some(stop),
             ..Control::default()
         };
         let allocations = allocation_counter::measure(|| {
-            assert!(
-                matches!(build_nodes(NodeAuthoringBatch::new(Presence::Present(&roots), &nodes), shape, &source_spatial, &mut control), Err(NodeStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted::Action(actual)))) if actual == stop)
-            );
+            assert!(matches!(
+                shape.build(&source_spatial, &mut control),
+                Err(NodeStorageBuildError::Storage(TypedStorageBuildError::Control(
+                    Interrupted::Action(actual)
+                ))) if actual == stop
+            ));
         });
         assert_eq!(allocations.count_current, 0);
         assert_eq!(allocations.bytes_current, 0);
@@ -974,14 +844,8 @@ fn parent_chains_stars_and_all_root_forests_have_bounded_linear_work() {
             }
             previous = control.work;
             let mut writer = Control::default();
-            let (actual, _) = build_nodes(
-                NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-                shape,
-                &spatial(),
-                &mut writer,
-            )
-            .unwrap();
-            assert_eq!(writer.work, 5 * count as u64 + roots.len() as u64 + 2);
+            let (actual, _) = shape.build(&spatial(), &mut writer).unwrap();
+            assert_eq!(writer.work, 5 * count as u64 + 2);
             let expected_roots: Vec<_> = roots
                 .iter()
                 .map(|root| StoredNodeIndex(root.index() + 1))

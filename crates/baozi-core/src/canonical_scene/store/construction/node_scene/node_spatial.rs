@@ -10,12 +10,13 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeE
 use crate::SceneValidationLimits;
 use crate::canonical_scene::store::production::input::NodeAuthoringBatch;
 use crate::canonical_scene::store::production::{
-    NodeAuthoringFailure, ScopedAuthoringControl, SpatialAuthoringFailure,
+    NodeAuthoringFailure, SceneDomainMetrics, ScopedAuthoringControl, SpatialAuthoringFailure,
+    node_metrics,
 };
 use crate::canonical_scene::store::typed_storage::NodeStorage;
 use crate::canonical_scene::store::typed_storage::node::NodeAuthoringSemanticError;
 use crate::canonical_scene::store::typed_storage::node::build::{
-    NodeBuildShape, NodeStorageBuildError, build_nodes, measure_nodes,
+    NodeStorageBuildError, measure_nodes,
 };
 use crate::canonical_scene::store::typed_storage::spatial::build::SpatialStorageBuildError;
 use crate::canonical_scene::store::typed_storage::spatial::construction::SpatialConstruction;
@@ -63,42 +64,47 @@ pub(in crate::canonical_scene::store) fn retain_nodes<O, PP, U, D>(
     input: NodeAuthoringBatch<'_>,
     spatial: &SpatialStorage,
     limits: SceneValidationLimits,
-) -> Result<(NodeStorage, NodeBuildShape), NodeSceneConstructionRejection<StoreRuntimeError<D>>>
+) -> Result<(NodeStorage, SceneDomainMetrics), NodeSceneConstructionRejection<StoreRuntimeError<D>>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let shape = measure_nodes(
+    let construction = measure_nodes(
         input,
         limits,
         &mut ScopedAuthoringControl::new(storage.execution()),
     )
     .map_err(NodeSceneConstructionRejection::NodeAuthoring)?;
     // Measurement has released graph scratch before the final factory borrows output storage.
+    let shape = construction.storage_shape();
     let nodes = storage
         .build_inline(
-            shape.storage_shape().capacities(),
-            u64::try_from(shape.storage_shape().name_bytes()).map_err(|_| {
+            shape.capacities(),
+            u64::try_from(shape.name_bytes()).map_err(|_| {
                 NodeSceneConstructionRejection::Materialization(
                     StoreRuntimeError::AccountingOverflow,
                 )
             })?,
             |control| {
-                build_nodes(input, shape, spatial, control).map_err(|error| match error {
-                    NodeStorageBuildError::Node(error) => StoreOutputStorageBuildError::Rejected(
-                        NodeSpatialSemanticError::Node(error),
-                    ),
-                    NodeStorageBuildError::Spatial(error) => {
-                        StoreOutputStorageBuildError::Rejected(NodeSpatialSemanticError::Spatial(
-                            error,
-                        ))
-                    }
-                    NodeStorageBuildError::Storage(error) => {
-                        StoreOutputStorageBuildError::Runtime(map_build(error))
-                    }
-                })
+                construction
+                    .build(spatial, control)
+                    .map_err(|error| match error {
+                        NodeStorageBuildError::Node(error) => {
+                            StoreOutputStorageBuildError::Rejected(NodeSpatialSemanticError::Node(
+                                error,
+                            ))
+                        }
+                        NodeStorageBuildError::Spatial(error) => {
+                            StoreOutputStorageBuildError::Rejected(
+                                NodeSpatialSemanticError::Spatial(error),
+                            )
+                        }
+                        NodeStorageBuildError::Storage(error) => {
+                            StoreOutputStorageBuildError::Runtime(map_build(error))
+                        }
+                    })
             },
         )
         .map_err(|cause| match cause {
@@ -114,5 +120,5 @@ where
                 ))
             }
         })?;
-    Ok((nodes, shape))
+    Ok((nodes, node_metrics(&construction)))
 }

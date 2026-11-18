@@ -30,7 +30,7 @@ use crate::canonical_scene::store::typed_storage::geometry::build::GeometryConst
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     finish_output, fixture_operation,
 };
-use crate::canonical_scene::store::typed_storage::node::build::{build_nodes, measure_nodes};
+use crate::canonical_scene::store::typed_storage::node::build::measure_nodes;
 use crate::canonical_scene::store::typed_storage::spatial::construction::SpatialConstruction;
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
 use crate::canonical_scene::store::typed_storage::{GeometryStorage, NodeStorage, StoredNodeIndex};
@@ -155,7 +155,7 @@ fn nodes() -> NodeStorage {
     let roots = [NodeLocalId::new(0)];
     let mut setup = TestControl::default();
     let input = NodeAuthoringBatch::new(Presence::Present(&roots), &input);
-    let shape = measure_nodes(input, SceneValidationLimits::default(), &mut setup).unwrap();
+    let construction = measure_nodes(input, SceneValidationLimits::default(), &mut setup).unwrap();
     let spatial = SpatialConstruction::measure(
         SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]),
         SceneValidationLimits::default(),
@@ -165,7 +165,8 @@ fn nodes() -> NodeStorage {
     .build(&mut WriteControl::default())
     .unwrap()
     .0;
-    build_nodes(input, shape, &spatial, &mut WriteControl::default())
+    construction
+        .build(&spatial, &mut WriteControl::default())
         .unwrap()
         .0
 }

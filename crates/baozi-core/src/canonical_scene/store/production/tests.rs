@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
 use crate::canonical_scene::store::typed_storage::node::build::{
-    NodeBuildShape, NodeStorageBuildError, build_nodes, measure_nodes,
+    NodeConstruction, NodeStorageBuildError, measure_nodes,
 };
 use crate::canonical_scene::store::typed_storage::spatial::SpatialStorage;
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
@@ -246,7 +246,7 @@ fn measure_node_shape<'a>(
     nodes: &'a [NodeAuthoringNode<'a>],
     limits: SceneValidationLimits,
     control: &mut TestControl,
-) -> Result<NodeBuildShape, NodeAuthoringFailure<TestControlError>> {
+) -> Result<NodeConstruction<'a>, NodeAuthoringFailure<TestControlError>> {
     measure_nodes(NodeAuthoringBatch::new(roots, nodes), limits, control)
 }
 
@@ -285,7 +285,7 @@ fn matrix(parent: Presence<NodeParent>) -> NodeAuthoringNode<'static> {
 }
 
 fn expect_semantic(
-    result: Result<NodeBuildShape, NodeAuthoringFailure<TestControlError>>,
+    result: Result<NodeConstruction<'_>, NodeAuthoringFailure<TestControlError>>,
 ) -> NodeAuthoringSemanticError {
     match result {
         Err(NodeAuthoringFailure::Semantic(error)) => error,
@@ -315,14 +315,10 @@ fn single_trs_measurement_releases_scratch_before_controlled_node_writes() {
     assert_eq!(control.current_bytes.get(), 0);
     let spatial = empty_spatial(&mut control);
     let before_write = control.work;
-    let (actual, _) = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        shape,
-        &spatial,
-        &mut control,
-    )
-    .expect("the actual node writer must accept the measured forest");
-    assert_eq!(control.work - before_write, 8);
+    let (actual, _) = shape
+        .build(&spatial, &mut control)
+        .expect("the actual node writer must accept the measured forest");
+    assert_eq!(control.work - before_write, 7);
     assert_eq!(actual.authored_node_count(), 1);
     assert_eq!(
         actual.nodes[0].children.get(&actual.children).unwrap()[0].0,
@@ -364,13 +360,9 @@ fn valid_forest_keeps_local_node_order_and_declared_root_order() {
     assert!(control.work > 0);
 
     let spatial = empty_spatial(&mut control);
-    let (actual, _) = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        batch,
-        &spatial,
-        &mut control,
-    )
-    .expect("the final forest must build in authored order");
+    let (actual, _) = batch
+        .build(&spatial, &mut control)
+        .expect("the final forest must build in authored order");
     let children: Vec<Vec<u32>> = actual
         .nodes
         .iter()
@@ -411,13 +403,9 @@ fn child_ordinals_preserve_sibling_order_independently_of_local_ids() {
     .expect("ordinal-ordered siblings must validate");
 
     let spatial = empty_spatial(&mut control);
-    let (actual, _) = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-        batch,
-        &spatial,
-        &mut control,
-    )
-    .expect("sibling ordinals must determine the final child range");
+    let (actual, _) = batch
+        .build(&spatial, &mut control)
+        .expect("sibling ordinals must determine the final child range");
     assert_eq!(
         actual.nodes[1]
             .children
@@ -482,22 +470,14 @@ fn local_node_array_reordering_changes_rows_and_preserves_source_associations() 
     .expect("reordered local layout must validate");
 
     let spatial = empty_spatial(&mut control_a);
-    let actual_a = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots_a), &nodes_a),
-        batch_a,
-        &spatial,
-        &mut control_a,
-    )
-    .expect("first canonical tree must build")
-    .0;
-    let actual_b = build_nodes(
-        NodeAuthoringBatch::new(Presence::Present(&roots_b), &nodes_b),
-        batch_b,
-        &spatial,
-        &mut control_b,
-    )
-    .expect("reordered canonical tree must build")
-    .0;
+    let actual_a = batch_a
+        .build(&spatial, &mut control_a)
+        .expect("first canonical tree must build")
+        .0;
+    let actual_b = batch_b
+        .build(&spatial, &mut control_b)
+        .expect("reordered canonical tree must build")
+        .0;
 
     assert_eq!(
         canonical_shape(&actual_a),
@@ -538,12 +518,7 @@ fn invalid_node_names_are_checked_by_the_writer_with_original_local_indices() {
     let spatial = empty_spatial(&mut control);
     let allocations = allocation_counter::measure(|| {
         assert!(matches!(
-            build_nodes(
-                NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-                shape,
-                &spatial,
-                &mut control,
-            ),
+            shape.build(&spatial, &mut control),
             Err(NodeStorageBuildError::Node(
                 NodeAuthoringSemanticError::InvalidName { node: 0, .. }
             ))
@@ -570,12 +545,7 @@ fn invalid_child_ordinals_are_rejected_by_the_final_adjacency_writer() {
     .expect("ordinal validation uses final child ranges");
     let spatial = empty_spatial(&mut control);
     assert!(matches!(
-        build_nodes(
-            NodeAuthoringBatch::new(Presence::Present(&single_roots), &single_nodes),
-            shape,
-            &spatial,
-            &mut control,
-        ),
+        shape.build(&spatial, &mut control),
         Err(NodeStorageBuildError::Node(
             NodeAuthoringSemanticError::ChildOrdinalOutOfRange {
                 node: 1,
@@ -596,12 +566,7 @@ fn invalid_child_ordinals_are_rejected_by_the_final_adjacency_writer() {
     )
     .expect("duplicate slots are checked while writing final adjacency");
     assert!(matches!(
-        build_nodes(
-            NodeAuthoringBatch::new(Presence::Present(&roots), &nodes),
-            shape,
-            &spatial,
-            &mut control,
-        ),
+        shape.build(&spatial, &mut control),
         Err(NodeStorageBuildError::Node(
             NodeAuthoringSemanticError::DuplicateChildOrdinal {
                 parent: 0,

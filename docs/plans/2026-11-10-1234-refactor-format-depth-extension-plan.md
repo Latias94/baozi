@@ -1723,6 +1723,22 @@ The same three paths exceed 3x in both rounds. The ten offline archives
 match the current source.
 [Current timing and package evidence](../reviews/2026-11-18-borrowed-primary-label.md)
 
+Runtime `d8860278` moves primitive rows directly into their table. Space edits
+reuse the sparse publication guard and leave unchanged rows in place. Workspace
+verification passes 2,938 tests with six skips. Both 32-path comparisons pass the
+original model checks. GLB32 Extract rises from 5.7915 / 5.5840 to 7.1455 / 7.0215
+µs. The diagnostic executions place most of the instruction increase in the
+system allocator. [Owned primitive rows](../reviews/2026-11-18-owned-primitive-rows.md)
+
+The subsequent [source-bound node construction](../reviews/2026-11-18-source-bound-node-construction.md)
+binds the measured immutable forest to its final writer and deletes duplicate
+root/parent checks. Relation scratch sums its actual capacity once. Current
+workspace verification passes 2,938 tests with six skips, 29 doctests, strict
+checks and independent consumers. Both 32-path treatment rounds pass semantics
+with zero qualifying repeated gains or regressions. Final current-source full
+timing, RSS and archive qualification remains separate; no small-call repair is
+claimed and the parent goal remains active.
+
 **Current checkpoint (2026-11-13):** The [direct source report](../reviews/2026-11-13-direct-numeric-sources.md)
 and [active-reader report](../reviews/2026-11-13-gltf-active-reader.md) record the implemented
 common input and actual glTF/external calls, complete transport deletion, measured costs and
