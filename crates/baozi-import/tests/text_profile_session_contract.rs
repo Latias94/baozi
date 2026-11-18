@@ -448,7 +448,7 @@ fn primary_bytes_over_text_profile_raw_cap_fail_before_parser_entry() {
             if matches!(
                 abort.cause(),
                 ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
-                    class: CounterClass::Attempted,
+                    class: CounterClass::Consumed,
                     dimension: ImportDimension::PrimaryBytes,
                     value: 6,
                     limit: 5,
@@ -486,6 +486,7 @@ struct BackendCappedIo {
     domain: AuthorityDomain,
     source: AssetPath,
     bytes: Arc<[u8]>,
+    length: Option<AssetLength>,
     hard_limit: u64,
     reader_calls: Arc<AtomicUsize>,
 }
@@ -510,7 +511,7 @@ impl AssetIo for BackendCappedIo {
                 offset: 0,
                 calls: Arc::clone(&self.reader_calls),
             },
-            Some(AssetLength::Exact(self.bytes.len() as u64)),
+            self.length,
         )
         .with_backend_hard_limit(self.hard_limit))
     }
@@ -547,6 +548,7 @@ fn successful_primary_bind_freezes_backend_hard_cap_into_parse_scope_limits() {
         domain: AuthorityDomain::new(),
         source: source.clone(),
         bytes: Arc::from(SOURCE_BYTES),
+        length: Some(AssetLength::Exact(SOURCE_BYTES.len() as u64)),
         hard_limit: BACKEND_HARD_CAP,
         reader_calls: Arc::clone(&reader_calls),
     };
@@ -595,6 +597,7 @@ fn lower_backend_hard_cap_wins_on_primary_open_before_read_or_parse() {
         domain: AuthorityDomain::new(),
         source: source.clone(),
         bytes: Arc::from(SOURCE_BYTES),
+        length: Some(AssetLength::Exact(SOURCE_BYTES.len() as u64)),
         hard_limit: 5,
         reader_calls: Arc::clone(&reader_calls),
     };
@@ -622,4 +625,83 @@ fn lower_backend_hard_cap_wins_on_primary_open_before_read_or_parse() {
         failure.last_completed().phase(),
         ImportPhase::SessionCreated
     );
+}
+
+#[test]
+fn selected_raw_cap_uses_verified_bytes_instead_of_unused_read_allowance() {
+    const PROFILE_CAP: u64 = 1024;
+    const REQUEST_CAP: u64 = 64 * 1024;
+    for byte_count in [32, 1024, 1025] {
+        for length in [
+            Some(AssetLength::Exact(byte_count)),
+            Some(AssetLength::Hint(byte_count)),
+            None,
+        ] {
+            let profile = text_profile([PROFILE_CAP, 4096, 4096, 4096, 4096], false);
+            let (importer, parse_calls, captured_limits) = ContractImporter::new(
+                descriptor(FormatEncoding::Text, Some(profile)),
+                ParserBehavior::Succeed,
+            );
+            let mut limits = ResourceLimits::default();
+            limits.max_primary_asset_bytes = REQUEST_CAP;
+            let request = request_for(
+                importer,
+                limits,
+                ConformancePolicy::Strict,
+                LossPolicy::preserve_or_fail(),
+            );
+            let source = AssetPath::new(SOURCE).unwrap();
+            let reader_calls = Arc::new(AtomicUsize::new(0));
+            let io = BackendCappedIo {
+                domain: AuthorityDomain::new(),
+                source: source.clone(),
+                bytes: Arc::from(vec![b'a'; byte_count as usize]),
+                length,
+                hard_limit: REQUEST_CAP,
+                reader_calls: Arc::clone(&reader_calls),
+            };
+            let result = operation_result(request.read_asset(
+                &io,
+                source,
+                ImportOperationControl::default(),
+            ));
+            assert!(reader_calls.load(Ordering::Acquire) > 0);
+            assert_eq!(request.limits().max_primary_asset_bytes, REQUEST_CAP);
+            if byte_count <= PROFILE_CAP {
+                let report = result.unwrap_or_else(|failure| {
+                    panic!("{byte_count} actual bytes with {length:?} must fit: {failure:?}")
+                });
+                assert_eq!(parse_calls.load(Ordering::Acquire), 1);
+                assert_eq!(report.resources().acquired()[0].byte_length(), byte_count);
+                assert_eq!(
+                    captured_limits
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .max_primary_asset_bytes,
+                    PROFILE_CAP,
+                );
+            } else {
+                let failure = result.expect_err("the verified input exceeds the selected raw cap");
+                assert_eq!(parse_calls.load(Ordering::Acquire), 0);
+                assert_eq!(
+                    failure.last_completed().phase(),
+                    ImportPhase::SelectionCompleted
+                );
+                assert!(matches!(
+                    failure.cause(),
+                    ImportCause::Scope(abort) if matches!(
+                        abort.cause(),
+                        ScopeAbortCause::Ledger(baozi_import::LedgerCause::LimitExceeded {
+                            class: CounterClass::Consumed,
+                            dimension: ImportDimension::PrimaryBytes,
+                            value: 1025,
+                            limit: PROFILE_CAP,
+                        })
+                    )
+                ));
+            }
+        }
+    }
 }

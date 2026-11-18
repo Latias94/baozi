@@ -59,6 +59,9 @@ These hard caps are not caller defaults or a second budget. A profile or format 
 `ResourceLimits`, and a request cannot raise the profile cap. Missing dimensions are invalid
 descriptor construction rather than an implicit unlimited value. The selected session freezes the
 effective minimum before decoding begins and exposes only that effective capability to the parser.
+Selection follows complete primary acquisition. Its raw-byte cap applies to the verified consumed
+length, while original request limits continue to bound attempted acquisition and its unused read
+allowance. A backend's Exact, Hint or unknown length must not change that format decision.
 
 The selected format's codec compiles its recovery option before session creation. That option may
 choose only a mode advertised by the descriptor's `TextProfile`; common frozen `ConformancePolicy`

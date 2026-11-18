@@ -59,7 +59,12 @@ Existing byte credit, completed prefixes, other errors and storage release
 remain. Large file growth still needs measurement. There is no new
 full110/RSS/archive or elapsed-time claim. The complete qualification below
 remains associated with its original `c00b1615` source; integrated final
-qualification and U9 stay open.
+qualification and U9 stay open. The subsequent
+[selected raw-cap repair](../reviews/2026-11-18-selected-primary-byte-cap.md)
+checks verified consumed primary bytes without retrospectively constraining
+unused acquisition credit. Exact/Hint/unknown lengths at below/equal/above
+the selected cap now agree. All 488 Import tests, strict affected lint and
+formatting pass; caller admission and historical attempted evidence remain.
 
 **Latest complete qualification — completed evidence and custom-field conversion, 2026-11-18**
 

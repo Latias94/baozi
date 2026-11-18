@@ -346,8 +346,17 @@ pub(crate) fn tighten_selected_format_limits(
     exec: &mut crate::store::ImportRootExecution<'_, '_>,
     limits: &ResourceLimits,
 ) -> Result<(), ImportStoreHostError> {
-    for dimension in [
+    // Selection follows EOF. The format's raw cap bounds the verified payload;
+    // original request admission still owns any unused precharged read credit.
+    exec.tighten_dimension_policy(
         ImportDimension::PrimaryBytes,
+        DimensionPolicy::reservable_bytes(
+            u64::MAX,
+            limits.max_primary_asset_bytes,
+            limits.max_live_bytes,
+        ),
+    )?;
+    for dimension in [
         ImportDimension::DecodedTextBytes,
         ImportDimension::LineIndexBytes,
         ImportDimension::Tokens,
