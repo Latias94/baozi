@@ -37,6 +37,17 @@ repeated gains or regressions. Retain this common ownership simplification
 without a principal latency repair claim. U9 and the parent goal remain active.
 [Current implementation and absolute results](../reviews/2026-11-18-primitive-field-groups.md)
 
+**Subsequent bounded trial — lexical Scene construction, 2026-11-18:**
+The [complete construction-protocol trial](../reviews/2026-11-18-lexical-scene-construction.md)
+passes workspace 2,942/six skips, 29 doctests, strict checks and independent
+consumers. Both reversed original32 comparisons pass all original oracles,
+with zero qualifying repeated gains or regressions. Removing the concrete
+head/tail forwards duplicates common builders and grows the instruction section
+by 490,812 bytes. Retire the trial and restore the accepted implementation;
+all 1,069 qualification and 602 ordinary inputs match. No new full110, RSS
+or archive qualification is claimed. Runtime `28430a9a` and the complete
+qualification above remain current. U9 and the parent goal stay active.
+
 **Previous complete qualification — source-bound node construction, 2026-11-18**
 
 Implementation `a6e782a0` binds the measured immutable forest to its final writer,
