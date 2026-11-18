@@ -252,7 +252,7 @@ fn handoff_selection_evidence(
     }
 }
 
-fn handoff_space_evidence(
+pub(super) fn handoff_space_evidence(
     evidence: SpaceConversionEvidenceDraft,
     generation: SceneGenerationId,
 ) -> SceneSpaceConversionEvidence {

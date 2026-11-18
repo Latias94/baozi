@@ -1700,7 +1700,8 @@ fn sparse_vertex_positions_scale_explicit_values_and_default_without_remapping_v
 #[test]
 fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work() {
     let source = fixture(|_| empty());
-    let (output, _source) = converted(source, reflected());
+    let unit_conversion = conversion(Handedness::Right, 0.5, FrontFaceWinding::CounterClockwise);
+    let (output, _source) = converted(source, unit_conversion);
     assert!(output.primitives().is_empty());
     assert_eq!(output.attribute_count(), 0);
     assert!(output.logical_meshes().is_empty());
@@ -1734,7 +1735,11 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
         );
         source
     });
-    let (output, _source) = converted(source, reflected());
+    let plan =
+        GeometrySpacePlan::try_new(&source, unit_conversion, &mut Control::default()).unwrap();
+    assert_eq!(plan.changed_primitives, 1);
+    assert!(plan.row_capacity.is_none());
+    let (output, _source) = converted(source, unit_conversion);
     let StoredAttributePayload::SparseF32 {
         indices,
         values,
@@ -1750,7 +1755,42 @@ fn empty_geometry_and_zero_explicit_sparse_payloads_keep_presence_and_exact_work
     };
     assert!(indices.is_empty());
     assert!(values.is_empty());
-    assert_eq!(&**default, &[-4.0, 6.0, 10.0]);
+    assert_eq!(&**default, &[4.0, 6.0, 10.0]);
+    assert_relations(&output);
+}
+
+#[test]
+fn complete_space_conversion_builds_the_actual_owned_row_table() {
+    let source = fixture(|fixtures| {
+        let mut source = triangle_data(fixtures, false);
+        let mut second = triangle_data(fixtures, false);
+        source.primitives.append(&mut second.primitives);
+        source.logical_meshes[0].primitives = TableRange::new(0, 2);
+        source
+    });
+    let plan = GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()).unwrap();
+    assert_eq!(plan.changed_primitives, 2);
+    let capacity = plan.row_capacity.unwrap();
+    assert_eq!(capacity.desired_capacity(), 2);
+    assert_eq!(
+        capacity.envelope_delta_bytes().unwrap(),
+        (2 * std::mem::size_of::<StoredPrimitive>()) as u64
+    );
+    let mut operation = fixture_operation();
+    let retained = operation
+        .with_output_execution(|execution| {
+            execution.with_output_storage(|storage| plan.retain(storage))
+        })
+        .unwrap();
+    assert!(matches!(retained.as_ref(), GeometryChanges::Bulk(_)));
+    let expected_attributes = source.attribute_count();
+    let output = finish_geometry_edit(operation, source.data, retained);
+    assert_eq!(output.primitives().len(), 2);
+    assert_eq!(output.attribute_count(), expected_attributes);
+    assert_eq!(
+        output.primitives()[0].attributes()[0].element_count,
+        output.primitives()[1].attributes()[0].element_count
+    );
     assert_relations(&output);
 }
 

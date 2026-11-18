@@ -61,7 +61,23 @@ fn try_build_scene_with_primitives(
     };
 
     let spatial = SpatialAuthoringBatch::new(&SceneSpace::UNKNOWN, &[], &[]);
-    let nodes = single_trs_batch();
+    let translated = [NodeAuthoringNode::new(
+        Presence::Absent,
+        AuthoredTransform::try_trs(
+            crate::math::Vec3::new(2.0, 3.0, 5.0),
+            crate::math::Quat::IDENTITY,
+            crate::math::Vec3::new(1.0, 1.0, 1.0),
+        )
+        .unwrap(),
+        Presence::Absent,
+        Presence::Absent,
+    )];
+    let roots = [NodeLocalId::new(0)];
+    let nodes = if unchanged_row.is_some() {
+        NodeAuthoringBatch::new(Presence::Present(&roots), &translated)
+    } else {
+        single_trs_batch()
+    };
     let appearance = AppearanceAuthoringBatch::empty();
     let attributes: Vec<_> = (0..count)
         .map(|index| {

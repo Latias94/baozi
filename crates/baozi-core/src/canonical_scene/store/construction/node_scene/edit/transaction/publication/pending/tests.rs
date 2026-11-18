@@ -3,6 +3,7 @@ use crate::canonical_scene::store::construction::node_scene::edit::tests::{
     EditOperation, direct_scene_edit_operation, try_build_geometry_scene_with_primitives,
     try_build_sparse_space_scene,
 };
+use crate::canonical_scene::store::construction::node_scene::edit::transaction::publication::handoff_space_evidence;
 use crate::canonical_scene::store::construction::{TestDimension, final_progress};
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::f64_bits;
@@ -25,6 +26,8 @@ struct Original {
     bits: Vec<u64>,
     attributes: usize,
     profile_state: usize,
+    nodes: usize,
+    transform_bits: Vec<u32>,
 }
 
 fn original(scene: &ValidatedScene) -> Original {
@@ -42,6 +45,18 @@ fn original(scene: &ValidatedScene) -> Original {
         bits: f64_bits(geometry),
         attributes: geometry.attribute_count(),
         profile_state: tables.profile.state.metadata_entries.as_ptr() as usize,
+        nodes: tables.nodes.nodes.as_ptr() as usize,
+        transform_bits: scene
+            .nodes()
+            .flat_map(|node| {
+                node.authored_transform()
+                    .local_matrix()
+                    .cols
+                    .into_iter()
+                    .flatten()
+                    .map(f32::to_bits)
+            })
+            .collect(),
     }
 }
 
@@ -214,7 +229,13 @@ fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
         crate::FrontFaceWinding::CounterClockwise,
     )
     .unwrap();
-    for (cancel, deny_second_swap) in [(false, false), (true, false), (false, true)] {
+    for (cancel, deny_second_swap, generation_failure) in [
+        (false, false, 0),
+        (true, false, 0),
+        (false, true, 0),
+        (false, false, 1),
+        (false, false, 2),
+    ] {
         let built = try_build_sparse_space_scene().unwrap();
         let mut scene = ValidatedScene::from_node_scene(built.scene);
         let before = original(&scene);
@@ -248,15 +269,38 @@ fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
                 .unwrap();
         }
         armed.store(cancel, Ordering::Relaxed);
-        let completed = transaction
-            .complete_space(candidate, final_progress())
-            .unwrap();
+        let SceneSpaceEditCandidate {
+            changes,
+            origin,
+            evidence,
+        } = candidate;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            transaction.complete_edit(
+                changes,
+                origin,
+                evidence,
+                final_progress(),
+                || match generation_failure {
+                    0 => SceneGenerationId::reserve(),
+                    1 => Err(crate::identity::SceneGenerationError::Exhausted),
+                    _ => panic!("generation source panicked after sparse Space swaps"),
+                },
+                handoff_space_evidence,
+            )
+        }));
+        if generation_failure == 2 {
+            assert!(result.is_err());
+            assert_eq!(original(&scene), before);
+            assert_eq!(scene.space().unit_scale_to_meters, None);
+            continue;
+        }
+        let completed = result.unwrap().unwrap();
         assert_eq!(
             completed.resources.consumed_work(),
             work + if deny_second_swap { 1 } else { 2 }
         );
         let after = original(&scene);
-        if cancel || deny_second_swap {
+        if cancel || deny_second_swap || generation_failure != 0 {
             assert!(completed.evidence.is_none());
             assert_eq!(completed.control_cause.is_some(), cancel);
             if deny_second_swap {
@@ -274,6 +318,8 @@ fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
             assert_ne!(after.owners[0], before.owners[0]);
             assert_ne!(after.owners[2], before.owners[2]);
             assert_eq!(after.attributes, before.attributes);
+            assert_ne!(after.nodes, before.nodes);
+            assert_ne!(after.transform_bits, before.transform_bits);
             assert_eq!(scene.space().unit_scale_to_meters, Some(0.5));
         }
     }
