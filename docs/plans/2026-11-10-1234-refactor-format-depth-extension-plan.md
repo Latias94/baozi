@@ -48,6 +48,18 @@ than automatic implementation.
 
 **Implemented library follow-up — 2026-11-19**
 
+The subsequent [current native attribution](../reviews/2026-11-19-current-primary-native.md)
+records four actual original endpoint captures, all model/precision checks,
+UUID/range qualification and zero trace gaps. STL1 Import is 84,736/85,444
+instructions with 39/3 distinct main text fault pages for Baozi/Assimp.
+OBJ1 Prepare is 28,480/7,790 instructions with 20/2 pages, while the actual
+normal-generation subtrees are 3,802/4,343. The observed Prepare excess is
+outside Baozi's smaller generation subtree. A bounded source audit identifies
+no complete local normal/selected-field duty deletion, so no speculative
+algorithm replacement or retired layout/control trial is selected. Counts
+are diagnostic, not ordinary latency or removable-cost estimates. Production,
+complete qualification and the remaining timing failures below are unchanged.
+
 **Final source authority:** The subsequent one-file
 [direct spatial reader](../reviews/2026-11-19-direct-spatial-fields.md) copies
 camera/light/space fields from their validated owner while preserving live
