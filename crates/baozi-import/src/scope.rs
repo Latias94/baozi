@@ -3483,8 +3483,7 @@ fn read_asset_snapshot(
     let effective_limit = opened
         .backend_hard_limit()
         .map_or(per_resource_limit, |hard| hard.min(per_resource_limit));
-    let observed_length = opened.length();
-    let exact_length = match observed_length {
+    let exact_length = match opened.length() {
         Some(AssetLength::Exact(length)) => Some(length),
         Some(AssetLength::Hint(_)) | None => None,
     };
@@ -3506,20 +3505,12 @@ fn read_asset_snapshot(
     }
 
     let mut bytes = AccountedVec::new();
-    let aggregate_capacity_limit = if exact_length.is_some() {
-        u64::MAX
-    } else {
-        remaining_asset_bytes(exec, ImportDimension::TotalAssetBytes, aggregate_limit)?
-    };
-    let capacity_hint = observed_length
-        .map(AssetLength::bytes)
-        .unwrap_or(0)
-        .min(effective_limit)
-        .min(aggregate_capacity_limit);
-    if capacity_hint != 0 {
-        let capacity = usize::try_from(capacity_hint).map_err(|_| ScopeAbortCause::Allocation {
-            resource: "asset-snapshot",
-        })?;
+    let initial_capacity = exact_length.unwrap_or(0);
+    if initial_capacity != 0 {
+        let capacity =
+            usize::try_from(initial_capacity).map_err(|_| ScopeAbortCause::Allocation {
+                resource: "asset-snapshot",
+            })?;
         bytes.try_reserve_capacity(capacity, "asset-snapshot", |capacity_bytes| {
             exec.reserve(dimension, capacity_bytes)
                 .map_err(|cause| cause.into_scope_abort_cause())
@@ -4430,37 +4421,46 @@ mod tests {
 
     #[test]
     fn opened_asset_snapshot_is_unique_metered_vec_storage() {
-        let limits = ResourceLimits::default();
-        with_store_root_body(limits.clone(), ImportOperationControl::default(), |host| {
-            let baseline = current_live_bytes(host);
-            let payload = b"metered snapshot".to_vec();
-            let opened = OpenedAsset::new(
-                AuthorityDomain::new(),
-                AssetPath::new("scene.bin").unwrap(),
-                Cursor::new(payload.clone()),
-                Some(AssetLength::Exact(payload.len() as u64)),
-            );
+        for length in [
+            Some(AssetLength::Exact(b"metered snapshot".len() as u64)),
+            None,
+            Some(AssetLength::Hint(2 * 1024 * 1024)),
+        ] {
+            let limits = ResourceLimits {
+                max_live_bytes: 1024 * 1024,
+                ..ResourceLimits::default()
+            };
+            with_store_root_body(limits.clone(), ImportOperationControl::default(), |host| {
+                let baseline = current_live_bytes(host);
+                let payload = b"metered snapshot".to_vec();
+                let opened = OpenedAsset::new(
+                    AuthorityDomain::new(),
+                    AssetPath::new("scene.bin").unwrap(),
+                    Cursor::new(payload.clone()),
+                    length,
+                );
 
-            let snapshot = read_opened_asset(
-                host,
-                OpenedAssetOwner::new(opened),
-                ImportProgressPhase::AcquirePrimary,
-                ImportDimension::PrimaryBytes,
-                limits.max_primary_asset_bytes,
-                limits.max_total_asset_bytes,
-            )
-            .unwrap();
+                let snapshot = read_opened_asset(
+                    host,
+                    OpenedAssetOwner::new(opened),
+                    ImportProgressPhase::AcquirePrimary,
+                    ImportDimension::PrimaryBytes,
+                    limits.max_primary_asset_bytes,
+                    limits.max_total_asset_bytes,
+                )
+                .expect("a stale hint must not reject the actual small snapshot");
 
-            assert_eq!(&*snapshot, payload.as_slice());
-            assert!(snapshot.capacity_bytes() >= payload.len() as u64);
-            assert_eq!(
-                current_live_bytes(host),
-                baseline + snapshot.capacity_bytes()
-            );
+                assert_eq!(&*snapshot, payload.as_slice());
+                assert!(snapshot.capacity_bytes() >= payload.len() as u64);
+                assert_eq!(
+                    current_live_bytes(host),
+                    baseline + snapshot.capacity_bytes()
+                );
 
-            drop(snapshot);
-            assert_eq!(current_live_bytes(host), baseline);
-        });
+                drop(snapshot);
+                assert_eq!(current_live_bytes(host), baseline);
+            });
+        }
     }
 
     #[test]

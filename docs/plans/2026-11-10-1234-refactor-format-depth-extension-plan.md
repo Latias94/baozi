@@ -46,17 +46,20 @@ for Baozi's unpublished contracts. The user's separate, ongoing library review
 remains independently owned; its draft findings require reconciliation rather
 than automatic implementation.
 
-**Subsequent shared IO correction — interrupted reads, 2026-11-18**
+**Subsequent shared IO corrections — read recovery and length hints, 2026-11-18**
 
 The [shared acquisition repair](../reviews/2026-11-18-interrupted-asset-reads.md)
 retries Rust Interrupted errors on the same primary/dependency reader through
-the existing control and work admission. Two actual regressions fail before
-the correction and pass afterward; all 487 Import tests, strict affected lint,
-formatting and diff checks pass. Existing byte credit, completed prefixes,
-other errors and storage release remain. There is no new full110/RSS/archive
-or elapsed-time claim. The complete qualification below remains associated
-with its original `c00b1615` source; integrated final qualification and U9 stay
-open.
+the existing control and work admission. The subsequent
+[length-hint correction](../reviews/2026-11-18-stale-asset-length-hints.md)
+reserves initial capacity only from exact length, removing a speculative whole
+hint allocation and its capacity-only preflight. Real red-to-green regressions,
+all 487 Import tests, strict affected lint, formatting and diff checks pass.
+Existing byte credit, completed prefixes, other errors and storage release
+remain. Large file growth still needs measurement. There is no new
+full110/RSS/archive or elapsed-time claim. The complete qualification below
+remains associated with its original `c00b1615` source; integrated final
+qualification and U9 stay open.
 
 **Latest complete qualification — completed evidence and custom-field conversion, 2026-11-18**
 
