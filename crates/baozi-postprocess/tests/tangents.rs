@@ -816,6 +816,7 @@ const POSITIONS: [f32; 9] = [0.0, -0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 const NORMALS: [f32; 9] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
 const UVS: [f32; 6] = [0.0, -0.0, 1.0, 0.0, 0.0, 1.0];
 const CORNER_UVS: [f32; 6] = [0.0, 1.0, 0.0, -0.0, 1.0, 0.0];
+const POSITION_MORPH_SHEAR: [f32; 9] = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
 const PRECISE_VALUES: [f64; 3] = [16_777_217.0, -0.0, f64::from_bits(1)];
 const AUTHORED: [f32; 12] = [
     0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, -1.0,
@@ -1027,7 +1028,7 @@ impl Format for FieldImporter {
                 semantic,
                 match semantic {
                     MorphDeltaSemantic::Position => MorphDeltaPayloadAuthoring::Dense {
-                        values: &[0.0, 0.0, 0.25, 0.0, 0.0, 0.25, 0.0, 0.0, 0.25],
+                        values: &POSITION_MORPH_SHEAR,
                     },
                     MorphDeltaSemantic::Normal => {
                         MorphDeltaPayloadAuthoring::Dense { values: &[0.0; 9] }
@@ -1348,7 +1349,7 @@ fn dependent_normal_and_tangent_morph_deltas_reject_while_position_only_is_prese
             .unwrap();
         match (semantic, delta.data()) {
             (MorphDeltaSemantic::Position, baozi_core::MorphDeltaData::Dense { values }) => {
-                assert!(values.contains(&0.25));
+                assert_eq!(values, POSITION_MORPH_SHEAR);
             }
             (MorphDeltaSemantic::Normal, baozi_core::MorphDeltaData::Dense { values }) => {
                 assert_eq!(values, &[0.0; 9]);
@@ -1381,6 +1382,9 @@ fn dependent_normal_and_tangent_morph_deltas_reject_while_position_only_is_prese
             .unwrap();
             assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
             assert_eq!(non_tangent_fields(primitive(&scene)), fields);
+            for tangent in generated_tangents(primitive(&scene)) {
+                assert_tangent(tangent, [1.0, 0.0, 0.0, 1.0]);
+            }
             let baozi_core::MorphDeltaData::Dense { values } = primitive(&scene)
                 .morph_targets()
                 .next()
@@ -1414,6 +1418,47 @@ fn dependent_normal_and_tangent_morph_deltas_reject_while_position_only_is_prese
                 .is_some()
         );
     }
+}
+
+#[test]
+fn combined_generation_keeps_base_tangents_and_nonrigid_position_morphs() {
+    let (mut scene, import_evidence) = import_fixture(Fixture::Morph {
+        semantic: Some(MorphDeltaSemantic::Position),
+        authored: false,
+    })
+    .into_parts();
+    let target = primitive(&scene).id();
+    let fields = non_tangent_fields(primitive(&scene));
+    let report = prepare_triangles(
+        &mut scene,
+        &[target],
+        TrianglePreparationOptions {
+            tangents: TangentPolicy::Generate(vertex_options()),
+            ..Default::default()
+        },
+        PostProcessControl::default(),
+    )
+    .unwrap();
+    assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+    assert_ne!(scene.generation(), target.generation());
+    assert!(report.matches_scene(&scene));
+    assert!(!import_evidence.matches_scene(&scene));
+    assert_eq!(non_tangent_fields(primitive(&scene)), fields);
+    // At weight one the sheared U direction is (1, 1, 0); generation still uses the base.
+    for tangent in generated_tangents(primitive(&scene)) {
+        assert_tangent(tangent, [1.0, 0.0, 0.0, 1.0]);
+    }
+    let baozi_core::MorphDeltaData::Dense { values } = primitive(&scene)
+        .morph_targets()
+        .next()
+        .unwrap()
+        .delta(MorphDeltaSemantic::Position)
+        .unwrap()
+        .data()
+    else {
+        panic!("retained Position delta")
+    };
+    assert_eq!(values, POSITION_MORPH_SHEAR);
 }
 
 #[test]

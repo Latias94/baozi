@@ -116,7 +116,7 @@ fn source() -> (GeometryStorage, DeformationStorage) {
 }
 
 #[test]
-fn tangent_preflight_rejects_every_geometric_morph_delta_only_on_the_selected_target() {
+fn morph_dependency_predicate_checks_only_the_selected_target() {
     let (geometry, mut source) = source();
     for semantic in [
         MorphDeltaSemantic::Position,

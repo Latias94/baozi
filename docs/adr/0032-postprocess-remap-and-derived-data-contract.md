@@ -472,8 +472,17 @@ The generated Tangent has no invented direct source origin or retained operation
 Unchanged declarations retain their direct references; source inventories remain independently
 readable, and owner-local metadata follows the actual replacement.
 
-Any authored Position/Normal/Tangent morph delta on the target rejects this base-only profile,
-including sparse and explicitly zero payloads. Empty logical morph targets remain admissible.
+Generation uses the stored base Position, Normal and Texcoord fields. Position morph deltas
+remain unchanged, including nonrigid deltas that would change an evaluated pose's tangent frame.
+The operation generates neither morph Tangent deltas nor frames for evaluated morph weights.
+This base-geometry scope follows Assimp 6.0.6's `CalcTangentsProcess::ProcessMesh`, which reads
+the main mesh rather than generating each `aiAnimMesh` frame. It does not promise correct
+generated tangents for every deformed pose.
+
+Authored Normal or Tangent morph deltas still reject a changed tangent operation under Baozi's
+current dependency policy, including sparse and explicitly zero payloads. This is a Baozi
+capability restriction, not an Assimp requirement. Preserve-existing no-ops return before that
+check. Empty logical morph targets remain admissible.
 Zero area, zero UV determinant, zero or ill-conditioned frames and differing W signs within a
 triangle reject without publishing. All generated W values are exactly +1 or -1. Source
 coordinates, normals and UVs remain unchanged, with no implicit UV-origin adjustment.
