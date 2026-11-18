@@ -1,6 +1,5 @@
 use std::ops::Index;
 
-use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
 use baozi_operation::CapacityPlan;
 
 use super::super::StoredPrimitive;
@@ -26,11 +25,8 @@ pub(in crate::canonical_scene::store) struct PrimitiveTableStats {
     topology_counts: [usize; 8],
 }
 
-pub(in crate::canonical_scene::store) type BuiltPrimitiveRows = (
-    Vec<SharedOutputStorage<StoredPrimitive>>,
-    PrimitiveTableStats,
-    u64,
-);
+pub(in crate::canonical_scene::store) type BuiltPrimitiveRows =
+    (Vec<StoredPrimitive>, PrimitiveTableStats, u64);
 
 impl PrimitiveTableStats {
     pub(in crate::canonical_scene::store) fn with_added(
@@ -70,13 +66,13 @@ impl PrimitiveTableStats {
 }
 
 pub(in crate::canonical_scene::store) struct PrimitiveTable {
-    rows: Vec<SharedOutputStorage<StoredPrimitive>>,
+    rows: Vec<StoredPrimitive>,
     stats: PrimitiveTableStats,
 }
 
 impl PrimitiveTable {
     pub(in crate::canonical_scene::store) const fn new(
-        rows: Vec<SharedOutputStorage<StoredPrimitive>>,
+        rows: Vec<StoredPrimitive>,
         stats: PrimitiveTableStats,
     ) -> Self {
         Self { rows, stats }
@@ -91,21 +87,19 @@ impl PrimitiveTable {
         self.rows.is_empty()
     }
 
-    pub(in crate::canonical_scene::store) fn get(&self, index: usize) -> Option<&StoredPrimitive> {
-        self.owner(index).map(AsRef::as_ref)
+    #[cfg(test)]
+    pub(in crate::canonical_scene::store) fn capacity(&self) -> usize {
+        self.rows.capacity()
     }
 
-    pub(in crate::canonical_scene::store) fn owner(
-        &self,
-        index: usize,
-    ) -> Option<&SharedOutputStorage<StoredPrimitive>> {
+    pub(in crate::canonical_scene::store) fn get(&self, index: usize) -> Option<&StoredPrimitive> {
         self.rows.get(index)
     }
 
     pub(in crate::canonical_scene::store) fn iter(
         &self,
     ) -> impl ExactSizeIterator<Item = &StoredPrimitive> + DoubleEndedIterator {
-        self.rows.iter().map(AsRef::as_ref)
+        self.rows.iter()
     }
 
     pub(in crate::canonical_scene::store) const fn stats(&self) -> PrimitiveTableStats {
@@ -119,19 +113,19 @@ impl PrimitiveTable {
     pub(in crate::canonical_scene::store) fn replace(
         &mut self,
         index: usize,
-        replacement: SharedOutputStorage<StoredPrimitive>,
+        replacement: StoredPrimitive,
         stats: PrimitiveTableStats,
-    ) -> (SharedOutputStorage<StoredPrimitive>, PrimitiveTableStats) {
+    ) -> (StoredPrimitive, PrimitiveTableStats) {
         let original = std::mem::replace(&mut self.rows[index], replacement);
         let original_stats = std::mem::replace(&mut self.stats, stats);
         (original, original_stats)
     }
 
-    /// Swaps one owner without changing cached statistics during guarded publication.
+    /// Swaps one row without changing cached statistics during guarded publication.
     pub(in crate::canonical_scene::store) fn swap_owner(
         &mut self,
         row: usize,
-        replacement: &mut SharedOutputStorage<StoredPrimitive>,
+        replacement: &mut StoredPrimitive,
     ) {
         std::mem::swap(&mut self.rows[row], replacement);
     }
@@ -148,24 +142,21 @@ impl Index<usize> for PrimitiveTable {
     type Output = StoredPrimitive;
 
     fn index(&self, index: usize) -> &Self::Output {
-        self.rows[index].as_ref()
+        &self.rows[index]
     }
 }
 
 impl<'a> IntoIterator for &'a PrimitiveTable {
     type Item = &'a StoredPrimitive;
-    type IntoIter = std::iter::Map<
-        std::slice::Iter<'a, SharedOutputStorage<StoredPrimitive>>,
-        fn(&'a SharedOutputStorage<StoredPrimitive>) -> &'a StoredPrimitive,
-    >;
+    type IntoIter = std::slice::Iter<'a, StoredPrimitive>;
 
     fn into_iter(self) -> Self::IntoIter {
-        self.rows.iter().map(AsRef::as_ref)
+        self.rows.iter()
     }
 }
 
 pub(in crate::canonical_scene::store) struct PrimitiveTableBuilder {
-    rows: Vec<SharedOutputStorage<StoredPrimitive>>,
+    rows: Vec<StoredPrimitive>,
     stats: PrimitiveTableStats,
 }
 
@@ -181,13 +172,13 @@ impl PrimitiveTableBuilder {
 
     pub(in crate::canonical_scene::store) fn push<C: TypedStorageBuildControl>(
         &mut self,
-        primitive: SharedOutputStorage<StoredPrimitive>,
+        primitive: StoredPrimitive,
         capacity: CapacityPlan,
         control: &mut C,
     ) -> BuildResult<(), C::Error> {
         let stats = self
             .stats
-            .with_added(primitive.as_ref())
+            .with_added(&primitive)
             .ok_or(TypedStorageBuildError::Invariant)?;
         push(&mut self.rows, capacity, primitive, control)?;
         self.stats = stats;

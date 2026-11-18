@@ -11,7 +11,7 @@ mod lifecycle_tests;
 mod tests;
 
 mod pending;
-use pending::PendingGeometryEdit;
+use pending::{EditChanges, PendingGeometryEdit};
 
 use std::fmt::Debug;
 
@@ -20,7 +20,8 @@ use super::evidence::{
     TopologyRemapRow,
 };
 use super::{
-    GeometryFieldEffects, SceneEditTransaction, SceneGeometryEditCandidate, SceneSpaceEditCandidate,
+    GeometryFieldEffects, SceneEditTransaction, SceneGeometryEditCandidate,
+    SceneSpaceEditCandidate, StoreOutputOrigin,
 };
 use crate::identity::{
     PrimitiveId, ReservedSceneGeneration, SceneEntityKind, SceneGenerationError, SceneGenerationId,
@@ -68,6 +69,46 @@ where
             origin,
             evidence,
         } = candidate;
+        self.complete_edit(
+            changes,
+            origin,
+            evidence,
+            progress,
+            reserve,
+            handoff_selection_evidence,
+        )
+    }
+
+    pub fn complete_space(
+        self,
+        candidate: SceneSpaceEditCandidate,
+        progress: FinalProgress<PP, U>,
+    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, StoreCompletionError<D>>
+    {
+        let SceneSpaceEditCandidate {
+            changes,
+            origin,
+            evidence,
+        } = candidate;
+        self.complete_edit(
+            changes,
+            origin,
+            evidence,
+            progress,
+            SceneGenerationId::reserve,
+            handoff_space_evidence,
+        )
+    }
+
+    fn complete_edit<Changes: EditChanges, Draft, Evidence>(
+        self,
+        changes: StoreBuiltOutput<Changes>,
+        origin: StoreOutputOrigin,
+        evidence: Draft,
+        progress: FinalProgress<PP, U>,
+        reserve: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
+        handoff: impl FnOnce(Draft, SceneGenerationId) -> Evidence,
+    ) -> Result<SceneEditDirectCompletion<D, Evidence>, StoreCompletionError<D>> {
         let Self {
             input,
             mut operation,
@@ -100,42 +141,8 @@ where
             })?;
         let evidence = finished.output.map(|((pending, evidence), generation)| {
             let generation = generation.into_id();
-            let evidence = handoff_selection_evidence(evidence, generation);
+            let evidence = handoff(evidence, generation);
             pending.commit(generation);
-            evidence
-        });
-        Ok(SceneEditDirectCompletion {
-            evidence,
-            resources: finished.resources,
-            terminal_cause: finished.terminal_cause,
-            control_cause: finished.control_cause,
-            runtime_cause: None,
-        })
-    }
-
-    pub fn complete_space(
-        self,
-        candidate: SceneSpaceEditCandidate,
-        progress: FinalProgress<PP, U>,
-    ) -> Result<SceneEditDirectCompletion<D, SceneSpaceConversionEvidence>, StoreCompletionError<D>>
-    {
-        let SceneSpaceEditCandidate {
-            changes,
-            origin,
-            evidence,
-        } = candidate;
-        let Self { input, operation } = self;
-        let finished =
-            operation.finish_output(Some((origin, (changes, evidence))), None, progress, || {
-                SceneGenerationId::reserve().map_err(|_| SceneEditGenerationRejection.stable_code())
-            })?;
-        let evidence = finished.output.map(|((changes, evidence), generation)| {
-            let generation = generation.into_id();
-            let evidence = handoff_space_evidence(evidence, generation);
-            let input = input.as_node_scene_mut();
-            let retired = changes.into_inner().commit(&mut input.tables);
-            input.generation = generation;
-            drop(retired);
             evidence
         });
         Ok(SceneEditDirectCompletion {

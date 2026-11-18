@@ -1,3 +1,5 @@
+use baozi_operation::__retained_store_integration::authority::SharedOutputStorage;
+
 use super::super::super::build::{TEXT_COPY_CHUNK_BYTES, backing_bytes, finish};
 use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
@@ -7,7 +9,7 @@ pub(super) fn retain_primitive<O, PP, U, D>(
     plan: GeometrySelectionPlan<'_>,
     index: usize,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-) -> Result<SharedOutputStorage<StoredPrimitive>, StoreRuntimeError<D>>
+) -> Result<StoredPrimitive, StoreRuntimeError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -32,7 +34,7 @@ where
         .map_err(map_build)?,
     ];
     storage
-        .build_shared_prepared::<_, _, std::convert::Infallible, 1>(
+        .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
             [capacities[0]],
             0,
             |storage| {

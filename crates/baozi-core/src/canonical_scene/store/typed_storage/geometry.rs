@@ -8,5 +8,5 @@ mod primitives;
 pub(in crate::canonical_scene::store) mod relations;
 
 pub(in crate::canonical_scene::store) use primitives::{
-    BuiltPrimitiveRows, PrimitiveTable, PrimitiveTableBuilder, PrimitiveTableStats,
+    PrimitiveTable, PrimitiveTableBuilder, PrimitiveTableStats,
 };

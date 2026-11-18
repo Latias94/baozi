@@ -1540,15 +1540,8 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     assert_eq!(allocations.count_total, 0);
     assert_eq!(allocations.bytes_total, 0);
     let plan = planned.unwrap();
-    assert_eq!(
-        plan.row_capacity.desired_capacity(),
-        source.primitives().len()
-    );
-    assert_eq!(
-        plan.row_capacity.envelope_delta_bytes().unwrap(),
-        (source.primitives().len() * std::mem::size_of::<SharedOutputStorage<StoredPrimitive>>())
-            as u64
-    );
+    assert_eq!(plan.changed_primitives, 1);
+    assert!(plan.row_capacity.is_none());
     for stop in [0, preflight.completed / 2, preflight.completed - 1] {
         let mut control = Control {
             reject_before: Some(stop),
@@ -1592,9 +1585,9 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
     let mut operation = fixture_operation();
     let changes = operation
         .with_output_execution(|execution| {
-            execution.tighten_remaining_work(55)?;
+            execution.tighten_remaining_work(54)?;
             let changes = execution.with_output_storage(|storage| plan.retain(storage))?;
-            assert_eq!(execution.consumed_work()?, 55);
+            assert_eq!(execution.consumed_work()?, 54);
             Ok::<_, StoreRuntimeError<Dimension>>(changes)
         })
         .unwrap();
@@ -1808,13 +1801,9 @@ fn unit_only_conversion_shares_directions_face_fields_and_topology_after_source_
         ],
         source.directory_backing
     );
-    assert_ne!(
-        std::ptr::from_ref(actual.primitives().owner(0).unwrap()) as usize,
-        source.primitives_backing
-    );
-    assert_ne!(
+    assert_eq!(
         std::ptr::from_ref(&actual.primitives()[0]) as usize,
-        source.primitives()[0].owner_backing
+        source.primitives_backing
     );
     assert_ne!(
         actual.primitives()[0].field_backings()[0],

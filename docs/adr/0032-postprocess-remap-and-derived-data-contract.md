@@ -269,7 +269,7 @@ including degenerate assembly elements. Corner and Face origins transport all re
 including sparse defaults and F64 bits; Vertex identities preserve influences and morph ordering.
 
 One admitted source-bound selection binds its `GeometrySelectionPlan` to the private
-`graph::construct_scene_edit` constructor. Primitive-local projected inputs feed the numeric kernels
+`graph::construct_selected_edit` constructor. Primitive-local projected inputs feed the numeric kernels
 without intermediate Scenes. The constructor stages geometry and affected metadata mappings once,
 leaves unchanged domain owners in the source, and closes rewritten metadata owners before returning
 the typed geometry candidate. All multi-target topology, Normal and Tangent changes use this constructor
@@ -282,16 +282,17 @@ does not include unrelated source primitives in that fact. The reconstruction co
 the one published preparation, while its work observation includes actual selected-row inspection,
 changed-owner records and reversible preterminal swaps for a selected batch.
 
-Geometry uses primitive-owned attribute descriptions and names above independently retained
-complete attribute and topology payloads. Selected shares untouched primitive owners and
-unchanged fields within changed primitives directly from its exact source;
-Vertex payloads remain unchanged during topology projection, while affected Corner/Face and
+The primitive table owns its rows directly. Each row owns attribute descriptions and names
+above independently retained complete attribute and topology payloads. Selected leaves untouched
+primitives in place and shares unchanged fields from its exact source. Vertex payloads remain
+unchanged during topology projection, while affected Corner/Face and
 generated fields acquire their own new storage. One target does not reconstruct unrelated
 descriptors or a primitive directory. A selected batch retains only actual changed owners and row
 addresses. Its original executor applies bounded swaps while the Scene is exclusively hidden; the
-same row buffer holds displaced owners for rollback on any rejection or unwind. Whole-space
-conversion and complete changed coverage prepare their actual final replacement table. Complete
-coverage needs no per-row destination indices or preterminal mutation loop. Single-row retention
+same row buffer holds displaced owners for rollback on any rejection or unwind. Space uses the
+same publication guard when a conversion changes a strict subset of rows. Multiple changes
+covering the whole table prepare their final replacement in order, with no per-row destination
+indices or preterminal mutation loop. Selected single-row retention
 uses the changed selection index already located by planning rather than scanning the request again.
 Neither path has an ancestor-geometry edge.
 Old Normal/Tangent payloads can therefore be released independently of surviving Position/UV/index

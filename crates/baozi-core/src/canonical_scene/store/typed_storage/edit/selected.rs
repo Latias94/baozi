@@ -14,7 +14,7 @@ const GENERATED_VECTORS_PER_ACTION: usize = 8;
 use std::fmt::Debug;
 
 use baozi_operation::__retained_store_integration::authority::{
-    SharedOutputStorage, StoreOutputStorage, StoreOutputStorageBuildError,
+    StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
@@ -233,7 +233,7 @@ impl<'a> GeometrySelectionPlan<'a> {
         let row_capacity = if reconstructed_primitive_count <= 1 {
             None
         } else if full_replacement {
-            Some(capacity::<SharedOutputStorage<StoredPrimitive>, C::Error>(
+            Some(capacity::<StoredPrimitive, C::Error>(
                 reconstructed_primitive_count,
             )?)
         } else {
@@ -297,7 +297,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                 .source
                 .primitives()
                 .stats()
-                .with_replaced(&self.source.primitives()[row], primitive.as_ref())
+                .with_replaced(&self.source.primitives()[row], &primitive)
                 .ok_or_else(|| map_build(overflow()))?;
             return Ok(GeometryChanges::Single {
                 row,
@@ -317,7 +317,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                         let mut builder =
                             PrimitiveTableBuilder::allocate(capacity).map_err(map_build)?;
                         // Strict source ordering and complete coverage place every changed
-                        // owner directly at its final ordinal; no row index or sibling copy.
+                        // row directly at its final ordinal.
                         for index in 0..self.len() {
                             let primitive = retain_primitive(self, index, storage)?;
                             builder
@@ -348,7 +348,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                         let row = selection.mapping.row;
                         let primitive = retain_primitive(self, index, storage)?;
                         stats = stats
-                            .with_replaced(&self.source.primitives()[row], primitive.as_ref())
+                            .with_replaced(&self.source.primitives()[row], &primitive)
                             .ok_or_else(|| map_build(overflow()))?;
                         push(
                             &mut rows,

@@ -338,26 +338,26 @@ Geometry edits own `SelectedSceneChanges`: their actual Geometry changes and the
 `ProfileChanges` state/metadata owners. Space edits own `SceneTableChanges`, whose optional owners
 cover changed node, spatial, deformation, animation, appearance-row and profile-state/metadata
 domains. Geometry carries one primitive replacement, admitted sparse changed rows, a complete
-prepared primitive-handle table, or no replacement.
+replacement table, or no replacement.
 Appearance payloads, profile sources and the mesh directory stay in the Scene; current edits
-do not replace them. The selected rollback guard owns reversible sparse row swaps; Space stages
-its Unchanged/Bulk geometry until acceptance. Each concrete commit swaps the remaining existing
+do not replace them. Selected and Space use the same rollback guard for reversible sparse row
+swaps. Each concrete commit swaps the remaining existing
 child slots or prepared table and returns its own retired-owner type, then Core assigns generation
 before dropping retired owners. All allocations and fallible or cancellable traversal finish
 before this fixed commit.
 
 Node rows retain an explicit synthetic/Matrix/TRS transform, ordered child ranges, optional name
 ranges, and optional spatial attachments.
-Geometry's directory owns logical meshes, instances and mesh names. Its primitive-handle
-table owns independently retained primitives; each primitive owns its attributes and custom/
+Geometry's directory owns logical meshes, instances and mesh names. Its primitive table
+stores the rows directly. Each primitive owns its attributes and custom/
 tangent schema names. Each attribute directly retains its complete immutable numeric payload,
 and each primitive retains its present index/polygon streams together. There is no whole-Scene
 attribute vector, root-wide scalar-kind pool or edge to an ancestor geometry root. These
 replacement units follow Assimp's separate mesh arrays, adapted to Baozi's existing immutable
 retained owners and atomic error behavior.
 Dense F32/F64/U32/I32 values, sparse indices and defaults, and Vertex/Corner/Face cardinalities remain
-explicit and contiguous within each field. Selected shares untouched primitive owners and
-rebuilds only changed primitive descriptors, sharing unchanged fields/topology beneath them.
+explicit and contiguous within each field. Selected and Space leave untouched rows in the
+table and rebuild only changed primitive descriptors, sharing unchanged fields and topology.
 It materializes actual generated or projected fields. Vertex fields survive
 topology projection unchanged; affected Corner/Face fields use the actual origins. Space uses
 the same representation and compares actual per-field source/result values rather than global

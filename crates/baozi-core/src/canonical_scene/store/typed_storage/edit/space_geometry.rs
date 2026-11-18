@@ -17,10 +17,10 @@ use super::super::build::{
     push,
 };
 use super::super::finite::{FiniteScalar, FiniteScalarPool};
-use super::super::geometry::{BuiltPrimitiveRows, PrimitiveTable, PrimitiveTableBuilder};
+use super::super::geometry::{PrimitiveTable, PrimitiveTableBuilder};
 use super::super::indices::{GeometryU32Pool, StoredAttributeBlock, StoredTopologyPayload};
 use super::super::{
-    GeometryChanges, GeometryStorage, StoredAttribute, StoredAttributePayload,
+    GeometryChanges, GeometryStorage, PrimitiveRowChange, StoredAttribute, StoredAttributePayload,
     StoredAttributeSemantic, StoredPrimitive,
 };
 
@@ -46,8 +46,8 @@ pub(in crate::canonical_scene::store) enum GeometrySpacePlanError<E> {
 pub(in crate::canonical_scene::store) struct GeometrySpacePlan<'a> {
     source: &'a GeometryStorage,
     conversion: SpaceConversion,
-    row_capacity: CapacityPlan,
-    changes_storage: bool,
+    row_capacity: Option<CapacityPlan>,
+    changed_primitives: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -64,10 +64,9 @@ impl<'a> GeometrySpacePlan<'a> {
         conversion: SpaceConversion,
         control: &mut C,
     ) -> Result<Self, GeometrySpacePlanError<C::Error>> {
-        let mut changes_storage = false;
         for (index, primitive) in source.primitives().iter().enumerate() {
-            let changed = control
-                .run_unit(|| -> Result<bool, GeometrySpacePlanError<C::Error>> {
+            control
+                .run_unit(|| -> Result<(), GeometrySpacePlanError<C::Error>> {
                     if conversion.reverse_winding()
                         && primitive.corner_count != 0
                         && matches!(
@@ -82,13 +81,14 @@ impl<'a> GeometrySpacePlan<'a> {
                             topology: primitive.topology,
                         });
                     }
-                    Ok(flip_triangles(primitive, conversion) && primitive.corner_count != 0)
+                    Ok(())
                 })
                 .map_err(GeometrySpacePlanError::Control)??;
-            changes_storage |= changed;
         }
+        let mut changed_primitives = 0;
         let mut index = 0;
         for primitive in source.primitives().iter() {
+            let mut changed = flip_triangles(primitive, conversion) && primitive.corner_count != 0;
             if primitive.attributes().is_empty() {
                 control
                     .run_unit(|| ())
@@ -110,22 +110,30 @@ impl<'a> GeometrySpacePlan<'a> {
                     })
                     .map_err(GeometrySpacePlanError::Control)??;
                 if let Some(spatial) = spatial {
-                    changes_storage |=
+                    let values_changed =
                         converted_values_changed(attribute, spatial, conversion, index, control)?;
+                    changed |= values_changed && spatial_changes(spatial, conversion);
                 }
                 index = index
                     .checked_add(1)
                     .ok_or(GeometrySpacePlanError::Invariant)?;
             }
+            changed_primitives += usize::from(changed);
         }
-        let row_capacity =
-            capacity::<SharedOutputStorage<StoredPrimitive>>(source.primitives().len())
-                .map_err(GeometrySpacePlanError::Plan)?;
+        let row_capacity = match changed_primitives {
+            0 | 1 => None,
+            count if count == source.primitives().len() => {
+                Some(capacity::<StoredPrimitive>(count).map_err(GeometrySpacePlanError::Plan)?)
+            }
+            count => {
+                Some(capacity::<PrimitiveRowChange>(count).map_err(GeometrySpacePlanError::Plan)?)
+            }
+        };
         Ok(Self {
             source,
             conversion,
             row_capacity,
-            changes_storage,
+            changed_primitives,
         })
     }
 
@@ -139,69 +147,101 @@ impl<'a> GeometrySpacePlan<'a> {
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        if !self.changes_storage {
-            return Ok(GeometryChanges::Unchanged);
+        let source = self.source.primitives();
+        let stats = source.stats();
+        let Some(capacity) = self.row_capacity else {
+            if self.changed_primitives == 0 {
+                return Ok(GeometryChanges::Unchanged);
+            }
+            for (row, primitive) in source.iter().enumerate() {
+                if let Some(primitive) = self.retain_if_changed(primitive, storage)? {
+                    return Ok(GeometryChanges::Single {
+                        row,
+                        primitive,
+                        stats,
+                    });
+                }
+            }
+            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+        };
+        if self.changed_primitives == source.len() {
+            let (rows, stats) = storage
+                .build_inline_prepared::<_, _, Infallible, 1>(
+                    [capacity],
+                    0,
+                    |storage| {
+                        let mut output =
+                            PrimitiveTableBuilder::allocate(capacity).map_err(map_build)?;
+                        for primitive in source {
+                            let changed = self
+                                .retain_if_changed(primitive, storage)?
+                                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+                            output
+                                .push(changed, capacity, storage.execution())
+                                .map_err(map_build)?;
+                        }
+                        output.finish(capacity).map_err(map_build)
+                    },
+                    |(rows, stats, bytes), _| Ok(((rows, stats), bytes)),
+                )
+                .map_err(StoreOutputStorageBuildError::into_runtime)?;
+            Ok(GeometryChanges::Bulk(PrimitiveTable::new(rows, stats)))
+        } else {
+            let rows = storage
+                .build_inline_prepared::<_, _, Infallible, 1>(
+                    [capacity],
+                    0,
+                    |storage| {
+                        let mut rows = allocate(capacity).map_err(map_build)?;
+                        for (row, primitive) in source.iter().enumerate() {
+                            if let Some(primitive) = self.retain_if_changed(primitive, storage)? {
+                                push(
+                                    &mut rows,
+                                    capacity,
+                                    PrimitiveRowChange { row, primitive },
+                                    storage.execution(),
+                                )
+                                .map_err(map_build)?;
+                            }
+                        }
+                        let bytes = finish(&rows, capacity).map_err(map_build)?;
+                        Ok((rows, bytes))
+                    },
+                    |prepared, _| Ok(prepared),
+                )
+                .map_err(StoreOutputStorageBuildError::into_runtime)?;
+            Ok(GeometryChanges::Batch { rows, stats })
         }
-        let mut stats = None;
-        let rows = storage
-            .build_inline_prepared::<_, _, Infallible, 1>(
-                [self.row_capacity],
-                0,
-                |storage| self.materialize(storage),
-                |(rows, actual_stats, bytes), _| {
-                    stats = Some(actual_stats);
-                    Ok((rows, bytes))
-                },
-            )
-            .map_err(StoreOutputStorageBuildError::into_runtime)?;
-        Ok(GeometryChanges::Bulk(PrimitiveTable::new(
-            rows,
-            stats.ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?,
-        )))
     }
 
-    fn materialize<O, PP, U, D>(
+    fn retain_if_changed<O, PP, U, D>(
         self,
+        primitive: &StoredPrimitive,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    ) -> Result<BuiltPrimitiveRows, StoreRuntimeError<D>>
+    ) -> Result<Option<StoredPrimitive>, StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let capacity = self.row_capacity;
-        let mut output = PrimitiveTableBuilder::allocate(capacity).map_err(map_build)?;
-        for (row, primitive) in self.source.primitives().iter().enumerate() {
-            let flip = storage.execution().run_unit(|| {
-                flip_triangles(primitive, self.conversion) && primitive.corner_count != 0
-            })?;
-            let mut first_changed = None;
-            if !flip {
-                for (local, attribute) in primitive.primary().attributes().iter().enumerate() {
-                    if self
-                        .values_changed(attribute, storage.execution())
-                        .map_err(map_build)?
-                    {
-                        first_changed = Some(local);
-                        break;
-                    }
+        let flip = storage.execution().run_unit(|| {
+            flip_triangles(primitive, self.conversion) && primitive.corner_count != 0
+        })?;
+        if !flip {
+            for (local, attribute) in primitive.primary().attributes().iter().enumerate() {
+                if self
+                    .values_changed(attribute, storage.execution())
+                    .map_err(map_build)?
+                {
+                    return self
+                        .retain_primitive(primitive, Some(local), storage)
+                        .map(Some);
                 }
             }
-            let owner = if flip || first_changed.is_some() {
-                self.retain_primitive(primitive, first_changed, storage)?
-            } else {
-                self.source
-                    .primitives()
-                    .owner(row)
-                    .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?
-                    .share()
-            };
-            output
-                .push(owner, capacity, storage.execution())
-                .map_err(map_build)?;
+            return Ok(None);
         }
-        output.finish(capacity).map_err(map_build)
+        self.retain_primitive(primitive, None, storage).map(Some)
     }
 
     fn retain_primitive<O, PP, U, D>(
@@ -209,7 +249,7 @@ impl<'a> GeometrySpacePlan<'a> {
         primitive: &StoredPrimitive,
         first_changed: Option<usize>,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    ) -> Result<SharedOutputStorage<StoredPrimitive>, StoreRuntimeError<D>>
+    ) -> Result<StoredPrimitive, StoreRuntimeError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -219,7 +259,7 @@ impl<'a> GeometrySpacePlan<'a> {
         let capacity = capacity::<StoredAttribute>(primitive.primary().attributes().len())
             .map_err(StoreRuntimeError::Plan)?;
         storage
-            .build_shared_prepared::<_, _, Infallible, 1>(
+            .build_inline_prepared::<_, _, Infallible, 1>(
                 [capacity],
                 0,
                 |storage| {
@@ -689,14 +729,16 @@ fn changed_spatial(
     attribute: &StoredAttribute,
     conversion: SpaceConversion,
 ) -> Option<Option<SpatialTuple>> {
-    let spatial = spatial_tuple(attribute)?;
+    Some(spatial_tuple(attribute)?.filter(|&spatial| spatial_changes(spatial, conversion)))
+}
+fn spatial_changes(spatial: SpatialTuple, conversion: SpaceConversion) -> bool {
     let changes_direction = conversion.source().handedness() != conversion.target().handedness()
         || conversion.source().up_axis() != conversion.target().up_axis()
         || conversion.source().front_axis() != conversion.target().front_axis();
-    Some(spatial.filter(|spatial| match spatial {
+    match spatial {
         SpatialTuple::Point => conversion.changes_coordinates(),
         SpatialTuple::Direction | SpatialTuple::Tangent => changes_direction,
-    }))
+    }
 }
 fn validate_attribute_shape(attribute: &StoredAttribute) -> Option<()> {
     let lanes = usize::from(attribute.lanes);

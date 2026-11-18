@@ -404,7 +404,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             source.primitives()[0].fields_backing
         );
         assert_eq!(
-            output.primitives().owner(0).unwrap() as *const _ as usize,
+            std::ptr::from_ref(&output.primitives()[0]) as usize,
             source.primitives_backing
         );
         assert_eq!(

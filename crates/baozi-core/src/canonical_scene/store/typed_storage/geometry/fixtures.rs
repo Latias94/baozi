@@ -247,8 +247,8 @@ pub(in crate::canonical_scene::store) fn geometry_facts(source: &GeometryStorage
         ],
         primitives_backing: source
             .primitives()
-            .owner(0)
-            .map_or(0, |owner| owner as *const _ as usize),
+            .get(0)
+            .map_or(0, |row| std::ptr::from_ref(row) as usize),
     }
 }
 
@@ -607,10 +607,8 @@ impl GeometryFixtures {
                             Ok((directory, bytes))
                         })
                         .unwrap();
-                    let row_plan = capacity::<SharedOutputStorage<StoredPrimitive>>(
-                        data.primitives.len() as u64,
-                    )
-                    .unwrap();
+                    let row_plan =
+                        capacity::<StoredPrimitive>(data.primitives.len() as u64).unwrap();
                     let mut stats = PrimitiveTableStats::default();
                     let rows = storage
                         .build_inline_prepared::<_, _, Infallible, 1>(
@@ -627,7 +625,7 @@ impl GeometryFixtures {
                                     )
                                     .unwrap();
                                     let primitive = storage
-                                        .build_shared_prepared::<_, _, Infallible, 1>(
+                                        .build_inline_prepared::<_, _, Infallible, 1>(
                                             [plan],
                                             0,
                                             |storage| {

@@ -1123,7 +1123,7 @@ fn space_attribute_preflight_controls_empty_primitive_runs() {
         let scene = ValidatedScene::from_node_scene(parts.scene);
         let generation = scene.generation();
         let source = scene.as_node_scene().read_geometry();
-        let first_owner = source.primitives().owner(0).unwrap().as_ref() as *const _;
+        let first_row = std::ptr::from_ref(&source.primitives()[0]);
         let values = numeric_payload_bits(&scene);
         let conversion = SpaceConversion::try_new(
             &SceneSpace::UNKNOWN,
@@ -1153,10 +1153,7 @@ fn space_attribute_preflight_controls_empty_primitive_runs() {
             assert_eq!(control.completed, stop);
             assert_eq!(scene.generation(), generation);
             assert_eq!(numeric_payload_bits(&scene), values);
-            assert_eq!(
-                source.primitives().owner(0).unwrap().as_ref() as *const _,
-                first_owner
-            );
+            assert_eq!(std::ptr::from_ref(&source.primitives()[0]), first_row);
         }
     }
 }

@@ -113,7 +113,7 @@ pub(in crate::canonical_scene::store) enum GeometryChanges {
     Unchanged,
     Single {
         row: usize,
-        primitive: SharedOutputStorage<StoredPrimitive>,
+        primitive: StoredPrimitive,
         stats: geometry::PrimitiveTableStats,
     },
     Batch {
@@ -125,7 +125,7 @@ pub(in crate::canonical_scene::store) enum GeometryChanges {
 
 pub(in crate::canonical_scene::store) struct PrimitiveRowChange {
     pub(in crate::canonical_scene::store) row: usize,
-    pub(in crate::canonical_scene::store) primitive: SharedOutputStorage<StoredPrimitive>,
+    pub(in crate::canonical_scene::store) primitive: StoredPrimitive,
 }
 
 impl GeometryChanges {

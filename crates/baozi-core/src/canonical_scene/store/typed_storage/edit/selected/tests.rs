@@ -208,7 +208,7 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
         panic!("one changed row retains one actual primitive")
     };
     assert_eq!(*row, 0);
-    assert_eq!(primitive.as_ref().attributes().len(), 2);
+    assert_eq!(primitive.attributes().len(), 2);
     assert_eq!(stats.attribute_count, 2);
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
@@ -540,6 +540,7 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
             panic!("complete changed coverage builds its actual final owner table")
         };
         assert_eq!(table.len(), count);
+        assert_eq!(table.capacity(), count);
         assert_eq!(table.stats().attribute_count, count * 2);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
@@ -913,7 +914,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             let output = fixtures::apply_geometry_changes(source.data, changes);
             assert_eq!(output.attribute_count(), count + 2);
             assert_eq!(
-                output.primitives().owner(0).unwrap() as *const _ as usize,
+                std::ptr::from_ref(&output.primitives()[0]) as usize,
                 original.primitives_backing
             );
             check_relations(&output);
@@ -926,8 +927,8 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
                 ));
                 if !changed {
                     assert_eq!(
-                        std::ptr::from_ref(primitive) as usize,
-                        original.primitives()[row].owner_backing
+                        primitive.field_backings(),
+                        original.primitives()[row].fields_backing
                     );
                     continue;
                 }
@@ -1004,17 +1005,9 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                 let GeometryChanges::Single { primitive, .. } = changes.as_ref() else {
                     panic!("one changed row retains one actual primitive")
                 };
-                assert_eq!(
-                    primitive.as_ref().indices(),
-                    Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..])
-                );
-                let Payload::DenseF64(values) = primitive
-                    .as_ref()
-                    .attributes()
-                    .get(2)
-                    .unwrap()
-                    .payload
-                    .as_ref()
+                assert_eq!(primitive.indices(), Some(&[0, 1, 2, 0, 1, 2, 0, 1, 2][..]));
+                let Payload::DenseF64(values) =
+                    primitive.attributes().get(2).unwrap().payload.as_ref()
                 else {
                     panic!()
                 };
@@ -1149,11 +1142,11 @@ fn unchanged_topology_shares_exact_presence_and_outlives_the_source_directory() 
         assert_eq!(work, 0);
         assert_eq!(
             std::ptr::from_ref(&output.primitives()[0]) as usize,
-            source.primitives()[0].owner_backing
+            source.primitives_backing
         );
         assert_eq!(
-            output.primitives().owner(0).unwrap() as *const _ as usize,
-            source.primitives_backing
+            output.primitives()[0].field_backings(),
+            source.primitives()[0].fields_backing
         );
         assert_eq!(output.primitives()[0].indices(), indices);
         assert_eq!(output.primitives()[0].polygon_face_sizes(), sizes);

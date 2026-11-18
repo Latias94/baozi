@@ -35,19 +35,24 @@ pub(super) fn try_build_geometry_scene_with_primitives(
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
     count: usize,
 ) -> Option<NodeSceneSuccessParts> {
-    try_build_scene_with_primitives(reserve_generation, count)
+    try_build_scene_with_primitives(reserve_generation, count, None)
+}
+
+pub(super) fn try_build_sparse_space_scene() -> Option<NodeSceneSuccessParts> {
+    try_build_scene_with_primitives(SceneGenerationId::reserve, 3, Some(1))
 }
 
 fn try_build_scene(
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
     with_geometry: bool,
 ) -> Option<NodeSceneSuccessParts> {
-    try_build_scene_with_primitives(reserve_generation, usize::from(with_geometry))
+    try_build_scene_with_primitives(reserve_generation, usize::from(with_geometry), None)
 }
 
 fn try_build_scene_with_primitives(
     reserve_generation: impl FnOnce() -> Result<ReservedSceneGeneration, SceneGenerationError>,
     count: usize,
+    unchanged_row: Option<usize>,
 ) -> Option<NodeSceneSuccessParts> {
     use crate::attribute::{AttributeDomain, AttributeSemantic};
     use crate::canonical_scene::store::production::{
@@ -59,12 +64,16 @@ fn try_build_scene_with_primitives(
     let nodes = single_trs_batch();
     let appearance = AppearanceAuthoringBatch::empty();
     let attributes: Vec<_> = (0..count)
-        .map(|_| {
+        .map(|index| {
             GeometryAttributeAuthoring::f64(
                 AttributeSemantic::Position,
                 AttributeDomain::Vertex,
                 3,
-                &[-0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                if unchanged_row == Some(index) {
+                    &[0.0; 9]
+                } else {
+                    &[-0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+                },
             )
         })
         .collect();

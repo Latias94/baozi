@@ -493,8 +493,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             })()
             .map_err(StoreRuntimeError::Plan)
             .map_err(TypedStorageBuildError::Control)?;
-            let owner = storage
-                .build_shared_prepared(
+            let row = storage
+                .build_inline_prepared(
                     [field_plans[0][0]],
                     0,
                     |storage| match self
@@ -518,7 +518,7 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
                 )
                 .map_err(retained_build_error)?;
-            primitives.push(owner, plans[PRIMITIVES], storage.execution())?;
+            primitives.push(row, plans[PRIMITIVES], storage.execution())?;
             attribute_cursor = range.end;
         }
         storage
@@ -1423,7 +1423,7 @@ where
 fn geometry_capacities(lengths: [u64; 9]) -> Result<[CapacityPlan; 5], StorePlanError> {
     Ok([
         capacity::<StoredLogicalMesh>(lengths[MESHES])?,
-        capacity::<SharedOutputStorage<StoredPrimitive>>(lengths[PRIMITIVES])?,
+        capacity::<StoredPrimitive>(lengths[PRIMITIVES])?,
         capacity::<StoredAttribute>(lengths[ATTRIBUTES])?,
         capacity::<StoredMeshInstance>(lengths[INSTANCES])?,
         capacity::<u8>(lengths[NAMES])?,

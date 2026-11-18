@@ -1,21 +1,46 @@
 //! Reversible sparse row swaps while the original Scene remains exclusively borrowed.
 
 use super::super::*;
-use crate::canonical_scene::store::typed_storage::GeometryChanges;
+use crate::canonical_scene::store::typed_storage::{GeometryChanges, SceneTables};
 
 #[cfg(test)]
 mod tests;
 
-pub(super) struct PendingGeometryEdit<'scene> {
+pub(super) trait EditChanges: Sized {
+    fn geometry(&mut self) -> &mut GeometryChanges;
+    fn commit(self, tables: &mut SceneTables) -> Self;
+}
+
+impl EditChanges for SelectedSceneChanges {
+    fn geometry(&mut self) -> &mut GeometryChanges {
+        &mut self.geometry
+    }
+
+    fn commit(self, tables: &mut SceneTables) -> Self {
+        self.commit(tables)
+    }
+}
+
+impl EditChanges for SceneTableChanges {
+    fn geometry(&mut self) -> &mut GeometryChanges {
+        &mut self.geometry
+    }
+
+    fn commit(self, tables: &mut SceneTables) -> Self {
+        self.commit(tables)
+    }
+}
+
+pub(super) struct PendingGeometryEdit<'scene, Changes: EditChanges> {
     input: &'scene mut ValidatedScene,
-    changes: Option<StoreBuiltOutput<SelectedSceneChanges>>,
+    changes: Option<StoreBuiltOutput<Changes>>,
     applied: usize,
 }
 
-impl<'scene> PendingGeometryEdit<'scene> {
+impl<'scene, Changes: EditChanges> PendingGeometryEdit<'scene, Changes> {
     pub(super) fn new(
         input: &'scene mut ValidatedScene,
-        changes: StoreBuiltOutput<SelectedSceneChanges>,
+        changes: StoreBuiltOutput<Changes>,
     ) -> Self {
         Self {
             input,
@@ -24,14 +49,13 @@ impl<'scene> PendingGeometryEdit<'scene> {
         }
     }
 
-    pub(super) fn has_sparse_rows(&self) -> bool {
+    pub(super) fn has_sparse_rows(&mut self) -> bool {
         matches!(
-            &self
-                .changes
-                .as_ref()
+            self.changes
+                .as_mut()
                 .expect("pending edit owns its root")
-                .as_ref()
-                .geometry,
+                .as_mut()
+                .geometry(),
             GeometryChanges::Batch { .. }
         )
     }
@@ -46,12 +70,12 @@ impl<'scene> PendingGeometryEdit<'scene> {
         U: ProgressUnit,
         D: Copy + Debug + Send + Sync + 'static,
     {
-        let GeometryChanges::Batch { rows, .. } = &mut self
+        let GeometryChanges::Batch { rows, .. } = self
             .changes
             .as_mut()
             .expect("pending edit owns its root")
             .as_mut()
-            .geometry
+            .geometry()
         else {
             return Ok(());
         };
@@ -77,12 +101,12 @@ impl<'scene> PendingGeometryEdit<'scene> {
     }
 }
 
-impl Drop for PendingGeometryEdit<'_> {
+impl<Changes: EditChanges> Drop for PendingGeometryEdit<'_, Changes> {
     fn drop(&mut self) {
         let Some(changes) = &mut self.changes else {
             return;
         };
-        if let GeometryChanges::Batch { rows, .. } = &mut changes.as_mut().geometry {
+        if let GeometryChanges::Batch { rows, .. } = changes.as_mut().geometry() {
             let primitives = &mut self.input.as_node_scene_mut().tables.geometry.primitives;
             for row in rows[..self.applied].iter_mut().rev() {
                 primitives.swap_owner(row.row, &mut row.primitive);

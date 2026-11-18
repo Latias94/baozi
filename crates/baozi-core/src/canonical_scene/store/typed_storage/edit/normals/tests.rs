@@ -782,7 +782,7 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 source.primitives()[0].fields_backing
             );
             assert_eq!(
-                output.primitives().owner(0).unwrap() as *const _ as usize,
+                std::ptr::from_ref(&output.primitives()[0]) as usize,
                 source.primitives_backing
             );
             assert_eq!(output.primitives()[1].corner_count, 6);

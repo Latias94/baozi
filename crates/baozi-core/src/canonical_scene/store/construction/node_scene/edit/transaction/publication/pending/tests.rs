@@ -1,6 +1,7 @@
 use super::*;
 use crate::canonical_scene::store::construction::node_scene::edit::tests::{
     EditOperation, direct_scene_edit_operation, try_build_geometry_scene_with_primitives,
+    try_build_sparse_space_scene,
 };
 use crate::canonical_scene::store::construction::{TestDimension, final_progress};
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
@@ -32,11 +33,11 @@ fn original(scene: &ValidatedScene) -> Original {
     Original {
         generation: scene.generation(),
         directory: std::ptr::from_ref(&geometry.directory) as usize,
-        rows: std::ptr::from_ref(geometry.primitives.owner(0).unwrap()) as usize,
+        rows: std::ptr::from_ref(&geometry.primitives[0]) as usize,
         owners: geometry
             .primitives
             .iter()
-            .map(|row| std::ptr::from_ref(row) as usize)
+            .map(|row| row.primary().attributes().as_ptr() as usize)
             .collect(),
         bits: f64_bits(geometry),
         attributes: geometry.attribute_count(),
@@ -201,6 +202,81 @@ fn sparse_final_observer_cancellation_restores_all_applied_rows() {
     assert_eq!(completed.resources.consumed_work(), work + 2);
     assert!(completed.control_cause.is_some());
     assert_eq!(original(&scene), before);
+}
+
+#[test]
+fn sparse_space_conversion_commits_or_restores_changed_rows_together() {
+    let target = TargetSpace::try_new(
+        crate::Handedness::Right,
+        crate::Axis::PositiveY,
+        crate::Axis::NegativeZ,
+        0.5,
+        crate::FrontFaceWinding::CounterClockwise,
+    )
+    .unwrap();
+    for (cancel, deny_second_swap) in [(false, false), (true, false), (false, true)] {
+        let built = try_build_sparse_space_scene().unwrap();
+        let mut scene = ValidatedScene::from_node_scene(built.scene);
+        let before = original(&scene);
+        let armed = Arc::new(AtomicBool::new(false));
+        let observer = Arc::clone(&armed);
+        let control = OperationControl::default().with_progress_observer(move |_| {
+            if observer.load(Ordering::Relaxed) {
+                ProgressDecision::Cancel
+            } else {
+                ProgressDecision::Continue
+            }
+        });
+        let (mut transaction, _, _) = direct_scene_edit_operation(&mut scene, control);
+        let candidate = transaction
+            .build_space(
+                target,
+                Some(TargetSpace::STANDARD),
+                crate::SceneValidationLimits::default(),
+            )
+            .unwrap()
+            .unwrap();
+        let work = completed_work(&mut transaction);
+        if deny_second_swap {
+            transaction
+                .with_action_execution::<_, StoreRuntimeError<TestDimension>>(|_, execution| {
+                    execution.tighten_dimension_policy(
+                        TestDimension::Work as usize,
+                        DimensionPolicy::reservable_bytes(work + 1, work + 1, 8 << 20),
+                    )
+                })
+                .unwrap();
+        }
+        armed.store(cancel, Ordering::Relaxed);
+        let completed = transaction
+            .complete_space(candidate, final_progress())
+            .unwrap();
+        assert_eq!(
+            completed.resources.consumed_work(),
+            work + if deny_second_swap { 1 } else { 2 }
+        );
+        let after = original(&scene);
+        if cancel || deny_second_swap {
+            assert!(completed.evidence.is_none());
+            assert_eq!(completed.control_cause.is_some(), cancel);
+            if deny_second_swap {
+                assert!(
+                    matches!(completed.runtime_cause, Some(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded { class: CounterClass::Attempted, dimension: TestDimension::Work, value, limit })) if value == work + 2 && limit == work + 1)
+                );
+            }
+            assert_eq!(after, before);
+            assert_eq!(scene.space().unit_scale_to_meters, None);
+        } else {
+            assert!(completed.evidence.is_some());
+            assert_ne!(after.generation, before.generation);
+            assert_eq!(after.rows, before.rows);
+            assert_eq!(after.owners[1], before.owners[1]);
+            assert_ne!(after.owners[0], before.owners[0]);
+            assert_ne!(after.owners[2], before.owners[2]);
+            assert_eq!(after.attributes, before.attributes);
+            assert_eq!(scene.space().unit_scale_to_meters, Some(0.5));
+        }
+    }
 }
 
 #[test]

@@ -19,6 +19,7 @@ use crate::canonical_scene::store::production::{
     GeometryMeshInstanceAuthoring, ImageAuthoring, InfluenceAuthoring, InfluenceRowsAuthoring,
     LogicalMeshLocalId, MeshInstanceDeformationAuthoring, SkinAuthoring, SkinLocalId,
 };
+use crate::canonical_scene::store::typed_storage::StoredPrimitive;
 use crate::deform::SkinMatrixSpaces;
 use crate::extension::ExtensionMediaType;
 use crate::geometry::TopologyKind;
@@ -63,10 +64,7 @@ fn measured_scene(
     let parts = result.expect("measured Scene output");
     let nodes = parts.scene.read_nodes();
     let geometry = parts.scene.read_geometry();
-    let primitive_handle_bytes = (0..geometry.primitives().len())
-        .map(|row| size_of_val(geometry.primitives().owner(row).unwrap()))
-        .sum::<usize>();
-    let primitive_descriptor_bytes = geometry.primitives().iter().map(size_of_val).sum::<usize>();
+    let primitive_row_bytes = geometry.primitives().capacity() * size_of::<StoredPrimitive>();
     let attribute_row_bytes = geometry
         .primitives()
         .iter()
@@ -89,14 +87,13 @@ fn measured_scene(
         .sum::<usize>();
     eprintln!(
         "typed-layout: node_rows={}, node_row_bytes={}, child_index_bytes={}, logical_mesh_row_bytes={}, \
-        primitive_handle_row_bytes={}, primitive_child_descriptor_bytes={}, attribute_row_bytes={}, \
+        primitive_row_bytes={}, attribute_row_bytes={}, \
         attribute_name_bytes={}, geometry_name_bytes={}, mesh_instance_row_bytes={}, geometry_rows={}/{}/{}/{}",
         nodes.nodes.len(),
         size_of_val(nodes.nodes.as_slice()),
         size_of_val(nodes.children.as_slice()),
         size_of_val(geometry.logical_meshes()),
-        primitive_handle_bytes,
-        primitive_descriptor_bytes,
+        primitive_row_bytes,
         attribute_row_bytes,
         attribute_name_bytes,
         size_of_val(geometry.names()),
