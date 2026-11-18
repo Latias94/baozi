@@ -393,17 +393,19 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
         .iter()
         .find(|row| row.identity().value().as_str() == TEXTURE)
         .unwrap();
-    for request in &observed.requests()[..2] {
-        assert_eq!(request.origin(), observed.primary());
+    for request in observed.requests().take(2) {
+        assert!(std::ptr::eq(request.origin(), observed.primary()));
+        assert!(std::ptr::eq(request.target().unwrap(), material));
         assert!(
-            matches!(request.outcome(), baozi_import::ResourceRequestOutcome::Available { target } if *target == material.id())
+            matches!(request.outcome(), baozi_import::ResourceRequestOutcome::Available { target } if std::ptr::eq(target, material))
         );
         assert_eq!(request.role().as_str(), "material.library");
     }
-    for request in &observed.requests()[2..] {
-        assert_eq!(request.origin(), material.id());
+    for request in observed.requests().skip(2) {
+        assert!(std::ptr::eq(request.origin(), material));
+        assert!(std::ptr::eq(request.target().unwrap(), texture));
         assert!(
-            matches!(request.outcome(), baozi_import::ResourceRequestOutcome::Available { target } if *target == texture.id())
+            matches!(request.outcome(), baozi_import::ResourceRequestOutcome::Available { target } if std::ptr::eq(target, texture))
         );
         assert_eq!(request.role().as_str(), "texture.image");
     }
@@ -428,13 +430,11 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
                 .unwrap()
                 .is_none()
         );
-        let resource = observed
-            .resource(if index == 0 {
-                observed.primary()
-            } else {
-                texture.id()
-            })
-            .unwrap();
+        let resource = if index == 0 {
+            observed.primary()
+        } else {
+            texture
+        };
         assert_eq!(resource.byte_length(), image.encoded_bytes().len() as u64);
     }
     let (scene, evidence) = report.into_parts();
@@ -442,6 +442,81 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
     let bytes = scene.images().nth(1).unwrap().encoded_bytes().to_vec();
     drop(scene);
     assert_eq!(bytes, IMAGE);
+}
+
+#[test]
+fn simultaneous_nested_reports_keep_endpoints_after_scene_drop() {
+    let (a, _) = run(Mode::Default);
+    let (b, _) = run(Mode::Default);
+    let (a_scene, a_evidence) = a.unwrap().into_parts();
+    let (b_scene, b_evidence) = b.unwrap().into_parts();
+    let a = a_evidence.resources();
+    let b = b_evidence.resources();
+    let request = a.requests().nth(2).unwrap();
+    let copied_request = request;
+    let texture = a.requests().nth(2).unwrap().target().unwrap();
+    let role = a.requests().nth(2).unwrap().role();
+    let reference = a.requests().nth(2).unwrap().reference();
+    let authored = a.requests().nth(2).unwrap().authored_reference();
+    drop(a_scene);
+    drop(b_scene);
+
+    for (owner, foreign) in [(a, b), (b, a)] {
+        let primary = owner.requests().next().unwrap().origin();
+        let material = owner.requests().next().unwrap().target().unwrap();
+        let baozi_import::ResourceRequestOutcome::Available { target: texture } =
+            owner.requests().nth(2).unwrap().outcome()
+        else {
+            panic!("nested texture request must be available")
+        };
+        assert!(std::ptr::eq(primary, owner.primary()));
+        assert_eq!(primary.identity().value().as_str(), PRIMARY);
+        assert_eq!(primary.byte_length(), PRIMARY_BYTES.len() as u64);
+        assert_eq!(material.identity().value().as_str(), MATERIAL);
+        assert_eq!(material.byte_length(), MATERIAL_BYTES.len() as u64);
+        assert_eq!(texture.identity().value().as_str(), TEXTURE);
+        assert_eq!(texture.byte_length(), IMAGE.len() as u64);
+        for (index, request) in owner.requests().enumerate() {
+            let (origin, target) = if index < 2 {
+                (primary, material)
+            } else {
+                (material, texture)
+            };
+            assert!(std::ptr::eq(request.origin(), origin));
+            assert!(std::ptr::eq(request.target().unwrap(), target));
+            for endpoint in [request.origin(), request.target().unwrap()] {
+                assert!(
+                    owner
+                        .acquired()
+                        .iter()
+                        .any(|row| std::ptr::eq(row, endpoint))
+                );
+                assert!(
+                    !foreign
+                        .acquired()
+                        .iter()
+                        .any(|row| std::ptr::eq(row, endpoint))
+                );
+            }
+        }
+    }
+
+    drop(b_evidence);
+    assert!(std::ptr::eq(request.origin(), copied_request.origin()));
+    assert!(std::ptr::eq(copied_request.target().unwrap(), texture));
+    assert_eq!(role.as_str(), "texture.image");
+    assert_eq!(
+        copied_request.requirement(),
+        DependencyRequirement::Required
+    );
+    assert!(matches!(
+        reference,
+        baozi_import::ResourceReference::Normalized(identity)
+            if identity.value().as_str() == TEXTURE
+    ));
+    assert_eq!(authored.spelling(), Some("../textures/color.bin"));
+    assert_eq!(a_evidence.source().as_str(), PRIMARY);
+    assert_eq!(texture.byte_length(), IMAGE.len() as u64);
 }
 
 #[test]

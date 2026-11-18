@@ -22,7 +22,7 @@ fn encodings(json: &[u8]) -> [(&'static str, Vec<u8>, usize); 2] {
 }
 
 fn assert_no_dependencies(resources: &ImportResources) {
-    assert!(resources.requests().is_empty());
+    assert_eq!(resources.requests().len(), 0);
 }
 
 fn assert_unpublished_failure(failure: &ImportFailure) {

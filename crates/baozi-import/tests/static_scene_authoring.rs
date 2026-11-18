@@ -697,7 +697,10 @@ fn primary_document_resource_references_use_the_session_snapshot() {
             SOURCE
         );
         assert_eq!(report.scene().profile_resource_count(), 1);
-        assert_eq!(report.resources().primary().index(), 0);
+        assert!(std::ptr::eq(
+            report.resources().primary(),
+            &report.resources().acquired()[0]
+        ));
         assert_eq!(
             failure.last_completed().phase(),
             baozi_import::ImportPhase::Validated
@@ -819,10 +822,7 @@ fn empty_profile_records_actual_primary_length_without_payload_work() {
     )
     .unwrap();
     for (report, bytes) in [(&automatic, SOURCE), (&larger, larger_source.as_slice())] {
-        let primary = report
-            .resources()
-            .resource(report.resources().primary())
-            .unwrap();
+        let primary = report.resources().primary();
         assert_eq!(primary.byte_length(), bytes.len() as u64);
         assert_eq!(report.scene().profile_resource_count(), 0);
         assert_eq!(report.scene().source_identity_count(), 0);

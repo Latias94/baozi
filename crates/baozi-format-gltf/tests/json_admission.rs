@@ -611,14 +611,8 @@ fn glb_bin_bytes_do_not_expand_document_storage() -> TestResult<()> {
         glb_report.resource_usage().peak_staging_bytes(),
         json_report.resource_usage().peak_staging_bytes()
     );
-    let json_primary = json_report
-        .resources()
-        .resource(json_report.resources().primary())
-        .unwrap();
-    let glb_primary = glb_report
-        .resources()
-        .resource(glb_report.resources().primary())
-        .unwrap();
+    let json_primary = json_report.resources().primary();
+    let glb_primary = glb_report.resources().primary();
     assert_eq!(
         glb_primary.byte_length() - json_primary.byte_length(),
         primary_growth

@@ -350,11 +350,7 @@ impl ImportEvidence {
 
     /// Returns the primary source identity retained by this evidence's resource observations.
     pub fn source(&self) -> &AssetPath {
-        self.resources
-            .resource(self.resources.primary())
-            .expect("successful observations retain their primary acquisition")
-            .identity()
-            .value()
+        self.resources.primary().identity().value()
     }
 
     /// Returns the selected format descriptor.

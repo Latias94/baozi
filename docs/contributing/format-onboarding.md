@@ -80,8 +80,14 @@ the public parser interface.
   dependency targets and acquired snapshots retain their real backend identities.
 - The host records acquired resources and each original dependency request in `ImportResources`.
   Formats supply real origins, references and source locators; they construct no resource transcript,
-  replay proof or aggregate graph digest. Report-local resource IDs are separate from Scene/source
-  IDs. Optional unavailability must retain its actual typed reason and declared requirement.
+  replay proof or aggregate graph digest. `primary()` returns a borrowed acquired row; `acquired()`
+  remains an owned-row slice and `requests()` iterates owner-borrowed views. Request origins and
+  available targets resolve through that actual owner without detachable observation IDs or a
+  caller-selected lookup. These views grant no parsing authority and do not replace session-issued
+  dependency origins or authoring `ResourceIdentityLocalId` values. Optional unavailability retains
+  its original typed class, code, identity evidence and declared requirement; `target()` returns
+  `None` while `outcome()` borrows that evidence. Split the report before borrowing detached
+  evidence; its observations remain usable after the Scene is dropped.
 - Parse through the same mutable `ParseContext` used for submission. Read stable input through
   `primary_bytes`, create typed scratch with `vec`, `string` or `ordered_map`, and grow it with
   the context's fallible `reserve`, `push`, `extend`, `append` and `insert` services.

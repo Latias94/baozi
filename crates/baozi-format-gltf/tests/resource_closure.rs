@@ -212,7 +212,6 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
     assert_eq!(
         observations
             .requests()
-            .iter()
             .filter(|request| matches!(request.outcome(), ResourceRequestOutcome::Available { .. }))
             .count(),
         2
@@ -239,7 +238,6 @@ fn selected_scene_does_not_acquire_omitted_resource_closure() -> TestResult<()> 
     );
     let mut roles = observations
         .requests()
-        .iter()
         .map(|relation| relation.role().as_str())
         .collect::<Vec<_>>();
     roles.sort_unstable();
@@ -578,7 +576,6 @@ fn selected_buffer_view_image_is_materialized_from_selected_buffer() -> TestResu
     assert_eq!(observations.requests().len(), 1);
     let relation = observations
         .requests()
-        .iter()
         .next()
         .expect("buffer-view image must retain its external buffer relation");
     assert_eq!(relation.role().as_str(), "external-buffer");

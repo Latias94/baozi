@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-08-19
-updated: 2026-11-16
+updated: 2026-11-19
 authors:
   - Codex
 decision_type: architecture
@@ -311,6 +311,14 @@ evidence collections move their original Vec backing into the result without all
 Private pending owners retain resource-directory capacity and source-document attribution until
 that same point; public resource directories and source-scope records retain their ordinary values.
 `ImportEvidence` remains independent when a caller moves out or drops the Scene.
+`ImportReport::into_parts()` transfers the Scene and evidence as independent owners. Finish existing
+observation borrows before moving the report, then borrow from the detached evidence's
+`ImportResources`. Its `primary()` and request endpoints return borrowed acquired rows; request
+views carry that actual resource owner and their private row, never a pointer to the movable report.
+Endpoint, role, reference and unavailable-evidence borrows can outlive a temporary request wrapper.
+Dropping the Scene leaves those views valid. A used view prevents dropping or moving its evidence
+owner, and no public observation ID can be applied to a simultaneous unrelated report. Dropping
+evidence first still leaves the Scene's encoded-image owners valid.
 Successful `source()` borrows the primary identity already owned by that evidence's
 `ImportResources`; there is no second successful source-path field or handoff transport.
 The active session retains its original source for relative resolution and every failure,
@@ -320,6 +328,9 @@ the original session pair; dependency comparisons use the acquisition cache's im
 identity and existing cache-to-node binding. Snapshot identity, actual slice, declared length and
 relation revision still qualify completion. Public safe observations remain separately owned;
 requested references and redirected acquired targets retain their distinct meanings.
+Only final success publishes the completed resource observations. Required failure, cancellation,
+caught terminal failure and rejection after staged success destroy pending resources; `ImportFailure`
+retains its original typed cause, control and diagnostics without a partial successful resource graph.
 Structured and minimal failures retain the same safely captured evidence, including bounded
 required-dependency context and format failure detail. Replacing a failure cause destroys its old
 payload before releasing its matching attribution. Handoff allocates and copies no output storage.

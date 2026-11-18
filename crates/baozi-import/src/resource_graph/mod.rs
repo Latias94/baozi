@@ -4,10 +4,10 @@ mod observations;
 pub(crate) use observations::PendingImportResources;
 pub use observations::{
     ImportResource, ImportResources, ResourceIdentity, ResourceIdentityStability, ResourceKind,
-    ResourceRecordId, ResourceReference, ResourceReferenceDetail, ResourceRequest,
-    ResourceRequestOutcome, ResourceSessionOpaqueReason, ResourceUnavailableClass,
-    ResourceUnavailableCode,
+    ResourceReference, ResourceReferenceDetail, ResourceRequest, ResourceRequestOutcome,
+    ResourceSessionOpaqueReason, ResourceUnavailableClass, ResourceUnavailableCode,
 };
+use observations::{RequestOutcomeRecord, RequestRecord};
 
 use crate::dependency::{
     CachedDependencyFailure, CachedDependencyIoCode, CachedDependencyUnavailable, DependencyCache,
@@ -86,7 +86,7 @@ struct GraphNode {
 
 #[derive(Debug)]
 struct GraphRelation {
-    observation: ResourceRequest,
+    observation: RequestRecord,
     next_outgoing: Option<usize>,
 }
 
@@ -468,7 +468,6 @@ impl ResourceGraph {
         )?;
         let node = GraphNode {
             observation: ImportResource {
-                id: ResourceRecordId(0),
                 kind: ResourceKind::Primary,
                 identity: public_identity.0,
                 byte_length: u64::try_from(byte_length)
@@ -659,7 +658,6 @@ impl ResourceGraph {
                 )?;
                 let node = GraphNode {
                     observation: ImportResource {
-                        id: ResourceRecordId(self.nodes.len()),
                         kind: ResourceKind::Dependency,
                         identity: public_identity.0,
                         byte_length,
@@ -711,12 +709,7 @@ impl ResourceGraph {
                 ResourceReference::Normalized(reference.0),
                 Some(reference.1),
             ),
-            (
-                ResourceRequestOutcome::Available {
-                    target: ResourceRecordId(target),
-                },
-                None,
-            ),
+            (RequestOutcomeRecord::Available { target }, None),
             relation,
         );
         for update in &*depth_updates {
@@ -770,7 +763,7 @@ impl ResourceGraph {
             pending,
             reference,
             (
-                ResourceRequestOutcome::Unavailable {
+                RequestOutcomeRecord::Unavailable {
                     class,
                     code,
                     identity_evidence,
@@ -795,11 +788,12 @@ impl ResourceGraph {
             .get(primary)
             .ok_or(ResourceGraphError::MissingPrimary)?;
         let mut acquired = resource_output_vec(exec, self.nodes.len(), "resource-observations")?;
-        let mut requests = resource_output_vec(exec, self.relations.len(), "resource-requests")?;
+        let mut requests =
+            resource_output_vec::<RequestRecord>(exec, self.relations.len(), "resource-requests")?;
         exec.poll()
             .map_err(|cause| ResourceGraphError::Scope(cause.into_scope_abort_cause()))?;
 
-        // Private commits already establish IDs, endpoints and counts.
+        // Private commits already establish indices, endpoints and counts.
         // All fallible admission and control precede ownership transfer.
         // IntoIter holds each private arena's backing reservation until its rows are consumed.
         for node in self.nodes.take() {
@@ -809,11 +803,7 @@ impl ResourceGraph {
         for relation in self.relations.take() {
             requests.push_reserved_infallible(relation.observation);
         }
-        self.sealed_resources = Some(PendingImportResources::new(
-            ResourceRecordId(primary),
-            acquired,
-            requests,
-        ));
+        self.sealed_resources = Some(PendingImportResources::new(primary, acquired, requests));
         Ok(())
     }
 
@@ -828,7 +818,7 @@ impl ResourceGraph {
         exec: &mut ImportRootExecution<'_, '_>,
         pending: PendingResourceRelation,
         reference: (ResourceReference, Option<ImportStoreReservation>),
-        outcome: (ResourceRequestOutcome, Option<ImportStoreReservation>),
+        outcome: (RequestOutcomeRecord, Option<ImportStoreReservation>),
     ) -> Result<(), ResourceGraphError> {
         let commit = self.prepare_relation(&pending)?;
         exec.poll()
@@ -892,13 +882,13 @@ impl ResourceGraph {
         &mut self,
         pending: PendingResourceRelation,
         reference: (ResourceReference, Option<ImportStoreReservation>),
-        outcome: (ResourceRequestOutcome, Option<ImportStoreReservation>),
+        outcome: (RequestOutcomeRecord, Option<ImportStoreReservation>),
         commit: RelationCommit,
     ) {
         let index = self.relations.len();
         self.relations.push_reserved_infallible(GraphRelation {
-            observation: ResourceRequest {
-                origin: ResourceRecordId(pending.source),
+            observation: RequestRecord {
+                origin: pending.source,
                 authored_reference: pending.authored_reference,
                 role: pending.role,
                 requirement: pending.requirement,

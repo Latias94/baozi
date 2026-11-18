@@ -1,7 +1,7 @@
 ---
 status: accepted
 date: 2026-07-16
-updated: 2026-11-16
+updated: 2026-11-19
 authors:
   - Codex
 decision_type: architecture
@@ -63,16 +63,16 @@ canonical quotient of the graph, a transcript hash or a cross-session absence pr
 
 ## Decision
 
-The import session returns `ImportResources` with a primary report-local resource ID, acquired
-resource rows and request relationships. These are observations of work mediated by that session.
-They are not a proof that trusted extension code used no ambient input or that every resource in a
-source document was selected.
+The import session returns `ImportResources` with owned acquired resource rows, a borrowed primary
+resource and owner-borrowed request relationships. These are observations of work mediated by that
+session. They are not a proof that trusted extension code used no ambient input or that every resource
+in a source document was selected.
 
 ### Resource observations
 
 Each acquired row retains:
 
-- a typed report-local resource ID and primary/dependency distinction;
+- the primary/dependency distinction;
 - the sanitized authorized target identity and a separate honest stable/session-opaque fact;
 - the exact byte length of the acquired immutable snapshot.
 
@@ -80,9 +80,14 @@ Different authority-qualified acquisitions have different local rows even when t
 or bytes match. Private authority domains never enter public output. Content equality neither merges
 identity domains nor grants authorization.
 
-Resource IDs belong to this result. They are not Scene resource IDs, source-object ordinals, stable
-cross-session keys or registration order. Scene source registration may include only a subset of
-acquisitions and retains its own actual source-to-owner links.
+`primary()` returns `&ImportResource`; `acquired()` retains its slice of owned rows. There is no
+public observation ID or caller-selected resource lookup. Equal public identities do not establish
+acquisition equality; live row references distinguish actual acquisitions.
+
+Private cache and graph indices remain internal coordinates. Authoring `ResourceIdentityLocalId`
+values and Scene source-object ordinals retain their own meanings. Scene source registration may
+select or reorder a subset of acquisitions and retains its actual source-to-owner links. Observation
+ordering does not assign authoring IDs or cross-session keys.
 
 ### Request observations
 
@@ -94,6 +99,15 @@ from a cache. Each relationship records:
 - the safe normalized logical reference or typed normalization rejection;
 - the available target resource or the actual typed unavailable outcome;
 - sanitized target evidence when a target was established.
+
+`requests()` returns an allocation-free, cloneable exact-size, double-ended fused iterator of
+`ResourceRequest<'r>` views. Each view carries its actual `ImportResources` owner and private
+request row. `origin()` and `target()` resolve only through that owner and return
+`&'r ImportResource` and `Option<&'r ImportResource>`, respectively. No endpoint method accepts
+another report. `outcome()` returns a typed `ResourceRequestOutcome<'r>` by value, borrowing the
+available target or unavailable identity evidence while preserving the original class and code.
+Role, normalized reference and authored detail also borrow the owner rather than the temporary
+view. Debug output prints sanitized request facts without recursively printing its owner.
 
 Keep authored spelling or alias detail where useful, bounded with honest full length and truncation
 state. Logical reference and redirected authorized target are distinct facts. A format-supplied
@@ -150,7 +164,7 @@ abandoned records without publishing an incomplete successful resource result.
 
 Private acquisition rows own the eventual public observation payload from creation. Finalization
 rejects outstanding requests, admits the output arrays and observes control before moving
-those payloads. Private append/commit paths establish node IDs, live origins/targets and matching
+those payloads. Private append/commit paths establish node indices, live origins/targets and matching
 counts; finalization does not structurally rescan those same rows. Actual authorization,
 identity/snapshot qualification and bounded cycle/depth checks remain at request/acquisition.
 Deleted scans contribute no synthetic graph-work charges or cancellation checkpoints; current
@@ -158,6 +172,12 @@ work totals and tight work-limit outcomes describe the actual remaining work.
 Finalization does not clone all identity/reference/spelling strings into a second graph.
 Original private arena backing stays covered until its iterator is consumed; exact cache authority,
 adjacency and depth data are destroyed rather than retained in the result.
+
+Output admission charges actual owned acquisition and request-record capacity, including unavailable
+identity evidence; it never charges the two-reference public view as though that view owned a row.
+Payloads drop before their backing reservations, and the pending result retains both array capacity
+reservations through consuming completion. After final admission and the control poll, sealing moves
+the admitted records without allocation, string cloning or a second validation scan.
 
 ### Content and source facts
 
@@ -209,6 +229,7 @@ Tests assert joined actual observations rather than reproduce the deleted graph 
 | Declaring origin | OBJ -> MTL -> texture resolves and records the texture relative to MTL |
 | Authorization before cache | An allowed alias reuses bytes; a denied alias cannot use its permission |
 | Authority isolation | Equal labels/bytes from different authorities retain separate local rows |
+| Observation ownership | Simultaneous reports resolve primary and nested request endpoints only through their actual owners |
 | Original requests | Cache hits remain separate requests with their actual origins and roles |
 | First failure | One session freezes its first eligible failure; a fresh session can observe change |
 | Requiredness and limits | Required/control/contract/aggregate failures stay fatal; eligible optional omissions retain their typed reason |
@@ -216,6 +237,7 @@ Tests assert joined actual observations rather than reproduce the deleted graph 
 | Selection and sources | Omitted resources stay unopened; actual source/owner IDs and coverage survive |
 | Recursion | Private cycle/depth/work limits reject expansion without corrupting prior committed state |
 | Physical lifetime | Report/Scene/image/backend drop orders and unwind retain bytes only for their actual owners |
+| Borrowed lifetime | Split reports permit evidence queries after Scene destruction; a used request cannot outlive its evidence |
 | Extension seam | Independent formats and borrowed IO adapters need no proof or transcript API |
 
 No speedup or RSS reduction follows from deleting code alone. Ordinary uninstrumented measurements

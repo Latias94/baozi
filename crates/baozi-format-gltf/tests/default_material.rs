@@ -120,7 +120,7 @@ fn missing_bindings_share_one_default_only_within_selected_geometry() -> TestRes
                     snapshot.profile_source_count(),
                     scene.source_identity_count()
                 );
-                assert!(report.resources().requests().is_empty());
+                assert_eq!(report.resources().requests().len(), 0);
             }
         }
     }

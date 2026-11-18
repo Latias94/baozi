@@ -82,9 +82,7 @@ fn imports_ascii_triangle_with_common_vertex_streams() -> TestResult<()> {
     let scene = report.scene();
     let observations = report.resources();
     assert_eq!(observations.acquired().len(), 1);
-    let primary = observations
-        .resource(observations.primary())
-        .expect("primary resource belongs to the successful observations");
+    let primary = observations.primary();
     assert_eq!(primary.kind(), ResourceKind::Primary);
     assert_eq!(primary.identity().value().as_str(), "triangle.ply");
     assert_eq!(primary.byte_length(), ascii_triangle().len() as u64);

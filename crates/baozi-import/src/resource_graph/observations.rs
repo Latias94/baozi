@@ -3,16 +3,6 @@ use crate::metered_storage::AccountedVec;
 use crate::store::ImportStoreReservation;
 use baozi_io::AssetPath;
 
-/// An index into one report's resource observations, unrelated to Scene/source IDs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ResourceRecordId(pub(super) usize);
-
-impl ResourceRecordId {
-    pub const fn index(self) -> usize {
-        self.0
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
     Primary,
@@ -23,7 +13,6 @@ pub enum ResourceKind {
 /// Its identity drops before the retained reservation covering the string backing.
 #[derive(Debug)]
 pub struct ImportResource {
-    pub(super) id: ResourceRecordId,
     pub(super) kind: ResourceKind,
     pub(super) identity: ResourceIdentity,
     pub(super) byte_length: u64,
@@ -31,9 +20,6 @@ pub struct ImportResource {
 }
 
 impl ImportResource {
-    pub const fn id(&self) -> ResourceRecordId {
-        self.id
-    }
     pub const fn kind(&self) -> ResourceKind {
         self.kind
     }
@@ -55,10 +41,23 @@ pub enum ResourceReference {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResourceRequestOutcome {
+/// The outcome of a request, borrowing its target or failure evidence from the owner.
+#[derive(Debug, Clone, Copy)]
+pub enum ResourceRequestOutcome<'r> {
     Available {
-        target: ResourceRecordId,
+        target: &'r ImportResource,
+    },
+    Unavailable {
+        class: ResourceUnavailableClass,
+        code: ResourceUnavailableCode,
+        identity_evidence: Option<&'r ResourceIdentity>,
+    },
+}
+
+#[derive(Debug)]
+pub(super) enum RequestOutcomeRecord {
+    Available {
+        target: usize,
     },
     Unavailable {
         class: ResourceUnavailableClass,
@@ -90,45 +89,96 @@ impl ResourceReferenceDetail {
     }
 }
 
-/// One admitted dependency request; repeated requests remain separate rows.
 /// Paths and spelling drop before their retained backing reservations.
 #[derive(Debug)]
-pub struct ResourceRequest {
-    pub(super) origin: ResourceRecordId,
+pub(super) struct RequestRecord {
+    pub(super) origin: usize,
     pub(super) role: DependencyRoleId,
     pub(super) requirement: DependencyRequirement,
     pub(super) reference: ResourceReference,
     pub(super) authored_reference: ResourceReferenceDetail,
-    pub(super) outcome: ResourceRequestOutcome,
+    pub(super) outcome: RequestOutcomeRecord,
     pub(super) _identity_storage: [Option<ImportStoreReservation>; 2],
 }
-impl ResourceRequest {
-    pub const fn origin(&self) -> ResourceRecordId {
-        self.origin
+
+/// One admitted dependency request, resolved through its actual resource owner.
+/// Repeated requests remain separate rows. Returned references borrow the owner,
+/// so they remain usable after this temporary view is dropped.
+///
+/// A request cannot outlive the evidence that owns its records:
+///
+/// ```compile_fail,E0505
+/// fn request_after_drop(evidence: baozi_import::ImportEvidence) {
+///     let request = evidence.resources().requests().next().unwrap();
+///     drop(evidence);
+///     let _ = request.origin();
+/// }
+/// ```
+#[derive(Clone, Copy)]
+pub struct ResourceRequest<'r> {
+    owner: &'r ImportResources,
+    row: &'r RequestRecord,
+}
+
+impl<'r> ResourceRequest<'r> {
+    pub fn origin(&self) -> &'r ImportResource {
+        &self.owner.acquired[self.row.origin]
     }
-    pub const fn role(&self) -> &DependencyRoleId {
-        &self.role
+    pub fn target(&self) -> Option<&'r ImportResource> {
+        match &self.row.outcome {
+            RequestOutcomeRecord::Available { target } => Some(&self.owner.acquired[*target]),
+            RequestOutcomeRecord::Unavailable { .. } => None,
+        }
+    }
+    pub const fn role(&self) -> &'r DependencyRoleId {
+        &self.row.role
     }
     pub const fn requirement(&self) -> DependencyRequirement {
-        self.requirement
+        self.row.requirement
     }
-    pub const fn reference(&self) -> &ResourceReference {
-        &self.reference
+    pub const fn reference(&self) -> &'r ResourceReference {
+        &self.row.reference
     }
-    pub const fn authored_reference(&self) -> &ResourceReferenceDetail {
-        &self.authored_reference
+    pub const fn authored_reference(&self) -> &'r ResourceReferenceDetail {
+        &self.row.authored_reference
     }
-    pub const fn outcome(&self) -> &ResourceRequestOutcome {
-        &self.outcome
+    pub fn outcome(&self) -> ResourceRequestOutcome<'r> {
+        match &self.row.outcome {
+            RequestOutcomeRecord::Available { target } => ResourceRequestOutcome::Available {
+                target: &self.owner.acquired[*target],
+            },
+            RequestOutcomeRecord::Unavailable {
+                class,
+                code,
+                identity_evidence,
+            } => ResourceRequestOutcome::Unavailable {
+                class: *class,
+                code: *code,
+                identity_evidence: identity_evidence.as_ref(),
+            },
+        }
     }
 }
 
-/// Actual session observations; ordering and IDs have report-local meaning only.
+impl std::fmt::Debug for ResourceRequest<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResourceRequest")
+            .field("origin", self.origin())
+            .field("role", self.role())
+            .field("requirement", &self.requirement())
+            .field("reference", self.reference())
+            .field("authored_reference", self.authored_reference())
+            .field("outcome", &self.outcome())
+            .finish()
+    }
+}
+
+/// Actual session observations with owner-borrowed resource navigation.
 #[derive(Debug)]
 pub struct ImportResources {
-    pub(super) primary: ResourceRecordId,
+    pub(super) primary: usize,
     pub(super) acquired: Vec<ImportResource>,
-    pub(super) requests: Vec<ResourceRequest>,
+    pub(super) requests: Vec<RequestRecord>,
 }
 
 #[derive(Debug)]
@@ -139,9 +189,9 @@ pub(crate) struct PendingImportResources {
 
 impl PendingImportResources {
     pub(super) fn new(
-        primary: ResourceRecordId,
+        primary: usize,
         acquired: AccountedVec<ImportResource>,
-        requests: AccountedVec<ResourceRequest>,
+        requests: AccountedVec<RequestRecord>,
     ) -> Self {
         let (acquired, acquired_capacity) = acquired.into_parts();
         let (requests, requests_capacity) = requests.into_parts();
@@ -169,17 +219,22 @@ impl std::ops::Deref for PendingImportResources {
 }
 
 impl ImportResources {
-    pub const fn primary(&self) -> ResourceRecordId {
-        self.primary
+    pub fn primary(&self) -> &ImportResource {
+        &self.acquired[self.primary]
     }
     pub fn acquired(&self) -> &[ImportResource] {
         &self.acquired
     }
-    pub fn requests(&self) -> &[ResourceRequest] {
-        &self.requests
-    }
-    pub fn resource(&self, id: ResourceRecordId) -> Option<&ImportResource> {
-        self.acquired.get(id.0)
+    pub fn requests(
+        &self,
+    ) -> impl ExactSizeIterator<Item = ResourceRequest<'_>>
+    + DoubleEndedIterator
+    + std::iter::FusedIterator
+    + Clone
+    + '_ {
+        self.requests
+            .iter()
+            .map(move |row| ResourceRequest { owner: self, row })
     }
 }
 /// Why a resource identity cannot claim cross-session stability.

@@ -122,9 +122,8 @@ pub use registry::{
 pub use request::{ImportPlan, RequestError};
 pub use resource_graph::{
     ImportResource, ImportResources, ResourceIdentity, ResourceIdentityStability, ResourceKind,
-    ResourceRecordId, ResourceReference, ResourceReferenceDetail, ResourceRequest,
-    ResourceRequestOutcome, ResourceSessionOpaqueReason, ResourceUnavailableClass,
-    ResourceUnavailableCode,
+    ResourceReference, ResourceReferenceDetail, ResourceRequest, ResourceRequestOutcome,
+    ResourceSessionOpaqueReason, ResourceUnavailableClass, ResourceUnavailableCode,
 };
 pub use scope::{ImportWorkClass, ParseContext, ParseFailure, ParseResult};
 pub use session::ReadHint;

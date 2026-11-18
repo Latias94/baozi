@@ -2112,7 +2112,7 @@ fn direct_bytes_borrows_the_callers_snapshot_and_one_plan_retains_1026_scenes() 
     let observations = report.resources();
     assert_eq!(observations.acquired().len(), 1);
     let primary = &observations.acquired()[0];
-    assert_eq!(primary.id(), observations.primary());
+    assert!(std::ptr::eq(primary, observations.primary()));
     assert_eq!(primary.identity().value(), &source);
     assert_eq!(primary.byte_length(), input_length);
     assert_eq!(report.last_completed().phase(), ImportPhase::Validated);
@@ -2469,7 +2469,6 @@ fn optional_failure_is_cached_once_but_retains_each_logical_reference() {
     assert_eq!(
         observations
             .requests()
-            .iter()
             .filter(|request| matches!(
                 request.outcome(),
                 ResourceRequestOutcome::Unavailable { .. }
@@ -2499,7 +2498,8 @@ fn immutable_namespace_absence_remains_an_ordinary_cached_failure() {
     assert_eq!(report.resources().acquired().len(), 1);
     assert_eq!(report.resources().requests().len(), 2);
     for request in report.resources().requests() {
-        assert_eq!(request.origin(), report.resources().primary());
+        assert!(std::ptr::eq(request.origin(), report.resources().primary()));
+        assert!(request.target().is_none());
         assert!(
             matches!(request.outcome(), ResourceRequestOutcome::Unavailable { code, .. } if code.as_str() == "missing")
         );
@@ -2669,7 +2669,6 @@ fn optional_dependency_byte_budget_exhaustion_is_session_dependent_omission() {
     assert_eq!(
         observations
             .requests()
-            .iter()
             .filter(|request| matches!(
                 request.outcome(),
                 ResourceRequestOutcome::Unavailable { .. }
@@ -2678,7 +2677,8 @@ fn optional_dependency_byte_budget_exhaustion_is_session_dependent_omission() {
         2
     );
 
-    let relation = &observations.requests()[0];
+    let relation = observations.requests().next().unwrap();
+    assert!(relation.target().is_none());
     assert_eq!(observations.requests().len(), 2);
     assert!(matches!(
         relation.reference(),
@@ -2746,7 +2746,6 @@ fn optional_dependency_work_budget_exhaustion_is_session_dependent_omission() {
     assert_eq!(
         observations
             .requests()
-            .iter()
             .filter(|request| matches!(
                 request.outcome(),
                 ResourceRequestOutcome::Unavailable { .. }
@@ -2755,7 +2754,8 @@ fn optional_dependency_work_budget_exhaustion_is_session_dependent_omission() {
         2
     );
 
-    let relation = &observations.requests()[0];
+    let relation = observations.requests().next().unwrap();
+    assert!(relation.target().is_none());
     assert_eq!(observations.requests().len(), 2);
     assert!(matches!(
         relation.reference(),
@@ -2820,7 +2820,6 @@ fn successful_dependency_snapshot_is_shared_and_reused_without_reopening() {
     assert_eq!(
         observations
             .requests()
-            .iter()
             .filter(|request| matches!(request.outcome(), ResourceRequestOutcome::Available { .. }))
             .count(),
         2
@@ -2851,7 +2850,6 @@ fn successful_dependency_snapshot_is_shared_and_reused_without_reopening() {
     ));
     let normalized_reference = observations
         .requests()
-        .iter()
         .find_map(|relation| match relation.reference() {
             ResourceReference::Normalized(identity) => Some(identity),
             ResourceReference::Rejected { .. } => None,

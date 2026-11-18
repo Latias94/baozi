@@ -220,7 +220,6 @@ fn repeated_available_references_reuse_one_immutable_snapshot() {
         assert_eq!(
             observations
                 .requests()
-                .iter()
                 .filter(|request| matches!(
                     request.outcome(),
                     ResourceRequestOutcome::Available { .. }
@@ -286,7 +285,10 @@ fn borrowed_primary_keeps_a_same_label_backend_target_separate() {
 
         graph.seal(exec).unwrap();
         let observations = graph.take_resources().unwrap();
-        assert_eq!(observations.primary(), ResourceRecordId(0));
+        assert!(std::ptr::eq(
+            observations.primary(),
+            &observations.acquired()[0]
+        ));
         assert_eq!(observations.acquired().len(), 2);
         assert_eq!(observations.requests().len(), 2);
         for resource in observations.acquired() {
@@ -294,12 +296,15 @@ fn borrowed_primary_keeps_a_same_label_backend_target_separate() {
             assert_eq!(resource.byte_length(), b"primary".len() as u64);
         }
         for request in observations.requests() {
-            assert_eq!(request.origin(), observations.primary());
+            assert!(std::ptr::eq(request.origin(), observations.primary()));
+            assert!(std::ptr::eq(
+                request.target().unwrap(),
+                &observations.acquired()[1]
+            ));
             assert!(matches!(
                 request.outcome(),
-                ResourceRequestOutcome::Available {
-                    target: ResourceRecordId(1),
-                }
+                ResourceRequestOutcome::Available { target }
+                    if std::ptr::eq(target, &observations.acquired()[1])
             ));
         }
     });

@@ -387,7 +387,8 @@ fn assert_optional_omission(report: &ImportReport, expected_code: &str) {
         DependencyCacheDisposition::Reused
     );
     let observations = report.resources();
-    let relation = &observations.requests()[0];
+    let relation = observations.requests().next().unwrap();
+    assert!(relation.target().is_none());
     assert!(matches!(
         relation.outcome(),
         ResourceRequestOutcome::Unavailable { code, .. } if code.as_str() == expected_code

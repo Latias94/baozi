@@ -175,6 +175,23 @@ fn facade_preserves_success_evidence_from_the_session() {
 }
 
 #[test]
+fn simultaneous_reports_keep_their_own_primary_resource() {
+    let importer = test_importer(false);
+    let a = importer.read_bytes("a.facade-test", b"a").unwrap();
+    let b = importer.read_bytes("b.facade-test", b"bb").unwrap();
+    let a_primary = a.resources().primary();
+    let b_primary = b.resources().primary();
+
+    assert_eq!(a_primary.identity().value().as_str(), "a.facade-test");
+    assert_eq!(a_primary.byte_length(), 1);
+    assert_eq!(b_primary.identity().value().as_str(), "b.facade-test");
+    assert_eq!(b_primary.byte_length(), 2);
+    assert!(!std::ptr::eq(a_primary, b_primary));
+    assert!(std::ptr::eq(a_primary, &a.resources().acquired()[0]));
+    assert!(std::ptr::eq(b_primary, &b.resources().acquired()[0]));
+}
+
+#[test]
 fn facade_preserves_format_envelope_and_detection_evidence() {
     let (importer, failure_drops) = test_importer_with_failure_probe(true);
     let error = importer

@@ -79,7 +79,7 @@ fn texture_info_additional_fields_stay_site_specific_when_selected_or_omitted() 
                 assert_eq!(report.scene().material_count(), 0);
                 assert_eq!(report.scene().image_count(), 0);
             }
-            assert!(report.resources().requests().is_empty());
+            assert_eq!(report.resources().requests().len(), 0);
         }
     }
     Ok(())
@@ -133,7 +133,7 @@ fn missing_sparse_offsets_default_to_zero_when_selected_or_omitted() -> TestResu
             } else {
                 assert_eq!(report.scene().mesh_count(), 0);
             }
-            assert!(report.resources().requests().is_empty());
+            assert_eq!(report.resources().requests().len(), 0);
         }
     }
     Ok(())
@@ -176,7 +176,7 @@ fn empty_morph_targets_remain_valid_when_selected_or_omitted() -> TestResult<()>
             } else {
                 assert_eq!(report.scene().mesh_count(), 0);
             }
-            assert!(report.resources().requests().is_empty());
+            assert_eq!(report.resources().requests().len(), 0);
         }
     }
     Ok(())
@@ -230,7 +230,7 @@ fn unknown_morph_references_keep_global_indices_and_selected_semantic_rejection(
                 if reference == json!(0) && !selected {
                     let report = result?;
                     assert_eq!(report.scene().mesh_count(), 0);
-                    assert!(report.resources().requests().is_empty());
+                    assert_eq!(report.resources().requests().len(), 0);
                 } else {
                     let failure = expected_error(result)?;
                     let code = if reference == json!(0) {

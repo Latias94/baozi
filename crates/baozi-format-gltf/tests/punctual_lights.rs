@@ -23,7 +23,7 @@ fn import_lights(bytes: Vec<u8>) -> TestResult<ImportReport> {
         import_assets(SOURCE, [(SOURCE, bytes)], GltfTestOptions::memory())?;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert!(report.loss_evidence().is_empty());
-    assert!(report.resources().requests().is_empty());
+    assert_eq!(report.resources().requests().len(), 0);
     Ok(report)
 }
 

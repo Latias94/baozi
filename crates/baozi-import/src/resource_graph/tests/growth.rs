@@ -218,22 +218,21 @@ fn unique_resources_and_repeated_leaf_references_use_bounded_graph_work() {
             let observations = graph.take_resources().unwrap();
             assert_eq!(observations.acquired().len(), leaf_count + 1);
             assert_eq!(observations.requests().len(), 2 * leaf_count);
-            assert_eq!(
-                observations
-                    .resource(observations.primary())
-                    .unwrap()
-                    .identity()
-                    .value(),
-                &primary_path
-            );
-            let repeated = observations.requests().iter().filter(|request| matches!(request.reference(), ResourceReference::Normalized(reference) if reference.value() == last.path())).count();
+            assert_eq!(observations.primary().identity().value(), &primary_path);
+            let repeated = observations.requests().filter(|request| matches!(request.reference(), ResourceReference::Normalized(reference) if reference.value() == last.path())).count();
             assert_eq!(repeated, leaf_count + 1);
             for request in observations.requests() {
-                assert_eq!(request.origin(), observations.primary());
+                assert!(std::ptr::eq(request.origin(), observations.primary()));
                 let ResourceRequestOutcome::Available { target } = request.outcome() else {
                     panic!("available request")
                 };
-                assert!(observations.resource(*target).is_some());
+                assert!(
+                    observations
+                        .acquired()
+                        .iter()
+                        .any(|row| std::ptr::eq(row, target))
+                );
+                assert!(std::ptr::eq(request.target().unwrap(), target));
             }
             drop(graph);
             drop(observations);
@@ -476,7 +475,6 @@ fn abandoned_cache_slot_reuse_binds_only_the_new_available_identity() {
         assert_eq!(
             observations
                 .requests()
-                .iter()
                 .filter(|request| matches!(
                     request.outcome(),
                     ResourceRequestOutcome::Available { .. }

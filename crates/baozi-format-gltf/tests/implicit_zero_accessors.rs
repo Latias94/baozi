@@ -36,7 +36,7 @@ fn containers(document: &Value) -> TestResult<[(&'static str, Vec<u8>); 2]> {
 }
 
 fn assert_no_dependencies(report: &ImportReport) {
-    assert!(report.resources().requests().is_empty());
+    assert_eq!(report.resources().requests().len(), 0);
 }
 
 #[test]

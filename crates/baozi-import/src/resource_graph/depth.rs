@@ -70,9 +70,8 @@ impl ResourceGraph {
             match frame.outgoing.next() {
                 Some(Err(error)) => return Err(error),
                 Some(Ok(relation)) => {
-                    let ResourceRequestOutcome::Available {
-                        target: ResourceRecordId(child),
-                    } = relation.observation.outcome
+                    let RequestOutcomeRecord::Available { target: child } =
+                        relation.observation.outcome
                     else {
                         continue;
                     };
@@ -136,9 +135,8 @@ impl ResourceGraph {
             let outgoing = outgoing(node, relations);
             for relation in outgoing {
                 charge_graph_work(exec, 1)?;
-                if let ResourceRequestOutcome::Available {
-                    target: ResourceRecordId(child),
-                } = relation?.observation.outcome
+                if let RequestOutcomeRecord::Available { target: child } =
+                    relation?.observation.outcome
                 {
                     let visit = &mut nodes
                         .get_mut(child)

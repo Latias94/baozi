@@ -172,9 +172,7 @@ fn coincident_ascii_and_binary_facets_retain_source_domains_and_exact_scalar_bit
             }
             let observations = report.resources();
             assert_eq!(observations.acquired().len(), 1);
-            let primary = observations
-                .resource(observations.primary())
-                .expect("the complete STL input remains an acquired primary resource");
+            let primary = observations.primary();
             assert_eq!(primary.kind(), ResourceKind::Primary);
             assert_eq!(primary.identity().value().as_str(), label);
             assert_eq!(primary.byte_length(), bytes.len() as u64);
@@ -289,9 +287,7 @@ fn omitted_empty_solids_do_not_renumber_later_source_solids() {
         }
         let observations = report.resources();
         assert_eq!(observations.acquired().len(), 1);
-        let primary = observations
-            .resource(observations.primary())
-            .expect("the complete STL input remains an acquired primary resource");
+        let primary = observations.primary();
         assert_eq!(primary.kind(), ResourceKind::Primary);
         assert_eq!(primary.identity().value().as_str(), "solid-ordinals.stl");
         assert_eq!(primary.byte_length(), source.len() as u64);

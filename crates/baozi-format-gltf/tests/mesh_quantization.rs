@@ -813,7 +813,7 @@ fn omitted_quantized_mesh_needs_declarations_but_never_opens_its_buffer() -> Tes
             assert_eq!(scope.counts(SourceScopeEntityKind::Mesh).omitted(), 1);
             assert_eq!(scope.counts(SourceScopeEntityKind::Buffer).selected(), 0);
             assert_eq!(scope.counts(SourceScopeEntityKind::Buffer).omitted(), 1);
-            assert!(report.resources().requests().is_empty());
+            assert_eq!(report.resources().requests().len(), 0);
         } else {
             let failure = expected_error(result)?;
             assert_gltf_failure(&failure, GltfFailureCode::InvalidDocument, None)?;

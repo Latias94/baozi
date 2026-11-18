@@ -259,7 +259,7 @@ fn implicit_zero_seed_materializes_attributes_and_indices_without_dependencies()
         }
         assert_eq!(attribute.element(3), None);
     }
-    assert!(report.resources().requests().is_empty());
+    assert_eq!(report.resources().requests().len(), 0);
     assert!(report.diagnostics().is_empty());
     assert!(report.loss_evidence().is_empty());
     support::assert_validated_snapshot(scene);

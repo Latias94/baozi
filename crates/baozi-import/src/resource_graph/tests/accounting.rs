@@ -84,7 +84,7 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
                     .as_ptr()
             })
             .collect();
-        let ResourceRequestOutcome::Unavailable {
+        let RequestOutcomeRecord::Unavailable {
             identity_evidence: Some(identity),
             ..
         } = &graph.relations[1].observation.outcome
@@ -115,7 +115,7 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
                 "finalization must move each acquired identity's actual backing"
             );
         }
-        for (index, request) in observations.requests().iter().enumerate() {
+        for (index, request) in observations.requests().enumerate() {
             let ResourceReference::Normalized(identity) = request.reference() else {
                 panic!("admitted normalized reference")
             };
@@ -133,7 +133,7 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
         let ResourceRequestOutcome::Unavailable {
             identity_evidence: Some(identity),
             ..
-        } = observations.requests()[1].outcome()
+        } = observations.requests().nth(1).unwrap().outcome()
         else {
             panic!("missing target retains authorized identity")
         };
@@ -142,6 +142,7 @@ fn provisional_observations_keeps_paths_and_tables_live_after_the_graph_is_destr
             unavailable_backing,
             "finalization must move unavailable target backing"
         );
+        assert!(observations.requests().nth(1).unwrap().target().is_none());
         drop(observations);
         assert_eq!(
             exec.dimension_state(ImportDimension::ScratchBytes)
@@ -588,8 +589,9 @@ fn rejected_reference_retains_only_honest_original_length() {
         graph.seal(exec).unwrap();
         let observations = graph.take_resources().unwrap();
         drop(graph);
-        let request = &observations.requests()[0];
-        assert_eq!(request.origin(), observations.primary());
+        let request = observations.requests().next().unwrap();
+        assert!(std::ptr::eq(request.origin(), observations.primary()));
+        assert!(request.target().is_none());
         assert!(matches!(
             request.reference(),
             ResourceReference::Rejected { .. }
@@ -599,6 +601,13 @@ fn rejected_reference_retains_only_honest_original_length() {
         assert!(!detail.truncated());
         assert!(detail.redacted());
         assert_eq!(detail.spelling(), None);
-        assert!(!format!("{observations:?}").contains(&raw));
+        for debug in [
+            format!("{observations:?}"),
+            format!("{request:?}"),
+            format!("{:?}", request.outcome()),
+        ] {
+            assert!(!debug.contains(&raw));
+        }
+        assert!(!format!("{request:?}").contains("ImportResources"));
     });
 }

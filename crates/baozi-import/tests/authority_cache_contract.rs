@@ -565,7 +565,6 @@ fn same_logical_path_in_distinct_authority_domains_has_distinct_snapshots() {
     assert_eq!(
         observations
             .requests()
-            .iter()
             .filter(|request| matches!(request.outcome(), ResourceRequestOutcome::Available { .. }))
             .count(),
         2
@@ -877,7 +876,8 @@ fn normalization_rejection_redacts_unsafe_text_for_required_and_optional_request
             let observed = report.resources();
             assert_eq!(observed.acquired().len(), 1);
             assert_eq!(observed.requests().len(), 1);
-            let relation = &observed.requests()[0];
+            let relation = observed.requests().next().unwrap();
+            assert!(relation.target().is_none());
             assert!(
                 matches!(relation.reference(), ResourceReference::Rejected { class: ResourceUnavailableClass::Reference, code } if code.as_str() == "path-rejected")
             );
@@ -888,7 +888,12 @@ fn normalization_rejection_redacts_unsafe_text_for_required_and_optional_request
             assert!(relation.authored_reference().redacted());
             assert_eq!(relation.authored_reference().byte_length(), reference.len());
             assert!(!relation.authored_reference().truncated());
-            for debug in [format!("{observed:?}"), format!("{report:?}")] {
+            for debug in [
+                format!("{observed:?}"),
+                format!("{report:?}"),
+                format!("{relation:?}"),
+                format!("{:?}", relation.outcome()),
+            ] {
                 assert!(!debug.contains(reference));
                 assert!(!debug.contains("private-password"));
             }
@@ -965,7 +970,7 @@ fn requiredness_and_loss_disposition_share_one_physical_failure_but_authorize_ea
 }
 
 #[test]
-fn equal_labels_and_bytes_acquired_under_distinct_authorities_keep_distinct_report_ids() {
+fn equal_labels_and_bytes_acquired_under_distinct_authorities_keep_distinct_rows() {
     let source = AssetPath::new("models/asset.equal-authorities").unwrap();
     let path = source.resolve_from_file("shared.bin").unwrap();
     let buffer_role = role("buffer.required");
@@ -990,28 +995,38 @@ fn equal_labels_and_bytes_acquired_under_distinct_authorities_keep_distinct_repo
     assert_eq!(resources.requests().len(), 2);
     let targets: Vec<_> = resources
         .requests()
-        .iter()
         .map(|request| {
-            assert_eq!(request.origin(), resources.primary());
+            assert!(std::ptr::eq(request.origin(), resources.primary()));
             let ResourceRequestOutcome::Available { target } = request.outcome() else {
                 panic!("available request")
             };
-            *target
+            assert!(std::ptr::eq(request.target().unwrap(), target));
+            target
         })
         .collect();
-    assert_ne!(targets[0], targets[1]);
-    let first = resources.resource(targets[0]).unwrap();
-    let second = resources.resource(targets[1]).unwrap();
+    assert!(!std::ptr::eq(targets[0], targets[1]));
+    let first = targets[0];
+    let second = targets[1];
     assert_eq!(first.identity(), second.identity());
     assert_eq!(first.byte_length(), second.byte_length());
     assert_eq!(first.byte_length(), 4);
     assert_eq!(second.byte_length(), 4);
     assert_eq!(
-        resources.requests()[0].authored_reference().spelling(),
+        resources
+            .requests()
+            .next()
+            .unwrap()
+            .authored_reference()
+            .spelling(),
         Some("shared.bin")
     );
     assert_eq!(
-        resources.requests()[1].authored_reference().spelling(),
+        resources
+            .requests()
+            .nth(1)
+            .unwrap()
+            .authored_reference()
+            .spelling(),
         Some("./shared.bin")
     );
     assert_eq!(resolver.call_count(), 2);
@@ -1053,6 +1068,7 @@ fn fresh_session_observes_availability_changes_without_reusing_a_prior_failure()
     assert_eq!(missing.resources().requests().len(), 2);
     assert_eq!(resolver.backend_open_count(0), 1);
     for request in missing.resources().requests() {
+        assert!(request.target().is_none());
         assert!(
             matches!(request.outcome(), ResourceRequestOutcome::Unavailable { code, .. } if code.as_str() == "missing")
         );

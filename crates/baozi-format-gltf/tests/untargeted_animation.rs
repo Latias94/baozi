@@ -94,7 +94,7 @@ fn all_ignored(document: &mut Value) {
 }
 
 fn assert_no_dependencies(report: &ImportReport) {
-    assert!(report.resources().requests().is_empty());
+    assert_eq!(report.resources().requests().len(), 0);
     assert_eq!(report.resources().acquired().len(), 1);
 }
 

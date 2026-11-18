@@ -19,7 +19,7 @@ fn encodings(document: &Value) -> TestResult<[(&'static str, Vec<u8>); 2]> {
 }
 
 fn assert_no_dependencies(resources: &ImportResources) {
-    assert!(resources.requests().is_empty());
+    assert_eq!(resources.requests().len(), 0);
 }
 
 fn assert_invalid_before_dependencies(failure: &ImportFailure) -> TestResult<()> {

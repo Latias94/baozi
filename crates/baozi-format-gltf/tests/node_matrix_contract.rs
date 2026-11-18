@@ -43,7 +43,7 @@ fn node_document(properties: &str, selected: bool, needs_buffer: bool) -> Vec<u8
 }
 
 fn assert_no_dependencies(resources: &ImportResources) {
-    assert!(resources.requests().is_empty());
+    assert_eq!(resources.requests().len(), 0);
 }
 
 fn assert_invalid_transform(properties: &str, reason: Option<&str>) -> TestResult<()> {
