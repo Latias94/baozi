@@ -20,7 +20,21 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current complete qualification — topology-only edit evidence, 2026-11-18**
+**Current complete qualification — source-bound node construction, 2026-11-18**
+
+Implementation `a6e782a0` binds the measured immutable forest to its final writer,
+removes duplicate root/parent checks and sums relation scratch once. Workspace
+2,938/six skips, 29 doctests, strict checks, independent consumers and fuzz pass.
+Ten archives match all 613 current Rust members and ten README files; twelve
+package configurations, eight independent-format and eight glTF tests pass.
+The final `eb38af8b` executable passes both original 110-path rounds. Each has
+59 faster paths; 68/72 are within 1.2x. The same three small-input paths exceed
+3x in both rounds, and all five RSS cases pass. The paired node treatment has
+zero qualifying repeated gains or regressions; no principal latency repair is
+claimed. U9 and the parent goal remain active.
+[Current implementation and absolute results](../reviews/2026-11-18-source-bound-node-construction.md)
+
+**Previous complete qualification — topology-only edit evidence, 2026-11-18**
 
 Geometry reports summarize actual field writes, replacements and removals.
 The Scene supplies final field IDs and the report resolves surviving input
@@ -1735,9 +1749,10 @@ binds the measured immutable forest to its final writer and deletes duplicate
 root/parent checks. Relation scratch sums its actual capacity once. Current
 workspace verification passes 2,938 tests with six skips, 29 doctests, strict
 checks and independent consumers. Both 32-path treatment rounds pass semantics
-with zero qualifying repeated gains or regressions. Final current-source full
-timing, RSS and archive qualification remains separate; no small-call repair is
-claimed and the parent goal remains active.
+with zero qualifying repeated gains or regressions. The final current-source
+qualification now passes both full110 model checks, all five RSS cases and ten
+exact archives. Both rounds retain the same three timing failures; no small-call
+repair is claimed and the parent goal remains active.
 
 **Current checkpoint (2026-11-13):** The [direct source report](../reviews/2026-11-13-direct-numeric-sources.md)
 and [active-reader report](../reviews/2026-11-13-gltf-active-reader.md) record the implemented

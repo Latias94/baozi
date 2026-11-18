@@ -69,8 +69,80 @@ Keep the source-binding and removal of redundant validation as an ownership
 simplification, not as a demonstrated small-model speedup. The earlier
 [GLB32 Extract regression](2026-11-18-owned-primitive-rows.md) remains recorded;
 this comparison does not compare against its pre-row-ownership reference.
-The [previous full qualification](2026-11-18-borrowed-primary-label.md) still
-belongs to runtime `58f54aa9`. Current full110, RSS and package qualification
-remain separate work. Machine-local `bound-node-construction-20261118-*`
-retains the source identities, build receipt, per-child results, paired
-medians/IQRs and verification logs.
+The treatment result is separate from the final-current-source qualification
+below. Machine-local `bound-node-construction-20261118-*` retains the source
+identities, build receipt, per-child results, paired medians/IQRs and verification
+logs.
+
+## Final source and package qualification
+
+Implementation commit `a6e782a06dbe433b4731cc7c10f2c4ba4c42a5b4` matches all
+602 frozen ordinary inputs and all 1,069 package qualification inputs. The
+final ordinary executable is the `eb38af8b` SHA-256 identified above. It uses
+Rust 1.95, O3, ThinLTO, one codegen unit, System and unwind. The initial build
+manifest records the then-uncommitted implementation; exact input hashes
+associate that same executable with the committed source. No executable
+identity, allocator or comparison endpoint is changed for this qualification.
+
+Ten actual offline archives match every current crate Rust member, including
+tests outside `src`: 613 members in total, plus ten byte-matching README files.
+The rehearsal builds and executes twelve feature configurations, passes eight
+independent-format tests and passes eight direct glTF conformance tests with
+one existing ignore. No package is uploaded. The archive verifier's inherited
+`source_dirty: true` literal does not describe this committed, clean checkout;
+the final source association records the actual Git state and matched bytes.
+
+## Complete absolute timing
+
+Both complete original 14-case/110-path rounds finish all model and precision
+checks. Each endpoint and engine has twenty measured fresh children after
+three warmups. The comparator remains Assimp 6.0.6 at
+`a79ff6bbce54d3e01186a918dc6374ed55317426`, including the separately built F64
+PLY control. Baozi is faster on 59 paths in each round and within 1.2x on
+68 and 72. Thirty-seven paths exceed 1.2x in both rounds. The same three
+small-input paths exceed 3x in both rounds. The
+[complete rows](2026-11-18-source-bound-node-construction-complete-lanes.csv)
+retain every median and IQR in nanoseconds.
+
+| Endpoint | Baozi R1 / R2 (µs) | Assimp R1 / R2 (µs) | Ratio R1 / R2 |
+| --- | ---: | ---: | ---: |
+| OBJ1 Prepare, file | 24.2710 / 23.9790 | 4.6250 / 4.6250 | 5.248 / 5.185 |
+| OBJ1 Prepare, memory | 30.2295 / 29.5830 | 5.0210 / 5.0000 | 6.021 / 5.917 |
+| STL1 Import, memory | 60.3750 / 62.4375 | 14.9380 / 15.0000 | 4.042 / 4.163 |
+| GLB32 Import, memory | 256.2085 / 267.8960 | 155.7915 / 147.6040 | 1.645 / 1.815 |
+| GLB32 Pipeline, memory | 302.7915 / 333.2290 | 186.3960 / 197.8750 | 1.624 / 1.684 |
+| GLB32 Extract, memory | 6.6250 / 6.4370 | 7.4995 / 7.3330 | 0.883 / 0.878 |
+| Grid128 Pipeline, memory | 10,517.3340 / 10,536.7500 | 8,503.9585 / 8,511.5205 | 1.237 / 1.238 |
+| OBJ16384 Extract, memory | 41.7080 / 42.7500 | 174.7710 / 176.0420 | 0.239 / 0.243 |
+| PLY F64 neighbors Import, memory | 87.6665 / 93.1460 | 127.3755 / 133.0415 | 0.688 / 0.700 |
+
+The three slow paths have substantial dispersion, retained in the CSV rather
+than hidden behind the ratios. For example, OBJ1 memory Prepare has Baozi IQRs
+10.08275 / 7.37475 µs and Assimp IQRs 1.87500 / 1.53125 µs. STL1 memory Import
+has Baozi IQRs 14.1145 / 23.8335 µs and Assimp IQRs 4.77125 / 4.74950 µs.
+This full comparison establishes current outcomes; it does not attribute
+differences from earlier full campaigns to the node change.
+
+## Whole-child memory
+
+The unchanged five-case Darwin method observes three fresh Pipeline children
+per engine, without warmups. Every original model check passes and each median
+RSS ratio is below 3x. These values include the whole child process, rather
+than only Scene storage or a heap estimate. The
+[RSS rows](2026-11-18-source-bound-node-construction-rss.csv) retain exact bytes.
+
+| Input | Baozi (MiB) | Assimp (MiB) | Ratio |
+| --- | ---: | ---: | ---: |
+| OBJ16384 | 14.953125 | 25.640625 | 0.583 |
+| Grid128 | 24.281250 | 36.281250 | 0.669 |
+| GLB32 | 4.671875 | 2.906250 | 1.608 |
+| PLY F64 neighbors | 3.546875 | 4.265625 | 0.832 |
+| STL1024 | 3.687500 | 2.687500 | 1.372 |
+
+Machine-local `source-bound-nodes-final-20261118-*` retains the final build,
+source association, package results, exact archive identities, complete
+per-child timing and RSS observations. All agents and competing toolchain
+jobs were closed before collection. This completes the node implementation
+and its current-source qualification. The parent U9 timing requirement remains
+open. Repeated engineering/ownership work has been removed, but this treatment
+does not identify or repair the principal remaining small-call latency.
