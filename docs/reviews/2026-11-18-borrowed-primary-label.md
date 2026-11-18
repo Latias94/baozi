@@ -32,8 +32,27 @@ paths exceed one microsecond and both IQRs in the same direction twice.
 | GLB32 Import | 259.5835 / 273.3125 | 276.6670 / 271.3120 | 162.4795 / 160.1455 |
 
 The [paired rows](2026-11-18-borrowed-primary-label-paired.csv) preserve actual
-medians and dispersion. The latest complete comparison and archive evidence
-remains [the resource-row run](2026-11-18-resource-row-snapshots.md).
+medians and dispersion.
+
+## Current full comparison and packages
+
+Two 14-case rounds on the same candidate pass all 110 semantic checks each.
+Baozi is faster on 59 and 61 paths and within 1.2x on 67 and 68.
+Three paths exceed 3x in both rounds. The [220 rows](2026-11-18-borrowed-primary-label-complete-lanes.csv)
+preserve every median and IQR.
+
+| Endpoint | Baozi R1 / R2 (µs) | Assimp R1 / R2 (µs) |
+| --- | ---: | ---: |
+| OBJ1 Prepare, file | 24.9790 / 26.8540 | 4.9790 / 4.9170 |
+| OBJ1 Prepare, memory | 28.7500 / 27.6040 | 5.3540 / 5.3125 |
+| STL1 Import, memory | 69.4165 / 69.0420 | 17.0205 / 16.7290 |
+
+All five Darwin peak RSS cases meet 3x. GLB32 has the largest ratio at 1.586.
+The [RSS rows](2026-11-18-borrowed-primary-label-rss.csv) preserve the byte counts.
+Twelve offline package configurations run successfully and ten archives
+match 613 Rust files and ten README files. The packaged independent format
+passes eight tests. The direct glTF consumer passes eight with one existing
+ignore. The three small-input timings keep U9 open.
 
 ## Processor Trace
 
@@ -50,3 +69,12 @@ several of those callsites. The machine-local `borrowed-primary-label-20261118-*
 artifacts retain exact binaries, source inputs, native counters and callsite
 addresses. These diagnostic instruction and fault counts carry no ordinary
 latency estimate.
+
+The same OBJ1 trace gives `plan_selected_runtime` 805 instructions, including
+640 attributed to allocator calls. `execute_prepared` contains 18,810
+instructions. Core's `materialize_geometry` subtree accounts for 8,119 of
+those. These inclusive counts locate the active work. The current accounting
+allocates one work array and one storage array. Four Import rows and three
+PostProcess rows use storage only. Removing their corresponding work entries
+would still allocate both arrays and add role-specific indexing and tightening.
+Keep the current shape while investigating the larger edit execution cost.

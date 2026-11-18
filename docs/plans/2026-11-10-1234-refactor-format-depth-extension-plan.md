@@ -1714,8 +1714,14 @@ files. Two rounds of 110 paths pass the semantic checks. Baozi is within 1.2x
 on 65 paths in each round and all five RSS cases pass 3x. OBJ1 Prepare in file
 and memory mode and STL1 Import in memory mode still exceed 3x in both rounds.
 U9 remains open under the original goal.
-[Current verification](../reviews/2026-11-18-resource-row-snapshots.md)
+[Resource row verification](../reviews/2026-11-18-resource-row-snapshots.md)
 and [PostProcess error evidence](../reviews/2026-11-18-single-postprocess-cause.md)
+
+The subsequent borrowed primary label check uses runtime `58f54aa9`.
+Both full rounds pass semantics and reach 67 and 68 paths within 1.2x.
+The same three paths exceed 3x in both rounds. The ten offline archives
+match the current source.
+[Current timing and package evidence](../reviews/2026-11-18-borrowed-primary-label.md)
 
 **Current checkpoint (2026-11-13):** The [direct source report](../reviews/2026-11-13-direct-numeric-sources.md)
 and [active-reader report](../reviews/2026-11-13-gltf-active-reader.md) record the implemented
