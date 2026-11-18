@@ -170,7 +170,25 @@ pub struct SourceScopeRecord {
     selection_request: SourceScopeSelectionRequest,
     selection_outcome: SourceScopeSelectionOutcome,
     counts: [SourceScopeCounts; SourceScopeEntityKind::COUNT],
+}
+
+pub(crate) struct PendingSourceScopeRecord {
+    record: SourceScopeRecord,
     _document_storage: crate::store::ImportStoreReservation,
+}
+
+impl PendingSourceScopeRecord {
+    pub(crate) fn into_record(self) -> SourceScopeRecord {
+        self.record
+    }
+}
+
+impl std::ops::Deref for PendingSourceScopeRecord {
+    type Target = SourceScopeRecord;
+
+    fn deref(&self) -> &Self::Target {
+        &self.record
+    }
 }
 
 impl SourceScopeRecord {
@@ -202,7 +220,7 @@ impl fmt::Debug for SourceScopeRecord {
 #[must_use = "finish and submit the selection summary or drop the builder"]
 pub struct SourceScopeRecordBuilder<'session> {
     issuer: &'session DependencyOriginIssuer,
-    record: SourceScopeRecord,
+    record: PendingSourceScopeRecord,
 }
 
 impl<'session> SourceScopeRecordBuilder<'session> {
@@ -217,10 +235,12 @@ impl<'session> SourceScopeRecordBuilder<'session> {
             .map_err(|cause| scope.source_scope_abort(cause))?;
         Ok(Self {
             issuer: scope.session_issuer(),
-            record: SourceScopeRecord {
-                selection_request,
-                selection_outcome,
-                counts: [SourceScopeCounts::default(); SourceScopeEntityKind::COUNT],
+            record: PendingSourceScopeRecord {
+                record: SourceScopeRecord {
+                    selection_request,
+                    selection_outcome,
+                    counts: [SourceScopeCounts::default(); SourceScopeEntityKind::COUNT],
+                },
                 _document_storage: document_storage,
             },
         })
@@ -238,7 +258,7 @@ impl<'session> SourceScopeRecordBuilder<'session> {
             scope.check_session(self.issuer)?;
             scope.poll()?;
             scope.source_scope_charge_batch(&[(ImportDimension::SourceScopeItemCount, amount)])?;
-            self.record.counts[kind.index()]
+            self.record.record.counts[kind.index()]
                 .add(disposition, amount)
                 .map_err(|()| scope.resource_limit_exceeded("source-scope-typed-count", u64::MAX))
         })
@@ -262,7 +282,7 @@ impl<'session> SourceScopeRecordBuilder<'session> {
 #[must_use = "submit the finalized selection summary to its issuing session"]
 pub struct FinalizedSourceScopeRecord<'session> {
     issuer: &'session DependencyOriginIssuer,
-    record: SourceScopeRecord,
+    record: PendingSourceScopeRecord,
 }
 
 impl FinalizedSourceScopeRecord<'_> {
@@ -270,7 +290,7 @@ impl FinalizedSourceScopeRecord<'_> {
         std::ptr::eq(self.issuer, issuer)
     }
 
-    pub(crate) fn into_record(self) -> SourceScopeRecord {
+    pub(crate) fn into_pending(self) -> PendingSourceScopeRecord {
         self.record
     }
 }

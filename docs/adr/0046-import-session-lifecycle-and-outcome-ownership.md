@@ -304,9 +304,13 @@ their separately authorized optional omission and actual typed unavailable obser
 
 Successful reports own the validated Scene, compact resource facts, lifecycle evidence, diagnostics, source
 scope, loss evidence, and completed `ImportResources` observations. Failures own only evidence that
-was safely finalized. Actual container and path storage moves into these outcomes with its
-allocation-bound attribution. Moving to a terminal draft cannot release a live token while retaining
-an unowned allocation. `ImportEvidence` remains independent when a caller moves out or drops the Scene.
+was safely finalized. Actual container and path storage stays coupled to its attribution through
+the original consuming completion. Moving to a terminal draft cannot release a live token while
+retaining an unowned allocation. After completion destroys that invocation's ledger, top-level
+evidence collections move their original Vec backing into the result without allocation or copying.
+Private pending owners retain resource-directory capacity and source-document attribution until
+that same point; public resource directories and source-scope records retain their ordinary values.
+`ImportEvidence` remains independent when a caller moves out or drops the Scene.
 Successful `source()` borrows the primary identity already owned by that evidence's
 `ImportResources`; there is no second successful source-path field or handoff transport.
 The active session retains its original source for relative resolution and every failure,
@@ -322,9 +326,11 @@ payload before releasing its matching attribution. Handoff allocates and copies 
 Postprocess begins a separate operation and is never an import phase.
 
 The private `AccountedErrorContext` carries an import cause and its captured-detail storage owner
-from finalization into `ImportFailure`. Rich and minimal failure use this same owner. Terminal cause
-selection replaces a payload through that owner rather than extracting a bare cause or duplicating
-its destructor protocol in the report.
+through terminal cause selection. Rich and minimal failure use this same owner while the invocation
+is active. After consuming completion, `ImportFailure` owns the original typed cause directly and
+retires only that completed context's outer attribution. The independently captured format-error
+envelope below keeps its actual payload owner. No post-failure allocation or alternate destructor
+protocol is introduced.
 
 An owned parser failure transport can outlive its parse call when extension code retains it. Its
 format-failure envelope therefore carries attribution for its actual evidence buffers. The session's

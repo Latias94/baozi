@@ -440,6 +440,16 @@ impl<T> AccountedVec<T> {
     pub(crate) fn take(&mut self) -> Self {
         std::mem::take(self)
     }
+
+    pub(crate) fn into_parts(mut self) -> (Vec<T>, Option<ImportStoreReservation>) {
+        (std::mem::take(&mut self.values), self.capacity.take())
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<T> {
+        let (values, capacity) = self.into_parts();
+        drop(capacity);
+        values
+    }
 }
 
 impl<T> Drop for AccountedVec<T> {

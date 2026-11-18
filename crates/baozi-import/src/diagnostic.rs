@@ -1012,6 +1012,12 @@ pub(crate) struct RetainedDiagnostics {
     _reservations: AccountedReservationVec,
 }
 
+impl RetainedDiagnostics {
+    pub(crate) fn into_diagnostics(self) -> Vec<ImportDiagnostic> {
+        self.diagnostics.into_vec()
+    }
+}
+
 impl std::ops::Deref for RetainedDiagnostics {
     type Target = [ImportDiagnostic];
     fn deref(&self) -> &Self::Target {

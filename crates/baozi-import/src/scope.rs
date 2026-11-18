@@ -37,8 +37,8 @@ use crate::resource_graph::{
     unavailable_disposition,
 };
 use crate::source_scope::{
-    FinalizedSourceScopeRecord, SourceScopeEntityKind, SourceScopeRecord, SourceScopeRecordBuilder,
-    SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
+    FinalizedSourceScopeRecord, PendingSourceScopeRecord, SourceScopeEntityKind,
+    SourceScopeRecordBuilder, SourceScopeSelectionOutcome, SourceScopeSelectionRequest,
 };
 use crate::store::{ImportStoreReservation, ImportStoreSessionOwner, scene_validation_limits};
 use baozi_core::__scene_integration::integration::SceneConstruction;
@@ -222,7 +222,7 @@ pub struct ParseContext<'session, 'inv: 'session> {
     resource_graph: &'session RefCell<ResourceGraph>,
     optional_dependency_evidence: &'session RefCell<AccountedVec<OptionalDependencyEvidence>>,
     loss_evidence: &'session RefCell<AccountedVec<ImportLossEvidence>>,
-    source_scope_record: &'session RefCell<Option<SourceScopeRecord>>,
+    source_scope_record: &'session RefCell<Option<PendingSourceScopeRecord>>,
     format_failure_storage: &'session RefCell<FailureEvidenceStorage>,
     dependency_failure: RefCell<Option<DependencyResolutionContext>>,
     dependency_failure_context: RefCell<Option<DependencyFailureContext>>,
@@ -254,7 +254,7 @@ pub(crate) struct ParseContextParts<'session, 'inv: 'session> {
     pub resource_graph: &'session RefCell<ResourceGraph>,
     pub optional_dependency_evidence: &'session RefCell<AccountedVec<OptionalDependencyEvidence>>,
     pub loss_evidence: &'session RefCell<AccountedVec<ImportLossEvidence>>,
-    pub source_scope_record: &'session RefCell<Option<SourceScopeRecord>>,
+    pub source_scope_record: &'session RefCell<Option<PendingSourceScopeRecord>>,
     pub format_failure_storage: &'session RefCell<FailureEvidenceStorage>,
     pub terminal: &'session RefCell<Option<ScopeAbortCause>>,
 }
@@ -982,7 +982,7 @@ impl<'op, 'session> ParseServices<'_, 'op, 'session> {
         }
         self.source_scope_charge_attempted(ImportDimension::SourceScopeRecordCount, 1)?;
         self.source_scope_charge_consumed(ImportDimension::SourceScopeRecordCount, 1)?;
-        *slot = Some(finalized.into_record());
+        *slot = Some(finalized.into_pending());
         Ok(())
     }
 

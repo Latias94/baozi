@@ -21,11 +21,11 @@ use crate::outcome::{
 use crate::primary::{BoundPrimary, PrimaryInput};
 use crate::registry::{ParseInvocationError, RegistryEntry};
 use crate::request::ImportPlan;
-use crate::resource_graph::{ImportResources, ResourceGraph};
+use crate::resource_graph::{PendingImportResources, ResourceGraph};
 use crate::scope::{
     FailureEvidenceStorage, ParseContext, ParseContextParts, ParseFailureKind, read_opened_asset,
 };
-use crate::source_scope::SourceScopeRecord;
+use crate::source_scope::PendingSourceScopeRecord;
 use crate::store::ImportParserOutcome;
 use crate::store::{
     ImportRootExecution, ImportStoreFailureCauseAuthority, ImportStorePlan, ImportStorePlanError,
@@ -210,7 +210,7 @@ struct ImportSessionData<'io, 'input> {
     resource_graph: Option<RefCell<ResourceGraph>>,
     optional_dependency_evidence: RefCell<AccountedVec<crate::OptionalDependencyEvidence>>,
     loss_evidence: RefCell<AccountedVec<ImportLossEvidence>>,
-    source_scope_record: RefCell<Option<SourceScopeRecord>>,
+    source_scope_record: RefCell<Option<PendingSourceScopeRecord>>,
     terminal: RefCell<Option<ScopeAbortCause>>,
     primary: Option<BoundPrimary<'io, 'input>>,
     format_failure_storage: RefCell<FailureEvidenceStorage>,
@@ -229,7 +229,7 @@ struct ImportSessionData<'io, 'input> {
 enum ImportSessionStaging {
     Success {
         format: Arc<crate::FormatDescriptor>,
-        resources: ImportResources,
+        resources: PendingImportResources,
     },
     Failure {
         selected_format: Option<FormatId>,
@@ -695,7 +695,7 @@ impl ImportSessionData<'_, '_> {
 fn finish_success(
     terminal: ImportStoreTerminalOutcome,
     format: Arc<crate::FormatDescriptor>,
-    resources: ImportResources,
+    resources: PendingImportResources,
     staging: TerminalReportEvidence,
     source: AssetPath,
     mut last_completed: ImportPhaseEvidence,
@@ -793,7 +793,7 @@ struct LiveReportStaging {
     diagnostics: DiagnosticSink,
     optional_dependency_evidence: AccountedVec<crate::OptionalDependencyEvidence>,
     loss_evidence: AccountedVec<ImportLossEvidence>,
-    source_scope_record: Option<SourceScopeRecord>,
+    source_scope_record: Option<PendingSourceScopeRecord>,
 }
 
 impl LiveReportStaging {
@@ -821,7 +821,7 @@ struct TerminalReportEvidence {
     diagnostic_summary: crate::DiagnosticSummary,
     optional_dependency_evidence: AccountedVec<crate::OptionalDependencyEvidence>,
     loss_evidence: AccountedVec<ImportLossEvidence>,
-    source_scope_record: Option<SourceScopeRecord>,
+    source_scope_record: Option<PendingSourceScopeRecord>,
 }
 
 fn operation_terminal_cause(evidence: &ImportResourceUsage) -> ImportCause {

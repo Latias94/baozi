@@ -334,8 +334,12 @@ simultaneous new storage and work; existing source backing is not newly charged 
 Import evidence and resource observations keep independent reservations. Actual cache, resource and
 request paths, immutable snapshots and returned records retain their actual capacity owners
 for their real overlapping lifetimes. Completing observations does not release arrays or strings
-that remain owned during Scene construction. Canonical quotient/transcript/hash and negative-proof
-storage/work no longer exist and receive no accounting dimensions.
+that remain owned during Scene construction. Only after the original consuming completion destroys
+the ledger do top-level returned collections discard that invocation's capacity tokens and own
+their original Vec backing directly. Source-scope document attribution follows the same pending
+boundary. Independent captured errors and per-row payload owners keep their destruction protocols.
+Canonical quotient/transcript/hash and negative-proof storage/work no longer exist and receive no
+accounting dimensions.
 
 `StoreOutputExecution::with_output_storage` lends the same executor's `StoreOutputStorage` builder.
 Each final-field factory extends the root's original reservation by its own `CapacityPlan` envelope

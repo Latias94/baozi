@@ -153,6 +153,67 @@ fn start_store(request: &ImportPlan) -> ImportStoreSessionOwner {
 }
 
 #[test]
+fn completed_evidence_vector_keeps_its_original_backing_and_payload() {
+    struct DropValue<'value> {
+        drops: &'value AtomicUsize,
+        value: u64,
+    }
+
+    impl Drop for DropValue<'_> {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let request = request(false);
+    let mut store = start_store(&request);
+    let baseline = store
+        .with_root_execution(|exec| exec.dimension_state(ImportDimension::ScratchBytes))
+        .unwrap()
+        .live_bytes();
+    let drops = AtomicUsize::new(0);
+    let mut values = AccountedVec::new();
+    values
+        .try_reserve(1, "completed-evidence-vector", |bytes| {
+            store
+                .with_root_execution(|exec| {
+                    exec.reserve_retained(ImportDimension::ScratchBytes, bytes)
+                })
+                .map_err(|cause| cause.into_scope_abort_cause())
+        })
+        .unwrap();
+    values
+        .try_push_reserved(DropValue {
+            drops: &drops,
+            value: 37,
+        })
+        .unwrap_or_else(|_| panic!("the evidence slot was admitted"));
+    let backing = values.as_ptr();
+    let capacity = values.capacity();
+    assert_eq!(
+        store
+            .with_root_execution(|exec| exec.dimension_state(ImportDimension::ScratchBytes))
+            .unwrap()
+            .live_bytes(),
+        baseline + values.capacity_bytes()
+    );
+    let terminal = finish_scene(store.into_finish(ImportParserOutcome::Rejected)).unwrap();
+    assert!(matches!(
+        terminal,
+        ImportStoreTerminalOutcome::Failure { .. }
+    ));
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+
+    let values = values.into_vec();
+    assert_eq!(values.as_ptr(), backing);
+    assert_eq!(values.capacity(), capacity);
+    assert_eq!(values[0].value, 37);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(values);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn successful_observations_and_evidence_survive_scene_drop() {
     let observer = Arc::new(());
     let observer_lifetime = Arc::downgrade(&observer);

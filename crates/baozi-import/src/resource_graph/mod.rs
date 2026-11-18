@@ -1,6 +1,7 @@
 mod depth;
 mod observations;
 
+pub(crate) use observations::PendingImportResources;
 pub use observations::{
     ImportResource, ImportResources, ResourceIdentity, ResourceIdentityStability, ResourceKind,
     ResourceRecordId, ResourceReference, ResourceReferenceDetail, ResourceRequest,
@@ -236,7 +237,7 @@ pub(crate) struct ResourceGraph {
     relation_count: u64,
     pending_relations: u64,
     depth_epoch: u64,
-    sealed_resources: Option<ImportResources>,
+    sealed_resources: Option<PendingImportResources>,
 }
 
 impl ResourceGraph {
@@ -808,15 +809,15 @@ impl ResourceGraph {
         for relation in self.relations.take() {
             requests.push_reserved_infallible(relation.observation);
         }
-        self.sealed_resources = Some(ImportResources {
-            primary: ResourceRecordId(primary),
+        self.sealed_resources = Some(PendingImportResources::new(
+            ResourceRecordId(primary),
             acquired,
             requests,
-        });
+        ));
         Ok(())
     }
 
-    pub(crate) fn take_resources(&mut self) -> Result<ImportResources, ResourceGraphError> {
+    pub(crate) fn take_resources(&mut self) -> Result<PendingImportResources, ResourceGraphError> {
         self.sealed_resources
             .take()
             .ok_or(ResourceGraphError::IncompleteRelation)

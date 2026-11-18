@@ -7,8 +7,8 @@ use crate::format::DetectionOutcome;
 use crate::ledger::{ImportDimension, ImportResourceUsage};
 use crate::loss::ImportLossEvidence;
 use crate::metered_storage::AccountedVec;
-use crate::resource_graph::ImportResources;
-use crate::source_scope::SourceScopeRecord;
+use crate::resource_graph::{ImportResources, PendingImportResources};
+use crate::source_scope::{PendingSourceScopeRecord, SourceScopeRecord};
 use baozi_core::{FormatId, SceneGenerationId, ValidatedScene};
 use baozi_io::AssetPath;
 use baozi_operation::{LedgerLimitsError, StoreCompletionError};
@@ -225,10 +225,10 @@ pub struct ImportEvidence {
     scene_generation: SceneGenerationId,
     format: Arc<FormatDescriptor>,
     selected_detection: DetectionEvidence,
-    diagnostics: RetainedDiagnostics,
+    diagnostics: Vec<ImportDiagnostic>,
     diagnostic_summary: DiagnosticSummary,
-    optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
-    loss_evidence: AccountedVec<ImportLossEvidence>,
+    optional_dependency_evidence: Vec<OptionalDependencyEvidence>,
+    loss_evidence: Vec<ImportLossEvidence>,
     source_scope_record: Option<SourceScopeRecord>,
     resources: ImportResources,
     resource_usage: ImportResourceUsage,
@@ -243,8 +243,8 @@ pub(crate) struct ImportReportParts {
     pub diagnostic_summary: DiagnosticSummary,
     pub optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
     pub loss_evidence: AccountedVec<ImportLossEvidence>,
-    pub source_scope_record: Option<SourceScopeRecord>,
-    pub resources: ImportResources,
+    pub source_scope_record: Option<PendingSourceScopeRecord>,
+    pub resources: PendingImportResources,
     pub resource_usage: ImportResourceUsage,
     pub last_completed: ImportPhaseEvidence,
 }
@@ -263,12 +263,14 @@ impl ImportReport {
                 scene_generation,
                 format: parts.format,
                 selected_detection,
-                diagnostics: parts.diagnostics,
+                diagnostics: parts.diagnostics.into_diagnostics(),
                 diagnostic_summary: parts.diagnostic_summary,
-                optional_dependency_evidence: parts.optional_dependency_evidence,
-                loss_evidence: parts.loss_evidence,
-                source_scope_record: parts.source_scope_record,
-                resources: parts.resources,
+                optional_dependency_evidence: parts.optional_dependency_evidence.into_vec(),
+                loss_evidence: parts.loss_evidence.into_vec(),
+                source_scope_record: parts
+                    .source_scope_record
+                    .map(PendingSourceScopeRecord::into_record),
+                resources: parts.resources.into_resources(),
                 resource_usage: parts.resource_usage,
                 last_completed: parts.last_completed,
             },
@@ -467,6 +469,12 @@ impl AccountedErrorContext {
             drop(previous);
         }
     }
+
+    fn into_cause(mut self) -> ImportCause {
+        let cause = std::mem::replace(&mut self.cause, ImportCause::UnsupportedFormat);
+        drop(self.storage.take());
+        cause
+    }
 }
 
 impl Drop for AccountedErrorContext {
@@ -482,15 +490,15 @@ impl fmt::Debug for AccountedErrorContext {
 }
 
 pub struct ImportFailure {
-    cause: AccountedErrorContext,
+    cause: ImportCause,
     terminal_control_cause: Option<baozi_operation::ControlCause>,
     source: AssetPath,
     selected_format: Option<FormatId>,
-    detection: AccountedVec<DetectionEvidence>,
-    diagnostics: RetainedDiagnostics,
+    detection: Vec<DetectionEvidence>,
+    diagnostics: Vec<ImportDiagnostic>,
     diagnostic_summary: DiagnosticSummary,
-    optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
-    loss_evidence: AccountedVec<ImportLossEvidence>,
+    optional_dependency_evidence: Vec<OptionalDependencyEvidence>,
+    loss_evidence: Vec<ImportLossEvidence>,
     source_scope_record: Option<SourceScopeRecord>,
     resource_usage: ImportResourceUsage,
     last_completed: ImportPhaseEvidence,
@@ -506,7 +514,7 @@ pub(crate) struct ImportFailureParts {
     pub diagnostic_summary: DiagnosticSummary,
     pub optional_dependency_evidence: AccountedVec<OptionalDependencyEvidence>,
     pub loss_evidence: AccountedVec<ImportLossEvidence>,
-    pub source_scope_record: Option<SourceScopeRecord>,
+    pub source_scope_record: Option<PendingSourceScopeRecord>,
     pub resource_usage: ImportResourceUsage,
     pub last_completed: ImportPhaseEvidence,
 }
@@ -514,23 +522,25 @@ pub(crate) struct ImportFailureParts {
 impl ImportFailure {
     pub(crate) fn from_parts(parts: ImportFailureParts) -> Self {
         Self {
-            cause: parts.cause,
+            cause: parts.cause.into_cause(),
             terminal_control_cause: parts.terminal_control_cause,
             source: parts.source,
             selected_format: parts.selected_format,
-            detection: parts.detection,
-            diagnostics: parts.diagnostics,
+            detection: parts.detection.into_vec(),
+            diagnostics: parts.diagnostics.into_diagnostics(),
             diagnostic_summary: parts.diagnostic_summary,
-            optional_dependency_evidence: parts.optional_dependency_evidence,
-            loss_evidence: parts.loss_evidence,
-            source_scope_record: parts.source_scope_record,
+            optional_dependency_evidence: parts.optional_dependency_evidence.into_vec(),
+            loss_evidence: parts.loss_evidence.into_vec(),
+            source_scope_record: parts
+                .source_scope_record
+                .map(PendingSourceScopeRecord::into_record),
             resource_usage: parts.resource_usage,
             last_completed: parts.last_completed,
         }
     }
 
     pub const fn cause(&self) -> &ImportCause {
-        self.cause.cause()
+        &self.cause
     }
 
     /// Returns the original producer-local Scene submission rule.

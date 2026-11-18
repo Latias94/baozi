@@ -127,9 +127,47 @@ impl ResourceRequest {
 #[derive(Debug)]
 pub struct ImportResources {
     pub(super) primary: ResourceRecordId,
-    pub(super) acquired: AccountedVec<ImportResource>,
-    pub(super) requests: AccountedVec<ResourceRequest>,
+    pub(super) acquired: Vec<ImportResource>,
+    pub(super) requests: Vec<ResourceRequest>,
 }
+
+#[derive(Debug)]
+pub(crate) struct PendingImportResources {
+    resources: ImportResources,
+    _capacities: [Option<ImportStoreReservation>; 2],
+}
+
+impl PendingImportResources {
+    pub(super) fn new(
+        primary: ResourceRecordId,
+        acquired: AccountedVec<ImportResource>,
+        requests: AccountedVec<ResourceRequest>,
+    ) -> Self {
+        let (acquired, acquired_capacity) = acquired.into_parts();
+        let (requests, requests_capacity) = requests.into_parts();
+        Self {
+            resources: ImportResources {
+                primary,
+                acquired,
+                requests,
+            },
+            _capacities: [acquired_capacity, requests_capacity],
+        }
+    }
+
+    pub(crate) fn into_resources(self) -> ImportResources {
+        self.resources
+    }
+}
+
+impl std::ops::Deref for PendingImportResources {
+    type Target = ImportResources;
+
+    fn deref(&self) -> &Self::Target {
+        &self.resources
+    }
+}
+
 impl ImportResources {
     pub const fn primary(&self) -> ResourceRecordId {
         self.primary
