@@ -1344,6 +1344,7 @@ fn restore_acquisition_reservations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asset_open::AssetSnapshot;
     use crate::dependency::shared_dependency_snapshot_allocation_bytes;
     use crate::ledger::ImportOperationControl;
     use crate::store::{ImportStoreSessionOwner, try_import_store_plan};
@@ -1461,7 +1462,10 @@ mod tests {
             shared_dependency_snapshot_allocation_bytes().unwrap() as u64,
         )
         .unwrap();
-        let snapshot = Arc::new(SharedDependencySnapshot::new(payload, sharing));
+        let snapshot = Arc::new(SharedDependencySnapshot::new(
+            AssetSnapshot::Metered(payload),
+            sharing,
+        ));
         let cache_index = graph
             .complete_acquisition(exec, identity, Arc::clone(&snapshot), None)
             .unwrap();

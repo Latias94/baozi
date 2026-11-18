@@ -1,4 +1,4 @@
-use crate::asset_open::OpenedAssetOwner;
+use crate::asset_open::{AssetSnapshot, OpenedAssetOwner};
 use crate::authoring::SceneAuthoringBatch;
 use crate::config::{ConformancePolicy, ImportLossKind, LossPolicy};
 use crate::dependency::{
@@ -29,7 +29,7 @@ use crate::metered_storage::{
     MeteredVec, StorageIdentity, metered_replacement_plan_with_element_size,
     metered_vec_replacement_plan,
 };
-use crate::primary::{PrimarySnapshot, PrimarySource};
+use crate::primary::PrimarySource;
 use crate::registry::RegistryEntry;
 use crate::resource_graph::{
     AvailableResourceIdentity, PendingResourceRelation, ResourceAcquisitionState, ResourceGraph,
@@ -65,7 +65,7 @@ pub(crate) use resources::AuthoringResource;
 use storage::ParseStorage;
 
 pub type ParseResult<T> = Result<T, ParseFailure>;
-type AssetSnapshotResult = Result<AccountedVec<u8>, ScopeAbortCause>;
+type ReaderSnapshotResult = Result<AccountedVec<u8>, ScopeAbortCause>;
 
 /// Opaque parser transport. Only a selected [`ParseContext`] can create it.
 #[derive(Debug)]
@@ -2194,7 +2194,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         }
 
         let acquired = self
-            .open_and_read_dependency(io, &identity)
+            .open_and_acquire_dependency(io, &identity)
             .and_then(|bytes| {
                 let snapshot_bytes = self.share_dependency_snapshot(bytes)?;
                 let snapshot_identity =
@@ -2301,11 +2301,11 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         }
     }
 
-    fn open_and_read_dependency(
+    fn open_and_acquire_dependency(
         &mut self,
         io: &dyn AssetIo,
         identity: &DependencyIdentity,
-    ) -> AssetSnapshotResult {
+    ) -> Result<AssetSnapshot, ScopeAbortCause> {
         self.poll_cause()?;
         self.charge_open_attempt()?;
         let opened = crate::asset_open::open_asset(
@@ -2325,7 +2325,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
         }
         self.charge_open_consumed()?;
         self.admit_dependency_acquisition_work()?;
-        let bytes = read_opened_asset(
+        let bytes = acquire_asset_snapshot(
             &mut self.store,
             opened,
             ImportProgressPhase::AcquireDependency,
@@ -2339,7 +2339,7 @@ impl<'op, 'session> ParseOperation<'_, 'op, 'session> {
 
     fn share_dependency_snapshot(
         &mut self,
-        bytes: AccountedVec<u8>,
+        bytes: AssetSnapshot,
     ) -> Result<Arc<SharedDependencySnapshot>, ScopeAbortCause> {
         share_dependency_snapshot_with(bytes, |control_bytes| {
             self.reserve_dependency_storage_cause(control_bytes)
@@ -3434,7 +3434,7 @@ fn optional_eligible(cause: &ScopeAbortCause) -> bool {
 }
 
 fn share_dependency_snapshot_with(
-    bytes: AccountedVec<u8>,
+    bytes: AssetSnapshot,
     reserve: impl FnOnce(u64) -> Result<ImportStoreReservation, ScopeAbortCause>,
 ) -> Result<Arc<SharedDependencySnapshot>, ScopeAbortCause> {
     let control_bytes =
@@ -3451,34 +3451,30 @@ fn share_dependency_snapshot_with(
     Ok(Arc::new(SharedDependencySnapshot::new(bytes, reservation)))
 }
 
-pub(crate) fn acquire_primary_snapshot(
+pub(crate) fn acquire_asset_snapshot(
     exec: &mut crate::store::ImportRootExecution<'_, '_>,
     opened: OpenedAssetOwner,
+    progress_phase: ImportProgressPhase,
+    dimension: ImportDimension,
     per_resource_limit: u64,
     aggregate_limit: u64,
-) -> Result<PrimarySnapshot, ScopeAbortCause> {
+) -> Result<AssetSnapshot, ScopeAbortCause> {
     let Some(bytes) = opened.asset().shared_bytes() else {
         return read_opened_asset(
             exec,
             opened,
-            ImportProgressPhase::AcquirePrimary,
-            ImportDimension::PrimaryBytes,
+            progress_phase,
+            dimension,
             per_resource_limit,
             aggregate_limit,
         )
-        .map(PrimarySnapshot::Metered);
+        .map(AssetSnapshot::Metered);
     };
     let result = (|| {
         exec.poll()
             .map_err(|cause| cause.into_scope_abort_cause())?;
         let length = bytes.len() as u64;
-        admit_asset_bytes(
-            exec,
-            ImportDimension::PrimaryBytes,
-            length,
-            per_resource_limit,
-            aggregate_limit,
-        )?;
+        admit_asset_bytes(exec, dimension, length, per_resource_limit, aggregate_limit)?;
         let effective_limit = opened
             .asset()
             .backend_hard_limit()
@@ -3491,17 +3487,21 @@ pub(crate) fn acquire_primary_snapshot(
         }
         let snapshot = exec
             .run_fallible_action([ImportDimension::WorkUnits], [1], || {
-                Ok::<_, ScopeAbortCause>(PrimarySnapshot::Shared(Arc::clone(bytes)))
+                Ok::<_, ScopeAbortCause>(AssetSnapshot::Shared(Arc::clone(bytes)))
             })
             .map_err(|cause| cause.into_scope_abort_cause())??;
-        charge_asset_consumed(exec, ImportDimension::PrimaryBytes, length)?;
-        exec.report_progress(
-            ImportProgressPhase::AcquirePrimary,
-            ImportProgressUnit::Bytes,
-            length,
-            Some(length),
-        )
-        .map_err(|cause| cause.into_scope_abort_cause())?;
+        charge_asset_consumed(exec, dimension, length)?;
+        let (completed, total) = if dimension == ImportDimension::PrimaryBytes {
+            (length, Some(length))
+        } else {
+            let completed = exec
+                .dimension_state(dimension)
+                .map_err(|cause| cause.into_scope_abort_cause())?
+                .consumed();
+            (completed, None)
+        };
+        exec.report_progress(progress_phase, ImportProgressUnit::Bytes, completed, total)
+            .map_err(|cause| cause.into_scope_abort_cause())?;
         Ok(snapshot)
     })();
     opened.finish(result)
@@ -3514,7 +3514,7 @@ pub(crate) fn read_opened_asset(
     dimension: ImportDimension,
     per_resource_limit: u64,
     aggregate_limit: u64,
-) -> AssetSnapshotResult {
+) -> ReaderSnapshotResult {
     let result = read_asset_snapshot(
         exec,
         opened.asset_mut(),
@@ -3533,7 +3533,7 @@ fn read_asset_snapshot(
     dimension: ImportDimension,
     per_resource_limit: u64,
     aggregate_limit: u64,
-) -> AssetSnapshotResult {
+) -> ReaderSnapshotResult {
     exec.poll()
         .map_err(|cause| cause.into_scope_abort_cause())?;
     let effective_limit = opened
@@ -3919,7 +3919,7 @@ mod tests {
     };
     use baozi_io::AssetPath;
     use baozi_io::{AssetLength, AuthorityDomain};
-    use baozi_operation::DimensionPolicy;
+    use baozi_operation::{ControlCause, DimensionPolicy};
     use std::io::{Cursor, Read};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -3999,12 +3999,15 @@ mod tests {
                 assert!(current_live_bytes(host) > baseline);
 
                 let requested_control_bytes = Cell::new(0_u64);
-                let result = share_dependency_snapshot_with(bytes, |control_bytes| {
-                    requested_control_bytes.set(control_bytes);
-                    Err(ScopeAbortCause::Allocation {
-                        resource: "injected-dependency-snapshot-sharing",
-                    })
-                });
+                let result = share_dependency_snapshot_with(
+                    AssetSnapshot::Metered(bytes),
+                    |control_bytes| {
+                        requested_control_bytes.set(control_bytes);
+                        Err(ScopeAbortCause::Allocation {
+                            resource: "injected-dependency-snapshot-sharing",
+                        })
+                    },
+                );
 
                 assert!(matches!(
                     result,
@@ -4292,8 +4295,9 @@ mod tests {
                                         )
                                         .unwrap()
                                 );
-                                let bytes = scope.open_and_read_dependency(io, &identity).unwrap();
-                                assert_eq!(&*bytes, payload.as_slice());
+                                let bytes =
+                                    scope.open_and_acquire_dependency(io, &identity).unwrap();
+                                assert_eq!(bytes.bytes(), payload.as_slice());
                                 let scratch = scope
                                     .store
                                     .dimension_state(ImportDimension::ScratchBytes)
@@ -4349,18 +4353,18 @@ mod tests {
                                     .store
                                     .dimension_state(ImportDimension::WorkUnits)
                                     .unwrap();
-                                // Admit the two cache probes, real open bound and payload/EOF reads;
+                                // Admit the two cache probes, real open bound and shared retention;
                                 // the next cache completion probe must still be refused.
                                 let open_work = io
                                     .open_work_bound(authorized.identity().path())
                                     .unwrap()
                                     .get();
-                                let read_work = if available && !acquisition_denied {
-                                    2
+                                let acquisition_work = if available && !acquisition_denied {
+                                    1
                                 } else {
                                     0
                                 };
-                                let limit = before.consumed() + 2 + open_work + read_work;
+                                let limit = before.consumed() + 2 + open_work + acquisition_work;
                                 scope
                                     .store
                                     .tighten_dimension_policy(
@@ -4476,15 +4480,38 @@ mod tests {
     }
 
     #[test]
-    fn shared_primary_retains_original_backing_without_a_payload_reservation() {
-        for payload in [b"shared payload".as_slice(), b"".as_slice()] {
-            with_store_root_body(
-                ResourceLimits::default(),
-                ImportOperationControl::default(),
-                |host| {
+    fn shared_assets_retain_original_backing_without_a_payload_reservation() {
+        for (dimension, phase) in [
+            (
+                ImportDimension::PrimaryBytes,
+                ImportProgressPhase::AcquirePrimary,
+            ),
+            (
+                ImportDimension::DependencyBytes,
+                ImportProgressPhase::AcquireDependency,
+            ),
+        ] {
+            for payload in [b"shared payload".as_slice(), b"".as_slice()] {
+                let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let observed = Arc::clone(&events);
+                let control = ImportOperationControl::default().with_progress_observer(
+                    move |event: baozi_operation::ProgressEvent<
+                        ImportProgressPhase,
+                        ImportProgressUnit,
+                    >| {
+                        if event.phase() == phase {
+                            observed
+                                .lock()
+                                .unwrap()
+                                .push((event.completed(), event.total()));
+                        }
+                        baozi_operation::ProgressDecision::Continue
+                    },
+                );
+                with_store_root_body(ResourceLimits::default(), control, |host| {
                     let baseline = current_live_bytes(host);
                     host.tighten_dimension_policy(
-                        ImportDimension::PrimaryBytes,
+                        dimension,
                         DimensionPolicy::reservable_bytes(u64::MAX, u64::MAX, 0),
                     )
                     .unwrap();
@@ -4496,18 +4523,21 @@ mod tests {
                     )
                     .unwrap();
                     let work_before = host.dimension_state(ImportDimension::WorkUnits).unwrap();
-                    let snapshot =
-                        acquire_primary_snapshot(host, OpenedAssetOwner::new(opened), 1024, 1024)
-                            .unwrap_or_else(|cause| {
-                                panic!("shared input needs no payload capacity: {cause:?}")
-                            });
+                    let snapshot = acquire_asset_snapshot(
+                        host,
+                        OpenedAssetOwner::new(opened),
+                        phase,
+                        dimension,
+                        1024,
+                        1024,
+                    )
+                    .unwrap_or_else(|cause| {
+                        panic!("shared input needs no payload capacity: {cause:?}")
+                    });
                     assert!(std::ptr::eq(snapshot.bytes(), bytes.as_ref()));
                     assert_eq!(Arc::strong_count(&bytes), 2);
                     assert_eq!(current_live_bytes(host), baseline);
-                    for dimension in [
-                        ImportDimension::PrimaryBytes,
-                        ImportDimension::TotalAssetBytes,
-                    ] {
+                    for dimension in [dimension, ImportDimension::TotalAssetBytes] {
                         let state = host.dimension_state(dimension).unwrap();
                         assert_eq!(state.attempted(), payload.len() as u64);
                         assert_eq!(state.consumed(), payload.len() as u64);
@@ -4516,53 +4546,144 @@ mod tests {
                     let work = host.dimension_state(ImportDimension::WorkUnits).unwrap();
                     assert_eq!(work.attempted() - work_before.attempted(), 1);
                     assert_eq!(work.consumed() - work_before.consumed(), 1);
+                    let total = if dimension == ImportDimension::PrimaryBytes {
+                        Some(payload.len() as u64)
+                    } else {
+                        None
+                    };
+                    assert_eq!(*events.lock().unwrap(), [(payload.len() as u64, total)]);
                     drop(snapshot);
                     assert_eq!(Arc::strong_count(&bytes), 1);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn shared_asset_work_denial_precedes_retention_and_byte_completion() {
+        for (dimension, phase) in [
+            (
+                ImportDimension::PrimaryBytes,
+                ImportProgressPhase::AcquirePrimary,
+            ),
+            (
+                ImportDimension::DependencyBytes,
+                ImportProgressPhase::AcquireDependency,
+            ),
+        ] {
+            with_store_root_body(
+                ResourceLimits::default(),
+                ImportOperationControl::default(),
+                |host| {
+                    let baseline = current_live_bytes(host);
+                    let bytes: Arc<[u8]> = Arc::from(b"payload".as_slice());
+                    let opened = OpenedAsset::from_shared_bytes(
+                        AuthorityDomain::new(),
+                        AssetPath::new("denied-shared.bin").unwrap(),
+                        Arc::clone(&bytes),
+                    )
+                    .unwrap();
+                    let before = host.dimension_state(ImportDimension::WorkUnits).unwrap();
+                    host.tighten_dimension_policy(
+                        ImportDimension::WorkUnits,
+                        DimensionPolicy::counter(before.attempted(), before.consumed()),
+                    )
+                    .unwrap();
+                    let cause = match acquire_asset_snapshot(
+                        host,
+                        OpenedAssetOwner::new(opened),
+                        phase,
+                        dimension,
+                        1024,
+                        1024,
+                    ) {
+                        Err(cause) => cause,
+                        Ok(_) => panic!("retention must admit its actual action"),
+                    };
+                    assert!(matches!(
+                        cause,
+                        ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                            dimension: ImportDimension::WorkUnits,
+                            ..
+                        })
+                    ));
+                    let state = host.dimension_state(dimension).unwrap();
+                    assert_eq!(state.attempted(), bytes.len() as u64);
+                    assert_eq!(state.consumed(), 0);
+                    assert_eq!(Arc::strong_count(&bytes), 1);
+                    assert_eq!(current_live_bytes(host), baseline);
                 },
             );
         }
     }
 
     #[test]
-    fn shared_primary_work_denial_precedes_retention_and_byte_completion() {
-        with_store_root_body(
-            ResourceLimits::default(),
-            ImportOperationControl::default(),
-            |host| {
+    fn shared_dependency_completion_refusal_keeps_real_work_and_releases_the_owner() {
+        for panics in [false, true] {
+            let control = ImportOperationControl::default().with_progress_observer(
+                move |event: baozi_operation::ProgressEvent<
+                    ImportProgressPhase,
+                    ImportProgressUnit,
+                >| {
+                    if event.phase() == ImportProgressPhase::AcquireDependency {
+                        assert_eq!(event.completed(), b"payload".len() as u64);
+                        assert_eq!(event.total(), None);
+                        if panics {
+                            panic!("injected shared dependency completion panic");
+                        }
+                        return baozi_operation::ProgressDecision::Cancel;
+                    }
+                    baozi_operation::ProgressDecision::Continue
+                },
+            );
+            with_store_root_body(ResourceLimits::default(), control, |host| {
                 let baseline = current_live_bytes(host);
                 let bytes: Arc<[u8]> = Arc::from(b"payload".as_slice());
                 let opened = OpenedAsset::from_shared_bytes(
                     AuthorityDomain::new(),
-                    AssetPath::new("denied-shared.bin").unwrap(),
+                    AssetPath::new("refused-shared.bin").unwrap(),
                     Arc::clone(&bytes),
                 )
                 .unwrap();
                 let before = host.dimension_state(ImportDimension::WorkUnits).unwrap();
-                host.tighten_dimension_policy(
-                    ImportDimension::WorkUnits,
-                    DimensionPolicy::counter(before.attempted(), before.consumed()),
-                )
-                .unwrap();
-                let cause =
-                    match acquire_primary_snapshot(host, OpenedAssetOwner::new(opened), 1024, 1024)
-                    {
-                        Err(cause) => cause,
-                        Ok(_) => panic!("retention must admit its actual action"),
-                    };
-                assert!(matches!(
-                    cause,
-                    ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
-                        dimension: ImportDimension::WorkUnits,
-                        ..
-                    })
-                ));
-                let primary = host.dimension_state(ImportDimension::PrimaryBytes).unwrap();
-                assert_eq!(primary.attempted(), bytes.len() as u64);
-                assert_eq!(primary.consumed(), 0);
+                let cause = match acquire_asset_snapshot(
+                    host,
+                    OpenedAssetOwner::new(opened),
+                    ImportProgressPhase::AcquireDependency,
+                    ImportDimension::DependencyBytes,
+                    1024,
+                    1024,
+                ) {
+                    Err(cause) => cause,
+                    Ok(_) => panic!("completion refusal must not publish a snapshot"),
+                };
+                if panics {
+                    assert!(matches!(
+                        cause,
+                        ScopeAbortCause::Control(ControlCause::ObserverPanicked)
+                    ));
+                } else {
+                    assert!(matches!(
+                        cause,
+                        ScopeAbortCause::Control(ControlCause::Cancelled { .. })
+                    ));
+                }
+                for dimension in [
+                    ImportDimension::DependencyBytes,
+                    ImportDimension::TotalAssetBytes,
+                ] {
+                    let state = host.dimension_state(dimension).unwrap();
+                    assert_eq!(state.attempted(), bytes.len() as u64);
+                    assert_eq!(state.consumed(), bytes.len() as u64);
+                    assert_eq!(state.live_bytes(), 0);
+                }
+                let work = host.dimension_state(ImportDimension::WorkUnits).unwrap();
+                assert_eq!(work.attempted() - before.attempted(), 1);
+                assert_eq!(work.consumed() - before.consumed(), 1);
                 assert_eq!(Arc::strong_count(&bytes), 1);
                 assert_eq!(current_live_bytes(host), baseline);
-            },
-        );
+            });
+        }
     }
 
     #[test]

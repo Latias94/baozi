@@ -1,7 +1,7 @@
+use crate::asset_open::AssetSnapshot;
 use crate::diagnostic::DiagnosticSource;
 use crate::error::{CauseOwner, ScopeAbortCause};
 use crate::ledger::ImportDimension;
-use crate::metered_storage::AccountedVec;
 use crate::store::{ImportRootExecution, ImportStoreReservation};
 use baozi_io::__semantic_identity::{
     RegisteredAssetResolution, RegisteredResolverProfile, StableResourceIdentitySchema,
@@ -678,7 +678,7 @@ impl<'scope> DependencySnapshot<'scope> {
 }
 
 pub(crate) struct SharedDependencySnapshot {
-    bytes: AccountedVec<u8>,
+    bytes: AssetSnapshot,
     _sharing_reservation: ImportStoreReservation,
 }
 
@@ -689,10 +689,7 @@ pub(crate) fn shared_dependency_snapshot_allocation_bytes() -> Option<usize> {
 }
 
 impl SharedDependencySnapshot {
-    pub(crate) fn new(
-        bytes: AccountedVec<u8>,
-        sharing_reservation: ImportStoreReservation,
-    ) -> Self {
+    pub(crate) fn new(bytes: AssetSnapshot, sharing_reservation: ImportStoreReservation) -> Self {
         Self {
             bytes,
             _sharing_reservation: sharing_reservation,
@@ -700,7 +697,7 @@ impl SharedDependencySnapshot {
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.bytes
+        self.bytes.bytes()
     }
 }
 
@@ -1651,6 +1648,7 @@ mod tests {
     use super::*;
     use crate::ledger::{ImportDimension, ImportOperationControl};
     use crate::limits::ResourceLimits;
+    use crate::metered_storage::AccountedVec;
     use crate::store::{ImportStoreSessionOwner, try_import_store_plan};
     use baozi_io::{
         AssetOpenError, AssetOpenStage, AssetReadContractViolation, AssetReadError, MemoryAssetIo,
@@ -1780,7 +1778,7 @@ mod tests {
         }
         // An available origin must survive every subsequent candidate failure unchanged.
         let snapshot = Arc::new(SharedDependencySnapshot::new(
-            AccountedVec::new(),
+            AssetSnapshot::Metered(AccountedVec::new()),
             reserve_scratch(
                 exec,
                 shared_dependency_snapshot_allocation_bytes().unwrap() as u64,
@@ -1845,7 +1843,7 @@ mod tests {
                             });
                             let mut available_snapshot = (operation == "available").then(|| {
                                 Arc::new(SharedDependencySnapshot::new(
-                                    AccountedVec::new(),
+                                    AssetSnapshot::Metered(AccountedVec::new()),
                                     reserve_scratch(
                                         exec,
                                         shared_dependency_snapshot_allocation_bytes().unwrap()
@@ -2579,7 +2577,7 @@ mod tests {
                     .unwrap()
             );
             let bytes = Arc::new(SharedDependencySnapshot::new(
-                AccountedVec::new(),
+                AssetSnapshot::Metered(AccountedVec::new()),
                 reserve_scratch(exec, 1),
             ));
             assert_eq!(
@@ -2694,7 +2692,7 @@ mod tests {
                     .unwrap()
             );
             let bytes = Arc::new(SharedDependencySnapshot::new(
-                AccountedVec::new(),
+                AssetSnapshot::Metered(AccountedVec::new()),
                 reserve_scratch(exec, 1),
             ));
             let origin_node = cache

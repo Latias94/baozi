@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU64;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -23,18 +23,21 @@ use baozi_import::authoring::{
     SpatialAuthoringBatch, StaticSceneBuilder,
 };
 use baozi_import::{
-    CauseOwner, CompiledOptions, DependencyRequirement, DependencyRoleId, DetectionOutcome,
-    DetectionResult, DetectionScope, Format, FormatDescriptor, FormatEncoding, ImportCause,
-    ImportConfigOverlay, ImportOperationControl, ImportReport, ImportRequest, ImportRequestLayer,
+    CauseOwner, CompiledOptions, DependencyCacheDisposition, DependencyRequirement,
+    DependencyRoleId, DetectionOutcome, DetectionResult, DetectionScope, Format, FormatDescriptor,
+    FormatEncoding, ImportCause, ImportConfigOverlay, ImportDimension, ImportOperationControl,
+    ImportProgressPhase, ImportProgressUnit, ImportReport, ImportRequest, ImportRequestLayer,
     ImportResult, NoFormatOptions, OptionCompileError, OptionCompileLimits, ParseContext,
     ParseResult, ReadConfidence, ReadHint, RegistryBuildLimits, RegistryBuildScope,
     RegistryBuilder, ResourceLimitsOverlay, ScopeAbortCause,
 };
 use baozi_io::{
     AssetIo, AssetOpenError, AssetOpenWorkError, AssetPath, AuthorityDomain,
-    ImmutableMemoryAssetIo, OpenedAsset,
+    ImmutableMemoryAssetIo, MemoryAssetIo, OpenedAsset,
 };
-use baozi_operation::{CancellationToken, ControlCause, CounterClass, LedgerCause};
+use baozi_operation::{
+    CancellationToken, ControlCause, CounterClass, LedgerCause, ProgressDecision, ProgressEvent,
+};
 
 const FORMAT: &str = "dev.baozi.test.acquired-resources";
 const PRIMARY: &str = "models/asset.resources";
@@ -43,6 +46,7 @@ const TEXTURE: &str = "models/textures/color.bin";
 const PRIMARY_BYTES: &[u8] = b"materials/library.side";
 const MATERIAL_BYTES: &[u8] = b"../textures/color.bin";
 const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nowned-encoded-payload";
+const REPLACEMENT_IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nreplacement-encoded-payload";
 const IMAGE_DIGEST: [u8; 32] = [
     0x93, 0x9b, 0x02, 0x83, 0xb9, 0x85, 0x1b, 0x83, 0xb0, 0xb3, 0xd8, 0x0f, 0x13, 0x28, 0x6c, 0x56,
     0xea, 0xee, 0x9e, 0xb6, 0xfe, 0x9c, 0x19, 0xef, 0xbc, 0x87, 0x04, 0xe9, 0x5a, 0xd6, 0xb5, 0x31,
@@ -65,13 +69,39 @@ enum Mode {
 #[derive(Default)]
 struct Observation {
     opens: Mutex<Vec<String>>,
+    backings: Mutex<Vec<(String, usize, Weak<[u8]>)>>,
+    dependency_progress: Mutex<Vec<(u64, Option<u64>)>>,
     io_drops: AtomicUsize,
     format_drops: AtomicUsize,
     submitted: AtomicUsize,
 }
 
+impl Observation {
+    fn record_backing(&self, path: &AssetPath, bytes: &Arc<[u8]>) {
+        self.backings.lock().unwrap().push((
+            path.to_string(),
+            bytes.as_ptr() as usize,
+            Arc::downgrade(bytes),
+        ));
+    }
+
+    fn assert_backing(&self, path: &AssetPath, bytes: &[u8]) {
+        let backings = self.backings.lock().unwrap();
+        let (_, address, backing) = backings
+            .iter()
+            .find(|(candidate, _, _)| candidate == path.as_str())
+            .expect("the fixture records the original provider Arc");
+        let backing = backing
+            .upgrade()
+            .expect("the acquired owner retains its Arc");
+        assert_eq!(bytes, backing.as_ref());
+        assert_eq!(bytes.as_ptr() as usize, *address);
+        assert!(std::ptr::eq(bytes, backing.as_ref()));
+    }
+}
+
 struct LoggedIo {
-    inner: ImmutableMemoryAssetIo,
+    inner: Arc<dyn AssetIo>,
     observation: Arc<Observation>,
 }
 
@@ -107,6 +137,7 @@ struct ResourceImporter {
     mode: Mode,
     observation: Arc<Observation>,
     cancellation: CancellationToken,
+    replacement_io: Option<Arc<MemoryAssetIo>>,
 }
 
 impl Drop for ResourceImporter {
@@ -154,16 +185,36 @@ impl Format for ResourceImporter {
     }
 
     fn parse(&self, _: &Self::Options, context: &mut ParseContext<'_, '_>) -> ParseResult<()> {
+        self.observation
+            .assert_backing(context.source(), context.primary_bytes());
         let reference = std::str::from_utf8(context.primary_bytes()).unwrap();
         let primary_origin = context.root_origin();
         let material = context.dependency(&primary_origin, &role("material.library"), reference)?;
         let material = context.into_available_dependency(material)?;
         assert_eq!(
+            material.cache_disposition(),
+            DependencyCacheDisposition::Fresh
+        );
+        self.observation
+            .assert_backing(material.identity().path(), material.bytes());
+        assert_eq!(
             context.resource(&material)?,
             ResourceIdentityLocalId::new(1)
         );
+        if let Some(io) = &self.replacement_io {
+            io.try_insert(
+                material.identity().path().clone(),
+                Arc::<[u8]>::from(MATERIAL_BYTES),
+            )
+            .unwrap();
+        }
         let repeated = context.dependency(&primary_origin, &role("material.library"), reference)?;
         let repeated = context.into_available_dependency(repeated)?;
+        assert_eq!(
+            repeated.cache_disposition(),
+            DependencyCacheDisposition::Reused
+        );
+        assert!(std::ptr::eq(material.bytes(), repeated.bytes()));
         assert_eq!(
             context.resource(&repeated)?,
             ResourceIdentityLocalId::new(1)
@@ -180,13 +231,32 @@ impl Format for ResourceImporter {
             let texture =
                 context.dependency(&material.origin(), &role("texture.image"), reference)?;
             let texture = context.into_available_dependency(texture)?;
+            assert_eq!(
+                texture.cache_disposition(),
+                DependencyCacheDisposition::Fresh
+            );
+            self.observation
+                .assert_backing(texture.identity().path(), texture.bytes());
             let id = context.resource(&texture)?;
             assert_eq!(id, ResourceIdentityLocalId::new(index as u32 + 2));
+            if let Some(io) = &self.replacement_io {
+                io.try_insert(
+                    texture.identity().path().clone(),
+                    Arc::<[u8]>::from(REPLACEMENT_IMAGE),
+                )
+                .unwrap();
+            }
             let repeated =
                 context.dependency(&material.origin(), &role("texture.image"), reference)?;
             let repeated = context.into_available_dependency(repeated)?;
+            assert_eq!(
+                repeated.cache_disposition(),
+                DependencyCacheDisposition::Reused
+            );
+            assert!(std::ptr::eq(texture.bytes(), repeated.bytes()));
             assert_eq!(context.resource(&repeated)?, id);
-            assert_eq!(texture.bytes(), IMAGE);
+            self.observation
+                .assert_backing(repeated.identity().path(), repeated.bytes());
             if self.mode == Mode::RepeatedRegistration {
                 for _ in 0..32 {
                     assert_eq!(context.resource(&texture)?, id);
@@ -309,7 +379,6 @@ fn run_with_limits(
     limits: ResourceLimitsOverlay,
 ) -> (ImportResult<ImportReport>, Arc<Observation>) {
     let observation = Arc::new(Observation::default());
-    let cancellation = CancellationToken::new();
     let material: Arc<[u8]> = if mode == Mode::InvalidIdentities {
         format!(
             "../textures/image#name.bin\n../textures/{}.bin",
@@ -327,11 +396,12 @@ fn run_with_limits(
         ),
         (AssetPath::new(MATERIAL).unwrap(), Arc::clone(&material)),
     ];
+    let image: Arc<[u8]> = Arc::from(IMAGE);
     for reference in std::str::from_utf8(&material).unwrap().lines() {
         let local = reference.strip_prefix("../textures/").unwrap();
         entries.push((
             AssetPath::new(format!("models/textures/{local}")).unwrap(),
-            Arc::from(IMAGE),
+            Arc::clone(&image),
         ));
         // Resolving against the primary document would select this valid but wrong payload.
         entries.push((
@@ -339,16 +409,37 @@ fn run_with_limits(
             Arc::from(b"decoy".as_slice()),
         ));
     }
+    for (path, bytes) in &entries {
+        observation.record_backing(path, bytes);
+    }
+    drop(material);
+    drop(image);
     let io = LoggedIo {
-        inner: ImmutableMemoryAssetIo::try_from_entries(entries).unwrap(),
+        inner: Arc::new(ImmutableMemoryAssetIo::try_from_entries(entries).unwrap()),
         observation: Arc::clone(&observation),
     };
+    let result = read_resources(&io, mode, limits, None);
+    drop(io);
+    assert_eq!(observation.io_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(observation.format_drops.load(Ordering::SeqCst), 1);
+    (result, observation)
+}
+
+fn read_resources(
+    io: &LoggedIo,
+    mode: Mode,
+    limits: ResourceLimitsOverlay,
+    replacement_io: Option<Arc<MemoryAssetIo>>,
+) -> ImportResult<ImportReport> {
+    let observation = &io.observation;
+    let cancellation = CancellationToken::new();
     let mut builder = RegistryBuilder::new();
     builder
         .register(ResourceImporter {
             mode,
-            observation: Arc::clone(&observation),
+            observation: Arc::clone(observation),
             cancellation: cancellation.clone(),
+            replacement_io,
         })
         .unwrap();
     let registry = builder.freeze(RegistryBuildLimits::default()).unwrap();
@@ -359,17 +450,29 @@ fn run_with_limits(
     let plan = registry
         .plan(&request, OptionCompileLimits::default())
         .unwrap();
+    let progress = Arc::clone(observation);
     let result = plan.read_asset(
-        &io,
+        io,
         AssetPath::new(PRIMARY).unwrap(),
-        ImportOperationControl::default().with_cancellation(cancellation),
+        ImportOperationControl::default()
+            .with_cancellation(cancellation)
+            .with_progress_observer(
+                move |event: ProgressEvent<ImportProgressPhase, ImportProgressUnit>| {
+                    if event.phase() == ImportProgressPhase::AcquireDependency {
+                        assert_eq!(event.unit(), ImportProgressUnit::Bytes);
+                        progress
+                            .dependency_progress
+                            .lock()
+                            .unwrap()
+                            .push((event.completed(), event.total()));
+                    }
+                    ProgressDecision::Continue
+                },
+            ),
     );
     drop(plan);
     drop(registry);
-    drop(io);
-    assert_eq!(observation.io_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(observation.format_drops.load(Ordering::SeqCst), 1);
-    (result, observation)
+    result
 }
 
 #[test]
@@ -379,6 +482,22 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
     assert_eq!(
         *observation.opens.lock().unwrap(),
         [PRIMARY, MATERIAL, TEXTURE]
+    );
+    assert_eq!(
+        *observation.dependency_progress.lock().unwrap(),
+        [
+            (MATERIAL_BYTES.len() as u64, None),
+            ((MATERIAL_BYTES.len() + IMAGE.len()) as u64, None),
+        ]
+    );
+    assert!(
+        observation
+            .backings
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, _, bytes)| bytes.upgrade().is_none()),
+        "Scene and evidence must not retain any provider input Arc"
     );
     let observed = report.resources();
     assert_eq!(observed.acquired().len(), 3);
@@ -423,6 +542,12 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
             image.encoded_bytes(),
             if index == 0 { PRIMARY_BYTES } else { IMAGE }
         );
+        let backings = observation.backings.lock().unwrap();
+        let (_, input_address, _) = backings
+            .iter()
+            .find(|(path, _, _)| path == if index == 0 { PRIMARY } else { TEXTURE })
+            .unwrap();
+        assert_ne!(image.encoded_bytes().as_ptr() as usize, *input_address);
         assert!(
             report
                 .scene()
@@ -439,9 +564,123 @@ fn nested_acquired_images_keep_real_origins_cached_bytes_and_owned_lifetimes() {
     }
     let (scene, evidence) = report.into_parts();
     drop(evidence);
+    drop(observation);
     let bytes = scene.images().nth(1).unwrap().encoded_bytes().to_vec();
     drop(scene);
     assert_eq!(bytes, IMAGE);
+}
+
+#[test]
+fn nested_shared_cache_survives_provider_replacement_and_scenes_own_their_bytes() {
+    let memory = Arc::new(MemoryAssetIo::new());
+    let first_observation = Arc::new(Observation::default());
+    for (path, bytes) in [
+        (PRIMARY, PRIMARY_BYTES),
+        (MATERIAL, MATERIAL_BYTES),
+        (TEXTURE, IMAGE),
+    ] {
+        let path = AssetPath::new(path).unwrap();
+        let bytes: Arc<[u8]> = Arc::from(bytes);
+        first_observation.record_backing(&path, &bytes);
+        memory.try_insert(path, bytes).unwrap();
+    }
+    let first_io = LoggedIo {
+        inner: memory.clone(),
+        observation: Arc::clone(&first_observation),
+    };
+    let first = read_resources(
+        &first_io,
+        Mode::Default,
+        ResourceLimitsOverlay::default(),
+        Some(Arc::clone(&memory)),
+    )
+    .unwrap();
+    drop(first_io);
+
+    let second_observation = Arc::new(Observation::default());
+    for path in [PRIMARY, MATERIAL, TEXTURE] {
+        let path = AssetPath::new(path).unwrap();
+        let opened = memory.open(&path).unwrap();
+        let bytes = opened.shared_bytes().unwrap();
+        second_observation.record_backing(&path, bytes);
+        if path.as_str() != PRIMARY {
+            let backings = first_observation.backings.lock().unwrap();
+            let (_, original_address, original) = backings
+                .iter()
+                .find(|(candidate, _, _)| candidate == path.as_str())
+                .unwrap();
+            assert_ne!(bytes.as_ptr() as usize, *original_address);
+            assert!(original.upgrade().is_none());
+        }
+    }
+    let second_io = LoggedIo {
+        inner: memory.clone(),
+        observation: Arc::clone(&second_observation),
+    };
+    let second = read_resources(
+        &second_io,
+        Mode::Default,
+        ResourceLimitsOverlay::default(),
+        None,
+    )
+    .unwrap();
+    drop(second_io);
+    drop(memory);
+
+    for observation in [&first_observation, &second_observation] {
+        assert_eq!(
+            *observation.opens.lock().unwrap(),
+            [PRIMARY, MATERIAL, TEXTURE]
+        );
+        assert_eq!(observation.io_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(observation.format_drops.load(Ordering::SeqCst), 1);
+        assert!(
+            observation
+                .backings
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|(_, _, bytes)| bytes.upgrade().is_none())
+        );
+    }
+    let limits = SceneSnapshotLimits::try_new(64 * 1024, 256, 100_000).unwrap();
+    let first_snapshot = first.scene().capture_snapshot(limits).unwrap();
+    let second_snapshot = second.scene().capture_snapshot(limits).unwrap();
+    assert_ne!(first_snapshot.digest(), second_snapshot.digest());
+    let (first_scene, first_evidence) = first.into_parts();
+    let (second_scene, second_evidence) = second.into_parts();
+    drop(first_evidence);
+    drop(second_evidence);
+    for (scene, expected, snapshot, observation) in [
+        (&first_scene, IMAGE, &first_snapshot, &first_observation),
+        (
+            &second_scene,
+            REPLACEMENT_IMAGE,
+            &second_snapshot,
+            &second_observation,
+        ),
+    ] {
+        assert_eq!(scene.profile_resource_count(), 3);
+        let image = scene.images().nth(1).unwrap();
+        assert_eq!(image.encoded_bytes(), expected);
+        let backings = observation.backings.lock().unwrap();
+        let (_, input_address, _) = backings
+            .iter()
+            .find(|(path, _, _)| path == TEXTURE)
+            .unwrap();
+        assert_ne!(image.encoded_bytes().as_ptr() as usize, *input_address);
+        assert_eq!(
+            scene.capture_snapshot(limits).unwrap().digest(),
+            snapshot.digest()
+        );
+    }
+    drop(first_observation);
+    drop(second_observation);
+    assert_eq!(first_scene.images().nth(1).unwrap().encoded_bytes(), IMAGE);
+    assert_eq!(
+        second_scene.images().nth(1).unwrap().encoded_bytes(),
+        REPLACEMENT_IMAGE
+    );
 }
 
 #[test]
@@ -517,6 +756,71 @@ fn simultaneous_nested_reports_keep_endpoints_after_scene_drop() {
     assert_eq!(authored.spelling(), Some("../textures/color.bin"));
     assert_eq!(a_evidence.source().as_str(), PRIMARY);
     assert_eq!(texture.byte_length(), IMAGE.len() as u64);
+}
+
+#[test]
+fn shared_dependencies_enforce_local_and_total_bytes_with_cached_references() {
+    let total = (PRIMARY_BYTES.len() + MATERIAL_BYTES.len() + IMAGE.len()) as u64;
+    let mut limits = ResourceLimitsOverlay::default();
+    limits.max_dependency_asset_bytes = Some(IMAGE.len() as u64);
+    limits.max_total_asset_bytes = Some(total);
+    limits.max_dependency_acquisition_work = Some(2);
+    let (exact, _) = run_with_limits(Mode::Default, limits.clone());
+    assert_eq!(
+        exact
+            .unwrap()
+            .scene()
+            .images()
+            .nth(1)
+            .unwrap()
+            .encoded_bytes(),
+        IMAGE
+    );
+
+    for local in [true, false] {
+        let mut denied_limits = limits.clone();
+        let limit = if local {
+            IMAGE.len() as u64 - 1
+        } else {
+            total - 1
+        };
+        if local {
+            denied_limits.max_dependency_asset_bytes = Some(limit);
+        } else {
+            denied_limits.max_total_asset_bytes = Some(limit);
+        }
+        let (failure, observation) = run_with_limits(Mode::Default, denied_limits);
+        let failure = failure.unwrap_err().into_operation_failure().unwrap();
+        match failure.cause() {
+            ImportCause::Scope(abort) if local => assert!(matches!(
+                abort.cause(),
+                ScopeAbortCause::ResourceLimit {
+                    resource: "asset-bytes",
+                    limit: actual,
+                }
+                    if *actual == limit
+            )),
+            ImportCause::Scope(abort) => assert!(matches!(
+                abort.cause(),
+                ScopeAbortCause::Ledger(LedgerCause::LimitExceeded {
+                    class: CounterClass::Attempted,
+                    dimension: ImportDimension::TotalAssetBytes,
+                    value,
+                    limit: actual,
+                }) if *value == total && *actual == limit
+            )),
+            cause => panic!("shared dependency byte refusal must preserve its cause: {cause:?}"),
+        }
+        assert_eq!(
+            *observation.opens.lock().unwrap(),
+            [PRIMARY, MATERIAL, TEXTURE]
+        );
+        assert_eq!(
+            *observation.dependency_progress.lock().unwrap(),
+            [(MATERIAL_BYTES.len() as u64, None)]
+        );
+        assert_eq!(observation.submitted.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[test]
@@ -623,6 +927,16 @@ fn automatic_resource_labels_are_generated_dense_ordinals() {
     let (report, observation) = run(Mode::InvalidIdentities);
     let report = report.unwrap();
     assert_eq!(observation.opens.lock().unwrap().len(), 4);
+    let image_addresses: Vec<_> = observation
+        .backings
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _, _)| path.starts_with("models/textures/"))
+        .map(|(_, address, _)| *address)
+        .collect();
+    assert_eq!(image_addresses.len(), 2);
+    assert_eq!(image_addresses[0], image_addresses[1]);
     for (index, resource) in report.scene().profile_resources().enumerate().skip(2) {
         assert_eq!(resource.identity(), format!("session/resource/{index}"));
         assert_eq!(

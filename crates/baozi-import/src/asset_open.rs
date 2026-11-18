@@ -1,4 +1,4 @@
-//! Work admission shared by primary and dependency acquisition.
+//! Input ownership and work admission shared by primary and dependency acquisition.
 
 #![allow(
     clippy::result_large_err,
@@ -6,13 +6,29 @@
 )]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use baozi_io::{AssetIo, AssetOpenWorkError, AssetPath, OpenedAsset};
 
 use crate::error::{ScopeAbortCause, TrustedExtensionBoundary};
 use crate::format::discard_untrusted_panic_payload;
 use crate::ledger::ImportDimension;
+use crate::metered_storage::AccountedVec;
 use crate::store::ImportRootExecution;
+
+pub(crate) enum AssetSnapshot {
+    Metered(AccountedVec<u8>),
+    Shared(Arc<[u8]>),
+}
+
+impl AssetSnapshot {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Metered(bytes) => bytes,
+            Self::Shared(bytes) => bytes,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum AssetOpenContext {

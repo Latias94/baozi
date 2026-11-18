@@ -24,7 +24,7 @@ use crate::request::ImportPlan;
 use crate::resource_graph::{PendingImportResources, ResourceGraph};
 use crate::scope::{
     FailureEvidenceStorage, ParseContext, ParseContextParts, ParseFailureKind,
-    acquire_primary_snapshot,
+    acquire_asset_snapshot,
 };
 use crate::source_scope::PendingSourceScopeRecord;
 use crate::store::ImportParserOutcome;
@@ -334,9 +334,11 @@ impl<'a, 'input, 'session> ImportSession<'a, 'input, 'session> {
         let snapshot = self
             .store
             .with_root_execution(|exec| {
-                acquire_primary_snapshot(
+                acquire_asset_snapshot(
                     exec,
                     opened,
+                    ImportProgressPhase::AcquirePrimary,
+                    ImportDimension::PrimaryBytes,
                     self.request.limits().max_primary_asset_bytes,
                     self.request.limits().max_total_asset_bytes,
                 )

@@ -1,22 +1,7 @@
+use crate::asset_open::AssetSnapshot;
 use crate::dependency::DependencyOriginIssuer;
 use crate::diagnostic::DiagnosticSource;
-use crate::metered_storage::AccountedVec;
 use baozi_io::{AssetIo, AssetPath, AuthorityDomain};
-use std::sync::Arc;
-
-pub(crate) enum PrimarySnapshot {
-    Metered(AccountedVec<u8>),
-    Shared(Arc<[u8]>),
-}
-
-impl PrimarySnapshot {
-    pub(crate) fn bytes(&self) -> &[u8] {
-        match self {
-            Self::Metered(bytes) => bytes,
-            Self::Shared(bytes) => bytes,
-        }
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(crate) enum PrimaryInput<'io, 'input> {
@@ -28,7 +13,7 @@ pub(crate) enum BoundPrimary<'io, 'input> {
     Asset {
         io: &'io dyn AssetIo,
         authority: AuthorityDomain,
-        snapshot: PrimarySnapshot,
+        snapshot: AssetSnapshot,
         backend_hard_limit: Option<u64>,
     },
     Borrowed(&'input [u8]),

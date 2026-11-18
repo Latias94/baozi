@@ -248,7 +248,7 @@ mod tests {
                         path_storage,
                     ),
                     Arc::new(SharedDependencySnapshot::new(
-                        AccountedVec::new(),
+                        AssetSnapshot::Metered(AccountedVec::new()),
                         snapshot_storage,
                     )),
                     DependencyCacheDisposition::Fresh,
