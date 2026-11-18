@@ -27,7 +27,7 @@ counts, diagnostics, loss and unrelated detector calls afterwards.
 Twenty retained fresh children follow three excluded children per count.
 The second round reverses the format-count order. All 230 children pass;
 unrelated detector calls remain zero, consumed work is 132 and live peak is
-3,513 bytes for every count. All agents, toolchains and other collectors have
+3,513 bytes for every count. All task-owned agents, toolchains and other collectors have
 ended before collection. The standalone release executable is
 `218337c17537bee25605f1216ef9091cb03587a6959ebb7d637042713756608b`, built
 with Rust 1.95/O3/ThinLTO/CGU1/System/unwind against the current

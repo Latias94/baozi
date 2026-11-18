@@ -34,7 +34,7 @@ Scene and checks the complete observed result afterwards.
 Each binary has twenty retained fresh children after three excluded children
 per case, in two reversed binary orders. All 368 children pass. Rust
 1.95/O3/ThinLTO/CGU1/System/unwind, caller bytes, source document, selected
-fields and clock are identical. All agents, builds and competing collectors
+fields and clock are identical. All task-owned agents, builds and competing collectors
 have ended before collection. The reference/candidate executable SHA-256 values
 are `b1ef576fd2db5a7b2154bbd24e4eccac58bba52daf4022d28b28c662d89bb8b4`
 and `ce4f5552109f16a17a9556c4d7c6c7493a0e97788eda8ce391531b3023a00fc4`.
@@ -67,7 +67,8 @@ spatial attachments, base-pose queries and complete snapshot traversal.
 Workspace and Assets formatting pass; both release callers pass all four
 public preflights. There is no new dependency or public signature change.
 
-The next integrated resource-observation/UV verification will cover shared
-strict checks, consumers, exact packages and the original110/RSS campaign.
-No new complete campaign is claimed for this local unit; its last qualified
-source remains `5fbdb5d1`. The parent goal remains active.
+The subsequent [integrated qualification](2026-11-19-library-depth-qualification.md)
+covers shared strict checks, consumers, exact packages and both original110
+rounds/five RSS cases under runtime `42f25f72`. Its remaining timing failures
+are explicit; the node-only measurements do not replace them. The parent
+goal remains active.

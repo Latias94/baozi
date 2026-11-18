@@ -86,7 +86,7 @@ each same-mode comparison, not a model of another library's IO.
 
 Each row retains twenty fresh children after three excluded children. Round
 one runs reference then candidate; round two reverses the binary order. All
-368 children pass exact geometry/image/owner/resource checks. No agent,
+368 children pass exact geometry/image/owner/resource checks. No task-owned agent,
 toolchain, profiler or other collector competes. The
 [sixteen-row export](2026-11-18-bounded-opaque-byte-copy-bundle.csv) records
 all absolute medians, inclusive-quartile IQRs, capacity and work ranges.

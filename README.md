@@ -88,6 +88,12 @@ limits. Run `cargo run --locked -p baozi --example import_host_bundle -- <bundle
 the three relative paths listed in the example. The application chooses filesystem authority and
 link policy; the importer receives immutable memory assets.
 
+When assembling a large asset bundle, collect `(AssetPath, Arc<[u8]>)` entries and pass them to
+`ImmutableMemoryAssetIo::try_from_entries`. It sorts the directory once, rejects duplicate paths
+and shares the original byte owners. `MemoryAssetIo::try_insert` supports live namespace updates;
+inserting a new path can move later directory entries, so repeated insertion is a poor fit for a
+large bundle assembled before its first read.
+
 The [controlled import example](crates/baozi/examples/import_control.rs) combines a host-owned
 `CancellationToken`, a deadline and a progress observer on an immutable import plan. Polling is
 cooperative and occurs independently of progress delivery. Current import progress covers input

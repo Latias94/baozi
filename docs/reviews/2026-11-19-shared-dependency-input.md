@@ -51,7 +51,7 @@ Both binaries use the identical caller, fields, payloads, Rust
 1.95/O3/ThinLTO/CGU1/System/unwind and twenty retained fresh children after
 three excluded children. Two rounds reverse the binary order. All 368
 children pass exact model, image, resource, open and destruction checks;
-all agents, toolchains and competing collectors have ended before collection.
+all task-owned agents, toolchains and competing collectors have ended before collection.
 The [sixteen-row export](2026-11-19-shared-dependency-input.csv) retains
 absolute times, IQRs, charged capacities and actual work ranges.
 
@@ -91,8 +91,9 @@ Existing real-reader, authorization, graph and first-cause tests pass unchanged
 apart from actual shared-acquisition work expectations. Both release binaries
 also pass six reader/immutable/mutable and 64-byte/4-MiB preflights.
 
-Integrated workspace, strict, consumers, exact archives and original110/RSS
-qualification are running as one campaign after the Node, UV and resource
-API changes. No complete new Assimp campaign or repair of the original small
-STL/OBJ first-use gap is claimed at this checkpoint. The parent goal remains
-active.
+The subsequent [integrated qualification](2026-11-19-library-depth-qualification.md)
+passes workspace 2,962/six skips, thirty docs, strict checks, consumers, fuzz,
+ten exact archives, both original110 model checks and all five RSS ratios.
+Twelve/eight original paths exceed 3x in the respective rounds, eight repeating.
+The small STL/OBJ first-use gap and parent goal remain active; the bundle
+results are not substituted for the complete campaign.

@@ -56,7 +56,7 @@ test's `primary().index()` call is retained; it now checks the actual first
 resource row instead of an obsolete numeric query.
 
 This correctness and API simplification has no isolated speedup or RSS claim.
-Combined strict, workspace/format/fuzz consumers and complete package/110/RSS
-qualification follow the pending shared-dependency input work. The previous
-complete campaign still belongs to `5fbdb5d1`; the parent timing goal remains
-active.
+The subsequent [integrated qualification](2026-11-19-library-depth-qualification.md)
+covers strict, workspace/format/fuzz consumers and complete packages/110/RSS
+after the shared-dependency input work. Its remaining timing failures stay
+explicit; the parent timing goal remains active.

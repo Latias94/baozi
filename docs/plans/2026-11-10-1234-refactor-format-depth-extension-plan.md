@@ -46,6 +46,53 @@ for Baozi's unpublished contracts. The user's separate, ongoing library review
 remains independently owned; its draft findings require reconciliation rather
 than automatic implementation.
 
+**Implemented library follow-up — 2026-11-19**
+
+The [opaque-byte correction](../reviews/2026-11-18-bounded-opaque-byte-copy.md)
+reuses the existing byte-weighted copy boundary for encoded images and metadata:
+the matched 4-MiB bundle changes from 22.2–22.8 ms to 0.68–0.73 ms with identical
+logical byte work and peaks. Commit `4a6b647e` passes workspace 2,957/six skips,
+29 docs, strict checks, consumers and fuzz. This is common payload storage,
+not a format parser or original110 first-use claim.
+
+The [direct node reader](../reviews/2026-11-19-direct-node-fields.md), commit
+`a2058815`, removes whole semantic-node projection from individual getters and
+reuses actual child/root slices. Its named 1,024-node traversal changes from
+17.022/16.570 to 1.634/1.671 us for transforms and 84.986/83.423 to 16.282/16.318 us
+for all node fields, with 749 Core tests/four skips and 368 successful children.
+The [application UV key](../reviews/2026-11-19-inline-single-uv-key.md), commit
+`ec7c1f68`, removes 1,024 transient allocations from 1,024 repeated single-UV map
+hits; all 25 affected packing tests pass. These are separate reader and
+application responsibilities.
+
+The [resource observation API](../reviews/2026-11-19-resource-observation-ownership.md),
+commit `53556d1a`, deletes detachable observation IDs after a real public
+cross-report misquery. Requests carry their actual owner and return borrowed
+resource rows. All 579 Import/facade tests and 18 Import docs pass, with no
+generation registry or compatibility alias. The subsequent
+[dependency backing cut](../reviews/2026-11-19-shared-dependency-input.md) shares
+the common primary/dependency byte owner: its matched 4-MiB immutable bundle
+changes from 662/680 to 412/441 us and charged live peak 8,416,078 to 4,221,646 bytes.
+All 497 Import tests and 368 comparison children pass. Final Scene bytes retain
+independent ownership. This is invocation capacity, not whole-process RSS.
+
+The [fixed-STL format-count experiment](../reviews/2026-11-19-format-selection-scale.md),
+commit `ff22062e`, does not separate 1-to-256 registrations from either endpoint
+IQR. Defer its unmeasured source treatment rather than attribute the original
+latency gap to scans alone. Assimp also scans extension candidates.
+
+The [integrated qualification](../reviews/2026-11-19-library-depth-qualification.md)
+now passes workspace 2,962/six skips, thirty docs, strict workspace/consumer
+checks, Assets 145/one skip, Scene ten, fuzz sixteen/binaries and formatting.
+Ten actual archives match 613 Rust members and ten READMEs; twelve feature
+configurations, independent-format eight and glTF eight/one ignore pass.
+The `1d245a26` ordinary executable passes all original110 model/precision
+oracles in both rounds: 57/58 faster, 67/66 within 1.2x, 12/8 above 3x with
+eight repeating. All five whole-child RSS cases pass 3x. The complete source
+is runtime `42f25f72` plus test-only alias `5ad4465a`; all 602 ordinary and
+1,069 qualification inputs match. No local gain is substituted for remaining
+original timing failures. U9 and the original goal remain active.
+
 **Subsequent v1 cleanup — actual primitive attribute domains, 2026-11-18**
 
 The [bounded model cleanup](../reviews/2026-11-18-primitive-attribute-domains.md)
@@ -61,7 +108,7 @@ pass. This cleanup has no latency claim or new complete110/RSS/archive campaign;
 the last complete numeric result remains the source-qualified record below.
 U9 and the original goal remain active.
 
-**Last complete qualification — opened shared primary, 2026-11-18**
+**Previous complete qualification — opened shared primary, 2026-11-18**
 
 The common opened-object capability now retains the actual immutable primary
 Arc for both memory providers and third parties. Reader/dependency acquisition
