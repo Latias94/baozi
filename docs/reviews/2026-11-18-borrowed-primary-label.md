@@ -78,3 +78,29 @@ allocates one work array and one storage array. Four Import rows and three
 PostProcess rows use storage only. Removing their corresponding work entries
 would still allocate both arrays and add role-specific indexing and tightening.
 Keep the current shape while investigating the larger edit execution cost.
+
+## Selected target lookup trial
+
+The trial carried the physical primitive row from the first
+generation-qualified lookup into the existing selection mapping. That
+removed two metered row lookups per target and preserved request-order
+dependency checks, canonical ordering and destination checks.
+
+The trial passes 745 Core tests, 359 PostProcess tests and two facade
+tests, with the existing six skips. Strict library Clippy, formatting
+and diff checks pass. Both reversed 32-path comparisons pass the original
+semantic and precision checks. No change reaches one microsecond and
+exceeds both IQRs in the same direction in both rounds.
+
+| Memory endpoint | Reference R1 / R2 (µs) | Trial R1 / R2 (µs) | Trial-run Assimp R1 / R2 (µs) |
+| --- | ---: | ---: | ---: |
+| OBJ1 Prepare | 27.7085 / 26.5000 | 28.5210 / 27.0000 | 4.9790 / 4.3955 |
+| OBJ16384 Prepare | 586.6880 / 568.8540 | 586.3750 / 575.2705 | 532.3750 / 541.3125 |
+| GLB32 Extract | 5.7920 / 5.7915 | 6.8125 / 6.5000 | 8.1875 / 7.6875 |
+
+GLB32 Extract rises by 1.0205 and 0.7085 µs in the two rounds. The
+trial's writable row handoff is withdrawn. All 1,069 qualification
+inputs and 602 ordinary build inputs match the retained runtime.
+Machine-local `selected-target-resolution-20261118-*` contains the
+patch, verification logs, binary identities, individual samples and
+all 64 paired rows.
