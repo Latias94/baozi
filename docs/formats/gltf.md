@@ -424,6 +424,11 @@ UV or color: no direction validation, color alpha padding or spatial interpretat
 from its spelling. Ordinary morph target semantics remain POSITION/NORMAL/TANGENT; this profile
 does not add custom, UV or color morph deltas.
 
+Explicit coordinate or unit conversion preserves these opaque custom values and their exact
+types, even for VEC3 fields. Only known spatial semantics receive numeric transforms. The joined
+public-facade space-conversion regression checks a real external-buffer glTF through reflection
+and unit scaling, including distinct custom names, signed-zero bits and unnormalized integer IDs.
+
 Optional min/max bounds are checked in the stored component domain after sparse replacement.
 Custom streams use the same checked base/stride, sparse index/value and implicit-zero accessors
 as built-in streams. Each selected custom accessor contributes its base, sparse selectors and

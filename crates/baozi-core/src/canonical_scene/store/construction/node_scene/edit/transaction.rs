@@ -128,9 +128,6 @@ fn map_geometry_space<D>(
             topology,
         }
         .into(),
-        GeometrySpacePlanError::CustomAttribute { attribute } => {
-            SceneSpaceConversionIssue::CustomAttribute { attribute }.into()
-        }
         GeometrySpacePlanError::Plan(error) => StoreRuntimeError::Plan(error).into(),
         GeometrySpacePlanError::Invariant => SceneEditRejection::construction_invariant(),
     }

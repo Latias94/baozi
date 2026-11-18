@@ -111,6 +111,11 @@ remain distinct across authoring, storage, snapshots, edits and reads. `CustomAt
 exposes `namespace()`, `local_name()` and `as_str()`; the former ambiguous `name()` and
 `from_name()` interfaces are removed before release.
 
+An opaque custom field does not block numeric coordinate or unit conversion. Its name and lane
+count do not grant spatial meaning: preserve the original scalar values and provenance, and apply
+only a required Corner permutation when topology winding changes. Explicit spatial semantics own
+their numeric transforms under ADR 0008.
+
 Promotion from an extension to a canonical typed field removes the duplicate extension on newly
 imported scenes in the same breaking change. Conversion tests prove the old source key maps to the
 new field without preserving two authorities.

@@ -3,11 +3,13 @@
 use baozi::postprocess::{
     GeometryFieldEffects, PostProcessCause, PostProcessControl, PostProcessOperation,
     PostProcessOutcome, PostProcessRunDisposition, PostProcessRunError, PrimitiveCorner,
-    PrimitiveFace, list_vertices, triangulate_primitive,
+    PrimitiveFace, SpaceConversionOptions, convert_scene_space, list_vertices,
+    triangulate_primitive,
 };
 use baozi::{
-    AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, ImportReport, Importer,
-    MaterialAssignment, PrimitiveRef, TopologyKind,
+    AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, Axis, FrontFaceWinding,
+    Handedness, ImportReport, Importer, MaterialAssignment, PrimitiveRef, TargetSpace,
+    TopologyKind,
 };
 
 const PLY_PREFIX: &str = "\
@@ -104,6 +106,7 @@ fn assert_f64(
 ) {
     let attribute = primitive.attribute(semantic, domain).unwrap();
     assert_eq!(attribute.semantic(), semantic);
+    assert_eq!(attribute.domain(), domain);
     let AttributeData::DenseF64 {
         lanes: actual_lanes,
         values,
@@ -133,6 +136,7 @@ fn assert_f32(
 ) {
     let attribute = primitive.attribute(semantic, domain).unwrap();
     assert_eq!(attribute.semantic(), semantic);
+    assert_eq!(attribute.domain(), domain);
     let AttributeData::DenseF32 {
         lanes: actual_lanes,
         values,
@@ -466,4 +470,266 @@ fn ply_rejection_on_the_second_polygon_recovers_the_original_scene_and_all_domai
         panic!("the rejection must retain the cause from the second polygon: {error:?}");
     };
     assert!(resources.consumed_work_actions() > 0);
+}
+
+#[test]
+fn ply_numeric_space_conversion_preserves_case_sensitive_custom_domains_types_and_bits() {
+    let (mut scene, import_evidence) = import_ply(TRIANGLE).into_parts();
+    let source = scene.meshes().next().unwrap().primitives().next().unwrap();
+    assert_vertex_fields(source);
+    assert_face_fields(source, &[0, 1]);
+    let input_generation = scene.generation();
+    let options = SpaceConversionOptions {
+        target: TargetSpace::try_new(
+            Handedness::Left,
+            Axis::PositiveY,
+            Axis::NegativeZ,
+            0.01,
+            FrontFaceWinding::Clockwise,
+        )
+        .unwrap(),
+        source_assumptions: Some(TargetSpace::STANDARD),
+    };
+    let report = convert_scene_space(&mut scene, options, PostProcessControl::default())
+        .expect("numeric PLY conversion must preserve nonspatial custom fields");
+    assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+    assert_ne!(scene.generation(), input_generation);
+    assert!(report.matches_scene(&scene));
+    assert!(!import_evidence.matches_scene(&scene));
+    let PostProcessOutcome::SpaceConversion(space) = report.outcome() else {
+        panic!("numeric conversion must report space effects");
+    };
+    assert_eq!(space.input_generation(), input_generation);
+    assert_eq!(space.output_generation(), scene.generation());
+    assert_eq!(space.source(), TargetSpace::STANDARD);
+    assert_eq!(space.target(), options.target);
+    assert!(!space.reverses_triangle_winding());
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    assert_eq!(primitive.topology(), TopologyKind::Polygons);
+    assert_eq!(primitive.polygon_face_sizes(), Some(&[4, 3][..]));
+    assert_eq!(primitive.indices(), Some(SOURCE_INDICES.as_slice()));
+    assert_f64(
+        primitive,
+        AttributeSemanticRef::Position,
+        AttributeDomain::Vertex,
+        3,
+        &[
+            0.0, 0.0, -0.0, -100.0, 0.0, 0.0, -100.0, 100.0, -0.0, -0.0, 100.0, 0.0, 100.0, 100.0,
+            -0.0,
+        ],
+    );
+    for (name, domain, expected) in [
+        (
+            "ply:Temperature",
+            AttributeDomain::Vertex,
+            &[16_777_217.0, -0.0, 1e100, 1e-100, -1e100][..],
+        ),
+        (
+            "ply:Temperature",
+            AttributeDomain::Face,
+            &[-0.0, 16_777_217.0][..],
+        ),
+        (
+            "ply:temperature",
+            AttributeDomain::Face,
+            &[16_777_217.0, -1e100][..],
+        ),
+    ] {
+        assert_f64(
+            primitive,
+            AttributeSemanticRef::Custom(name),
+            domain,
+            1,
+            expected,
+        );
+    }
+    assert_f32(
+        primitive,
+        AttributeSemanticRef::Custom("ply:sample.ID"),
+        AttributeDomain::Face,
+        1,
+        &[-0.0, 0.25],
+    );
+    for (name, domain, expected) in [
+        (
+            "ply:vertex.ID",
+            AttributeDomain::Vertex,
+            AttributeData::DenseU32 {
+                lanes: 1,
+                values: &[u32::MAX, 7, 0, 16_777_217, 42],
+            },
+        ),
+        (
+            "ply:material_id",
+            AttributeDomain::Face,
+            AttributeData::DenseI32 {
+                lanes: 1,
+                values: &[7, 9],
+            },
+        ),
+        (
+            "ply:flags",
+            AttributeDomain::Face,
+            AttributeData::DenseU32 {
+                lanes: 1,
+                values: &[u32::MAX, 16_777_217],
+            },
+        ),
+    ] {
+        let semantic = AttributeSemanticRef::Custom(name);
+        let attribute = primitive.attribute(semantic, domain).unwrap();
+        assert_eq!(attribute.semantic(), semantic);
+        assert_eq!(attribute.domain(), domain);
+        assert_eq!(attribute.data(), expected);
+    }
+}
+
+#[cfg(feature = "format-gltf")]
+#[test]
+fn gltf_numeric_space_conversion_preserves_case_sensitive_custom_vectors_and_integers() {
+    use baozi::{AssetPath, MemoryAssetIo};
+    use std::sync::Arc;
+
+    let positions = [1.0_f32, 2.0, 3.0, -4.0, 5.0, -6.0, 7.0, -8.0, 9.0];
+    let temperature = [
+        -0.0_f32,
+        f32::from_bits(0x3f80_0001),
+        3.0,
+        4.0,
+        -5.0,
+        6.0,
+        7.0,
+        8.0,
+        -9.0,
+    ];
+    let lowercase_temperature = [
+        0.0_f32,
+        f32::from_bits(0x3f80_0002),
+        -3.0,
+        -4.0,
+        5.0,
+        -6.0,
+        -7.0,
+        -8.0,
+        9.0,
+    ];
+    let mut binary = positions
+        .into_iter()
+        .chain(temperature)
+        .chain(lowercase_temperature)
+        .flat_map(f32::to_le_bytes)
+        .collect::<Vec<_>>();
+    binary.extend(
+        [0_u16, u16::MAX, 32_769, 42, 1, 60_000]
+            .into_iter()
+            .flat_map(u16::to_le_bytes),
+    );
+    let document = br#"{
+        "asset": {"version": "2.0"},
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {
+            "POSITION": 0, "_TEMPERATURE": 1, "_temperature": 2, "_ID": 3
+        }}]}],
+        "buffers": [{"uri": "custom-space.bin", "byteLength": 120}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 72, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 108, "byteLength": 12, "byteStride": 4}
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+             "min": [-4, -8, -6], "max": [7, 5, 9]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 3, "componentType": 5123, "count": 3, "type": "VEC2"}
+        ]
+    }"#;
+    let io = MemoryAssetIo::new();
+    io.try_insert(
+        AssetPath::new("custom-space.gltf").unwrap(),
+        Arc::from(document.as_slice()),
+    )
+    .unwrap();
+    io.try_insert(
+        AssetPath::new("custom-space.bin").unwrap(),
+        Arc::from(binary),
+    )
+    .unwrap();
+    let imported = Importer::new()
+        .unwrap()
+        .read_asset(&io, AssetPath::new("custom-space.gltf").unwrap())
+        .expect("the real glTF must import custom vectors and unnormalized U16 values");
+    assert!(imported.diagnostics().is_empty());
+    assert!(imported.loss_evidence().is_empty());
+    drop(io);
+    let (mut scene, import_evidence) = imported.into_parts();
+    let source = scene.meshes().next().unwrap().primitives().next().unwrap();
+    assert_f32(
+        source,
+        AttributeSemanticRef::Position,
+        AttributeDomain::Vertex,
+        3,
+        &positions,
+    );
+    let input_generation = scene.generation();
+    let options = SpaceConversionOptions {
+        target: TargetSpace::try_new(
+            Handedness::Left,
+            Axis::PositiveY,
+            Axis::PositiveZ,
+            0.01,
+            FrontFaceWinding::Clockwise,
+        )
+        .unwrap(),
+        source_assumptions: None,
+    };
+    let report = convert_scene_space(&mut scene, options, PostProcessControl::default())
+        .expect("numeric glTF conversion must preserve nonspatial custom fields");
+    assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+    assert_ne!(scene.generation(), input_generation);
+    assert!(report.matches_scene(&scene));
+    assert!(!import_evidence.matches_scene(&scene));
+    let PostProcessOutcome::SpaceConversion(space) = report.outcome() else {
+        panic!("numeric conversion must report space effects");
+    };
+    assert_eq!(space.input_generation(), input_generation);
+    assert_eq!(space.output_generation(), scene.generation());
+    assert_eq!(space.target(), options.target);
+    assert!(!space.reverses_triangle_winding());
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    assert_f32(
+        primitive,
+        AttributeSemanticRef::Position,
+        AttributeDomain::Vertex,
+        3,
+        &[
+            -100.0, 200.0, 300.0, 400.0, 500.0, -600.0, -700.0, -800.0, 900.0,
+        ],
+    );
+    for (name, expected) in [
+        ("gltf:_TEMPERATURE", temperature.as_slice()),
+        ("gltf:_temperature", lowercase_temperature.as_slice()),
+    ] {
+        assert_f32(
+            primitive,
+            AttributeSemanticRef::Custom(name),
+            AttributeDomain::Vertex,
+            3,
+            expected,
+        );
+    }
+    let semantic = AttributeSemanticRef::Custom("gltf:_ID");
+    let attribute = primitive
+        .attribute(semantic, AttributeDomain::Vertex)
+        .unwrap();
+    assert_eq!(attribute.semantic(), semantic);
+    assert_eq!(attribute.domain(), AttributeDomain::Vertex);
+    assert_eq!(
+        attribute.data(),
+        AttributeData::DenseU32 {
+            lanes: 2,
+            values: &[0, 65_535, 32_769, 42, 1, 60_000],
+        }
+    );
 }

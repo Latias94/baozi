@@ -203,6 +203,12 @@ intermediates and one final F32 rounding; F64 values use F64 arithmetic directly
 permutation and copy/remap paths preserve admitted bits except the requested sign change.
 Non-finite output or a nonzero component underflowing to zero rejects the transaction.
 
+Custom fields have no inferred spatial meaning. Coordinate or unit conversion preserves their
+names, scalar widths, domains, values and provenance rather than rejecting the Scene or treating
+an opaque vector as a direction. A required winding reversal still permutes Corner custom tuples
+with their actual corners. Only explicit Position, Normal and Tangent semantics receive the
+geometry numeric transform; promotion to a new spatial semantic must define its transform.
+
 Floating-point snapshots use deterministic ordering and per-field documented absolute/relative or
 angular tolerances. Tolerances are test comparison policy, not permission to clamp imported data.
 

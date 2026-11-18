@@ -272,10 +272,6 @@ fn conversion_transports_all_normal_tangent_domains_and_sparse_explicitness() {
 fn unsupported_present_semantics_return_typed_locations_without_a_new_generation() {
     for (fixture, expected) in [
         (
-            Fixture::Custom,
-            SpaceConversionIssue::CustomAttribute { attribute: 5 },
-        ),
-        (
             Fixture::UnknownEncoding,
             SpaceConversionIssue::TangentEncoding { attribute: 3 },
         ),

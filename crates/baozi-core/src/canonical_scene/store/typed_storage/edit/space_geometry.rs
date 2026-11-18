@@ -37,9 +37,6 @@ pub(in crate::canonical_scene::store) enum GeometrySpacePlanError<E> {
         primitive: usize,
         topology: TopologyKind,
     },
-    CustomAttribute {
-        attribute: usize,
-    },
     Plan(StorePlanError),
     Invariant,
 }
@@ -99,13 +96,6 @@ impl<'a> GeometrySpacePlan<'a> {
             for attribute in primitive.attributes() {
                 let spatial = control
                     .run_unit(|| -> Result<_, GeometrySpacePlanError<C::Error>> {
-                        if conversion.changes_coordinates()
-                            && matches!(attribute.semantic, StoredAttributeSemantic::Custom(_))
-                        {
-                            return Err(GeometrySpacePlanError::CustomAttribute {
-                                attribute: index,
-                            });
-                        }
                         validate_attribute_shape(attribute)
                             .ok_or(GeometrySpacePlanError::Invariant)?;
                         spatial_tuple(attribute).ok_or(GeometrySpacePlanError::Invariant)

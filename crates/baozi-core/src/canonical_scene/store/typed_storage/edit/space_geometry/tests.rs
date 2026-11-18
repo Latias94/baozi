@@ -1492,14 +1492,7 @@ fn reverse_winding_rejects_nonempty_unsupported_topologies_but_accepts_empty_and
 }
 
 #[test]
-fn planning_rejects_custom_spatial_semantics_and_actual_dense_or_sparse_numeric_errors() {
-    let source = opaque();
-    let facts = geometry_facts(&source);
-    assert!(matches!(
-        GeometrySpacePlan::try_new(&source, reflected(), &mut Control::default()),
-        Err(GeometrySpacePlanError::CustomAttribute { attribute: 1 })
-    ));
-    facts.assert_unchanged(&source);
+fn planning_rejects_actual_dense_or_sparse_numeric_errors() {
     for (value, conversion, expected) in [
         (
             f32::MAX,

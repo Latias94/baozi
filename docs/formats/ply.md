@@ -83,6 +83,11 @@ source-corner origins. F32/F64 widths, integer values, exact custom keys, and si
 survive this copying. A rejected polygon edit returns the original Scene and generation, including
 when an earlier face in the same request was valid.
 
+Explicit coordinate and unit conversion changes known spatial fields while preserving custom
+Vertex/Face scalar values, types and exact keys. A custom name does not imply a length or direction.
+The joined public-facade regression performs reflection plus unit scaling and checks F64/F32 bits,
+signed zero and integer values after the Scene's generation changes.
+
 The joined public-facade cases in `crates/baozi/tests/format_domain_postprocess.rs` exercise a real
 PLY quad with an adjacent triangle, distinct Face fields, a shared-vertex UV seam, Vertex fields,
 draw sampling, and rejection on a second invalid polygon. The format-level Face and Corner tests

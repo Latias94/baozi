@@ -70,8 +70,6 @@ pub enum SceneSpaceConversionIssue {
         primitive: usize,
         topology: TopologyKind,
     },
-    #[error("custom attribute {attribute} has no spatial conversion contract")]
-    CustomAttribute { attribute: usize },
     #[error("skin {skin} correction cannot be converted: {source}")]
     NumericSkinCorrection {
         skin: usize,
