@@ -312,9 +312,10 @@ fn reverse_surface_selection_preserves_obj_partitions_corner_truth_and_owned_out
                 .collect::<Vec<_>>()
         );
         let normal = triangle
-            .normals(AttributeDomain::Corner)
-            .ok_or("missing generated Corner normal")?
-            .id();
+            .normals(AttributeDomain::Face)
+            .ok_or("missing generated Face normal")?;
+        assert_eq!(normal.len(), 1);
+        let normal = normal.id();
         assert_eq!(normal.primitive(), triangle.id());
         assert_eq!(
             scene.attribute(normal)?.semantic(),

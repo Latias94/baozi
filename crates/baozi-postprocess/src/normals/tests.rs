@@ -70,8 +70,8 @@ fn run(input: Input<'_>, mode: Mode) -> Result<Vec<[f32; 3]>, Error<Infallible>>
             .map(|corner| output[input.vertex(corner)])
             .collect());
     }
-    let mut output = vec![[f32::NAN; 3]; corners];
     let grouping = input.needs_grouping(mode);
+    let mut output = vec![[f32::NAN; 3]; if grouping { corners } else { corners / 3 }];
     let mut order = vec![usize::MAX; if grouping { corners } else { 0 }];
     let mut cursors = vec![
         usize::MAX;
@@ -127,7 +127,7 @@ fn winding_controls_flat_and_smooth_orientation() {
     ] {
         for mode in [Mode::Flat, Mode::Smooth] {
             let normals = run(indexed(&positions, ids, None), mode).unwrap();
-            assert_normals(&normals, &[expected; 3]);
+            assert_normals(&normals, &[expected]);
         }
     }
 }
@@ -135,7 +135,7 @@ fn winding_controls_flat_and_smooth_orientation() {
 #[test]
 fn flat_and_smooth_differ_at_a_shared_fold() {
     let input = indexed(&POSITIONS, &IDS, None);
-    assert_normals(&run(input, Mode::Flat).unwrap(), &[Z, Z, Z, Y, Y, Y]);
+    assert_normals(&run(input, Mode::Flat).unwrap(), &[Z, Y]);
     assert_normals(&run(input, Mode::Smooth).unwrap(), &[YZ, YZ, Z, YZ, Y, YZ]);
 }
 
@@ -261,7 +261,7 @@ fn nonindexed_corners_have_distinct_vertex_identity() {
             smoothing_groups: groups,
         };
         for mode in [Mode::Flat, Mode::Smooth] {
-            assert_normals(&run(input, mode).unwrap(), &[Z, Z, Z, Y, Y, Y]);
+            assert_normals(&run(input, mode).unwrap(), &[Z, Y]);
         }
     }
 }
@@ -333,17 +333,18 @@ fn ungrouped_smooth_keeps_analytic_normals_across_source_and_output_widths() {
                 assert!(!input.needs_grouping(Mode::Smooth));
                 assert_eq!(input.vertex_cursor_count(Mode::Smooth), 0);
                 assert!(!super::direct::candidate(input, Mode::Smooth));
+                let faces = corners / 3;
                 for wide_output in [false, true] {
-                    let mut narrow_output = [[73.0_f32; 3]; 6];
-                    let mut wide_values = [[73.0_f64; 3]; 6];
+                    let mut narrow_output = [[73.0_f32; 3]; 2];
+                    let mut wide_values = [[73.0_f64; 3]; 2];
                     let mut events = Vec::new();
                     super::generate_into(
                         input,
                         Mode::Smooth,
                         if wide_output {
-                            super::Output::F64(&mut wide_values[..corners])
+                            super::Output::F64(&mut wide_values[..faces])
                         } else {
-                            super::Output::F32(&mut narrow_output[..corners])
+                            super::Output::F32(&mut narrow_output[..faces])
                         },
                         Workspace {
                             corner_order: &mut [],
@@ -356,20 +357,20 @@ fn ungrouped_smooth_keeps_analytic_normals_across_source_and_output_widths() {
                         },
                     )
                     .unwrap();
-                    for corner in 0..corners {
-                        let expected = if corner < 3 {
+                    for face in 0..faces {
+                        let expected = if face == 0 {
                             [0.0, -0.8 * sign, 0.6 * sign]
                         } else {
                             [0.0, 1.0, 0.0]
                         };
                         if wide_output {
                             assert_eq!(
-                                wide_values[corner].map(f64::to_bits),
+                                wide_values[face].map(f64::to_bits),
                                 expected.map(f64::to_bits)
                             );
                         } else {
                             assert_eq!(
-                                narrow_output[corner].map(f32::to_bits),
+                                narrow_output[face].map(f32::to_bits),
                                 expected.map(|value| (value as f32).to_bits())
                             );
                         }
@@ -418,7 +419,7 @@ fn ungrouped_f32_sources_keep_exact_product_arithmetic_with_f64_output() {
         -2.0 / 6.0_f64.sqrt(),
     ];
     for vertex_ids in [VertexIds::NonIndexed, VertexIds::Indexed(&[2, 0, 1])] {
-        let mut output = [[73.0_f64; 3]; 3];
+        let mut output = [[73.0_f64; 3]; 1];
         super::generate_into(
             Input {
                 positions: positions.as_slice(),
@@ -469,8 +470,8 @@ fn ungrouped_later_degeneracy_keeps_source_errors_and_completion_priority() {
         for groups in [None, Some([0, 0].as_slice()), Some([7, 0].as_slice())] {
             for wide_output in [false, true] {
                 for reject_completion in [false, true] {
-                    let mut narrow_output = [[73.0_f32; 3]; 6];
-                    let mut wide_values = [[73.0_f64; 3]; 6];
+                    let mut narrow_output = [[73.0_f32; 3]; 2];
+                    let mut wide_values = [[73.0_f64; 3]; 2];
                     let mut active = None;
                     let mut events = Vec::new();
                     let result = super::generate_into(
@@ -532,6 +533,11 @@ fn ungrouped_later_degeneracy_keeps_source_errors_and_completion_priority() {
                             .count(),
                         1
                     );
+                    if wide_output {
+                        assert_eq!(wide_values, [[0.0, 0.0, 1.0], [73.0; 3]]);
+                    } else {
+                        assert_eq!(narrow_output, [[0.0, 0.0, 1.0], [73.0; 3]]);
+                    }
                 }
             }
         }
@@ -674,7 +680,7 @@ fn cancelling_face_sums_are_errors_without_a_fallback_normal() {
             [0.0, 0.0, -1.0],
             [0.0, 0.0, -1.0],
         ];
-        assert_normals(&run(input, Mode::Flat).unwrap(), &expected);
+        assert_normals(&run(input, Mode::Flat).unwrap(), &[Z, [0.0, 0.0, -1.0]]);
         if groups.is_some() {
             assert_normals(&run(input, Mode::Smooth).unwrap(), &expected);
         }
@@ -700,11 +706,12 @@ fn group_cardinality_is_exact_in_both_modes() {
 #[test]
 fn output_and_workspace_shapes_are_exact() {
     for mode in [Mode::Flat, Mode::Smooth] {
+        let expected_output = if mode == Mode::Smooth { 6 } else { 2 };
         let expected_order = if mode == Mode::Smooth { 6 } else { 0 };
         let expected_crosses = if mode == Mode::Smooth { 2 } else { 0 };
         let mut cases = vec![
-            (Buffer::Output, 5),
-            (Buffer::Output, 7),
+            (Buffer::Output, expected_output - 1),
+            (Buffer::Output, expected_output + 1),
             (Buffer::FaceCrosses, 1),
             (Buffer::FaceCrosses, 3),
             (Buffer::CornerOrder, expected_order + 1),
@@ -716,10 +723,15 @@ fn output_and_workspace_shapes_are_exact() {
                 (Buffer::CornerOrder, 5),
             ]);
         } else {
+            cases.push((Buffer::Output, 6));
             cases.push((Buffer::FaceCrosses, 2));
         }
         for (buffer, actual) in cases {
-            let output_count = if buffer == Buffer::Output { actual } else { 6 };
+            let output_count = if buffer == Buffer::Output {
+                actual
+            } else {
+                expected_output
+            };
             let order_count = if buffer == Buffer::CornerOrder {
                 actual
             } else {
@@ -752,7 +764,7 @@ fn output_and_workspace_shapes_are_exact() {
                 Err(Error::BufferLength {
                     buffer,
                     expected: match buffer {
-                        Buffer::Output => 6,
+                        Buffer::Output => expected_output,
                         Buffer::CornerOrder => expected_order,
                         Buffer::FaceCrosses => expected_crosses,
                         Buffer::VertexCursors | Buffer::VertexAccumulators => POSITIONS.len(),
@@ -796,7 +808,7 @@ fn finite_extreme_triangles_do_not_overflow_or_underflow_f32_edges() {
         for mode in [Mode::Flat, Mode::Smooth] {
             assert_normals(
                 &run(indexed(&positions, &[0, 1, 2], None), mode).unwrap(),
-                &[expected; 3],
+                &[expected],
             );
         }
     }
@@ -825,7 +837,7 @@ fn widely_separated_coordinates_preserve_direction_under_cyclic_permutation() {
             for mode in [Mode::Flat, Mode::Smooth] {
                 assert_normals(
                     &run(indexed(&positions, &ids, None), mode).unwrap(),
-                    &[expected; 3],
+                    &[expected],
                 );
             }
         }
@@ -1060,7 +1072,8 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
         for mode in [Mode::Flat, Mode::Smooth] {
             let corners = input.corner_count();
             let grouping = input.needs_grouping(mode);
-            let mut output = vec![[73.0; 3]; corners];
+            let output_rows = if grouping { corners } else { corners / 3 };
+            let mut output = vec![[73.0; 3]; output_rows];
             let mut order = vec![usize::MAX; if grouping { corners } else { 0 }];
             let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
             let mut crosses = vec![cross_slot(73.0); if grouping { corners / 3 } else { 0 }];
@@ -1126,7 +1139,7 @@ fn every_work_event_error_stops_immediately_in_all_paths_without_nesting() {
                     assert_eq!(calls, fail_at);
                     assert!(output.iter().flatten().all(|v| v.is_finite()));
                     if fail_at == 1 {
-                        assert_eq!(output, vec![[73.0; 3]; corners]);
+                        assert_eq!(output, vec![[73.0; 3]; output_rows]);
                         assert!(order.iter().all(|&corner| corner == usize::MAX));
                         assert!(cursors.iter().all(|&cursor| cursor == usize::MAX));
                         assert!(crosses.iter().all(|cross| cross.value == [73.0; 3]));
@@ -1168,8 +1181,8 @@ fn run_f64(
         )?;
         return Ok(ids.iter().map(|&vertex| output[vertex as usize]).collect());
     }
-    let mut output = vec![[73.0; 3]; ids.len()];
     let grouping = input.needs_grouping(mode);
+    let mut output = vec![[73.0; 3]; if grouping { ids.len() } else { ids.len() / 3 }];
     let mut order = vec![usize::MAX; if grouping { ids.len() } else { 0 }];
     let mut cursors = vec![usize::MAX; input.vertex_cursor_count(mode)];
     let mut crosses = vec![cross_slot(f64::NAN); if grouping { ids.len() / 3 } else { 0 }];
@@ -1242,7 +1255,7 @@ fn f64_area_weights_remain_analytic_and_stop_at_every_callback() {
                 super::generate_into(
                     input,
                     mode,
-                    super::Output::F64(&mut output),
+                    super::Output::F64(&mut output[..2]),
                     Workspace {
                         corner_order: &mut [],
                         vertex_cursors: None,
@@ -1671,7 +1684,7 @@ fn face_denial_and_internal_unwind_never_fabricate_a_face_completion() {
         for vertex_ids in [VertexIds::Indexed(&[0, 1, 2]), VertexIds::NonIndexed] {
             for panic_at in [None, Some(2)] {
                 let reads = std::cell::Cell::new(0);
-                let mut output = [[73.0; 3]; 3];
+                let mut output = [[73.0; 3]; 1];
                 let mut began = 0;
                 let mut completed = 0;
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1712,7 +1725,7 @@ fn face_denial_and_internal_unwind_never_fabricate_a_face_completion() {
                     assert_eq!(reads.get(), 0);
                 }
                 assert_eq!((began, completed), (1, 0));
-                assert_eq!(output, [[73.0; 3]; 3]);
+                assert_eq!(output, [[73.0; 3]; 1]);
             }
         }
     }
@@ -1720,10 +1733,10 @@ fn face_denial_and_internal_unwind_never_fabricate_a_face_completion() {
 
 #[test]
 fn ungrouped_output_admission_and_completion_failures_keep_the_literal_prefix() {
-    // F32 starts with chunks of at most21 faces, including their outputs.
-    // Denying the second face chunk or the first chunk's completion keeps the same63 rows.
-    let ids = [0, 1, 2].repeat(22);
-    let positions = POSITIONS[..3].repeat(22);
+    // F32 starts with chunks of at most25 faces, including one output row per face.
+    // Denying the second face chunk or the first chunk's completion keeps the same25 rows.
+    let ids = [0, 1, 2].repeat(26);
+    let positions = POSITIONS[..3].repeat(26);
     let nonindexed = Input {
         positions: positions.as_slice(),
         vertex_ids: VertexIds::NonIndexed,
@@ -1735,7 +1748,7 @@ fn ungrouped_output_admission_and_completion_failures_keep_the_literal_prefix() 
         (nonindexed, Mode::Smooth),
     ] {
         for reject_begin in [true, false] {
-            let mut output = [[73.0; 3]; 66];
+            let mut output = [[73.0; 3]; 26];
             let mut begins = 0;
             let mut completes = 0;
             let result = generate(
@@ -1760,8 +1773,8 @@ fn ungrouped_output_admission_and_completion_failures_keep_the_literal_prefix() 
                 },
             );
             assert_eq!(result, Err(Error::Control("output boundary rejected")));
-            assert_eq!(output[..63], [Z; 63]);
-            assert_eq!(output[63..], [[73.0; 3]; 3]);
+            assert_eq!(output[..25], [Z; 25]);
+            assert_eq!(output[25..], [[73.0; 3]; 1]);
             assert_eq!(completes, 1);
             assert_eq!(begins, if reject_begin { 2 } else { 1 });
         }
@@ -1772,13 +1785,13 @@ fn ungrouped_output_admission_and_completion_failures_keep_the_literal_prefix() 
 fn face_actions_have_literal_costs_for_grouping_and_emission() {
     for (sparse, wide, emit, chunk, cost) in [
         (false, false, false, 28, 252),
-        (false, false, true, 21, 252),
+        (false, false, true, 25, 250),
         (false, true, false, 13, 247),
-        (false, true, true, 12, 252),
+        (false, true, true, 13, 247),
         (true, false, false, 2, 216),
-        (true, false, true, 2, 222),
+        (true, false, true, 2, 218),
         (true, true, false, 2, 236),
-        (true, true, true, 2, 240),
+        (true, true, true, 2, 236),
     ] {
         let action = Action::FaceEvaluate { sparse, wide, emit };
         assert_eq!(action.chunk_len(), chunk);

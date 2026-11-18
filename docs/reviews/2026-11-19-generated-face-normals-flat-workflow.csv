@@ -1,0 +1,5 @@
+case,round,reference_us,reference_iqr_us,candidate_us,candidate_iqr_us,delta_us,delta_percent,above_both_iqrs
+flat-f32.obj,1,2344.5,59.25,1362.0,50.5,-982.5,-41.9065898912348,True
+flat-f32.obj,2,2384.0,96.75,1399.5,54.75,-984.5,-41.296140939597315,True
+flat-f64.ply,1,3228.5,250.25,2126.0,47.25,-1102.5,-34.14898559702648,True
+flat-f64.ply,2,3272.0,63.75,2196.5,78.75,-1075.5,-32.869804400978,True

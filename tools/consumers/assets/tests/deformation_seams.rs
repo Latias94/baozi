@@ -129,16 +129,17 @@ fn flat_normal_seams_reindex_morphs_and_influences_after_scene_drop() -> Result<
     assert_eq!((primitive.vertex_count(), primitive.corner_count()), (4, 6));
     assert_eq!(primitive.indices(), Some(CORNERS.as_slice()));
     assert!(primitive.normals(AttributeDomain::Vertex).is_none());
+    assert!(primitive.normals(AttributeDomain::Corner).is_none());
     let AttributeData::DenseF32 { values, lanes: 3 } = primitive
-        .normals(AttributeDomain::Corner)
-        .ok_or("missing generated Corner normals")?
+        .normals(AttributeDomain::Face)
+        .ok_or("missing generated Face normals")?
         .data()
     else {
         panic!("expected generated F32x3 normals");
     };
-    assert_eq!(values.len(), 18);
+    assert_eq!(values.len(), 6);
     assert_eq!(&values[..3], &[0.0, 0.0, 1.0]);
-    assert_eq!(&values[9..12], &[0.0, 1.0, 0.0]);
+    assert_eq!(&values[3..6], &[0.0, 1.0, 0.0]);
     let normal_bits: Vec<[u64; 3]> = values
         .chunks_exact(3)
         .map(|row| std::array::from_fn(|lane| f64::from(row[lane]).to_bits()))
@@ -178,7 +179,7 @@ fn flat_normal_seams_reindex_morphs_and_influences_after_scene_drop() -> Result<
         );
         assert_eq!(
             vertex.normal.map(|v| v.map(f64::to_bits)),
-            Some(normal_bits[corner])
+            Some(normal_bits[corner / 3])
         );
         assert!(vertex.tangent.is_none());
         assert!(draw.uv_streams.is_empty());
@@ -1012,6 +1013,9 @@ fn detached_bound_seams() -> Result<(ApplicationAsset, ApplicationAsset)> {
         },
         PostProcessControl::default(),
     )?;
+    let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
+    assert_eq!(primitive.normals(AttributeDomain::Face).unwrap().len(), 2);
+    assert!(primitive.normals(AttributeDomain::Corner).is_none());
     let converted = ApplicationAsset::from_scene(&scene)?;
     drop(scene);
     drop(conversion);
@@ -1617,6 +1621,7 @@ fn static_completion_budget_denial_keeps_the_real_producer_failure_and_input() -
         assert_eq!(primitive.indices(), Some(CORNERS.as_slice()));
         assert!(primitive.normals(AttributeDomain::Vertex).is_none());
         assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        assert!(primitive.normals(AttributeDomain::Face).is_none());
         for error in [failure.as_ref(), &rejected] {
             assert!(matches!(
                 error.operation(),
@@ -1721,6 +1726,7 @@ fn explicit_normal_replacement_keeps_dependent_authored_morph_rejection() -> Res
     let primitive = scene.primitive(target)?;
     assert!(primitive.normals(AttributeDomain::Vertex).is_some());
     assert!(primitive.normals(AttributeDomain::Corner).is_none());
+    assert!(primitive.normals(AttributeDomain::Face).is_none());
     assert!(
         primitive
             .morph_targets()

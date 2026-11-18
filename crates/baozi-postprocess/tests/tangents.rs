@@ -1583,9 +1583,12 @@ fn precision_contract_replacing_wide_base_fields_never_projects_to_f32() {
         } else {
             AttributeSemanticRef::Tangent
         };
-        let field = primitive(&scene)
-            .attribute(semantic, AttributeDomain::Corner)
-            .unwrap();
+        let domain = if normal {
+            AttributeDomain::Face
+        } else {
+            AttributeDomain::Corner
+        };
+        let field = primitive(&scene).attribute(semantic, domain).unwrap();
         assert!(
             matches!(field.data(), AttributeData::DenseF64 { .. }),
             "a replacement must retain the widest dependency/old-field width"

@@ -502,9 +502,14 @@ mod error_tests {
             scene
                 .meshes()
                 .flat_map(|mesh| mesh.primitives())
-                .all(|primitive| primitive
-                    .normals(baozi_core::AttributeDomain::Corner)
-                    .is_none())
+                .all(|primitive| {
+                    primitive
+                        .normals(baozi_core::AttributeDomain::Face)
+                        .is_none()
+                        && primitive
+                            .normals(baozi_core::AttributeDomain::Corner)
+                            .is_none()
+                })
         );
         // The Ledger detail is invocation-local; public resource totals also include the
         // preceding read-only discovery. Preserve that original domain instead of rewriting it.

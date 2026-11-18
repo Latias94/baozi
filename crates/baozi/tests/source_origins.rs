@@ -472,7 +472,9 @@ fn facade_keeps_source_joins_after_triangulation_conversion_and_tangent_deletion
             .is_none()
     );
     assert!(primitive.normals(AttributeDomain::Vertex).is_none());
-    let normal = primitive.normals(AttributeDomain::Corner).unwrap();
+    assert!(primitive.normals(AttributeDomain::Corner).is_none());
+    let normal = primitive.normals(AttributeDomain::Face).unwrap();
+    assert_eq!(normal.len(), 2);
     assert!(
         scene
             .metadata_entries()

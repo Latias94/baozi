@@ -5,7 +5,7 @@ use baozi_core::{
     SceneSpaceField, SourceSpaceError, TargetSpace, ValidatedScene,
 };
 use baozi_postprocess::{
-    CancellationOrigin, ControlCause, NormalOptions, PostProcessCancellationToken,
+    CancellationOrigin, ControlCause, NormalMode, NormalOptions, PostProcessCancellationToken,
     PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessRunDisposition,
     PostProcessRunError, SpaceConversionOptions, convert_scene_space, generate_normals,
     triangulate_primitive,
@@ -46,116 +46,133 @@ fn dense_f32(attribute: baozi_core::AttributeRef<'_>, expected_lanes: u8) -> &[f
 
 #[test]
 fn triangulate_generate_and_convert_preserves_vertex_identity_and_corner_pairing() {
-    let (mut scene, import_evidence) = common::import_obj(QUAD).into_parts();
-    let target = primitive(&scene).id();
-    let triangles =
-        triangulate_primitive(&mut scene, target, PostProcessControl::default()).unwrap();
-    let target = common::geometry(&triangles)
-        .resolve_primitive(&scene, target)
-        .unwrap()
-        .id();
-    let normals = generate_normals(
-        &mut scene,
-        target,
-        NormalOptions::default(),
-        baozi_postprocess::TangentPolicy::Preserve,
-        PostProcessControl::default(),
-    )
-    .unwrap();
-    let input_generation = scene.generation();
-    let source = primitive(&scene);
-    let source_indices = source.indices().unwrap().to_vec();
-    let source_uvs = dense_f32(source.texcoords(0, AttributeDomain::Corner).unwrap(), 2).to_vec();
-    let source_space = scene.space();
-    let uv_origin = source_space.uv_origin;
-    assert!(
-        source
-            .attributes()
-            .all(|attribute| attribute.tangent_conventions().is_none())
-    );
-    let conversion = options(reflected_centimeters());
-    let report = convert_scene_space(&mut scene, conversion, PostProcessControl::default())
-        .expect("the whole static Scene must convert atomically");
-    assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
-    assert_eq!(
-        report.operation(),
-        PostProcessOperation::ConvertSpace {
-            input_generation,
-            options: conversion
-        }
-    );
-    assert_ne!(scene.generation(), input_generation);
-    assert!(report.matches_scene(&scene));
-    assert!(!import_evidence.matches_scene(&scene));
-    let effects = common::space(&report);
-    assert_eq!(effects.input_generation(), input_generation);
-    assert_eq!(effects.output_generation(), scene.generation());
-    assert_eq!(effects.source(), TargetSpace::STANDARD);
-    assert_eq!(effects.target(), conversion.target);
-    assert!(effects.reverses_triangle_winding());
-    for field in [
-        SceneSpaceField::Handedness,
-        SceneSpaceField::UpAxis,
-        SceneSpaceField::FrontAxis,
-        SceneSpaceField::UnitScaleToMeters,
-        SceneSpaceField::FrontFaceWinding,
+    for (mode, normal_domain, normal_rows) in [
+        (NormalMode::Flat, AttributeDomain::Face, 2),
+        (NormalMode::Smooth, AttributeDomain::Vertex, 4),
     ] {
-        assert!(effects.assumed_source_field(field));
-    }
-    assert!(!effects.assumed_source_field(SceneSpaceField::UvOrigin));
-    let space = scene.space();
-    assert_eq!(space.handedness, Handedness::Left);
-    assert_eq!(space.up_axis, Axis::PositiveY);
-    assert_eq!(space.front_axis, Axis::NegativeZ);
-    assert_eq!(space.unit_scale_to_meters, Some(0.01));
-    assert_eq!(space.front_face_winding, FrontFaceWinding::CounterClockwise);
-    assert_eq!(space.uv_origin, uv_origin);
-    let output = primitive(&scene);
-    assert!(
-        output
-            .attributes()
-            .all(|attribute| attribute.tangent_conventions().is_none())
-    );
-    assert_eq!(
-        (
-            output.vertex_count(),
-            output.corner_count(),
-            output.face_count()
-        ),
-        (4, 6, 2)
-    );
-    assert_eq!(
-        dense_f32(output.positions().unwrap(), 3),
-        &[
-            0.0, 0.0, 0.0, -100.0, 0.0, 0.0, -100.0, 100.0, 0.0, 0.0, 100.0, 0.0
-        ]
-    );
-    let indices = output.indices().unwrap();
-    let uvs = dense_f32(output.texcoords(0, AttributeDomain::Corner).unwrap(), 2);
-    for triangle in 0..2 {
-        for (output_lane, source_lane) in [0, 2, 1].into_iter().enumerate() {
-            let output_corner = triangle * 3 + output_lane;
-            let source_corner = triangle * 3 + source_lane;
-            assert_eq!(indices[output_corner], source_indices[source_corner]);
-            assert_eq!(
-                &uvs[output_corner * 2..output_corner * 2 + 2],
-                &source_uvs[source_corner * 2..source_corner * 2 + 2]
-            );
+        let (mut scene, import_evidence) = common::import_obj(QUAD).into_parts();
+        let target = primitive(&scene).id();
+        let triangles =
+            triangulate_primitive(&mut scene, target, PostProcessControl::default()).unwrap();
+        let target = common::geometry(&triangles)
+            .resolve_primitive(&scene, target)
+            .unwrap()
+            .id();
+        let normals = generate_normals(
+            &mut scene,
+            target,
+            NormalOptions {
+                mode,
+                ..Default::default()
+            },
+            baozi_postprocess::TangentPolicy::Preserve,
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        let input_generation = scene.generation();
+        let source = primitive(&scene);
+        let source_indices = source.indices().unwrap().to_vec();
+        let source_uvs =
+            dense_f32(source.texcoords(0, AttributeDomain::Corner).unwrap(), 2).to_vec();
+        let source_space = scene.space();
+        let uv_origin = source_space.uv_origin;
+        assert!(
+            source
+                .attributes()
+                .all(|attribute| attribute.tangent_conventions().is_none())
+        );
+        let conversion = options(reflected_centimeters());
+        let report = convert_scene_space(&mut scene, conversion, PostProcessControl::default())
+            .expect("the whole static Scene must convert atomically");
+        assert_eq!(report.disposition(), PostProcessRunDisposition::Changed);
+        assert_eq!(
+            report.operation(),
+            PostProcessOperation::ConvertSpace {
+                input_generation,
+                options: conversion
+            }
+        );
+        assert_ne!(scene.generation(), input_generation);
+        assert!(report.matches_scene(&scene));
+        assert!(!import_evidence.matches_scene(&scene));
+        let effects = common::space(&report);
+        assert_eq!(effects.input_generation(), input_generation);
+        assert_eq!(effects.output_generation(), scene.generation());
+        assert_eq!(effects.source(), TargetSpace::STANDARD);
+        assert_eq!(effects.target(), conversion.target);
+        assert!(effects.reverses_triangle_winding());
+        for field in [
+            SceneSpaceField::Handedness,
+            SceneSpaceField::UpAxis,
+            SceneSpaceField::FrontAxis,
+            SceneSpaceField::UnitScaleToMeters,
+            SceneSpaceField::FrontFaceWinding,
+        ] {
+            assert!(effects.assumed_source_field(field));
         }
+        assert!(!effects.assumed_source_field(SceneSpaceField::UvOrigin));
+        let space = scene.space();
+        assert_eq!(space.handedness, Handedness::Left);
+        assert_eq!(space.up_axis, Axis::PositiveY);
+        assert_eq!(space.front_axis, Axis::NegativeZ);
+        assert_eq!(space.unit_scale_to_meters, Some(0.01));
+        assert_eq!(space.front_face_winding, FrontFaceWinding::CounterClockwise);
+        assert_eq!(space.uv_origin, uv_origin);
+        let output = primitive(&scene);
+        assert!(
+            output
+                .attributes()
+                .all(|attribute| attribute.tangent_conventions().is_none())
+        );
+        assert_eq!(
+            (
+                output.vertex_count(),
+                output.corner_count(),
+                output.face_count()
+            ),
+            (4, 6, 2)
+        );
+        assert_eq!(
+            dense_f32(output.positions().unwrap(), 3),
+            &[
+                0.0, 0.0, 0.0, -100.0, 0.0, 0.0, -100.0, 100.0, 0.0, 0.0, 100.0, 0.0
+            ]
+        );
+        let indices = output.indices().unwrap();
+        let uvs = dense_f32(output.texcoords(0, AttributeDomain::Corner).unwrap(), 2);
+        for triangle in 0..2 {
+            for (output_lane, source_lane) in [0, 2, 1].into_iter().enumerate() {
+                let output_corner = triangle * 3 + output_lane;
+                let source_corner = triangle * 3 + source_lane;
+                assert_eq!(indices[output_corner], source_indices[source_corner]);
+                assert_eq!(
+                    &uvs[output_corner * 2..output_corner * 2 + 2],
+                    &source_uvs[source_corner * 2..source_corner * 2 + 2]
+                );
+            }
+        }
+        assert!(output.normals(AttributeDomain::Corner).is_none());
+        let generated_normals = output.normals(normal_domain).unwrap();
+        assert_eq!(generated_normals.len(), normal_rows);
+        assert_eq!(
+            output.normals(AttributeDomain::Face).is_some(),
+            mode == NormalMode::Flat
+        );
+        assert_eq!(
+            output.normals(AttributeDomain::Vertex).is_some(),
+            mode == NormalMode::Smooth
+        );
+        for normal in dense_f32(generated_normals, 3).as_chunks::<3>().0 {
+            assert_eq!(normal, &[0.0, 0.0, 1.0]);
+        }
+        let output_generation = scene.generation();
+        drop(scene);
+        drop(import_evidence);
+        drop(triangles);
+        drop(normals);
+        assert_eq!(effects.output_generation(), output_generation);
+        assert_eq!(effects.target(), reflected_centimeters());
     }
-    assert!(output.normals(AttributeDomain::Corner).is_none());
-    let generated_normals = output.normals(AttributeDomain::Vertex).unwrap();
-    assert_eq!(generated_normals.len(), 4);
-    for normal in dense_f32(generated_normals, 3).as_chunks::<3>().0 {
-        assert_eq!(normal, &[0.0, 0.0, 1.0]);
-    }
-    let output_generation = scene.generation();
-    drop(scene);
-    drop(import_evidence);
-    drop(triangles);
-    drop(normals);
-    assert_eq!(effects.output_generation(), output_generation);
-    assert_eq!(effects.target(), reflected_centimeters());
 }
 
 #[test]

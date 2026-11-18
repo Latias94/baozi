@@ -19,7 +19,7 @@ Points and line modes, including LineLoop, are rejected during preparation.
 `Options::normal_intent` chooses the field task independently of lowering and space conversion:
 
 - `SourceFormat` (default) reads the successful import's registered FormatId. Static glTF/GLB
-  surfaces without NORMAL receive Flat Corner normals; authored normals in any domain remain
+  surfaces without NORMAL receive Flat Face normals; authored normals in any domain remain
   preserved. No filename or source-JSON heuristic selects this policy. Other formats retain
   authored normals, but a surface with no normal field returns `FormatNormalRuleUnavailable`;
   choose Preserve or an explicit edit for that task. Empty surfaces need no missing-field rule.
@@ -28,6 +28,12 @@ Points and line modes, including LineLoop, are rejected during preparation.
 - `GeometryEdit { normals, tangents }` explicitly selects the existing Flat or area-weighted
   Smooth algorithm, Preserve/Replace treatment of authored normals and the existing tangent
   policy. Smooth is a geometry-processing choice, not glTF's implicit-normal rule.
+
+Flat output retains one Normal row per output triangle in the Face domain. Smooth also uses
+Face for nonindexed triangle lists and a single indexed triangle after lowering; general shared
+Smooth retains its actual Vertex or Corner domain. Lowering can introduce shared indices, so
+the source primitive's indexing alone does not select the generated domain. Extraction expands
+Face normals into application tuples while preserving source-vertex identity and shading seams.
 
 Generated normals use `NormalOrientation::SceneFrontFace`, with `Options::source_assumptions`
 when needed. The default full-field completion may also generate Flat fields for static Unlit

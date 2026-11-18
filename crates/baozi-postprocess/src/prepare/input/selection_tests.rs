@@ -651,7 +651,7 @@ fn unordered_backing_stays_identical_through_adoption_and_failure_release() {
             Fault::DenyAdoption => assert_eq!((*value, *limit), (actual, 0)),
             Fault::DenyNumericStorage => {
                 assert_eq!(*limit, actual);
-                let normal_bytes = baozi_operation::CapacityPlan::for_type::<[f32; 3]>(0, 0, 3)
+                let normal_bytes = baozi_operation::CapacityPlan::for_type::<[f32; 3]>(0, 0, 1)
                     .unwrap()
                     .envelope_delta_bytes()
                     .unwrap();
@@ -775,7 +775,9 @@ fn retained_first_binding_and_id_only_prefix_preserve_canonical_changed_tail_ord
             let primitive = geometry.resolve_primitive(&scene, source.target).unwrap();
             assert_eq!(primitive.id(), current[index].target);
             if index == 2 {
-                assert!(primitive.normals(AttributeDomain::Corner).is_some());
+                let normal = primitive.normals(AttributeDomain::Face).unwrap();
+                assert_eq!(normal.len(), 1);
+                assert!(primitive.normals(AttributeDomain::Corner).is_none());
             } else {
                 assert_eq!(current[index].attributes, source.attributes);
             }

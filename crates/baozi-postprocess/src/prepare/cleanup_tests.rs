@@ -461,7 +461,7 @@ impl Trace {
         );
         assert_eq!(self.corner_origins.len(), 6);
         assert_eq!(self.face_offsets, [0, 2]);
-        assert_eq!(self.normal_bits.len(), 18);
+        assert_eq!(self.normal_bits.len(), 6);
         let preparing = self.at(Event::Preparing(branch));
         assert_eq!(
             self.events
@@ -554,10 +554,10 @@ fn changed_selection_preserves_generated_backing_and_drops_temporary_scratch_bef
     assert_eq!(remap.output_target(), primitive.id());
     assert_eq!(bits(primitive.positions().unwrap()), input_bits);
     assert_eq!(
-        bits(primitive.normals(AttributeDomain::Corner).unwrap()),
+        bits(primitive.normals(AttributeDomain::Face).unwrap()),
         trace.normal_bits
     );
-    let output_address = match primitive.normals(AttributeDomain::Corner).unwrap().data() {
+    let output_address = match primitive.normals(AttributeDomain::Face).unwrap().data() {
         AttributeData::DenseF32 { values, .. } => values.as_ptr() as usize,
         AttributeData::DenseF64 { values, .. } => values.as_ptr() as usize,
         _ => panic!("generated normals retain their actual scalar width"),

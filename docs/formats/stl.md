@@ -91,9 +91,10 @@ preserving the source Vertex, Corner, and Face identities.
 Normal generation is an explicit postprocess operation. `NormalOptions::default()` uses
 `ExistingNormals::Preserve` and keeps the imported Face normals. Requesting normal generation with
 that policy alone leaves the STL Scene unchanged. Choosing
-`ExistingNormals::Replace` authorizes replacement: `NormalMode::Flat` produces generated Corner
+`ExistingNormals::Replace` authorizes replacement: `NormalMode::Flat` produces generated Face
 normals from the stored triangle order. `NormalMode::Smooth` uses shared source vertex identities;
-it does not weld STL's coincident facet vertices. The import path performs neither operation.
+it does not weld STL's coincident facet vertices. Independent Smooth also retains one Face row
+per triangle. The import path performs neither operation.
 
 Source-domain storage, exact scalar bits, draw tuples, implicit assignment, and explicit normal
 preservation/replacement are covered by `crates/baozi-format-stl/tests/facet_domains.rs`.

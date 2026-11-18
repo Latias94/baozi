@@ -599,7 +599,7 @@ fn assert_output_geometry(
         match normal_domain {
             AttributeDomain::Vertex => 12,
             AttributeDomain::Corner => 18,
-            _ => panic!("expected Vertex or Corner normals"),
+            AttributeDomain::Face => 6,
         }
     );
     for normal in values.as_chunks::<3>().0 {
@@ -1013,13 +1013,13 @@ fn replace_and_remove_preserves_other_metadata_and_accepts_a_second_new_target_o
     );
     assert!(metadata_rows(&first_snapshot).eq(metadata_rows(&second_snapshot)));
     assert_retained_metadata(&scene, &second_snapshot, true);
-    assert_retained_origins(&scene, second_target, true, AttributeDomain::Corner);
+    assert_retained_origins(&scene, second_target, true, AttributeDomain::Face);
     assert_eq!(source_raw_metadata(&scene).as_ptr(), raw_metadata_pointer);
     drop(first_report);
     drop(second_report);
-    assert_output_geometry(&scene, second_target, AttributeDomain::Corner);
+    assert_output_geometry(&scene, second_target, AttributeDomain::Face);
     assert_retained_metadata(&scene, &snapshot(&scene), true);
-    assert_retained_origins(&scene, second_target, true, AttributeDomain::Corner);
+    assert_retained_origins(&scene, second_target, true, AttributeDomain::Face);
 }
 
 #[test]

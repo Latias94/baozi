@@ -114,11 +114,12 @@ fn normal_edits_share_unchanged_custom_fields_without_charging_their_count_or_na
             assert_ne!(scene.generation(), before);
             assert_eq!(custom_fields(&scene), original);
             let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
-            let normal = primitive.normals(AttributeDomain::Corner).unwrap();
+            let normal = primitive.normals(AttributeDomain::Face).unwrap();
+            assert_eq!(normal.len(), 1);
             let AttributeData::DenseF32 { lanes: 3, values } = normal.data() else {
                 panic!("generated Normal must remain F32");
             };
-            assert_eq!(values, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+            assert_eq!(values, &[0.0, 0.0, 1.0]);
             let resources = report.resources();
             runs.push((
                 resources.attempted_work_actions(),

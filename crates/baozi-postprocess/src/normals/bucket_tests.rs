@@ -163,7 +163,7 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
     ] {
         let corners = input.corner_count();
         let grouping = input.needs_grouping(mode);
-        let mut output = vec![[73.0; 3]; corners];
+        let mut output = vec![[73.0; 3]; if grouping { corners } else { corners / 3 }];
         let mut order = vec![usize::MAX; if grouping { corners } else { 0 }];
         let mut cursors = vec![usize::MAX; actual];
         let mut crosses = vec![Estimate3::default(); if grouping { corners / 3 } else { 0 }];
@@ -202,7 +202,7 @@ fn supplied_cursor_shapes_are_checked_before_any_workspace_mutation() {
 }
 
 #[test]
-fn ungrouped_inputs_reject_retired_scratch_before_any_mutation() {
+fn ungrouped_inputs_require_face_rows_and_reject_retired_scratch_before_any_mutation() {
     let nonindexed = POSITIONS.repeat(2);
     for input in [
         Input {
@@ -218,11 +218,22 @@ fn ungrouped_inputs_reject_retired_scratch_before_any_mutation() {
     ] {
         for mode in [Mode::Flat, Mode::Smooth] {
             let corners = input.corner_count();
+            let faces = corners / 3;
             for (buffer, actual) in [
+                (Buffer::Output, faces - 1),
+                (Buffer::Output, faces + 1),
+                (Buffer::Output, corners),
                 (Buffer::CornerOrder, corners),
                 (Buffer::FaceCrosses, corners / 3),
             ] {
-                let mut output = vec![[73.0; 3]; corners];
+                let mut output = vec![
+                    [73.0; 3];
+                    if buffer == Buffer::Output {
+                        actual
+                    } else {
+                        faces
+                    }
+                ];
                 let mut order = vec![
                     usize::MAX;
                     if buffer == Buffer::CornerOrder {
@@ -260,7 +271,7 @@ fn ungrouped_inputs_reject_retired_scratch_before_any_mutation() {
                     ),
                     Err(Error::BufferLength {
                         buffer,
-                        expected: 0,
+                        expected: if buffer == Buffer::Output { faces } else { 0 },
                         actual,
                     })
                 );

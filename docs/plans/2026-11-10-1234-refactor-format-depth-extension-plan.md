@@ -49,6 +49,24 @@ than automatic implementation.
 **Implemented library follow-up — 2026-11-19**
 
 **Current complete source authority:** The
+[generated Face-normal representation](../reviews/2026-11-19-generated-face-normals.md)
+retains independently generated results once per output triangle. Existing
+Vertex/general Corner Smooth, numerical precision, source-face projection,
+metadata, tangents, control and failed-input preservation remain. Workspace
+2,972/six skips, thirty doctests, strict checks and all real consumers pass;
+ten archives match 615 Rust members/ten READMEs, with twelve feature configurations
+and both external suites. Two reversed original32 comparisons remain neutral.
+For the two actual large Flat workflows, operation peaks fall 1,049,248 to
+459,512 bytes (F32) and 2,097,855 to 656,151 (F64); work is roughly halved.
+Separately declared public postprocess clocks improve 41.9%/41.3% and 34.1%/32.9%
+beyond both IQRs in both rounds. Those do not replace original Assimp comparisons.
+The `adbf5d44` executable passes both complete110 model/precision rounds, with
+38/44 above 1.2x and 11/10 above 3x, eight repeating. All five RSS ratios pass 3x.
+OBJ1 memory Prepare remains 26.042/27.792 us versus 4.333/4.855 us; STL1 Import
+is 56.458/77.501 us versus 14.917/17.812 us. U9 and the original timing goal
+remain active; no principal small-call latency repair is claimed.
+
+**Previous complete source authority:** The
 [generated-field ownership cut](../reviews/2026-11-19-generated-field-ownership.md)
 moves the actual Normal/Tangent Vec and original scratch admission into canonical
 storage. Atomic destination admission replaces the second backing/copy; numerical

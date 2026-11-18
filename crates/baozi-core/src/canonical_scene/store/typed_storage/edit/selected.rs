@@ -54,7 +54,7 @@ pub struct SceneGeometryReplacement<'a, O: OperationOwner, D: Copy> {
     pub normals: Option<SceneGeneratedVectorBuffer<3, O, D>>,
     pub tangents: Option<SceneGeneratedVectorBuffer<4, O, D>>,
     pub remove_tangents: bool,
-    /// Generated Normal domain (Vertex or Corner) when `normals` is present.
+    /// Generated Normal domain (Vertex, Corner or output Face) when `normals` is present.
     /// Otherwise selects the authored Normal dependency for tangent generation.
     pub normal_domain: AttributeDomain,
     pub uv_set: u32,
@@ -681,7 +681,9 @@ fn validate_local<O: OperationOwner, D: Copy, C: TypedStorageBuildControl>(
         let expected = match edit.normal_domain {
             AttributeDomain::Vertex => p.vertex_count as usize,
             AttributeDomain::Corner => corners,
-            _ => return Err(TypedStorageBuildError::Invariant),
+            AttributeDomain::Face => edit
+                .origins
+                .map_or(p.face_count as usize, |origins| origins.triangles.len()),
         };
         if values.len() != expected {
             return Err(TypedStorageBuildError::Invariant);

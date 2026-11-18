@@ -29,14 +29,15 @@ preserved. Such requests consume zero discovery actions and storage, including w
 work budget; initial and final cancellation/deadline checks still run. Empty and non-surface
 Scenes keep the same constant-time behavior for every option. Other requests walk primitives
 in canonical Scene order, lower polygons/strips/fans, optionally generate flat or smooth normals, and apply one
-explicit Tangent policy to surfaces. Flat normals use Corner rows. Smooth normals use Vertex
-rows when the indexed Position domain is fully referenced, smaller than the Corner domain,
-and has absent or uniformly nonzero smoothing groups. Remaining smooth inputs use Corner
-rows. Read the generated field's actual domain; per-corner sampling remains unchanged.
+explicit Tangent policy to surfaces. Flat normals use one Face row per output triangle. Smooth
+normals use Face rows for nonindexed input or a single indexed triangle after topology lowering.
+Other indexed inputs use Vertex rows when the Position domain is fully referenced, smaller than
+the Corner domain, and has absent or uniformly nonzero smoothing groups. Remaining shared inputs
+use Corner rows. Read the generated field's actual domain; per-corner sampling remains unchanged.
 For 0 < V < C, uniform indexed Smooth generation accumulates face contributions directly in vertex
-state, preserving source-width arithmetic and finalizing only after all faces. Unused vertices
-retain Corner output through their actual indices. Temporary storage and work follow those real
-passes; there is no face cache or Corner sort in this route.
+state, preserving source-width arithmetic and finalizing only after all faces. Shared inputs with
+unused vertices retain Corner output through their actual indices. Temporary storage and work
+follow those real passes; there is no face cache or Corner sort in this route.
 Points and lines retain all authored fields, including
 normals and tangents. It collects no target IDs and uses no selection staging or target lookups.
 `prepare_triangles` accepts an explicit primitive ID selection and rejects selected points and
@@ -239,7 +240,10 @@ observed control details and `preparation_resources()` for any completed discove
 The complete error can outlive the caller's Scene.
 
 Tangent generation explicitly selects the Normal domain and Texcoord set/domain, preserving
-authored Tangents by default. The allocation-free Triangle UV Derivative v1 kernel generates
+authored Tangents by default. Combined preparation samples generated Face normals by output
+triangle, while authored Face normals follow the original polygon mapping during lowering.
+Later tangent-only calls select the stored field's actual domain through `TangentOptions`.
+The allocation-free Triangle UV Derivative v1 kernel generates
 Corner F32x4 or F64x4 according to dependency and replaced-field widths, with `SignInW`,
 without cross-face welding or averaging and without a MikkTSpace
 compatibility claim. Tangent conventions belong to each attribute; reflection checks every

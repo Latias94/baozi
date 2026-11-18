@@ -272,8 +272,9 @@ pub(crate) fn generate(
         }
         return Ok(GeneratedNormals { normals, domain });
     }
-    let mut normals = NormalValues::new(operation, corners as usize, source.wide_output)?;
     let grouping = input.needs_grouping(mode);
+    let output_rows = if grouping { corners } else { faces };
+    let mut normals = NormalValues::new(operation, output_rows as usize, source.wide_output)?;
     let cursor_count = if direct_candidate {
         0
     } else {
@@ -360,7 +361,11 @@ pub(crate) fn generate(
     drop(order);
     Ok(GeneratedNormals {
         normals,
-        domain: AttributeDomain::Corner,
+        domain: if grouping {
+            AttributeDomain::Corner
+        } else {
+            AttributeDomain::Face
+        },
     })
 }
 

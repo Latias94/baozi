@@ -226,8 +226,11 @@ duplicates and supported topologies; a summary cannot replace those obligations.
 Normal generation retains Smooth normals in the Vertex domain when the existing indexed
 histogram establishes full logical-vertex coverage, the smoothing group is uniformly nonzero
 or absent, and V < C. Each vertex bucket publishes one row; generated Tangents sample that row
-through the projected vertex index. Flat normals, hard seams, mixed groups and unused vertices
-keep their Corner representation. Actual output and retained-write actions follow the resulting
+through the projected vertex index. Flat and independent Smooth emit one Face row per output
+triangle. The existing independent emitter applies to nonindexed input or a single indexed
+triangle; source format and equal-looking coordinates do not establish independence. General
+shared Smooth with hard seams, mixed groups or incomplete vertex coverage keeps its Corner
+representation. Actual output and retained-write actions follow the resulting
 row count; removed Corner writes have no replacement charges. Numerical accumulation, F64
 scaling, rounding and source coordinates remain unchanged. Initial scratch capacity remains
 charged for its actual allocation, even when the successful logical output is shorter.
@@ -320,15 +323,17 @@ limits. Resource evidence names attempted/consumed work actions and exposes
 `work_action_contract() == "typed-scene-preparation-actions/v1"`. A normally
 returned bounded action is consumed even on semantic error; an unwind does not fabricate completion.
 Numeric normal loops admit chunks of at most 64 rows, tightened for sparse lookups and face arithmetic so each
-chunk stays within the fixed cancellation frontier. Flat face chunks include their three-corner
-output; Copy scans retain their at-most-32-row bound. Generated normal and tangent checks
-and writes process at most eight three- or four-scalar vectors per action. Every vector retains
-its finite, unit-length and handedness checks; the finite tuple writer rejects the whole write
-before mutation when any scalar is invalid. Unchanged primitive topology directly shares the same
+chunk stays within the fixed cancellation frontier. Independent face chunks include their
+single Face-row output; Copy scans retain their at-most-32-row bound. Generated normal and tangent
+qualification processes at most eight three- or four-scalar vectors per action. Every vector
+retains its finite, unit-length and handedness checks. Core then adopts the original generated
+allocation into the pending output root after those checks; destination admission precedes
+the atomic accounting move. Unchanged primitive topology directly shares the same
 immutable payload owner that sealed its vertex domain. New or remapped
 indices still check every value against the primitive-local domain. Selected geometry has one
-private constructor over immutable source/replacement borrows; its output moves directly into retained
-storage exposing shared reads only. Source projection and precision are construction obligations.
+private constructor over an immutable source and consuming generated replacements; actual
+topology origins remain borrowed through evidence construction. Output exposes shared reads
+only. Source projection and precision are construction obligations.
 Selected does not replay value correspondence through the same mapping algorithm.
 Origin domains, vector shape, topology, sparse-index order and uniqueness, descriptor cardinality
 and generated conventions qualify at the writer. Target checks retain morph/base compatibility,
@@ -371,7 +376,9 @@ no-ops and Position-only morphs retain their meanings.
 ### Direct Normal Generation
 
 `generate_normals` targets one `TriangleList` primitive and produces a dense, three-lane
-Vertex or Corner `Normal` attribute under the representation rules above. It borrows dense or
+Vertex, Corner or Face `Normal` attribute under the representation rules above. Generated Face
+rows use output triangle indices, including after polygon lowering. An authored Face dependency
+continues to use its original source-face projection. It borrows dense or
 sparse F32/F64 Vertex positions. The output retains
 the widest Position or replaced Normal width. Its oriented face cross
 is `(b - a) × (c - a)` in the stored numeric basis; it does not infer a front-facing direction from
@@ -446,16 +453,20 @@ Scene; actual deletion compacts surviving
 pools under separately admitted storage and work. Removed metadata entry counts describe real
 deleted descriptors.
 
-Postprocess retains generated values in charged scratch while the closed selected writer consumes
-that exact borrowed replacement and validates actual destination relations. It drops scratch before
-consuming direct completion. Source projection, scalar bits and precision remain writer obligations;
-the writer's accepted values supply the final field reads. `GeometryPreparationReport` owns the
+Postprocess moves generated values with their original scratch admission into the consuming
+selection. The selected writer qualifies those actual values and destination relations, then adopts
+the same allocation into its pending output root. Temporary origin/selection scratch drops before
+consuming direct completion; generated backing stays with the candidate until publication or failure.
+Source projection, scalar bits and precision remain writer obligations; the accepted values supply
+the final field reads. `GeometryPreparationReport` owns the
 actual Normal and Tangent counts and lends correspondence for actual topology lowerings.
 
 ### Direct Tangent Generation
 
 `generate_tangents` consumes one TriangleList target and explicit Normal domain and Texcoord
-set/domain selections. The admitted domains are independently Vertex or Corner. The private
+set/domain selections. Normal accepts Vertex, Corner or Face; Texcoord accepts Vertex or Corner.
+Generated Face values use the output face index, while authored Face values follow their actual
+source-face projection during lowering. The private
 **Baozi Triangle UV Derivative v1** kernel derives each face's increasing-U direction, projects
 against each normalized selected Normal and emits dense Corner F32x4 or F64x4, retaining the
 widest selected Position, Normal, Texcoord or replaced Tangent width. It neither averages nor

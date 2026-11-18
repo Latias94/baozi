@@ -101,7 +101,7 @@ pub(crate) fn generate(
                     let index = match normals.domain() {
                         AttributeDomain::Vertex => vertex,
                         AttributeDomain::Corner => corner,
-                        _ => unreachable!("generated normals use Vertex or Corner rows"),
+                        AttributeDomain::Face => face,
                     };
                     match normals.values() {
                         SceneVectorValues::F32(values) => {

@@ -338,7 +338,14 @@ fn generate(
             ..Default::default()
         }
     );
-    assert_positions(geometry.resolve_primitive(&scene, target).unwrap(), fixture);
+    let primitive = geometry.resolve_primitive(&scene, target).unwrap();
+    assert_positions(primitive, fixture);
+    if mode == NormalMode::Flat || fixture.indices.len() <= 3 {
+        let normal = primitive.normals(AttributeDomain::Face).unwrap();
+        assert_eq!(normal.len(), primitive.face_count() as usize);
+        assert!(primitive.normals(AttributeDomain::Vertex).is_none());
+        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+    }
     (scene, report)
 }
 
@@ -387,7 +394,10 @@ fn assert_normals(scene: &baozi_core::ValidatedScene, width: Width, expected: &[
                 .collect()
         }
         AttributeDomain::Corner => values,
-        domain => panic!("generated normals have an unexpected domain: {domain:?}"),
+        AttributeDomain::Face => {
+            assert_eq!(values.len(), primitive.face_count() as usize);
+            values
+        }
     };
     assert_eq!(values.len(), expected.len());
     for (actual, expected) in values.iter().zip(expected) {
@@ -471,11 +481,7 @@ fn dense_and_sparse_f64_adjacent_huge_positions_generate_normals_and_retain_bits
             );
             fixture.indices = indices.to_vec();
             for mode in [NormalMode::Flat, NormalMode::Smooth] {
-                assert_normals(
-                    &generate(&fixture, mode).0,
-                    Width::F64,
-                    &[[0.0, 0.0, sign]; 3],
-                );
+                assert_normals(&generate(&fixture, mode).0, Width::F64, &[[0.0, 0.0, sign]]);
             }
         }
     }
@@ -499,7 +505,7 @@ fn f64_tiny_subnormal_and_opposite_extreme_faces_generate_without_raw_area_overf
                 assert_normals(
                     &generate(&Fixture::triangle(positions, storage), mode).0,
                     Width::F64,
-                    &[[0.0, 0.0, 1.0]; 3],
+                    &[[0.0, 0.0, 1.0]],
                 );
             }
         }
@@ -701,7 +707,7 @@ fn unused_f64_positions_and_sparse_defaults_participate_in_the_common_scale() {
     let triangle = [[0.0; 3], [tiny, 0.0, 0.0], [0.0, tiny, 0.0]];
     for mode in [NormalMode::Flat, NormalMode::Smooth] {
         let dense = Fixture::triangle(triangle, Storage::Dense);
-        assert_normals(&generate(&dense, mode).0, Width::F64, &[[0.0, 0.0, 1.0]; 3]);
+        assert_normals(&generate(&dense, mode).0, Width::F64, &[[0.0, 0.0, 1.0]]);
         let mut unused = dense;
         unused.positions.push([f64::MAX, 0.0, 0.0]);
         assert_eq!(
@@ -727,11 +733,7 @@ fn unused_f64_positions_and_sparse_defaults_participate_in_the_common_scale() {
         let mut sparse = Fixture::triangle(triangle, Storage::Sparse { logical_count: 7 });
         sparse.positions.insert(0, [0.0; 3]);
         sparse.indices = vec![1, 2, 3];
-        assert_normals(
-            &generate(&sparse, mode).0,
-            Width::F64,
-            &[[0.0, 0.0, 1.0]; 3],
-        );
+        assert_normals(&generate(&sparse, mode).0, Width::F64, &[[0.0, 0.0, 1.0]]);
         // The default is unused by the draw, but still supplies other logical Position rows.
         sparse.positions[0] = [f64::MAX, 0.0, 0.0];
         assert_eq!(
@@ -767,11 +769,11 @@ fn f32_positions_replacing_f64_normals_publish_actual_dense_f64_values() {
         for mode in [NormalMode::Flat, NormalMode::Smooth] {
             // The F64 specialization would reject these poorly conditioned edge differences.
             // Declared F32 operands retain the exact-product specialization even for F64 output.
-            assert_normals(&generate(&fixture, mode).0, Width::F64, &[expected; 3]);
+            assert_normals(&generate(&fixture, mode).0, Width::F64, &[expected]);
             if matches!(storage, Storage::Dense) {
                 let mut nonindexed = fixture.clone();
                 nonindexed.indices.clear();
-                assert_normals(&generate(&nonindexed, mode).0, Width::F64, &[expected; 3]);
+                assert_normals(&generate(&nonindexed, mode).0, Width::F64, &[expected]);
             }
         }
     }
@@ -791,9 +793,9 @@ fn f32_only_inputs_keep_f32_output_and_f64_position_widens_f32_replacement() {
                 let mut fixture = Fixture::triangle(positions, storage);
                 fixture.width = Width::F32;
                 fixture.normal = normal;
-                assert_normals(&generate(&fixture, mode).0, Width::F32, &[expected; 3]);
+                assert_normals(&generate(&fixture, mode).0, Width::F32, &[expected]);
                 fixture.width = Width::F64;
-                assert_normals(&generate(&fixture, mode).0, Width::F64, &[expected; 3]);
+                assert_normals(&generate(&fixture, mode).0, Width::F64, &[expected]);
             }
         }
     }
@@ -808,7 +810,7 @@ fn sparse_f64_magnitude_work_depends_on_stored_rows_without_densifying_positions
                 Storage::Sparse { logical_count },
             );
             let result = generate(&fixture, mode);
-            assert_normals(&result.0, Width::F64, &[[0.0, 0.0, 1.0]; 3]);
+            assert_normals(&result.0, Width::F64, &[[0.0, 0.0, 1.0]]);
             let resources = result.1.resources();
             assert!(resources.peak_staging_bytes() < 64 * 1024);
             let attempted = resources.attempted_work_actions();
@@ -843,14 +845,7 @@ fn nonindexed_f64_faces_do_not_weld_equal_positions() {
             assert_normals(
                 &generate(&fixture, mode).0,
                 Width::F64,
-                &[
-                    [0.0, 0.0, 1.0],
-                    [0.0, 0.0, 1.0],
-                    [0.0, 0.0, 1.0],
-                    [0.0, 1.0, 0.0],
-                    [0.0, 1.0, 0.0],
-                    [0.0, 1.0, 0.0],
-                ],
+                &[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
             );
         }
     }

@@ -16,13 +16,133 @@ use baozi_io::AssetPath;
 use baozi_postprocess::{
     ExistingNormals, GeometryFieldEffects, NormalMode, NormalOptions, PostProcessCause,
     PostProcessControl, PostProcessOperation, PostProcessRunError, TangentIssue, TangentOptions,
-    TangentPolicy, generate_normals, generate_tangents,
+    TangentPolicy, TrianglePreparationOptions, generate_normals, generate_tangents, list_vertices,
+    prepare_triangles,
 };
 
 #[derive(Clone, Copy)]
 enum MultipleFields {
     Normals,
     Tangents,
+}
+
+#[test]
+fn generated_face_normals_follow_output_triangles_across_multiple_polygons_and_tangent_calls() {
+    let bytes = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
+        v 0 0 0\nv 0 0 1\nv 1 0 1\nv 1 0 0\n\
+        vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n\
+        f 1/1 2/2 3/3 4/4\nf 5/1 6/2 7/3 8/4\n";
+    for combined in [false, true] {
+        let (mut scene, import) = common::import_obj(bytes).into_parts();
+        let input = scene
+            .meshes()
+            .next()
+            .unwrap()
+            .primitives()
+            .next()
+            .unwrap()
+            .id();
+        assert_eq!(scene.primitive(input).unwrap().face_count(), 2);
+        let tangent_options =
+            TangentOptions::new(AttributeDomain::Face, 0, AttributeDomain::Corner);
+        let report = prepare_triangles(
+            &mut scene,
+            &[input],
+            TrianglePreparationOptions {
+                normals: Some(NormalOptions {
+                    mode: NormalMode::Flat,
+                    ..Default::default()
+                }),
+                tangents: if combined {
+                    TangentPolicy::Generate(tangent_options)
+                } else {
+                    TangentPolicy::Preserve
+                },
+                ..Default::default()
+            },
+            PostProcessControl::default(),
+        )
+        .unwrap();
+        assert!(report.matches_scene(&scene));
+        assert!(!import.matches_scene(&scene));
+        let geometry = common::geometry(&report);
+        assert_eq!(geometry.remaps().len(), 1);
+        assert_eq!(
+            common::first_remap(&report).source_face_triangle_offsets(),
+            &[0, 2, 4]
+        );
+        assert_eq!(
+            geometry.field_effects(),
+            GeometryFieldEffects {
+                normal_writes: 1,
+                tangent_writes: usize::from(combined),
+                ..Default::default()
+            }
+        );
+        let mut target = geometry.resolve_primitive(&scene, input).unwrap().id();
+        if !combined {
+            let report = generate_tangents(
+                &mut scene,
+                target,
+                tangent_options,
+                PostProcessControl::default(),
+            )
+            .unwrap();
+            assert!(report.matches_scene(&scene));
+            target = common::geometry(&report)
+                .resolve_primitive(&scene, target)
+                .unwrap()
+                .id();
+        }
+        let primitive = scene.primitive(target).unwrap();
+        assert_eq!(primitive.face_count(), 4);
+        assert_eq!(primitive.corner_count(), 12);
+        assert!(primitive.normals(AttributeDomain::Vertex).is_none());
+        assert!(primitive.normals(AttributeDomain::Corner).is_none());
+        let normal = primitive.normals(AttributeDomain::Face).unwrap();
+        assert_eq!(normal.len(), 4);
+        assert!(
+            scene
+                .source_origin(normal.metadata_owner())
+                .unwrap()
+                .is_none()
+        );
+        let AttributeData::DenseF32 { lanes: 3, values } = normal.data() else {
+            panic!("generated Face normals retain F32 rows");
+        };
+        let expected = [
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+        ];
+        assert_eq!(values.as_chunks::<3>().0, expected);
+        let sampled = list_vertices(primitive)
+            .unwrap()
+            .attribute(AttributeSemanticRef::Normal, AttributeDomain::Face)
+            .unwrap();
+        let tangent = primitive
+            .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+            .unwrap();
+        assert_eq!(tangent.len(), 12);
+        let AttributeData::DenseF32 { lanes: 4, values } = tangent.data() else {
+            panic!("generated tangents retain F32 Corner rows");
+        };
+        for (corner, tangent) in values.as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(
+                sampled.element(corner),
+                Some(baozi_core::AttributeElement::F32(&expected[corner / 3]))
+            );
+            assert_eq!(
+                *tangent,
+                if corner < 6 {
+                    [1.0, 0.0, 0.0, 1.0]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                }
+            );
+        }
+    }
 }
 
 #[test]
@@ -228,7 +348,7 @@ fn tangent_stage_rejection_retains_the_requested_normal_operation() {
         target,
         options,
         TangentPolicy::Generate(TangentOptions::new(
-            AttributeDomain::Corner,
+            AttributeDomain::Face,
             0,
             AttributeDomain::Corner,
         )),
@@ -249,6 +369,7 @@ fn tangent_stage_rejection_retains_the_requested_normal_operation() {
     );
     assert!(import.matches_scene(&scene));
     let primitive = scene.primitive(target).unwrap();
+    assert!(primitive.normals(AttributeDomain::Face).is_none());
     assert!(primitive.normals(AttributeDomain::Corner).is_none());
     assert!(
         primitive

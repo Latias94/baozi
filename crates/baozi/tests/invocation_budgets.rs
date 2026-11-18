@@ -65,7 +65,8 @@ fn retained_edit_reports_do_not_reuse_the_import_budget_as_a_lifetime_quota() {
             panic!("retained normal write must report geometry");
         };
         let primitive = preparation.resolve_primitive(&scene, target).unwrap();
-        let normal = primitive.normals(AttributeDomain::Corner).unwrap();
+        let normal = primitive.normals(AttributeDomain::Face).unwrap();
+        assert_eq!(normal.len(), 1);
         assert_eq!(normal.id().generation(), report.output_generation());
         reports.push(report);
     }

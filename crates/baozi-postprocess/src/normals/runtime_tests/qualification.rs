@@ -129,13 +129,13 @@ fn restrict_work(active: &mut runtime::ActiveRuntime<'_>, class: CounterClass, a
 
 #[test]
 fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() {
-    // 198 output rows form seven chunks. F32 proceeds directly to the face phase.
-    // Each face chunk combines evaluation and output for at most21 faces (252 credits).
-    // The next chunk polls before its reads, including the final three-face tail.
+    // 66 Face output rows form three initialization chunks. F32 proceeds to the face phase.
+    // Each face chunk combines evaluation and output for at most25 faces (250 credits).
+    // The next chunk polls before its reads, including the final sixteen-face tail.
     const FACES: usize = 66;
     const CORNERS: u64 = 198;
-    const BEFORE_FACES: u64 = 7;
-    const COMPLETE: u64 = BEFORE_FACES + 4;
+    const BEFORE_FACES: u64 = 3;
+    const COMPLETE: u64 = BEFORE_FACES + 3;
     let mut obj = b"v 0 0 0\nv 1 0 0\nv 0 1 0\n".to_vec();
     for _ in 0..FACES {
         obj.extend_from_slice(b"f 1 2 3\n");
@@ -152,18 +152,17 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
         AttributeData::DenseF32 { lanes: 3, .. }
     ));
 
-    // Region entry, allocation, kernel entry, before-face checkpoint, 3 weighted frontiers,
+    // Region entry, allocation, kernel entry, before-face checkpoint, 2 weighted frontiers,
     // kernel final and execution final. Prefixes are literal action outcomes, not cost credits.
     for (stop, completed) in [
         (0, 0),
         (1, 0),
-        (2, 7),
+        (2, BEFORE_FACES),
         (3, BEFORE_FACES),
         (4, BEFORE_FACES + 1),
         (5, BEFORE_FACES + 2),
-        (6, BEFORE_FACES + 3),
+        (6, COMPLETE),
         (7, COMPLETE),
-        (8, COMPLETE),
         (usize::MAX, COMPLETE),
     ] {
         let polls = Arc::new(AtomicUsize::new(0));
@@ -194,15 +193,16 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
                     let SceneVectorValues::F32(values) = generated.values() else {
                         panic!("F32 positions must keep F32 normal output");
                     };
-                    assert_eq!(values.len(), CORNERS as usize);
+                    assert_eq!(generated.domain(), AttributeDomain::Face);
+                    assert_eq!(values.len(), FACES);
                     assert!(values.iter().all(|value| *value == [0.0, 0.0, 1.0]));
                     returned_output = true;
                     Ok::<_, input::InputError>(())
                 });
-                assert_eq!(returned_output, stop >= 8);
+                assert_eq!(returned_output, stop >= 7);
                 assert_eq!(
                     polls.load(Ordering::Relaxed),
-                    if stop == usize::MAX { 9 } else { stop + 1 }
+                    if stop == usize::MAX { 8 } else { stop + 1 }
                 );
                 if stop == usize::MAX {
                     result.unwrap();
@@ -225,6 +225,7 @@ fn projected_flat_cancellation_keeps_periodic_and_final_short_region_prefixes() 
                 values: &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
             }
         );
+        assert!(original.normals(AttributeDomain::Face).is_none());
         assert!(original.normals(AttributeDomain::Corner).is_none());
     }
 }
@@ -470,8 +471,8 @@ fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes()
                         let SceneVectorValues::F32(values) = generated.values() else {
                             panic!("F32 positions must keep F32 output");
                         };
-                        assert_eq!(generated.domain(), AttributeDomain::Corner);
-                        assert_eq!(values, [[0.0, 0.0, 1.0]; 3].as_slice());
+                        assert_eq!(generated.domain(), AttributeDomain::Face);
+                        assert_eq!(values, [[0.0, 0.0, 1.0]].as_slice());
                         returned_output = true;
                         Ok::<_, input::InputError>(())
                     });
@@ -502,6 +503,7 @@ fn projected_dense_action_denial_keeps_initialization_and_face_output_prefixes()
                     values: &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
                 }
             );
+            assert!(primitive.normals(AttributeDomain::Face).is_none());
             assert!(primitive.normals(AttributeDomain::Corner).is_none());
         }
     }
@@ -520,13 +522,13 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
         .id();
     // Without adapter scratch, F32 executes only the three face/output chunks.
     // Inspect two full chunks and the one-face tail in real destination storage.
-    let ids = [0, 1, 2].repeat(43);
+    let ids = [0, 1, 2].repeat(51);
     let generation = scene.generation();
-    for (chunks, written) in [(0, 0), (1, 63), (2, 126), (3, 129)] {
+    for (chunks, written) in [(0, 0), (1, 25), (2, 50), (3, 51)] {
         let (operation, (failure, allowed)) =
             with_operation(&mut scene, PostProcessControl::default(), |operation| {
                 let allowed = chunks;
-                let mut output = [[73.0; 3]; 129];
+                let mut output = [[73.0; 3]; 51];
                 let result = with_initial_work(operation, |source, active| {
                     let primitive = source.primitive(target).unwrap();
                     if chunks < 3 {
@@ -576,6 +578,13 @@ fn real_runtime_kernel_output_rejection_preserves_the_written_prefix() {
             allowed,
         );
         assert_eq!(scene.generation(), generation);
+        assert!(
+            scene
+                .primitive(target)
+                .unwrap()
+                .normals(AttributeDomain::Face)
+                .is_none()
+        );
         assert!(
             scene
                 .primitive(target)
@@ -739,8 +748,8 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
                         let SceneVectorValues::F32(values) = generated.values() else {
                             panic!("sparse F32 positions must keep F32 output");
                         };
-                        assert_eq!(generated.domain(), AttributeDomain::Corner);
-                        assert_eq!(values, [[0.0, 0.0, 1.0]; 3]);
+                        assert_eq!(generated.domain(), AttributeDomain::Face);
+                        assert_eq!(values, [[0.0, 0.0, 1.0]]);
                         returned_output = true;
                         Ok::<_, input::InputError>(())
                     });
@@ -774,6 +783,7 @@ fn projected_sparse_action_denial_keeps_initialization_and_face_output_prefixes(
                     default: &[0.0; 3],
                 }
             );
+            assert!(primitive.normals(AttributeDomain::Face).is_none());
             assert!(primitive.normals(AttributeDomain::Corner).is_none());
         }
     }

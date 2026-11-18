@@ -311,7 +311,7 @@ fn recipe() -> TrianglePreparationOptions {
             existing: ExistingNormals::Replace,
         }),
         tangents: TangentPolicy::Generate(TangentOptions::new(
-            AttributeDomain::Corner,
+            AttributeDomain::Face,
             0,
             AttributeDomain::Vertex,
         )),
@@ -1013,15 +1013,23 @@ fn scene_selection_matches_explicit_surfaces_and_retains_mixed_f64_targets() {
                 AttributeData::DenseF64 { .. } | AttributeData::SparseF64 { .. }
             )));
             if matches!(index, 2 | 3) {
-                for (semantic, written) in [
-                    (AttributeSemanticRef::Normal, writes_normals),
-                    (AttributeSemanticRef::Tangent, writes_tangents),
+                for (semantic, domain, written) in [
+                    (
+                        AttributeSemanticRef::Normal,
+                        AttributeDomain::Face,
+                        writes_normals,
+                    ),
+                    (
+                        AttributeSemanticRef::Tangent,
+                        AttributeDomain::Corner,
+                        writes_tangents,
+                    ),
                 ] {
                     let attribute = primitive
-                        .attribute(semantic, AttributeDomain::Corner)
+                        .attribute(semantic, domain)
                         .map(|attribute| attribute.id());
                     let expected_attribute = expected
-                        .attribute(semantic, AttributeDomain::Corner)
+                        .attribute(semantic, domain)
                         .map(|attribute| attribute.id());
                     assert_eq!(attribute.is_some(), written);
                     assert_eq!(
@@ -1459,7 +1467,7 @@ fn batch_matches_actual_single_target_lowering_normal_and_tangent_semantics() {
             let normal = output.attribute(1);
             let tangent = output.attribute(2);
             assert_eq!(
-                primitive.normals(AttributeDomain::Corner).unwrap().id(),
+                primitive.normals(AttributeDomain::Face).unwrap().id(),
                 normal
             );
             assert_eq!(
@@ -1621,9 +1629,22 @@ fn single_target_reconstruction_keeps_work_and_storage_independent_of_other_prim
                             .normals(AttributeDomain::Corner)
                             .is_none()
                     );
+                    assert!(
+                        scene
+                            .meshes()
+                            .next()
+                            .unwrap()
+                            .primitives()
+                            .nth(index)
+                            .unwrap()
+                            .normals(AttributeDomain::Face)
+                            .is_none()
+                    );
                 }
             }
-            let normal = primitive.normals(AttributeDomain::Corner).unwrap();
+            let normal = primitive.normals(AttributeDomain::Face).unwrap();
+            assert_eq!(normal.len(), 1);
+            assert!(primitive.normals(AttributeDomain::Corner).is_none());
             assert_eq!(normal.id(), output.attribute(1));
             assert!((0..normal.len()).all(|index| {
                 matches!(normal.element(index), Some(AttributeElement::F64(values)) if values == [0.0, 0.0, 1.0])
@@ -1874,7 +1895,7 @@ fn orientation_changes_normals_and_tangent_w_without_reordering_or_relabeling_sc
                 1.0
             };
             let AttributeElement::F64(normal) = primitive
-                .normals(AttributeDomain::Corner)
+                .normals(AttributeDomain::Face)
                 .unwrap()
                 .element(0)
                 .unwrap()
@@ -1961,13 +1982,10 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
                     1.0
                 };
                 let tangent_sign = if reflected { -1.0 } else { 1.0 };
+                let normals = primitive.normals(AttributeDomain::Face).unwrap();
+                assert_eq!(normals.len(), 1);
                 for corner in 0..3 {
-                    let AttributeElement::F64(normal) = primitive
-                        .normals(AttributeDomain::Corner)
-                        .unwrap()
-                        .element(corner)
-                        .unwrap()
-                    else {
+                    let AttributeElement::F64(normal) = normals.element(0).unwrap() else {
                         panic!()
                     };
                     let AttributeElement::F64(tangent) = primitive
@@ -1993,7 +2011,7 @@ fn whole_scene_winding_and_reflection_before_preparation_keep_expected_frames() 
 fn single_normal_call_reports_generated_tangent_and_tangent_only_replacement_truthfully() {
     let (mut scene, _) = import(Fixture::lists(1)).into_parts();
     let input = targets(&scene)[0];
-    let tangent = TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Vertex);
+    let tangent = TangentOptions::new(AttributeDomain::Face, 0, AttributeDomain::Vertex);
     let normal_report = generate_normals(
         &mut scene,
         input,
@@ -2015,7 +2033,7 @@ fn single_normal_call_reports_generated_tangent_and_tangent_only_replacement_tru
     );
     let primitive = normal_geometry.resolve_primitive(&scene, input).unwrap();
     let target = primitive.id();
-    let normal_id = primitive.normals(AttributeDomain::Corner).unwrap().id();
+    let normal_id = primitive.normals(AttributeDomain::Face).unwrap().id();
     let tangent_id = primitive
         .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
         .unwrap()
@@ -2069,7 +2087,7 @@ fn single_normal_call_reports_generated_tangent_and_tangent_only_replacement_tru
         .unwrap()
         .id();
     assert_eq!(
-        primitive.normals(AttributeDomain::Corner).unwrap().id(),
+        primitive.normals(AttributeDomain::Face).unwrap().id(),
         output.attribute(1)
     );
     assert_eq!(replacement_tangent, output.attribute(2));

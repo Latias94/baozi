@@ -456,9 +456,11 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
         [0.0, 1.0, 0.0],
         [0.0, 0.0, 1.0],
     ];
+    let face_normals = [[0.0_f64, 0.0, 1.0], [0.0, 1.0, 0.0]];
     for (domain, normals) in [
         (AttributeDomain::Vertex, &vertex_normals[..]),
         (AttributeDomain::Corner, &corner_normals[..]),
+        (AttributeDomain::Face, &face_normals[..]),
     ] {
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
@@ -531,6 +533,111 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
 }
 
 #[test]
+fn generated_face_normals_use_output_faces_while_authored_fields_follow_source_faces() {
+    let mut fixtures = GeometryFixtures::new();
+    let mut data = source_data(&mut fixtures, 1, TopologyKind::Polygons);
+    let mut attributes = source_attributes(&mut fixtures, TopologyKind::Polygons);
+    attributes.push(StoredAttribute {
+        source_origin: None,
+        semantic: Semantic::Normal,
+        tangent_conventions: None,
+        domain: AttributeDomain::Face,
+        lanes: 3,
+        element_count: 2,
+        payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(&[
+            1.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+        ]))),
+    });
+    attributes.push(StoredAttribute {
+        source_origin: None,
+        semantic: Semantic::Color(0),
+        tangent_conventions: None,
+        domain: AttributeDomain::Face,
+        lanes: 3,
+        element_count: 2,
+        payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(&[
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ]))),
+    });
+    data.primitives[0] = fixtures.primitive(
+        StoredPrimitiveView {
+            corner_count: 8,
+            face_count: 2,
+            ..data.primitives[0].view()
+        },
+        Some(&[0, 1, 3, 2, 0, 1, 3, 2]),
+        Some(&[4, 4]),
+        attributes,
+        Vec::new(),
+    );
+    let source = fixtures.finish(data);
+    let original = fixtures::geometry_facts(&source);
+    let normals = [
+        [0.0_f64, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    for count in [2, 4] {
+        let mut operation = fixtures::fixture_operation();
+        let mut edits = requests(1);
+        edits[0].origins = Some(SceneTriangleOrigins {
+            triangles: &[[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]],
+            face_offsets: &[0, 2, 4],
+        });
+        edits[0].normal_domain = AttributeDomain::Face;
+        edits[0].normals = Some(VectorValues::F64(&normals[..count]));
+        let mut rows = geometry_fixture_rows(&mut operation, edits.iter().copied());
+        let plan = GeometrySelectionPlan::try_new(
+            &source,
+            &EMPTY_DEFORMATION,
+            edits[0].target.generation(),
+            SceneGeometryPlanScratch::for_test(&mut rows),
+            &mut Control::default(),
+        );
+        if count == 2 {
+            assert!(matches!(
+                plan,
+                Err(GeometrySelectionPlanError::Build(
+                    TypedStorageBuildError::Invariant
+                ))
+            ));
+            original.assert_unchanged(&source);
+            continue;
+        }
+        let plan = plan.unwrap();
+        assert_eq!(plan.output_attribute(0, 1), Some(1));
+        assert_eq!(plan.output_attribute(0, 2), Some(2));
+        let (changes, _) = retain(plan, operation);
+        let GeometryChanges::Single { fields, .. } = changes else {
+            panic!("one primitive changes")
+        };
+        assert_eq!(fields.row.face_count, 4);
+        assert_eq!(fields.row.corner_count, 12);
+        let attributes = fields.primary.unwrap().attributes;
+        let generated = &attributes[1];
+        assert_eq!(generated.domain, AttributeDomain::Face);
+        assert_eq!(generated.element_count, 4);
+        assert!(generated.source_origin.is_none());
+        let Payload::DenseF64(values) = generated.payload.as_ref() else {
+            panic!("generated width is retained")
+        };
+        assert_eq!(&values[..], normals.as_flattened());
+        let authored = &fields.secondary.as_ref().unwrap()[0];
+        assert_eq!(authored.domain, AttributeDomain::Face);
+        assert_eq!(authored.element_count, 4);
+        let Payload::DenseF64(colors) = authored.payload.as_ref() else {
+            panic!("authored width is retained")
+        };
+        assert_eq!(
+            &colors[..],
+            &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+        );
+        original.assert_unchanged(&source);
+    }
+}
+
+#[test]
 fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
@@ -553,7 +660,9 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
         (AttributeDomain::Vertex, 5, None),
         (AttributeDomain::Vertex, 6, None),
         (AttributeDomain::Corner, 4, None),
-        (AttributeDomain::Face, 2, None),
+        (AttributeDomain::Face, 0, None),
+        (AttributeDomain::Face, 1, None),
+        (AttributeDomain::Face, 3, None),
         (AttributeDomain::Face, 6, None),
         (AttributeDomain::Vertex, 4, Some(4)),
         (AttributeDomain::Corner, 6, Some(4)),

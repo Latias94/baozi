@@ -84,8 +84,8 @@ impl Action {
 
     const fn element_cost(self) -> u16 {
         // Face: IDs1 + canonicalization3 + tuples3 + cross1; sparse adds3*33,
-        // wide adds9 scales and1 unit check; narrow emission adds1 unit; grouping stores1 cross.
-        // Face emission publishes three corners inside the same chunk.
+        // wide adds9 scales and1 unit check; narrow emission adds1 unit.
+        // Every face stores one cross for grouping or publishes one Face row.
         // Candidate: membership1 + stored face-cross1 + one three-axis accumulation.
         // Copy scans reserve their literal32-row maximum even on a shorter tail.
         match self {
@@ -101,8 +101,7 @@ impl Action {
                 8 + if sparse { 99 } else { 0 }
                     + if wide { 9 } else { 0 }
                     + if wide || emit { 1 } else { 0 }
-                    + if !emit { 1 } else { 0 }
-                    + if emit { 3 } else { 0 }
+                    + 1
             }
             Self::DirectFaceAccumulate { sparse, wide } => {
                 9 + if sparse { 99 } else { 0 } + if wide { 10 } else { 0 } + 18
@@ -523,15 +522,16 @@ pub(crate) enum Error<E> {
     },
 }
 
-/// Writes finite unit normals into C Corner rows.
+/// Writes finite unit normals into F Face rows or C grouped Smooth Corner rows.
 ///
 /// PositionSource supplies structurally valid, finite, width-faithful logical rows, including
 /// unused indexed vertices. No coordinate welding or UV inspection occurs. Only vertex identity
 /// and optional Face groups determine smoothing. The input slices are never modified.
 /// Output and workspace are provisional on any error. Nonindexed inputs and a single indexed
-/// face have no shared smoothing contributions, so they emit one face normal to its three corners.
+/// face have no shared smoothing contributions, so they emit one normal per output face.
 /// Shared indexed inputs use the grouping workspace; the separate direct adapter handles eligible
-/// fully referenced Vertex output. The caller supplies exactly C output slots here.
+/// fully referenced Vertex output. The caller supplies exactly F output slots without grouping,
+/// otherwise C output slots.
 ///
 /// Dense F32 work is O(C) for independent faces or vertex-bucket Smooth, O(C log C) for general Smooth.
 /// F64 collects full-domain magnitudes for a single primitive scale: O(V) for dense positions,
@@ -570,7 +570,11 @@ pub(crate) fn generate_into<E, P: PositionSource>(
     let faces = check_input(input)?;
     let corners = input.corner_count();
     let grouping = input.needs_grouping(mode);
-    check_length(Buffer::Output, corners, output.len())?;
+    check_length(
+        Buffer::Output,
+        if grouping { corners } else { faces },
+        output.len(),
+    )?;
     check_length(
         Buffer::CornerOrder,
         if grouping { corners } else { 0 },
@@ -612,10 +616,10 @@ pub(crate) fn generate_into<E, P: PositionSource>(
                     workspace.face_crosses[face] = cross;
                 }
                 if let Some(normal) = face_normal {
-                    let base = 3 * face;
-                    let corners = [base, base + 1, base + 2];
-                    output.publish_rows(&corners, normal).map_err(|issue| {
+                    output.publish_rows(&[face], normal).map_err(|issue| {
                         if mode == Mode::Smooth {
+                            let base = 3 * face;
+                            let corners = [base, base + 1, base + 2];
                             let first = *corners
                                 .iter()
                                 .min_by_key(|&&corner| input.vertex(corner))

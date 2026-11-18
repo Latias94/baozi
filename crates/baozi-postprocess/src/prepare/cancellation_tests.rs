@@ -101,6 +101,7 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
             assert_eq!(scene.generation(), generation);
             assert!(import.matches_scene(&scene));
             for (p, expected) in scene.meshes().flat_map(|m| m.primitives()).zip(&positions) {
+                assert!(p.normals(baozi_core::AttributeDomain::Face).is_none());
                 assert!(p.normals(baozi_core::AttributeDomain::Corner).is_none());
                 let baozi_core::AttributeData::DenseF32 { values, .. } =
                     p.positions().unwrap().data()

@@ -1,11 +1,13 @@
 /// The normal field generated for a triangle primitive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NormalMode {
-    /// Every triangle has a separate face normal, stored per corner.
+    /// Every output triangle has a separate normal, stored in one Face row.
     Flat,
     /// Shared vertex identities and nonzero Face smoothing groups share area-weighted normals.
-    /// Fully referenced indexed vertices use Vertex output when V < C and the groups are
-    /// absent or uniformly nonzero. Other inputs use Corner output.
+    /// After topology lowering, nonindexed input and a single indexed triangle use Face output.
+    /// Other indexed inputs use Vertex output when the Position domain is fully referenced,
+    /// V < C, and the groups are absent or uniformly nonzero. Remaining shared inputs use
+    /// Corner output.
     #[default]
     Smooth,
 }

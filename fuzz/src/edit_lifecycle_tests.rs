@@ -93,8 +93,8 @@ fn smooth_and_flat_seeds_really_generate_normals() {
             include_bytes!("../corpus/edit_lifecycle/normals_flat.bin").as_slice(),
             NormalMode::Flat,
             3,
-            AttributeDomain::Corner,
-            3,
+            AttributeDomain::Face,
+            1,
         ),
     ] {
         let run = run(seed).unwrap();
@@ -133,9 +133,10 @@ fn replacement_seed_changes_authored_normals() {
     ))
     .unwrap();
     let report = changed(&run.normals);
-    let PostProcessOperation::GenerateNormals { target, .. } = report.operation() else {
+    let PostProcessOperation::GenerateNormals { target, options } = report.operation() else {
         panic!("the seed must directly replace normals");
     };
+    assert_eq!(options.mode, NormalMode::Smooth);
     let effects = geometry(report);
     assert_eq!(effects.remaps().len(), 0);
     assert_eq!(
@@ -148,9 +149,11 @@ fn replacement_seed_changes_authored_normals() {
     );
     let primitive = effects.resolve_primitive(&run.scene, target).unwrap();
     assert_eq!(primitive.corner_count(), 3);
-    let generated = primitive.normals(AttributeDomain::Corner).unwrap();
+    assert_eq!(primitive.indices(), Some(&[0, 1, 2][..]));
+    let generated = primitive.normals(AttributeDomain::Face).unwrap();
     let generated = run.scene.attribute(generated.id()).unwrap();
-    assert_eq!(generated.domain(), AttributeDomain::Corner);
+    assert_eq!(generated.domain(), AttributeDomain::Face);
+    assert_eq!(generated.len(), 1);
     for normal in dense_f32(generated).chunks_exact(3) {
         assert_eq!(normal, &[0.0, 0.0, 1.0]);
     }

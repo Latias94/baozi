@@ -150,15 +150,30 @@ fn flat_normals_and_zero_smoothing_groups_keep_hard_edges() {
         let primitive = common::geometry(&report)
             .resolve_primitive(&scene, target)
             .unwrap();
-        let AttributeData::DenseF32 { values, .. } =
-            primitive.normals(AttributeDomain::Corner).unwrap().data()
-        else {
+        let (domain, expected_rows) = if mode == NormalMode::Flat {
+            (AttributeDomain::Face, 2)
+        } else {
+            (AttributeDomain::Corner, 6)
+        };
+        let normal = primitive.normals(domain).unwrap();
+        assert_eq!(normal.len(), expected_rows);
+        assert!(primitive.normals(AttributeDomain::Vertex).is_none());
+        assert!(
+            primitive
+                .normals(if domain == AttributeDomain::Face {
+                    AttributeDomain::Corner
+                } else {
+                    AttributeDomain::Face
+                })
+                .is_none()
+        );
+        let AttributeData::DenseF32 { values, .. } = normal.data() else {
             panic!("flat normal values");
         };
-        for (corner, normal) in values.as_chunks::<3>().0.iter().enumerate() {
+        for (row, normal) in values.as_chunks::<3>().0.iter().enumerate() {
             assert_vector(
                 normal,
-                if corner < 3 {
+                if row < expected_rows / 2 {
                     [0.0, 0.0, 1.0]
                 } else {
                     [0.0, 1.0, 0.0]
@@ -218,10 +233,12 @@ fn authored_normals_require_explicit_replacement() {
     );
     let primitive = geometry.resolve_primitive(&scene, target).unwrap();
     let AttributeData::DenseF32 { values, .. } =
-        primitive.normals(AttributeDomain::Corner).unwrap().data()
+        primitive.normals(AttributeDomain::Face).unwrap().data()
     else {
         panic!("replacement normals");
     };
+    assert_eq!(values.len(), 3);
+    assert!(primitive.normals(AttributeDomain::Corner).is_none());
     for normal in values.as_chunks::<3>().0 {
         assert_vector(normal, [0.0, 0.0, 1.0]);
     }
@@ -308,6 +325,13 @@ fn degenerate_and_cancelled_generation_return_the_original_scene() {
         .unwrap_err();
         assert_eq!(scene.generation(), generation);
         assert!(evidence.matches_scene(&scene));
+        assert!(
+            scene
+                .primitive(target)
+                .unwrap()
+                .normals(AttributeDomain::Face)
+                .is_none()
+        );
         assert!(
             scene
                 .primitive(target)

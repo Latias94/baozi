@@ -295,11 +295,6 @@ fn omitted_empty_solids_do_not_renumber_later_source_solids() {
 }
 
 fn assert_draw_tuples(primitive: PrimitiveRef<'_>, generated: bool) {
-    let normal_domain = if generated {
-        AttributeDomain::Corner
-    } else {
-        AttributeDomain::Face
-    };
     for layout in [
         triangle_vertices(primitive).unwrap(),
         list_vertices(primitive).unwrap(),
@@ -318,7 +313,7 @@ fn assert_draw_tuples(primitive: PrimitiveRef<'_>, generated: bool) {
                 ),
                 (
                     AttributeSemanticRef::Normal,
-                    normal_domain,
+                    AttributeDomain::Face,
                     if generated {
                         &[0.0, 0.0, 1.0]
                     } else {
@@ -394,8 +389,8 @@ fn face_fields_follow_draw_tuples_and_explicit_normal_policies() {
     let primitive = scene.meshes().next().unwrap().primitives().next().unwrap();
     assert_eq!(primitive.vertex_count(), 6);
     assert!(primitive.indices().is_none());
-    assert!(primitive.normals(AttributeDomain::Face).is_none());
-    assert_eq!(primitive.normals(AttributeDomain::Corner).unwrap().len(), 6);
+    assert_eq!(primitive.normals(AttributeDomain::Face).unwrap().len(), 2);
+    assert!(primitive.normals(AttributeDomain::Corner).is_none());
     assert!(matches!(
         primitive.material_assignment(),
         MaterialAssignment::ImplicitDefault(_)
