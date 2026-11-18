@@ -2,7 +2,7 @@ use baozi_operation::__retained_store_integration::authority::{
     SharedOutputStorage, UniqueOutputStorage,
 };
 
-use super::super::super::build::{TEXT_COPY_CHUNK_BYTES, backing_bytes, finish};
+use super::super::super::build::{BYTE_COPY_CHUNK_BYTES, backing_bytes, finish};
 use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
 use super::*;
@@ -271,7 +271,7 @@ where
             .get(source.names())
             .ok_or(TypedStorageBuildError::Invariant)?;
         let start = names.len();
-        for chunk in bytes.chunks(TEXT_COPY_CHUNK_BYTES) {
+        for chunk in bytes.chunks(BYTE_COPY_CHUNK_BYTES) {
             self.storage
                 .execution()
                 .run_string_units(chunk.len() as u16, || {

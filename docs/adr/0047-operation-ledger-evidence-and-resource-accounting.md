@@ -155,10 +155,11 @@ attempted headroom. Completion does not repeat those checks. It still checks the
 limit after recording the physical prefix: failed policy tightening can install a lower limit before
 returning its error. String-copy callbacks cannot change work policy during their exclusive row loan.
 
-Copy-only Scene names and profile text use bounded contiguous writes with at most the existing
-256-cost control allowance. Logical string work remains a byte count; one chunk is not
-priced as one unit. Normal return completes the copied byte amount, while a denied or unwound chunk
-claims no completion. `String` writes end at UTF-8 boundaries. Animation and deformation name
+Copy-only Scene names, profile text, encoded-image payloads and opaque metadata bytes use bounded
+contiguous writes with at most the existing 256-cost control allowance. Logical copy work remains
+a byte count; one chunk is not priced as one unit, and opaque payload bytes do not consume the
+separate semantic-text quota. Normal return completes the copied byte amount, while a denied or
+unwound chunk claims no completion. `String` writes end at UTF-8 boundaries. Animation and deformation name
 semantics retain their actual per-scalar checks and rejecting-byte completion. Capacity admission,
 per-action work admission, source bytes and final backing checks remain in force.
 

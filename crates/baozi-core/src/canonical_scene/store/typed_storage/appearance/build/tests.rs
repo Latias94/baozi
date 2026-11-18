@@ -58,13 +58,13 @@ struct Interrupted(usize);
 #[derive(Default)]
 struct Control {
     completed: usize,
-    string_completed: usize,
+    byte_completed: usize,
     reject_before: Option<usize>,
     panic_before: Option<usize>,
 }
 
 impl Control {
-    fn execute<R>(&mut self, string: bool, action: impl FnOnce() -> R) -> Result<R, Interrupted> {
+    fn execute<R>(&mut self, byte: bool, action: impl FnOnce() -> R) -> Result<R, Interrupted> {
         if self.reject_before == Some(self.completed) {
             return Err(Interrupted(self.completed));
         }
@@ -74,7 +74,7 @@ impl Control {
         }
         let result = action();
         self.completed += 1;
-        self.string_completed += usize::from(string);
+        self.byte_completed += usize::from(byte);
         Ok(result)
     }
 }
@@ -412,10 +412,13 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
     // Every authoring buffer, session-resource snapshot, and bounded text value
     // has left scope. The following slices borrow only the new retained value.
     assert_eq!(rows_control.completed, 17);
-    assert_eq!(rows_control.string_completed, 0);
+    assert_eq!(rows_control.byte_completed, 0);
     assert_eq!(payload_control.completed, 66);
-    assert_eq!(payload_control.string_completed, 45);
-    assert_eq!(payload_control.string_completed, plan.name_bytes());
+    assert_eq!(payload_control.byte_completed, 54);
+    assert_eq!(
+        payload_control.byte_completed,
+        plan.name_bytes() + storage.payloads.image_bytes.len()
+    );
     assert_eq!(
         AppearanceStoragePlan::for_storage(&storage.rows, &storage.payloads).unwrap(),
         plan
@@ -612,6 +615,86 @@ fn build_owns_resolved_images_and_compact_text_in_source_order_with_exact_work()
 }
 
 #[test]
+fn encoded_payload_uses_bounded_byte_admissions_and_keeps_exact_work() {
+    #[derive(Default)]
+    struct ByteControl {
+        scalar_actions: usize,
+        byte_spans: Vec<u16>,
+        reject_byte_span: Option<usize>,
+    }
+
+    impl TypedStorageBuildControl for ByteControl {
+        type Error = Interrupted;
+
+        fn run_unit<R>(&mut self, action: impl FnOnce() -> R) -> Result<R, Self::Error> {
+            self.scalar_actions += 1;
+            Ok(action())
+        }
+
+        fn run_string_units<R>(
+            &mut self,
+            bytes: u16,
+            action: impl FnOnce() -> R,
+        ) -> Result<R, Self::Error> {
+            if self.reject_byte_span == Some(self.byte_spans.len()) {
+                return Err(Interrupted(self.byte_spans.len()));
+            }
+            self.byte_spans.push(bytes);
+            Ok(action())
+        }
+    }
+
+    let length = baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS * 4 + 1;
+    let encoded: Vec<_> = (0..length).map(|index| index as u8).collect();
+    let images = [ImageAuthoring::encoded(&encoded, Presence::Absent)];
+    let batch = AppearanceConstruction::measure(
+        AppearanceAuthoringBatch::new(&images, &[], &[], &[], &[]),
+        &[],
+        SceneValidationLimits::default(),
+        &mut AuthoringControl,
+    )
+    .unwrap();
+    let mut control = ByteControl::default();
+    let (payload, _) = batch.build_payloads(&mut control).unwrap();
+    assert_eq!(payload.image_bytes, encoded);
+    assert_eq!(
+        control.scalar_actions, 1,
+        "only resolve the image descriptor"
+    );
+    assert_eq!(control.byte_spans.len(), 5);
+    assert_eq!(
+        control
+            .byte_spans
+            .iter()
+            .map(|&bytes| usize::from(bytes))
+            .sum::<usize>(),
+        length
+    );
+    assert!(control.byte_spans.iter().all(|&bytes| bytes > 0
+        && usize::from(bytes) <= baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS));
+
+    let mut denied = ByteControl {
+        reject_byte_span: Some(1),
+        byte_spans: Vec::with_capacity(5),
+        ..ByteControl::default()
+    };
+    let allocations = allocation_counter::measure(|| {
+        assert!(matches!(
+            batch.build_payloads(&mut denied),
+            Err(AppearanceStorageBuildError::Storage(
+                TypedStorageBuildError::Control(Interrupted(1))
+            ))
+        ));
+    });
+    assert_eq!(
+        denied.byte_spans,
+        [baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u16]
+    );
+    assert_eq!(allocations.count_current, 0);
+    assert_eq!(allocations.bytes_current, 0);
+}
+
+#[test]
 fn each_row_action_releases_partial_rows_on_error_and_unwind() {
     with_fixture(|batch| {
         let mut completed = Control::default();
@@ -626,7 +709,7 @@ fn each_row_action_releases_partial_rows_on_error_and_unwind() {
                     Err(AppearanceStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before));
             });
             assert_eq!(control.completed, before);
-            assert_eq!(control.string_completed, 0);
+            assert_eq!(control.byte_completed, 0);
             assert_eq!(allocations.count_current, 0);
             assert_eq!(allocations.bytes_current, 0);
             let mut control = Control {
@@ -639,7 +722,7 @@ fn each_row_action_releases_partial_rows_on_error_and_unwind() {
                 drop(result);
             });
             assert_eq!(control.completed, before);
-            assert_eq!(control.string_completed, 0);
+            assert_eq!(control.byte_completed, 0);
             assert_eq!(allocations.count_current, 0);
             assert_eq!(allocations.bytes_current, 0);
         }
@@ -745,7 +828,7 @@ fn empty_owners_have_separate_empty_capacities_and_zero_allocations_or_work() {
         assert!(storage.payloads.image_bytes.is_empty() && storage.payloads.text.is_empty());
     });
     assert_eq!(control.completed, 0);
-    assert_eq!(control.string_completed, 0);
+    assert_eq!(control.byte_completed, 0);
     assert_eq!(allocations.count_total, 0);
 }
 
@@ -780,7 +863,7 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
     );
     assert_eq!(rows.materials[2].name, None);
     assert_eq!(rows_control.completed, 3);
-    assert_eq!(rows_control.string_completed, 0);
+    assert_eq!(rows_control.byte_completed, 0);
 
     let mut payload_control = Control::default();
     let allocations = allocation_counter::measure(|| {
@@ -793,7 +876,7 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
         );
     });
     assert_eq!(payload_control.completed, 3);
-    assert_eq!(payload_control.string_completed, 0);
+    assert_eq!(payload_control.byte_completed, 0);
     assert_eq!(allocations.count_total, 0);
 
     for before in 0..3 {
@@ -806,7 +889,7 @@ fn absent_and_empty_names_still_require_payload_descriptor_actions_without_alloc
                 Err(AppearanceStorageBuildError::Storage(TypedStorageBuildError::Control(Interrupted(completed)))) if completed == before));
         });
         assert_eq!(control.completed, before);
-        assert_eq!(control.string_completed, 0);
+        assert_eq!(control.byte_completed, 0);
         assert_eq!(allocations.count_total, 0);
     }
 }

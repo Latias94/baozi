@@ -6,7 +6,7 @@ use crate::entity::AuthoredTransform;
 use crate::space_conversion::{NumericConversionError, SpaceConversion};
 
 use super::super::build::{
-    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_text_bytes,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_bytes,
     backing_bytes, finish,
 };
 use super::super::node::build::NodeStorageShape;
@@ -126,7 +126,7 @@ impl<'a> NodeSpacePlan<'a> {
             &self.source.children,
             control,
         )?;
-        append_text_bytes(&mut names, name_capacity, &self.source.names, control)?;
+        append_bytes(&mut names, name_capacity, &self.source.names, control)?;
         let bytes = backing_bytes([
             finish(&nodes, node_capacity)?,
             finish(&children, child_capacity)?,

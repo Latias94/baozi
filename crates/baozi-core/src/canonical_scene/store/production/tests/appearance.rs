@@ -58,7 +58,7 @@ struct Interrupted(u64);
 #[derive(Default)]
 struct WriteControl {
     completed: u64,
-    strings: u64,
+    copied_bytes: u64,
     reject_before: Option<u64>,
     panic_before: Option<u64>,
 }
@@ -89,10 +89,10 @@ impl TypedStorageBuildControl for WriteControl {
         }
         for _ in 1..bytes {
             self.run_unit(|| ())?;
-            self.strings += 1;
+            self.copied_bytes += 1;
         }
         let value = self.run_unit(action)?;
-        self.strings += 1;
+        self.copied_bytes += 1;
         Ok(value)
     }
 }
@@ -430,9 +430,9 @@ fn measurement_is_allocation_free_and_writers_report_actual_backing() {
         });
         let ((rows, row_bytes), (payloads, payload_bytes)) = written.unwrap();
         assert_eq!(rows_control.completed, 11);
-        assert_eq!(rows_control.strings, 0);
+        assert_eq!(rows_control.copied_bytes, 0);
         assert_eq!(payload_control.completed, 8 + 6 + 24);
-        assert_eq!(payload_control.strings, 24);
+        assert_eq!(payload_control.copied_bytes, 6 + 24);
         assert_eq!(row_bytes + payload_bytes, allocation.bytes_current as u64);
         let plan = AppearanceStoragePlan::for_storage(&rows, &payloads).unwrap();
         assert_eq!(plan.row_counts(), [2, 1, 2, 3, 3]);
@@ -907,7 +907,7 @@ fn opaque_encoded_bytes_change_capacity_and_copy_work_without_a_measurement_scan
         let mut payload_control = WriteControl::default();
         let (payloads, _) = construction.build_payloads(&mut payload_control).unwrap();
         assert_eq!(payload_control.completed, size as u64 + 1);
-        assert_eq!(payload_control.strings, 0);
+        assert_eq!(payload_control.copied_bytes, size as u64);
         assert_eq!(payloads.image_bytes, payload);
     }
 }
@@ -2304,7 +2304,7 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
                         },
                     )
                     .unwrap();
-                at.store(polls.load(Ordering::SeqCst) + 3, Ordering::SeqCst);
+                at.store(polls.load(Ordering::SeqCst) + 4, Ordering::SeqCst);
                 let mut completed = u64::MAX;
                 let error = operation
                     .with_output_execution(|execution| {
@@ -2331,8 +2331,10 @@ fn retained_long_payload_cancellation_and_signal_unwind_release_completed_rows_a
                 assert!(!error.is_draft_built());
                 assert_eq!(
                     completed,
-                    baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64,
-                    "two admission checkpoints precede the first payload work checkpoint"
+                    shape.row_counts().into_iter().sum::<u64>()
+                        + 1
+                        + baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS as u64,
+                    "complete the actual rows, image resolution and one copied byte chunk"
                 );
                 assert_eq!(existing.as_ref(), &[0; 8]);
                 drop(existing);

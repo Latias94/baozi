@@ -7,18 +7,18 @@ use StoredMetadataValue as Value;
 #[derive(Default)]
 struct Control {
     completed: u64,
-    string_bytes: u64,
+    copied_bytes: u64,
     reject_before: Option<u64>,
 }
 
 impl Control {
-    fn run<R>(&mut self, string: bool, action: impl FnOnce() -> R) -> Result<R, u64> {
+    fn run<R>(&mut self, byte: bool, action: impl FnOnce() -> R) -> Result<R, u64> {
         if self.reject_before == Some(self.completed) {
             return Err(self.completed);
         }
         let result = action();
         self.completed += 1;
-        self.string_bytes += u64::from(string);
+        self.copied_bytes += u64::from(byte);
         Ok(result)
     }
 }
@@ -332,7 +332,7 @@ fn deletion_compacts_every_pool_and_preserves_all_twenty_variants_and_bits() {
     assert_eq!(allocations.count_total, 0);
     let plan = sealed.unwrap();
     assert_eq!(planning.completed, entries.len() as u64);
-    assert_eq!(planning.string_bytes, 0);
+    assert_eq!(planning.copied_bytes, 0);
     assert!(plan.rewrites_payloads());
     assert_eq!(plan.removed_entries(), 7);
     assert_eq!(plan.output_entries(), 23);
@@ -341,7 +341,10 @@ fn deletion_compacts_every_pool_and_preserves_all_twenty_variants_and_bits() {
         .build_entries(&entries, &source, &mut copying)
         .unwrap()
         .0;
-    assert_eq!(copying.string_bytes, output.text.len() as u64);
+    assert_eq!(
+        copying.copied_bytes,
+        (output.text.len() + output.bytes.len()) as u64
+    );
     assert_eq!(plan.text_bytes(), output.text.len());
     assert_eq!(
         plan.capacities().map(|p| p.desired_capacity()),
@@ -538,7 +541,7 @@ fn each_planning_and_copy_action_observes_cancellation_including_skipped_entries
     let mut control = Control::default();
     assert!(plan.build_entries(&entries, &p, &mut control).is_ok());
     assert_eq!(control.completed, completed.completed);
-    assert_eq!(control.string_bytes, 18);
+    assert_eq!(control.copied_bytes, 18);
     assert_eq!(p.text, source_text);
     assert_eq!(p.bytes, source_bytes);
     assert_eq!(p.i64s, source_i64s);
@@ -560,7 +563,7 @@ fn deleting_the_only_owner_leaves_no_unreferenced_payload() {
     let output = plan.build_entries(&entries, &p, &mut copying).unwrap().0;
     assert_eq!(lengths(&output), [0; 7]);
     assert_eq!(copying.completed, 3);
-    assert_eq!(copying.string_bytes, 0);
+    assert_eq!(copying.copied_bytes, 0);
     let empty = MetadataEditPlan::for_entries(&[], &output, None, &mut Control::default()).unwrap();
     assert!(!empty.rewrites_payloads());
 }

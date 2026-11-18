@@ -4,8 +4,8 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::Presence;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_name,
-    backing_bytes, capacity, finish, push,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append_bytes,
+    append_name, backing_bytes, capacity, finish, push,
 };
 use crate::entity::validate_entity_name_str;
 use crate::extension::validate_media_type;
@@ -297,7 +297,7 @@ impl AppearanceConstruction<'_> {
             let (payload, media) = control
                 .run_unit(|| self.resolve_image(image_index))
                 .map_err(TypedStorageBuildError::Control)??;
-            append(
+            append_bytes(
                 &mut storage.image_bytes,
                 capacities[IMAGE_BYTES],
                 payload,

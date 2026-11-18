@@ -3,8 +3,8 @@
 use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::typed_storage::build::{
-    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes, capacity,
-    finish, push,
+    TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_bytes,
+    backing_bytes, capacity, finish, push,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalar;
 use crate::canonical_scene::store::typed_storage::profile::construction::ProfileConstruction;
@@ -106,7 +106,7 @@ fn copy_value<C: TypedStorageBuildControl>(
             payload,
         } => {
             text(&mut pools.text, p[0], media_type.as_str(), control)?;
-            append(&mut pools.bytes, p[1], payload, control)?;
+            append_bytes(&mut pools.bytes, p[1], payload, control)?;
         }
         ExtensionValueRef::Vec2(v) => f32_values(pools, p[6], [v.x, v.y], entry, control)?,
         ExtensionValueRef::Vec3(v) => f32_values(pools, p[6], [v.x, v.y, v.z], entry, control)?,

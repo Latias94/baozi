@@ -4,7 +4,7 @@ use baozi_operation::{CapacityPlan, StorePlanError};
 
 use crate::canonical_scene::store::production::ResourceIdentityStability;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TEXT_COPY_CHUNK_BYTES, TypedStorageBuildControl, TypedStorageBuildError, allocate,
+    BYTE_COPY_CHUNK_BYTES, BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate,
     backing_bytes, capacity, finish, push,
 };
 use crate::provenance::SourceObjectLocator;
@@ -186,7 +186,7 @@ pub(super) fn text<C: TypedStorageBuildControl>(
     let start = pool.len();
     let mut remaining = value;
     while !remaining.is_empty() {
-        let bytes = remaining.floor_char_boundary(TEXT_COPY_CHUNK_BYTES);
+        let bytes = remaining.floor_char_boundary(BYTE_COPY_CHUNK_BYTES);
         let (chunk, rest) = remaining.split_at(bytes);
         let end = pool
             .len()

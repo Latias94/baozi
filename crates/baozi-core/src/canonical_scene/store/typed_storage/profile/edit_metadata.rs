@@ -10,8 +10,8 @@ use crate::canonical_scene::store::production::CanonicalMetadataOwner;
 #[cfg(test)]
 use crate::canonical_scene::store::production::CanonicalProfileOwner;
 use crate::canonical_scene::store::typed_storage::build::{
-    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, backing_bytes,
-    capacity, finish,
+    BuildResult, TypedStorageBuildControl, TypedStorageBuildError, allocate, append, append_bytes,
+    backing_bytes, capacity, finish,
 };
 
 use super::build::{allocate_text, finish_text, text};
@@ -397,7 +397,10 @@ fn copy_value<C: TypedStorageBuildControl>(
             payload,
         } => {
             copy_text(&mut output.text, p[0], media_type, &source.text, control)?;
-            copy_range(&mut output.bytes, p[1], payload, &source.bytes, control)?;
+            let bytes = payload
+                .get(&source.bytes)
+                .ok_or(TypedStorageBuildError::Invariant)?;
+            append_bytes(&mut output.bytes, p[1], bytes, control)?;
         }
         Value::Vec2(r)
         | Value::Vec3(r)

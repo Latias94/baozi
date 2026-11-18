@@ -20,7 +20,7 @@ pub(in crate::canonical_scene::store) enum TypedStorageBuildError<E> {
 
 pub(in crate::canonical_scene::store) type BuildResult<T, E> = Result<T, TypedStorageBuildError<E>>;
 
-pub(super) const TEXT_COPY_CHUNK_BYTES: usize = baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
+pub(super) const BYTE_COPY_CHUNK_BYTES: usize = baozi_operation::MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS;
 
 /// Action-scoped work adapter; admission and counters stay in operation.
 pub(in crate::canonical_scene::store) trait TypedStorageBuildControl {
@@ -119,26 +119,26 @@ pub(super) fn append<T: Copy, C: TypedStorageBuildControl>(
     Ok(TableRange::new(start, source.len()))
 }
 
-/// Copies trusted text bytes without interpreting or changing their source representation.
-pub(super) fn append_text_bytes<C: TypedStorageBuildControl>(
-    text: &mut Vec<u8>,
+/// Copies opaque bytes with byte-based work and bounded cancellation checkpoints.
+pub(super) fn append_bytes<C: TypedStorageBuildControl>(
+    values: &mut Vec<u8>,
     plan: CapacityPlan,
     source: &[u8],
     unit: &mut C,
-) -> BuildResult<TextRange, C::Error> {
-    let start = text.len();
-    for chunk in source.chunks(TEXT_COPY_CHUNK_BYTES) {
-        let end = text
+) -> BuildResult<TableRange<u8>, C::Error> {
+    let start = values.len();
+    for chunk in source.chunks(BYTE_COPY_CHUNK_BYTES) {
+        let end = values
             .len()
             .checked_add(chunk.len())
             .ok_or(TypedStorageBuildError::Invariant)?;
-        if end > plan.desired_capacity() || end > text.capacity() {
+        if end > plan.desired_capacity() || end > values.capacity() {
             return Err(TypedStorageBuildError::Invariant);
         }
-        unit.run_string_units(chunk.len() as u16, || text.extend_from_slice(chunk))
+        unit.run_string_units(chunk.len() as u16, || values.extend_from_slice(chunk))
             .map_err(TypedStorageBuildError::Control)?;
     }
-    Ok(TextRange(TableRange::new(start, source.len())))
+    Ok(TableRange::new(start, source.len()))
 }
 
 pub(super) fn append_name<C: TypedStorageBuildControl>(
@@ -150,7 +150,7 @@ pub(super) fn append_name<C: TypedStorageBuildControl>(
     let Presence::Present(name) = name else {
         return Ok(None);
     };
-    append_text_bytes(text, plan, name.as_bytes(), unit).map(Some)
+    append_bytes(text, plan, name.as_bytes(), unit).map(|range| Some(TextRange(range)))
 }
 
 pub(in crate::canonical_scene::store) fn finish<T, E>(
