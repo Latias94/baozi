@@ -14,7 +14,11 @@ baseline: 664dc675
 oracles, with zero qualifying repeated gains or regressions. Public result
 layout shrinks, but native endpoint instruction totals remain essentially
 unchanged. Retain the completed-owner cleanup without a latency claim.
-Integrated workspace, package, complete110 and RSS qualification remain pending.
+The subsequent combined Custom-field correction also passes integrated
+workspace, documentation, strict, consumer, fuzz and actual package checks.
+Both full110 rounds pass all oracles but retain eleven ratios above 3x each;
+five same-method RSS cases pass. This ownership unit is complete, while the
+parent timing goal remains active.
 [Executed results](../reviews/2026-11-18-completed-import-storage.md).
 
 Direct consuming completion destroys the original operation before returning

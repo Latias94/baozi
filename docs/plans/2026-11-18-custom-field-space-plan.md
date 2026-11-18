@@ -13,9 +13,12 @@ baseline: f1639b59
 Custom guard and pass after its deletion. The complete facade handoff binary
 passes four tests and the selected Core/Postprocess space suite passes 120.
 The frozen combined source now passes workspace 2,945/six existing skips, all
-29 doctests, strict workspace checks, independent consumers and fuzz. Actual
-archive, full110 and RSS qualification remain pending. No new performance claim
-is attached to this product correction.
+29 doctests, strict workspace checks, independent consumers and fuzz. Ten actual
+archives match all 613 Rust members and ten READMEs; twelve configurations,
+independent-format eight and glTF eight/one ignore pass. Both full110 rounds
+pass all oracles but have eleven paths above 3x each; five same-method RSS cases
+pass. This implementation is complete; the parent timing goal remains active.
+No new performance gain is claimed for this product correction.
 [Executed failure, implementation and limits](../reviews/2026-11-18-custom-field-space.md).
 
 The U6/U7 completion audit identifies weak direct coverage for imported custom

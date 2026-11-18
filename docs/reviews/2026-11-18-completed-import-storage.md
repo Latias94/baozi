@@ -46,10 +46,20 @@ drop order. An initial check finds two test-reader migration omissions, pending
 resource Debug and pending source-count access. Restore those read surfaces
 without weakening assertions; the final checks above follow that repair.
 
-Full workspace, independent consumer, package/archive, complete110 and RSS
-qualification for this changed source remain pending at this report's initial
-checkpoint. The preceding complete qualification still belongs to runtime
-`28430a9a`, not this candidate.
+Implementation `f1639b59` matches all 602 ordinary inputs in its later Git
+blobs. A bounded independent source review finds no concrete reachable
+ownership or typed-cause defect; it is not a formal full-scope review or an
+independently executed test receipt. The subsequent
+[combined source verification](2026-11-18-custom-field-space.md) passes
+workspace 2,945/six existing skips, 29 doctests, strict workspace checks,
+independent consumers and fuzz after also repairing the separate Custom-field
+space-conversion defect. The combined `c00b1615` source now also passes ten
+exact archives/613 Rust members/ten READMEs, twelve package configurations,
+independent-format eight and glTF eight/one ignore. Its `cba2e375` executable
+completes both full110 and five RSS cases, with eleven timing paths above 3x
+in each round and all RSS ratios below 3x. Keep those current results separate
+from the Import-only treatment comparison below. New small Extract breaches
+and their bounded native/code-page observation remain explicit in that report.
 
 ## Result and linked sizes
 

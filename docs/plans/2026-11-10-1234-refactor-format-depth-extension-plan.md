@@ -20,7 +20,26 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current complete qualification — primitive field groups, 2026-11-18**
+**Current complete qualification — completed evidence and custom-field conversion, 2026-11-18**
+
+Import implementation `f1639b59` retires completed top-level accounting tokens
+without allocating replacement output. Core `c00b1615` removes the blanket
+Custom-field numeric-conversion rejection; both real PLY/glTF workflows fail
+before the correction and pass afterward with exact opaque values. Workspace
+2,945/six skips, 29 doctests, strict checks, independent consumers and fuzz pass.
+Ten archives match all 613 Rust members and ten READMEs; twelve configurations,
+independent-format eight and glTF eight/one ignore pass. Current `cba2e375`
+passes both complete original110 oracles and all five RSS cases. It is faster
+on 56/58 paths and within 1.2x on 69/65, but eleven paths exceed 3x in each
+round, with nine repeated identities. Six new repeated small Extract breaches
+join the original three. A representative exact-binary native comparison has
+1,908/1,909 instructions, identical malloc instruction counts and one additional
+current code fault after the unchanged Extract function spans a second page.
+That observation does not price ordinary time or explain every new breach.
+Keep these regressions explicit. U9 and the original goal remain active.
+[Current product, artifacts, absolute results and limits](../reviews/2026-11-18-custom-field-space.md)
+
+**Previous complete qualification — primitive field groups, 2026-11-18**
 
 Implementation `28430a9a` leaves unchanged names, topology and secondary
 descriptors in their original primitive. Selected and Space use reversible
