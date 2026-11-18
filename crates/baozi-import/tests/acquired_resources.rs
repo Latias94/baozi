@@ -66,10 +66,12 @@ enum Mode {
     SubmitThenFail,
 }
 
+type InputBacking = (String, usize, Weak<[u8]>);
+
 #[derive(Default)]
 struct Observation {
     opens: Mutex<Vec<String>>,
-    backings: Mutex<Vec<(String, usize, Weak<[u8]>)>>,
+    backings: Mutex<Vec<InputBacking>>,
     dependency_progress: Mutex<Vec<(u64, Option<u64>)>>,
     io_drops: AtomicUsize,
     format_drops: AtomicUsize,
