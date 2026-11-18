@@ -48,7 +48,11 @@ checks pass. Machine-local `asset-interrupted-retry-20261118-*` retains the
 original red run and separate green/complete affected verification.
 
 This is a shared IO correctness repair, with no ordinary latency improvement
-claim. The preceding complete workspace/package/full110/RSS qualification
-belongs to `c00b1615`; a later integrated source must acquire its own final
-qualification. The original goal remains active. The user's independently
-owned library review is unchanged.
+claim for the retry itself. The preceding complete workspace/package/full110/RSS
+qualification belongs to `c00b1615`. The user's independently owned library
+review is unchanged.
+
+The subsequent [shared acquisition qualification](2026-11-18-shared-acquisition.md)
+now verifies combined runtime `ab1927b8`, including this repair, all actual
+packages, both original110 rounds and five RSS cases. Its remaining timing
+failures keep the original goal active.

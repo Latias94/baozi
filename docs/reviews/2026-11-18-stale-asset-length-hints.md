@@ -30,9 +30,13 @@ Import Clippy pass with Rust 1.95. Formatting and diff checks pass.
 `asset-stale-hint-20261118-*` under the machine-local review directory retains
 the red run and affected verification.
 
-This is a shared acquisition correction. File backends use hints, so large
-file Import/Pipeline lanes still need ordinary measurement: incremental growth
-can trade initial reservation size for later allocations and copies. There is
-no latency or RSS improvement claim, and no new full110/archive qualification.
-The last complete campaign remains associated with `c00b1615`; the original
-goal and integrated qualification remain open.
+This is a shared acquisition correction. File backends use hints; incremental
+growth can trade initial reservation size for later allocations and copies.
+The affected checks above establish correctness, without a latency or RSS
+claim. The earlier complete campaign keeps its `c00b1615` source association.
+
+The subsequent [shared acquisition qualification](2026-11-18-shared-acquisition.md)
+completes that combined-source delivery. Its reversed32-file comparison has
+two repeated large-OBJ gains, zero qualifying repeated regressions, and retained
+nominal increases. Full110 still has 10/12 timing breaches; five RSS cases
+pass. The experiment does not isolate hint allocation as the cause of a gain.

@@ -44,3 +44,9 @@ claim. Assimp has no equivalent typed Rust acquisition-credit policy to copy;
 the cap belongs to actual input bytes rather than backend metadata. The user
 review file remains independently owned and unchanged. The parent goal stays
 active until its complete integrated requirements and measurements pass.
+
+The subsequent [shared acquisition qualification](2026-11-18-shared-acquisition.md)
+verifies this committed source together with the other two IO corrections:
+workspace 2,949/six skips, 29 docs, strict checks, consumers, actual packages,
+both full110 rounds and five RSS cases. Ten/twelve current timing paths exceed
+3x, so the parent goal remains active.

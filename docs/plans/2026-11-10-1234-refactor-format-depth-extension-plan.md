@@ -46,7 +46,23 @@ for Baozi's unpublished contracts. The user's separate, ongoing library review
 remains independently owned; its draft findings require reconciliation rather
 than automatic implementation.
 
-**Subsequent shared IO corrections — read recovery and length hints, 2026-11-18**
+**Current complete qualification — shared acquisition corrections, 2026-11-18**
+
+Runtime `ab1927b8` qualifies the three shared IO corrections below. Workspace
+2,949/six existing skips, 29 doctests, strict workspace checks, public
+consumers and fuzz pass. Ten actual archives match 613 Rust members and ten
+READMEs; twelve configurations, independent-format eight and glTF eight/one
+ignore pass. Both pinned Assimp CTest suites pass. Two reversed original32
+file comparisons establish two large-OBJ gains and zero qualifying repeated
+regressions, retaining nominal Extract/Pipeline increases explicitly. The
+ordinary `b2b052f6` executable passes every original full110 oracle in both
+rounds: 60/59 paths are faster, 66/72 are within 1.2x, and 10/12 exceed 3x
+with ten identities repeating. All five original whole-child RSS ratios pass.
+The complete source matches all 1,069 qualification and 602 ordinary inputs
+in working files and Git blobs. The principal first-call gap, U9 and original
+goal remain open. [Absolute results, artifacts and limits](../reviews/2026-11-18-shared-acquisition.md)
+
+**Implemented shared IO corrections — read recovery and length hints, 2026-11-18**
 
 The [shared acquisition repair](../reviews/2026-11-18-interrupted-asset-reads.md)
 retries Rust Interrupted errors on the same primary/dependency reader through
@@ -56,17 +72,15 @@ reserves initial capacity only from exact length, removing a speculative whole
 hint allocation and its capacity-only preflight. Real red-to-green regressions,
 all 487 Import tests, strict affected lint, formatting and diff checks pass.
 Existing byte credit, completed prefixes, other errors and storage release
-remain. Large file growth still needs measurement. There is no new
-full110/RSS/archive or elapsed-time claim. The complete qualification below
-remains associated with its original `c00b1615` source; integrated final
-qualification and U9 stay open. The subsequent
+remain. These affected checks precede the combined measurements above; the
+earlier `c00b1615` campaign below keeps its original source identity. The subsequent
 [selected raw-cap repair](../reviews/2026-11-18-selected-primary-byte-cap.md)
 checks verified consumed primary bytes without retrospectively constraining
 unused acquisition credit. Exact/Hint/unknown lengths at below/equal/above
 the selected cap now agree. All 488 Import tests, strict affected lint and
 formatting pass; caller admission and historical attempted evidence remain.
 
-**Latest complete qualification — completed evidence and custom-field conversion, 2026-11-18**
+**Previous complete qualification — completed evidence and custom-field conversion, 2026-11-18**
 
 Import implementation `f1639b59` retires completed top-level accounting tokens
 without allocating replacement output. Core `c00b1615` removes the blanket
@@ -74,7 +88,7 @@ Custom-field numeric-conversion rejection; both real PLY/glTF workflows fail
 before the correction and pass afterward with exact opaque values. Workspace
 2,945/six skips, 29 doctests, strict checks, independent consumers and fuzz pass.
 Ten archives match all 613 Rust members and ten READMEs; twelve configurations,
-independent-format eight and glTF eight/one ignore pass. Current `cba2e375`
+independent-format eight and glTF eight/one ignore pass. That `cba2e375`
 passes both complete original110 oracles and all five RSS cases. It is faster
 on 56/58 paths and within 1.2x on 69/65, but eleven paths exceed 3x in each
 round, with nine repeated identities. Six new repeated small Extract breaches
