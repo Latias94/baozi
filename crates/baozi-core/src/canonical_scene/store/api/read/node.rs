@@ -1,10 +1,8 @@
 use std::fmt;
 use std::iter::FusedIterator;
 
-use super::super::super::construction::node_scene::semantic::{
-    NodeSceneChildCursor, NodeSceneSemanticNode,
-};
-use super::{ValidatedScene, checked_index, expect_validated};
+use super::super::super::typed_storage::{StoredNode, StoredNodeIndex, TableRange};
+use super::{ValidatedScene, checked_index};
 use crate::entity::AuthoredTransform;
 use crate::identity::{NodeId, SceneEntityKind, SceneLookupError};
 
@@ -28,10 +26,8 @@ impl<'s> NodeRef<'s> {
         Self { scene, index }
     }
 
-    fn read(self) -> NodeSceneSemanticNode<'s> {
-        expect_validated(
-            expect_validated(self.scene.as_node_scene().semantic_view()).node_at(self.index),
-        )
+    fn row(self) -> &'s StoredNode {
+        &self.scene.as_node_scene().read_nodes().nodes[self.index + 1]
     }
 
     pub fn id(self) -> NodeId {
@@ -39,28 +35,31 @@ impl<'s> NodeRef<'s> {
     }
 
     pub fn name(self) -> Option<&'s str> {
-        self.read().name()
+        self.row().name.map(|name| {
+            name.get(&self.scene.as_node_scene().read_nodes().names)
+                .expect("validated node name")
+        })
     }
 
     /// Preserves the authored matrix or TRS representation.
     pub fn authored_transform(self) -> AuthoredTransform {
-        self.read().authored_transform()
+        self.scene.base_pose_transform(self.index)
     }
 
     pub fn children(self) -> NodeChildren<'s> {
-        NodeChildren::new(self.scene, self.read().into_children())
+        NodeChildren::new(self.scene, self.row().children)
     }
 
     pub fn camera(self) -> Option<super::CameraRef<'s>> {
-        self.read()
-            .camera()
-            .map(|index| super::CameraRef::at(self.scene, index))
+        self.row()
+            .camera
+            .map(|index| super::CameraRef::at(self.scene, index as usize))
     }
 
     pub fn light(self) -> Option<super::LightRef<'s>> {
-        self.read()
-            .light()
-            .map(|index| super::LightRef::at(self.scene, index))
+        self.row()
+            .light
+            .map(|index| super::LightRef::at(self.scene, index as usize))
     }
 }
 
@@ -76,16 +75,17 @@ impl fmt::Debug for NodeRef<'_> {
 /// An independent iterator over an ordered root or child range.
 pub struct NodeChildren<'s> {
     scene: &'s ValidatedScene,
-    cursor: NodeSceneChildCursor<'s>,
-    remaining: usize,
+    cursor: std::slice::Iter<'s, StoredNodeIndex>,
 }
 
 impl<'s> NodeChildren<'s> {
-    fn new(scene: &'s ValidatedScene, cursor: NodeSceneChildCursor<'s>) -> Self {
+    fn new(scene: &'s ValidatedScene, range: TableRange<StoredNodeIndex>) -> Self {
         Self {
             scene,
-            remaining: cursor.declared_count(),
-            cursor,
+            cursor: range
+                .get(&scene.as_node_scene().read_nodes().children)
+                .expect("validated node child range")
+                .iter(),
         }
     }
 }
@@ -94,13 +94,13 @@ impl<'s> Iterator for NodeChildren<'s> {
     type Item = NodeRef<'s>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let index = expect_validated(self.cursor.next())?;
-        self.remaining -= 1;
-        Some(NodeRef::at(self.scene, index))
+        self.cursor
+            .next()
+            .map(|child| NodeRef::at(self.scene, child.0 as usize - 1))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.remaining, Some(self.remaining))
+        self.cursor.size_hint()
     }
 }
 
@@ -146,10 +146,7 @@ impl ValidatedScene {
     }
 
     pub fn roots(&self) -> NodeChildren<'_> {
-        NodeChildren::new(
-            self,
-            expect_validated(expect_validated(self.as_node_scene().semantic_view()).roots()),
-        )
+        NodeChildren::new(self, self.as_node_scene().read_nodes().nodes[0].children)
     }
 
     pub fn node(&self, id: NodeId) -> Result<NodeRef<'_>, SceneLookupError> {

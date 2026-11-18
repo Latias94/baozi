@@ -726,9 +726,10 @@ impl ApplicationAsset {
         let mut copied_nodes = Vec::new();
         copied_nodes.try_reserve_exact(nodes.len())?;
         for node in scene.nodes() {
+            let node_children = node.children();
             let mut children = Vec::new();
-            children.try_reserve_exact(node.children().len())?;
-            for child in node.children() {
+            children.try_reserve_exact(node_children.len())?;
+            for child in node_children {
                 children.push(nodes[&child.id()]);
             }
             copied_nodes.push(Node {
@@ -739,9 +740,10 @@ impl ApplicationAsset {
                 light: node.light().map(|light| light_indices[&light.id()]),
             });
         }
+        let scene_roots = scene.roots();
         let mut roots = Vec::new();
-        roots.try_reserve_exact(scene.roots().len())?;
-        for node in scene.roots() {
+        roots.try_reserve_exact(scene_roots.len())?;
+        for node in scene_roots {
             roots.push(nodes[&node.id()]);
         }
         let mut copied_instances = Vec::new();

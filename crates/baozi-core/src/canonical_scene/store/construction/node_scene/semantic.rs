@@ -697,25 +697,3 @@ impl<'scene> NodeSceneChildCursor<'scene> {
 const fn invariant(reason: &'static str) -> NodeSceneSemanticError {
     NodeSceneSemanticError::new(reason)
 }
-
-impl<'scene> NodeSceneSemanticView<'scene> {
-    pub(in crate::canonical_scene::store) fn node_at(
-        self,
-        source_index: usize,
-    ) -> NodeSceneSemanticResult<NodeSceneSemanticNode<'scene>> {
-        if source_index >= self.nodes.authored_node_count() {
-            return Err(invariant("node row is outside the validated Scene"));
-        }
-        let mut cursor = self.into_cursor()?;
-        cursor.roots = None;
-        cursor.next_node_index = source_index;
-        cursor
-            .next_node()?
-            .ok_or_else(|| invariant("node row is absent"))
-    }
-    pub(in crate::canonical_scene::store) fn roots(
-        self,
-    ) -> NodeSceneSemanticResult<NodeSceneChildCursor<'scene>> {
-        self.into_cursor()?.take_roots()
-    }
-}
