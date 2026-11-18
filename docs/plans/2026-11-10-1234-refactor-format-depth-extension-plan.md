@@ -20,7 +20,24 @@ assimp_reference: a79ff6bbce54d3e01186a918dc6374ed55317426
 - **Completion:** The executor finishes the units, verifies R1–R11, removes abandoned and superseded implementations, and reports measured outcomes and remaining limitations.
 - **Stop conditions:** Do not widen the format set, weaken truthful source/error/ownership behavior to obtain a benchmark win, or claim a measured gain from instruction counts alone. Finish the finite product and extension requirements; report remaining performance differences without turning a ratio into an unbounded optimization loop.
 
-**Current complete qualification — source-bound node construction, 2026-11-18**
+**Current complete qualification — primitive field groups, 2026-11-18**
+
+Implementation `28430a9a` leaves unchanged names, topology and secondary
+descriptors in their original primitive. Selected and Space use reversible
+field-group deltas for Single, Batch and Bulk; actual numeric aliases remain.
+Whole-row/table edit reconstruction and sparse-only publication paths are
+removed. Workspace 2,942/six skips, 29 doctests, strict checks, independent
+consumers and fuzz pass. Ten actual archives match all 613 Rust members and
+ten READMEs; twelve configurations, independent-format eight and glTF eight
+tests pass. The final `d6386fae` executable passes both complete original110
+rounds: 58/59 paths are faster and 66/66 are within 1.2x. The same three
+small-input paths exceed 3x in both rounds, and five whole-child RSS cases
+pass. Both reversed original32 treatment comparisons have zero qualifying
+repeated gains or regressions. Retain this common ownership simplification
+without a principal latency repair claim. U9 and the parent goal remain active.
+[Current implementation and absolute results](../reviews/2026-11-18-primitive-field-groups.md)
+
+**Previous complete qualification — source-bound node construction, 2026-11-18**
 
 Implementation `a6e782a0` binds the measured immutable forest to its final writer,
 removes duplicate root/parent checks and sums relation scratch once. Workspace
@@ -34,7 +51,7 @@ zero qualifying repeated gains or regressions; no principal latency repair is
 claimed. U9 and the parent goal remain active.
 [Current implementation and absolute results](../reviews/2026-11-18-source-bound-node-construction.md)
 
-**Subsequent bounded experiment — unique fresh-Scene root, 2026-11-18:**
+**Previous bounded experiment — unique fresh-Scene root, 2026-11-18:**
 The [valid ownership trial](../reviews/2026-11-18-unique-scene-root-trial.md)
 admits one fallible unique root and transports that same owner through fresh
 completion. Affected nextest passes 1,827 tests/six existing skips and strict

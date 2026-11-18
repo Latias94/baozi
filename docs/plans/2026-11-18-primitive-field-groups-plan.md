@@ -94,6 +94,14 @@ Step 5 completes both reversed original 32-memory-path rounds with every model
 and precision check. The existing screen finds zero repeated gains and zero
 repeated regressions; retain the ownership simplification without a performance
 claim. The [implementation report](../reviews/2026-11-18-primitive-field-groups.md)
-records absolute values, IQR limits, deletion and review scope. Step 6's exact
-commit and current-source full110/RSS/archive qualification remain pending.
-The parent goal remains active.
+records absolute values, IQR limits, deletion and review scope.
+
+Step 6 is complete in implementation commit `28430a9a`. Its exact `d6386fae`
+executable and committed source pass current package rehearsal, ten archives
+with 613 exact Rust members and ten READMEs, twelve executed configurations,
+independent-format eight and glTF eight/one existing ignore. Both complete
+original110 rounds pass all model/precision checks; 58/59 paths are faster and
+66/66 are within 1.2x. The same three small-input paths remain above 3x.
+All five prescribed whole-child RSS ratios pass. No principal small-call
+latency repair is claimed. This plan's complete ownership cut is qualified;
+the parent goal remains active.

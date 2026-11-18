@@ -105,6 +105,73 @@ All 64 paired rows and IQRs remain in the
 Retain the complete ownership simplification without claiming an ordinary
 speedup or repair of the remaining small-input latency. Machine-local
 `primitive-field-groups-20261118-*` retains exact sources, build and verification
-receipts, per-child model checks and ordinary results. Current-source full110,
-whole-child RSS and archive qualification are separate remaining steps. The
-parent U9 and original timing goal remain open.
+receipts, per-child model checks and ordinary results. The final source
+qualification below is separate from this treatment comparison.
+
+## Committed source and actual packages
+
+Implementation `28430a9ac14aec6326b30d5d561f133cdb69e34c` matches all
+602 ordinary inputs and all 1,069 qualification inputs, checked against both
+the working files and committed Git blobs. The same `d6386fae` executable
+identified above completes qualification. The checkout is clean before and
+after package, timing and RSS collection; subsequent changes only record
+qualification and its exact data exports.
+
+Ten actual offline archives match all 613 crate Rust members, including tests
+outside `src`, and ten README files. Twelve feature configurations build and
+execute, the independent format passes eight tests, and direct glTF conformance
+passes eight with one existing ignore. No package is uploaded.
+
+The ordinary build manifest correctly records its earlier uncommitted source.
+Its exact frozen bytes match the later implementation commit. The reused archive
+verifier writes an inherited hardcoded `source_dirty: true`, which does not
+describe the committed checkout used for this rehearsal. Preserve that original
+receipt; the final committed-source association records the actual checkout and
+byte verification.
+
+## Complete absolute timing
+
+Both original 14-case/110-path rounds pass all model and precision checks.
+Baozi is faster on 58/59 paths and within 1.2x on 66 in each round. Forty-three
+paths exceed 1.2x in both rounds. The same three small-input paths exceed 3x in
+both rounds. This qualifies current behavior and reports remaining differences;
+it does not attribute changes from earlier full campaigns to this refactor.
+The [complete export](2026-11-18-primitive-field-groups-complete-lanes.csv)
+contains all 220 rows, medians and IQRs in nanoseconds.
+
+| Endpoint | Baozi R1 / R2 (µs) | Assimp R1 / R2 (µs) | Ratio R1 / R2 |
+| --- | ---: | ---: | ---: |
+| OBJ1 Prepare, file | 26.4165 / 25.3125 | 4.6250 / 4.7295 | 5.712 / 5.352 |
+| OBJ1 Prepare, memory | 26.2500 / 25.4375 | 4.6250 / 4.6045 | 5.676 / 5.524 |
+| STL1 Import, memory | 64.5420 / 70.6250 | 15.3750 / 16.4790 | 4.198 / 4.286 |
+| GLB32 Import, memory | 268.4375 / 275.2920 | 161.4375 / 156.7085 | 1.663 / 1.757 |
+| GLB32 Extract, memory | 6.6670 / 6.5000 | 7.6040 / 7.4790 | 0.877 / 0.869 |
+| Grid128 Pipeline, memory | 10,220.7085 / 10,129.7290 | 8,295.7085 / 8,235.9580 | 1.232 / 1.230 |
+| OBJ16384 Extract, memory | 43.1875 / 40.1875 | 176.0630 / 171.7290 | 0.245 / 0.234 |
+| PLY F64 neighbors Import, memory | 99.0835 / 88.8330 | 141.7500 / 139.6245 | 0.699 / 0.636 |
+
+Small-call dispersion remains substantial. OBJ1 memory Prepare has Baozi IQRs
+10.2910 / 10.1665 µs and Assimp IQRs 1.7400 / 1.45775 µs. STL1 memory Import
+has Baozi IQRs 22.0420 / 26.1140 µs and Assimp IQRs 3.94825 / 5.21825 µs.
+Keep those values beside the medians rather than interpreting nominal
+differences from earlier campaigns as demonstrated gains.
+
+## Whole-child memory
+
+The unchanged five-case Darwin Pipeline method measures three fresh children
+per engine without warmups. All original model checks pass and every median
+ratio is below 3x. These are whole-process RSS observations, not only Scene
+storage. The [RSS export](2026-11-18-primitive-field-groups-rss.csv) retains
+exact bytes.
+
+| Input | Baozi (MiB) | Assimp (MiB) | Ratio |
+| --- | ---: | ---: | ---: |
+| OBJ16384 | 14.921875 | 25.640625 | 0.582 |
+| Grid128 | 24.328125 | 36.312500 | 0.670 |
+| GLB32 | 4.656250 | 2.906250 | 1.602 |
+| PLY F64 neighbors | 3.593750 | 4.234375 | 0.849 |
+| STL1024 | 3.687500 | 2.687500 | 1.372 |
+
+This completes the field-group implementation and its current-source
+qualification. It does not identify or repair the principal remaining
+small-call latency. The parent U9 and original timing goal remain open.
