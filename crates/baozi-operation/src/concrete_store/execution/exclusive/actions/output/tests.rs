@@ -482,6 +482,90 @@ fn builder_returned_semantic_rejection_counts_the_normally_returned_action() {
 }
 
 #[test]
+fn prepared_construction_rejection_preserves_detail_and_product_graph_over_late_cancellation() {
+    type BuildError = StoreOutputStorageBuildError<(u8, &'static str), TestDimension>;
+
+    let token = CancellationToken::new();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let (mut operation, keys) = direct_operation(
+        OperationControl::default().with_cancellation(CountedCancellation {
+            token: token.clone(),
+            polls: Arc::clone(&polls),
+        }),
+        8,
+    );
+    let before = operation
+        .dimension(keys.retained_dimension)
+        .unwrap()
+        .current_live_bytes();
+    let detail = (13, "invalid output shape");
+    let mut prefix = Vec::new();
+    let result = operation.with_output_execution::<_, BuildError>(|execution| {
+        execution.with_output_storage(|storage| {
+            storage.build_unique_prepared::<(), (), _, 0>(
+                [],
+                0,
+                |storage| {
+                    let execution = storage.execution();
+                    execution.run_unit(|| prefix.push(11))?;
+                    let rejected = execution.run_unit(|| {
+                        prefix.push(17);
+                        Err::<(), _>(detail)
+                    })?;
+                    let polls_before_rejection = polls.load(Ordering::SeqCst);
+                    let rejected = rejected.map_err(|detail| execution.reject_construction(detail));
+                    assert_eq!(
+                        execution
+                            .run_unit(|| prefix.push(23))
+                            .map_err(StoreRuntimeError::from),
+                        Err(StoreRuntimeError::ConstructionInvariantUnverified)
+                    );
+                    assert_eq!(polls.load(Ordering::SeqCst), polls_before_rejection);
+                    rejected?;
+                    unreachable!()
+                },
+                |(), _| panic!("a rejected preparation must not enter the builder"),
+            )
+        })
+    });
+    assert_eq!(result.err().unwrap(), BuildError::Rejected(detail));
+    assert_eq!(prefix, [11, 17]);
+    assert_eq!(
+        operation
+            .dimension(keys.retained_dimension)
+            .unwrap()
+            .current_live_bytes(),
+        before
+    );
+
+    token.cancel();
+    let mut generations = 0;
+    let finished = operation
+        .finish_output::<(), u64>(None, None, test_final_progress(), || {
+            generations += 1;
+            Ok(7)
+        })
+        .unwrap();
+    assert!(finished.output.is_none());
+    assert_eq!(generations, 0);
+    assert!(
+        matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
+        if cause.class() == StorePreparationFailureClass::ProductGraph && cause.code() == 0x544f_5554)
+    );
+    assert!(matches!(
+        finished.control_cause,
+        Some(crate::ControlCause::Cancelled { .. })
+    ));
+    assert_eq!(
+        (
+            finished.resources.attempted_work(),
+            finished.resources.consumed_work()
+        ),
+        (2, 2)
+    );
+}
+
+#[test]
 fn builder_preparation_failure_does_not_attempt_any_writer_actions() {
     let mut built = false;
     let (_, counters) = run_builder_case(u64::MAX, OperationControl::default(), |storage| {
@@ -491,7 +575,7 @@ fn builder_preparation_failure_does_not_attempt_any_writer_actions() {
                 0,
                 |storage| {
                     storage.execution().run_unit(|| ())?;
-                    Err(StoreRuntimeError::SuccessOutcomeRejected)
+                    Err(StoreRuntimeError::SuccessOutcomeRejected.into())
                 },
                 |(), _| {
                     built = true;

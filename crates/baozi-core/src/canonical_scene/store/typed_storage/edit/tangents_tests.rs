@@ -716,7 +716,7 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
             operation.with_output_execution(
                 |execution| execution.with_output_storage(|storage| plan.retain(storage))
             ),
-            Err(StoreRuntimeError::ConstructionInvariantUnverified)
+            Err(baozi_operation::__retained_store_integration::authority::StoreOutputStorageBuildError::Runtime(StoreRuntimeError::ConstructionInvariantUnverified))
         ));
         assert_eq!(
             source.primitives()[1].attributes()[3].domain,
@@ -934,7 +934,7 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
             operation.with_output_execution(
                 |execution| execution.with_output_storage(|storage| plan.retain(storage))
             ),
-            Err(StoreRuntimeError::ConstructionInvariantUnverified)
+            Err(baozi_operation::__retained_store_integration::authority::StoreOutputStorageBuildError::Runtime(StoreRuntimeError::ConstructionInvariantUnverified))
         ));
         assert_eq!(
             source.primitives()[1].attributes()[3].domain,

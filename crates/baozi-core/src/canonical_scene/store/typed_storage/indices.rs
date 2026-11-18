@@ -22,6 +22,26 @@ pub(in crate::canonical_scene::store) use attributes::{
     AttributeBlockChanges, PrimitiveAttributes, StoredAttributeBlock,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::canonical_scene::store) struct GeometryIndexOutOfRange {
+    pub primitive: usize,
+    pub corner: usize,
+    pub index: u32,
+    pub vertex_count: u32,
+}
+
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) enum GeometryIndexWriteError<E> {
+    Storage(TypedStorageBuildError<E>),
+    OutOfRange(GeometryIndexOutOfRange),
+}
+
+impl<E> From<TypedStorageBuildError<E>> for GeometryIndexWriteError<E> {
+    fn from(error: TypedStorageBuildError<E>) -> Self {
+        Self::Storage(error)
+    }
+}
+
 /// The vertex domain was checked before this span was written. Pool values cannot be mutated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::canonical_scene::store) struct PrimitiveIndices {
@@ -421,17 +441,28 @@ impl GeometryU32Pool {
     pub(in crate::canonical_scene::store) fn append_indices<C: TypedStorageBuildControl>(
         &mut self,
         plan: CapacityPlan,
+        primitive: usize,
         vertex_count: u32,
-        values: impl IntoIterator<Item = BuildResult<u32, C::Error>>,
+        values: impl IntoIterator<Item = BuildResult<(usize, u32), C::Error>>,
         control: &mut C,
-    ) -> BuildResult<PrimitiveIndices, C::Error> {
+    ) -> Result<PrimitiveIndices, GeometryIndexWriteError<C::Error>> {
         let start = self.values.len();
         for value in values {
             control
                 .run_unit(|| {
-                    let value = value?;
-                    if value >= vertex_count || !self.try_push(value, plan) {
-                        return Err(TypedStorageBuildError::Invariant);
+                    let (corner, value) = value?;
+                    if value >= vertex_count {
+                        return Err(GeometryIndexWriteError::OutOfRange(
+                            GeometryIndexOutOfRange {
+                                primitive,
+                                corner,
+                                index: value,
+                                vertex_count,
+                            },
+                        ));
+                    }
+                    if !self.try_push(value, plan) {
+                        return Err(TypedStorageBuildError::Invariant.into());
                     }
                     Ok(())
                 })
@@ -513,8 +544,19 @@ mod tests {
             let mut pool = GeometryU32Pool::allocate::<()>(plan).unwrap();
             let mut control = Control::default();
             assert!(matches!(
-                pool.append_indices(plan, 3, [Ok(2), Ok(0), Ok(invalid), Ok(1)], &mut control),
-                Err(TypedStorageBuildError::Invariant),
+                pool.append_indices(
+                    plan,
+                    4,
+                    3,
+                    [Ok((5, 2)), Ok((9, 0)), Ok((17, invalid)), Ok((31, 1))],
+                    &mut control,
+                ),
+                Err(GeometryIndexWriteError::OutOfRange(GeometryIndexOutOfRange {
+                    primitive: 4,
+                    corner: 17,
+                    index,
+                    vertex_count: 3,
+                })) if index == invalid,
             ));
             assert_eq!(pool.as_slice(), &[2, 0]);
             assert_eq!(control.completed, 3);
@@ -528,7 +570,13 @@ mod tests {
         let plan = capacity::<u32>(6).unwrap();
         let mut pool = GeometryU32Pool::allocate::<()>(plan).unwrap();
         let indices = pool
-            .append_indices(plan, 3, [Ok(2), Ok(0), Ok(1)], &mut Control::default())
+            .append_indices(
+                plan,
+                0,
+                3,
+                [Ok((0, 2)), Ok((1, 0)), Ok((2, 1))],
+                &mut Control::default(),
+            )
             .unwrap();
         pool.append(plan, &[u32::MAX, 0, 7], &mut Control::default())
             .unwrap();
@@ -572,8 +620,16 @@ mod tests {
         let admitted = capacity::<u32>(2).unwrap();
         let mut pool = GeometryU32Pool::allocate::<()>(allocation).unwrap();
         assert!(matches!(
-            pool.append_indices(admitted, 3, [Ok(0), Ok(1), Ok(2)], &mut Control::default(),),
-            Err(TypedStorageBuildError::Invariant)
+            pool.append_indices(
+                admitted,
+                0,
+                3,
+                [Ok((0, 0)), Ok((1, 1)), Ok((2, 2))],
+                &mut Control::default(),
+            ),
+            Err(GeometryIndexWriteError::Storage(
+                TypedStorageBuildError::Invariant
+            ))
         ));
         assert_eq!(pool.as_slice(), &[0, 1]);
         let mut control = Control {
@@ -581,17 +637,38 @@ mod tests {
             stop: Some(1),
         };
         assert!(matches!(
-            pool.append_indices(allocation, 3, [Ok(2), Ok(0), Ok(1)], &mut control,),
-            Err(TypedStorageBuildError::Control(()))
+            pool.append_indices(
+                allocation,
+                0,
+                3,
+                [Ok((0, 2)), Ok((1, 0)), Ok((2, 1))],
+                &mut control,
+            ),
+            Err(GeometryIndexWriteError::Storage(
+                TypedStorageBuildError::Control(())
+            ))
         ));
         assert_eq!(pool.as_slice(), &[0, 1, 2]);
         let empty = pool
-            .append_indices(allocation, 0, std::iter::empty(), &mut Control::default())
+            .append_indices(
+                allocation,
+                0,
+                0,
+                std::iter::empty(),
+                &mut Control::default(),
+            )
             .unwrap();
         assert!(empty.is_empty());
         assert!(matches!(
-            pool.append_indices(allocation, 0, [Ok(0)], &mut Control::default(),),
-            Err(TypedStorageBuildError::Invariant)
+            pool.append_indices(allocation, 0, 0, [Ok((0, 0))], &mut Control::default(),),
+            Err(GeometryIndexWriteError::OutOfRange(
+                GeometryIndexOutOfRange {
+                    primitive: 0,
+                    corner: 0,
+                    index: 0,
+                    vertex_count: 0,
+                }
+            ))
         ));
     }
 

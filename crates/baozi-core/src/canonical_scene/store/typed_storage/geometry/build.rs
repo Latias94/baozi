@@ -327,20 +327,10 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
             0,
             |storage| {
                 storage.execution().charge_semantic_bytes(name_bytes)?;
-                match self.build(plans, authored_node_count, storage) {
-                    Ok(built) => Ok(Ok(built)),
-                    Err(GeometryConstructionError::Write(GeometryStorageBuildError::Storage(
-                        cause,
-                    ))) => Err(map_build(cause)),
-                    Err(GeometryConstructionError::Write(GeometryStorageBuildError::Semantic(
-                        cause,
-                    ))) => Ok(Err(GeometryConstructionRejection::Semantic(cause))),
-                    Err(GeometryConstructionError::Source(cause)) => {
-                        Ok(Err(GeometryConstructionRejection::Source(cause)))
-                    }
-                }
+                self.build(plans, authored_node_count, storage)
+                    .map_err(map_geometry_build)
             },
-            |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
+            |prepared, _| Ok(prepared),
         )
     }
 
@@ -498,8 +488,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                 .build_inline_prepared(
                     [field_plans[0][0]],
                     0,
-                    |storage| match self
-                        .build_primitive(
+                    |storage| {
+                        self.build_primitive(
                             primitive_index,
                             range.clone(),
                             shape,
@@ -511,12 +501,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                             storage,
                         )
                         .map_err(map_geometry_build)
-                    {
-                        Ok(built) => Ok(Ok(built)),
-                        Err(StoreOutputStorageBuildError::Runtime(cause)) => Err(cause),
-                        Err(StoreOutputStorageBuildError::Rejected(cause)) => Ok(Err(cause)),
                     },
-                    |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
+                    |prepared, _| Ok(prepared),
                 )
                 .map_err(retained_build_error)?;
             primitives.push(row, plans[PRIMITIVES], storage.execution())?;
@@ -683,8 +669,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     .build_unique_prepared(
                         [plans[1][0]],
                         0,
-                        |storage| match self
-                            .build_attribute_block(
+                        |storage| {
+                            self.build_attribute_block(
                                 primitive_index,
                                 secondary_start..range.end,
                                 shape,
@@ -694,12 +680,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                                 storage,
                             )
                             .map_err(map_geometry_build)
-                        {
-                            Ok(built) => Ok(Ok(built)),
-                            Err(StoreOutputStorageBuildError::Runtime(cause)) => Err(cause),
-                            Err(StoreOutputStorageBuildError::Rejected(cause)) => Ok(Err(cause)),
                         },
-                        |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
+                        |prepared, _| Ok(prepared),
                     )
                     .map_err(retained_build_error)?,
             )
@@ -936,12 +918,8 @@ impl<'input, E: Copy> GeometryConstruction<'input, E> {
                     .build_unique_prepared(
                         [plans[1]],
                         0,
-                        |storage| match write_names(storage).map_err(map_geometry_build) {
-                            Ok(built) => Ok(Ok(built)),
-                            Err(StoreOutputStorageBuildError::Runtime(cause)) => Err(cause),
-                            Err(StoreOutputStorageBuildError::Rejected(cause)) => Ok(Err(cause)),
-                        },
-                        |prepared, _| prepared.map_err(StoreOutputStorageBuildError::Rejected),
+                        |storage| write_names(storage).map_err(map_geometry_build),
+                        |prepared, _| Ok(prepared),
                     )
                     .map_err(retained_build_error)?,
             )

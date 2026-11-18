@@ -27,15 +27,17 @@ use crate::identity::{PrimitiveId, SceneGenerationId};
 
 use super::super::build::{allocate, finish, push};
 use super::super::deformation::DeformationStorage;
-use super::super::indices::{AttributeBlockChanges, PrimitiveFieldChanges, StoredAttributeBlock};
+use super::super::indices::{
+    AttributeBlockChanges, GeometryIndexOutOfRange, PrimitiveFieldChanges, StoredAttributeBlock,
+};
 use super::super::{
     GeometryChanges, PrimitiveRowChange, StoredAttributeSemantic as Semantic, StoredTangentBasis,
     StoredTangentConventions, StoredTangentEncoding, TextRange,
 };
 use super::{
-    EditResult, GeometryStorage, StoredAttribute, StoredAttributePayload as Payload,
-    StoredPrimitive, TableRange, TypedStorageBuildControl, TypedStorageBuildError, VectorValues,
-    capacity, overflow,
+    EditResult, GeometryEditBuildError, GeometryStorage, StoredAttribute,
+    StoredAttributePayload as Payload, StoredPrimitive, TableRange, TypedStorageBuildControl,
+    TypedStorageBuildError, VectorValues, capacity, overflow,
 };
 
 /// Exact source-corner triples and source-face prefix offsets. Strip/fan assembly is not rotated.
@@ -421,7 +423,7 @@ impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    ) -> Result<GeometryChanges, StoreRuntimeError<D>>
+    ) -> Result<GeometryChanges, GeometryEditBuildError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -448,63 +450,59 @@ impl<'a> GeometrySelectionPlan<'a> {
             .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
         let mut stats = self.source.primitives().stats();
         if self.reconstructed_primitive_count == self.source.primitives().len() {
-            let fields = storage
-                .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
-                    [capacity],
-                    0,
-                    |storage| {
-                        let mut fields = allocate(capacity).map_err(map_build)?;
-                        for index in 0..self.len() {
-                            let changed = retain_fields(self, index, storage)?;
-                            stats = stats
-                                .with_changed(
-                                    &self.source.primitives()[self.mapping(index).row],
-                                    &changed,
-                                )
-                                .ok_or_else(|| map_build(overflow()))?;
-                            push(&mut fields, capacity, changed, storage.execution())
-                                .map_err(map_build)?;
-                        }
-                        let bytes = finish(&fields, capacity).map_err(map_build)?;
-                        Ok((fields, bytes))
-                    },
-                    |prepared, _| Ok(prepared),
-                )
-                .map_err(StoreOutputStorageBuildError::into_runtime)?;
-            return Ok(GeometryChanges::Bulk { fields, stats });
-        }
-        let rows = storage
-            .build_inline_prepared::<_, _, std::convert::Infallible, 1>(
+            let fields = storage.build_inline_prepared::<_, _, GeometryIndexOutOfRange, 1>(
                 [capacity],
                 0,
                 |storage| {
-                    let mut rows = allocate(capacity).map_err(map_build)?;
-                    for (index, selection) in self.rows.iter().enumerate() {
-                        let changed = storage.execution().run_unit(|| {
-                            mapping_changed(&selection.replacement, selection.mapping)
-                        })?;
-                        if !changed {
-                            continue;
-                        }
-                        let row = selection.mapping.row;
-                        let fields = retain_fields(self, index, storage)?;
+                    let mut fields = allocate(capacity).map_err(map_build)?;
+                    for index in 0..self.len() {
+                        let changed = retain_fields(self, index, storage)?;
                         stats = stats
-                            .with_changed(&self.source.primitives()[row], &fields)
+                            .with_changed(
+                                &self.source.primitives()[self.mapping(index).row],
+                                &changed,
+                            )
                             .ok_or_else(|| map_build(overflow()))?;
-                        push(
-                            &mut rows,
-                            capacity,
-                            PrimitiveRowChange { row, fields },
-                            storage.execution(),
-                        )
-                        .map_err(map_build)?;
+                        push(&mut fields, capacity, changed, storage.execution())
+                            .map_err(map_build)?;
                     }
-                    let bytes = finish(&rows, capacity).map_err(map_build)?;
-                    Ok((rows, bytes))
+                    let bytes = finish(&fields, capacity).map_err(map_build)?;
+                    Ok((fields, bytes))
                 },
                 |prepared, _| Ok(prepared),
-            )
-            .map_err(StoreOutputStorageBuildError::into_runtime)?;
+            )?;
+            return Ok(GeometryChanges::Bulk { fields, stats });
+        }
+        let rows = storage.build_inline_prepared::<_, _, GeometryIndexOutOfRange, 1>(
+            [capacity],
+            0,
+            |storage| {
+                let mut rows = allocate(capacity).map_err(map_build)?;
+                for (index, selection) in self.rows.iter().enumerate() {
+                    let changed = storage
+                        .execution()
+                        .run_unit(|| mapping_changed(&selection.replacement, selection.mapping))?;
+                    if !changed {
+                        continue;
+                    }
+                    let row = selection.mapping.row;
+                    let fields = retain_fields(self, index, storage)?;
+                    stats = stats
+                        .with_changed(&self.source.primitives()[row], &fields)
+                        .ok_or_else(|| map_build(overflow()))?;
+                    push(
+                        &mut rows,
+                        capacity,
+                        PrimitiveRowChange { row, fields },
+                        storage.execution(),
+                    )
+                    .map_err(map_build)?;
+                }
+                let bytes = finish(&rows, capacity).map_err(map_build)?;
+                Ok((rows, bytes))
+            },
+            |prepared, _| Ok(prepared),
+        )?;
         Ok(GeometryChanges::Batch { rows, stats })
     }
 

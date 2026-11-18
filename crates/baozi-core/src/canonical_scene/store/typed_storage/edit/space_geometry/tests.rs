@@ -468,14 +468,26 @@ fn space_conversion_checks_remapped_indices_at_the_actual_write_boundary() {
         let mut values = GeometryU32Pool::allocate::<u64>(capacity).unwrap();
         let result = values.append_indices(
             capacity,
+            0,
             vertex_count,
             (0..indices.len()).map(|corner| {
                 let origin = corner_ordinal(corner, true).unwrap();
-                Ok(indices[origin])
+                Ok((origin, indices[origin]))
             }),
             &mut Control::default(),
         );
-        assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
+        let expected = if vertex_count == 0 { (0, 0) } else { (5, 3) };
+        assert!(matches!(result, Err(GeometryIndexWriteError::OutOfRange(
+            GeometryIndexOutOfRange { primitive: 0, corner, index, vertex_count: count }
+        )) if (corner, index) == expected && count == vertex_count));
+        assert_eq!(
+            values.as_slice(),
+            if vertex_count == 0 {
+                &[][..]
+            } else {
+                &[0, 2, 1, 2][..]
+            }
+        );
         assert_eq!(source.primitives()[0].vertex_count, 4);
         assert_eq!(
             source.primitives()[0].indices(),
@@ -1590,7 +1602,12 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
         execution.tighten_remaining_work(0)?;
         execution.with_output_storage(|storage| plan.retain(storage))
     });
-    assert!(matches!(result, Err(StoreRuntimeError::Ledger(_))));
+    assert!(matches!(
+        result,
+        Err(StoreOutputStorageBuildError::Runtime(
+            StoreRuntimeError::Ledger(_)
+        ))
+    ));
     assert_eq!(source.primitives()[0].indices(), None);
     facts.assert_unchanged(&source);
 
@@ -1622,7 +1639,7 @@ fn planning_allocates_nothing_and_actual_writes_obey_work_admission() {
             execution.tighten_remaining_work(55)?;
             let changes = execution.with_output_storage(|storage| plan.retain(storage))?;
             assert_eq!(execution.consumed_work()?, 54);
-            Ok::<_, StoreRuntimeError<Dimension>>(changes)
+            Ok::<_, GeometryEditBuildError<Dimension>>(changes)
         })
         .unwrap();
     assert_eq!(

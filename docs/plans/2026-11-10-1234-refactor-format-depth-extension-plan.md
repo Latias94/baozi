@@ -48,6 +48,27 @@ than automatic implementation.
 
 **Implemented library follow-up — 2026-11-19**
 
+**Current complete source authority:** The
+[precise edit-index correction](../reviews/2026-11-19-edit-index-errors.md)
+closes the audit's U3.5 detail gap at the existing checked write. Original source
+primitive/corner/index/count survive the actual selected/space builders and
+public error chain; original trusted ProductGraph and late-cancellation evidence
+remain. Prepared callbacks use the same existing typed rejection as build
+callbacks, removing four nested `Ok(Err(...))` transports. No additional scan or
+compatibility route is introduced. Workspace 2,965/six skips, thirty doctests,
+strict workspace/Assets, Assets 146/one skip, Scene ten and fuzz sixteen/bins pass;
+a bounded nineteen-path review finds zero issues. Ten actual archives match
+614 Rust members/ten READMEs, with twelve feature configurations, independent
+format eight and glTF eight/one existing ignore. Two reversed original32-memory
+comparisons remain neutral. The `289745e7` executable passes both complete110
+model/precision rounds: 58/57 faster, 67/66 within 1.2x, 43/44 above 1.2x with
+42 repeating, and 11/10 above 3x with ten repeating. All five same-method RSS
+ratios pass 3x. OBJ1 memory Prepare is 29.438/26.979 us versus 5.188/5.084 us;
+STL1 memory Import is 70.354/58.396 us versus 15.667/14.646 us. Current complete
+exports keep every failure; no principal latency repair or isolated regression
+is inferred from another campaign's threshold crossings. U9 and the original
+goal remain active.
+
 The [selected-source single pass](../reviews/2026-11-19-selected-source-single-pass.md)
 subsequently removes the separate all-selection source qualifier. The existing
 planning loop resolves each target once, qualifies dependencies and maps outputs;
@@ -58,10 +79,11 @@ strict workspace/Assets checks and Assets 146/one skip pass. Two reversed origin
 memory comparisons pass every oracle with zero stable gains and zero stable
 regressions. OBJ1 Prepare is nominally 28.438/27.250 to 27.729/25.854 us, below
 both IQRs; no latency repair is claimed. Retain the complete responsibility cut.
-The bounded completion audit leaves U3.5's precise internal edit-index detail open;
-its existing unavailable-detail fallback gap is covered by a new passing test.
-Batch complete110/RSS/packages with that required follow-up rather than infer
-current complete qualification from this subset. U9 and the original goal stay active.
+The bounded completion audit then leaves U3.5's precise internal edit-index detail
+open; the subsequent current authority above closes it with the actual error path.
+The existing unavailable-detail fallback gap is covered by a new passing test.
+This subset does not itself establish complete110/RSS/package qualification.
+U9 and the original goal stay active.
 
 The earlier [current native attribution](../reviews/2026-11-19-current-primary-native.md)
 records four actual original endpoint captures, all model/precision checks,
@@ -75,7 +97,7 @@ algorithm replacement or retired layout/control trial is selected. Counts
 are diagnostic, not ordinary latency or removable-cost estimates. That attribution
 alone changes no production source, complete qualification or timing failures.
 
-**Last complete110/RSS/package authority:** The subsequent one-file
+**Previous complete110/RSS/package authority:** The earlier one-file
 [direct spatial reader](../reviews/2026-11-19-direct-spatial-fields.md) copies
 camera/light/space fields from their validated owner while preserving live
 snapshot traversal. Core/Postprocess 1,114/six skips, strict Core and Assets

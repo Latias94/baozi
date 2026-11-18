@@ -293,6 +293,12 @@ mod error_tests {
         for source in [
             SceneEditCompileError::InvalidTarget,
             SceneEditCompileError::InvalidSource,
+            SceneEditCompileError::VertexIndexOutOfRange {
+                primitive: 7,
+                corner: 11,
+                index: 23,
+                vertex_count: 13,
+            },
         ] {
             let rejection = SceneEditRejection::Compile(source);
             let cause = PostProcessCause::from(rejection);
@@ -301,6 +307,12 @@ mod error_tests {
                     .and_then(|error| error.downcast_ref::<SceneEditCompileError>()),
                 Some(&source)
             );
+            if matches!(source, SceneEditCompileError::VertexIndexOutOfRange { .. }) {
+                assert_eq!(
+                    cause.to_string(),
+                    "the Scene edit could not be constructed: source primitive 7 corner 11 index 23 is outside vertex count 13"
+                );
+            }
         }
     }
 

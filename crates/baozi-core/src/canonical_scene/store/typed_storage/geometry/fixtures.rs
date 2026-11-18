@@ -717,8 +717,9 @@ impl GeometryFixtures {
                             values
                                 .append_indices(
                                     plan,
+                                    0,
                                     vertex_count,
-                                    indices.iter().copied().map(Ok),
+                                    indices.iter().copied().enumerate().map(Ok),
                                     control,
                                 )
                                 .unwrap()

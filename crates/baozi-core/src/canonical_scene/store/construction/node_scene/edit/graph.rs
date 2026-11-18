@@ -8,12 +8,13 @@ use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeE
 use super::super::geometry::map_storage_build;
 use super::plan::{BoundSelectedGeometryEdit, BoundSpaceEdit};
 use super::profile::retain_edited_profile;
+use crate::canonical_scene::store::typed_storage::edit::GeometryEditBuildError;
 use crate::canonical_scene::store::typed_storage::{SceneTableChanges, SelectedSceneChanges};
 
 pub(super) fn construct_selected_edit<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     pending: &BoundSelectedGeometryEdit<'_>,
-) -> Result<SelectedSceneChanges, StoreRuntimeError<D>>
+) -> Result<SelectedSceneChanges, GeometryEditBuildError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -28,7 +29,7 @@ where
 pub(super) fn construct_space_edit<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     pending: &BoundSpaceEdit<'_>,
-) -> Result<SceneTableChanges, StoreRuntimeError<D>>
+) -> Result<SceneTableChanges, GeometryEditBuildError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,

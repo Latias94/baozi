@@ -62,7 +62,7 @@ pub enum PostProcessCause {
         actual: u64,
         maximum: u64,
     },
-    #[error("the Scene edit could not be planned: {0}")]
+    #[error("the Scene edit could not be constructed: {0}")]
     Compile(#[from] SceneEditCompileError),
     #[error("the edit would narrow the {0:?} dependency")]
     PrecisionLoss(AttributeSemanticKind),

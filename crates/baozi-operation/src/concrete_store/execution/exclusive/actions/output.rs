@@ -87,6 +87,16 @@ impl<
         )
     }
 
+    /// Keeps the original trusted construction cause while returning the owner's typed detail.
+    /// This records the existing rejection without another work action or control checkpoint.
+    pub fn reject_construction<R: Copy>(
+        &mut self,
+        detail: R,
+    ) -> StoreOutputStorageBuildError<R, D> {
+        let _ = self.reject(StoreRuntimeError::ConstructionInvariantUnverified);
+        StoreOutputStorageBuildError::Rejected(detail)
+    }
+
     fn preserve<R>(
         &mut self,
         result: Result<R, StoreRuntimeError<D>>,

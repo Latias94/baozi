@@ -18,13 +18,14 @@ use super::super::build::{
 };
 use super::super::finite::{FiniteScalar, FiniteScalarPool};
 use super::super::indices::{
-    AttributeBlockChanges, GeometryU32Pool, PrimitiveFieldChanges, StoredAttributeBlock,
-    StoredTopologyPayload,
+    AttributeBlockChanges, GeometryIndexOutOfRange, GeometryIndexWriteError, GeometryU32Pool,
+    PrimitiveFieldChanges, StoredAttributeBlock, StoredTopologyPayload,
 };
 use super::super::{
     GeometryChanges, GeometryStorage, PrimitiveRowChange, StoredAttribute, StoredAttributePayload,
     StoredAttributeSemantic, StoredPrimitive,
 };
+use super::GeometryEditBuildError;
 
 #[derive(Debug)]
 pub(in crate::canonical_scene::store) enum GeometrySpacePlanError<E> {
@@ -132,7 +133,7 @@ impl<'a> GeometrySpacePlan<'a> {
     pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
         self,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    ) -> Result<GeometryChanges, StoreRuntimeError<D>>
+    ) -> Result<GeometryChanges, GeometryEditBuildError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -146,75 +147,72 @@ impl<'a> GeometrySpacePlan<'a> {
                 return Ok(GeometryChanges::Unchanged);
             }
             for (row, primitive) in source.iter().enumerate() {
-                if let Some(fields) = self.retain_if_changed(primitive, storage)? {
+                if let Some(fields) = self.retain_if_changed(row, primitive, storage)? {
                     stats = stats
                         .with_changed(primitive, &fields)
                         .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
                     return Ok(GeometryChanges::Single { row, fields, stats });
                 }
             }
-            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+            return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
         };
         if self.changed_primitives == source.len() {
-            let fields = storage
-                .build_inline_prepared::<_, _, Infallible, 1>(
-                    [capacity],
-                    0,
-                    |storage| {
-                        let mut fields = allocate(capacity).map_err(map_build)?;
-                        for primitive in source {
-                            let changed = self
-                                .retain_if_changed(primitive, storage)?
-                                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-                            stats = stats
-                                .with_changed(primitive, &changed)
-                                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-                            push(&mut fields, capacity, changed, storage.execution())
-                                .map_err(map_build)?;
-                        }
-                        let bytes = finish(&fields, capacity).map_err(map_build)?;
-                        Ok((fields, bytes))
-                    },
-                    |prepared, _| Ok(prepared),
-                )
-                .map_err(StoreOutputStorageBuildError::into_runtime)?;
+            let fields = storage.build_inline_prepared::<_, _, GeometryIndexOutOfRange, 1>(
+                [capacity],
+                0,
+                |storage| {
+                    let mut fields = allocate(capacity).map_err(map_build)?;
+                    for (row, primitive) in source.iter().enumerate() {
+                        let changed = self
+                            .retain_if_changed(row, primitive, storage)?
+                            .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+                        stats = stats
+                            .with_changed(primitive, &changed)
+                            .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+                        push(&mut fields, capacity, changed, storage.execution())
+                            .map_err(map_build)?;
+                    }
+                    let bytes = finish(&fields, capacity).map_err(map_build)?;
+                    Ok((fields, bytes))
+                },
+                |prepared, _| Ok(prepared),
+            )?;
             Ok(GeometryChanges::Bulk { fields, stats })
         } else {
-            let rows = storage
-                .build_inline_prepared::<_, _, Infallible, 1>(
-                    [capacity],
-                    0,
-                    |storage| {
-                        let mut rows = allocate(capacity).map_err(map_build)?;
-                        for (row, primitive) in source.iter().enumerate() {
-                            if let Some(fields) = self.retain_if_changed(primitive, storage)? {
-                                stats = stats
-                                    .with_changed(primitive, &fields)
-                                    .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
-                                push(
-                                    &mut rows,
-                                    capacity,
-                                    PrimitiveRowChange { row, fields },
-                                    storage.execution(),
-                                )
-                                .map_err(map_build)?;
-                            }
+            let rows = storage.build_inline_prepared::<_, _, GeometryIndexOutOfRange, 1>(
+                [capacity],
+                0,
+                |storage| {
+                    let mut rows = allocate(capacity).map_err(map_build)?;
+                    for (row, primitive) in source.iter().enumerate() {
+                        if let Some(fields) = self.retain_if_changed(row, primitive, storage)? {
+                            stats = stats
+                                .with_changed(primitive, &fields)
+                                .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+                            push(
+                                &mut rows,
+                                capacity,
+                                PrimitiveRowChange { row, fields },
+                                storage.execution(),
+                            )
+                            .map_err(map_build)?;
                         }
-                        let bytes = finish(&rows, capacity).map_err(map_build)?;
-                        Ok((rows, bytes))
-                    },
-                    |prepared, _| Ok(prepared),
-                )
-                .map_err(StoreOutputStorageBuildError::into_runtime)?;
+                    }
+                    let bytes = finish(&rows, capacity).map_err(map_build)?;
+                    Ok((rows, bytes))
+                },
+                |prepared, _| Ok(prepared),
+            )?;
             Ok(GeometryChanges::Batch { rows, stats })
         }
     }
 
     fn retain_if_changed<O, PP, U, D>(
         self,
+        row: usize,
         primitive: &StoredPrimitive,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    ) -> Result<Option<PrimitiveFieldChanges>, StoreRuntimeError<D>>
+    ) -> Result<Option<PrimitiveFieldChanges>, GeometryEditBuildError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -231,21 +229,22 @@ impl<'a> GeometrySpacePlan<'a> {
                     .map_err(map_build)?
                 {
                     return self
-                        .retain_fields(primitive, Some(local), storage)
+                        .retain_fields(row, primitive, Some(local), storage)
                         .map(Some);
                 }
             }
             return Ok(None);
         }
-        self.retain_fields(primitive, None, storage).map(Some)
+        self.retain_fields(row, primitive, None, storage).map(Some)
     }
 
     fn retain_fields<O, PP, U, D>(
         self,
+        row: usize,
         primitive: &StoredPrimitive,
         first_changed: Option<usize>,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    ) -> Result<PrimitiveFieldChanges, StoreRuntimeError<D>>
+    ) -> Result<PrimitiveFieldChanges, GeometryEditBuildError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -270,6 +269,7 @@ impl<'a> GeometrySpacePlan<'a> {
                             first_changed,
                             storage,
                         )
+                        .map_err(StoreOutputStorageBuildError::Runtime)
                     },
                     |prepared, _| Ok(prepared),
                 )
@@ -284,19 +284,16 @@ impl<'a> GeometrySpacePlan<'a> {
             None => None,
         };
         let topology = if flip && primitive.corner_count != 0 {
-            Some(Some(self.retain_topology(primitive, storage)?))
+            Some(Some(self.retain_topology(row, primitive, storage)?))
         } else {
             None
         };
-        storage
-            .execution()
-            .run_unit(|| PrimitiveFieldChanges {
-                row: primitive.view(),
-                primary,
-                secondary,
-                topology,
-            })
-            .map_err(StoreRuntimeError::from)
+        Ok(storage.execution().run_unit(|| PrimitiveFieldChanges {
+            row: primitive.view(),
+            primary,
+            secondary,
+            topology,
+        })?)
     }
 
     fn retain_attributes<O, PP, U, D>(
@@ -373,7 +370,10 @@ impl<'a> GeometrySpacePlan<'a> {
             .build_inline_prepared::<_, _, Infallible, 1>(
                 [capacity],
                 0,
-                |storage| self.retain_attributes(source, capacity, flip, None, storage),
+                |storage| {
+                    self.retain_attributes(source, capacity, flip, None, storage)
+                        .map_err(StoreOutputStorageBuildError::Runtime)
+                },
                 |prepared, _| Ok(prepared),
             )
             .map(Some)
@@ -607,9 +607,10 @@ impl<'a> GeometrySpacePlan<'a> {
 
     fn retain_topology<O, PP, U, D>(
         self,
+        row: usize,
         primitive: &StoredPrimitive,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    ) -> Result<UniqueOutputStorage<StoredTopologyPayload>, StoreRuntimeError<D>>
+    ) -> Result<UniqueOutputStorage<StoredTopologyPayload>, GeometryEditBuildError<D>>
     where
         O: OperationOwner,
         PP: ProgressPhase,
@@ -617,45 +618,52 @@ impl<'a> GeometrySpacePlan<'a> {
         D: Copy + Debug + Send + Sync + 'static,
     {
         if primitive.polygon_face_sizes().is_some() {
-            return Err(StoreRuntimeError::ConstructionInvariantUnverified);
+            return Err(StoreRuntimeError::ConstructionInvariantUnverified.into());
         }
         let source = primitive.indices();
         let count = source.map_or(primitive.corner_count as usize, <[u32]>::len);
         let capacity = capacity::<u32>(count).map_err(StoreRuntimeError::Plan)?;
-        storage
-            .build_unique::<_, Infallible, 1>([capacity], 0, |control| {
-                let built: BuildResult<_, StoreRuntimeError<D>> = (|| {
-                    let mut values = GeometryU32Pool::allocate(capacity)?;
-                    let indices = values.append_indices(
-                        capacity,
-                        primitive.vertex_count,
-                        (0..count).map(|corner| {
-                            let origin = corner_ordinal(corner, true)
-                                .ok_or(TypedStorageBuildError::Invariant)?;
-                            match source {
-                                Some(values) => values
-                                    .get(origin)
-                                    .copied()
-                                    .ok_or(TypedStorageBuildError::Invariant),
-                                None => u32::try_from(origin)
-                                    .map_err(|_| TypedStorageBuildError::Invariant),
+        storage.build_unique::<_, GeometryIndexOutOfRange, 1>([capacity], 0, |control| {
+            let mut values = GeometryU32Pool::allocate(capacity).map_err(map_build)?;
+            let indices = values
+                .append_indices(
+                    capacity,
+                    row,
+                    primitive.vertex_count,
+                    (0..count).map(|corner| {
+                        let origin = corner_ordinal(corner, true)
+                            .ok_or(TypedStorageBuildError::Invariant)?;
+                        let value = match source {
+                            Some(values) => values
+                                .get(origin)
+                                .copied()
+                                .ok_or(TypedStorageBuildError::Invariant),
+                            None => {
+                                u32::try_from(origin).map_err(|_| TypedStorageBuildError::Invariant)
                             }
-                        }),
-                        control,
-                    )?;
-                    let bytes = finish(&values, capacity)?;
-                    Ok((
-                        StoredTopologyPayload {
-                            values,
-                            indices: Some(indices),
-                            polygon_boundaries: None,
-                        },
-                        bytes,
-                    ))
-                })();
-                built.map_err(|error| StoreOutputStorageBuildError::Runtime(map_build(error)))
-            })
-            .map_err(StoreOutputStorageBuildError::into_runtime)
+                        }?;
+                        Ok((origin, value))
+                    }),
+                    control,
+                )
+                .map_err(|error| match error {
+                    GeometryIndexWriteError::Storage(error) => {
+                        StoreOutputStorageBuildError::Runtime(map_build(error))
+                    }
+                    GeometryIndexWriteError::OutOfRange(error) => {
+                        control.reject_construction(error)
+                    }
+                })?;
+            let bytes = finish(&values, capacity).map_err(map_build)?;
+            Ok((
+                StoredTopologyPayload {
+                    values,
+                    indices: Some(indices),
+                    polygon_boundaries: None,
+                },
+                bytes,
+            ))
+        })
     }
 }
 

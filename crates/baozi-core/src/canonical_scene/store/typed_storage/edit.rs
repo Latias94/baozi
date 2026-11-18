@@ -1,3 +1,4 @@
+use baozi_operation::__retained_store_integration::authority::StoreOutputStorageBuildError;
 use baozi_operation::{CapacityPlan, CapacityPlanError};
 
 #[cfg(test)]
@@ -6,6 +7,7 @@ use crate::attribute::AttributeDomain;
 use crate::geometry::TopologyKind;
 
 use super::build::{TypedStorageBuildControl, TypedStorageBuildError};
+use super::indices::GeometryIndexOutOfRange;
 use super::{
     GeometryStorage, StoredAttribute, StoredAttributePayload, StoredPrimitive, TableRange,
 };
@@ -26,6 +28,9 @@ pub(in crate::canonical_scene::store) mod space_spatial;
 mod tangents_tests;
 
 type EditResult<T, E> = Result<T, TypedStorageBuildError<E>>;
+
+pub(in crate::canonical_scene::store) type GeometryEditBuildError<D> =
+    StoreOutputStorageBuildError<GeometryIndexOutOfRange, D>;
 
 /// Borrowed generated vectors at their selected output width.
 #[derive(Debug, Clone, Copy)]

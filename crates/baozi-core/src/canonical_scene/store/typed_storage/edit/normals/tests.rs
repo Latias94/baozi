@@ -1124,7 +1124,7 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
             operation.with_output_execution(
                 |execution| execution.with_output_storage(|storage| plan.retain(storage))
             ),
-            Err(StoreRuntimeError::ConstructionInvariantUnverified)
+            Err(baozi_operation::__retained_store_integration::authority::StoreOutputStorageBuildError::Runtime(StoreRuntimeError::ConstructionInvariantUnverified))
         ));
         let Payload::SparseF32 {
             indices,
@@ -1444,7 +1444,7 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
             operation.with_output_execution(
                 |execution| execution.with_output_storage(|storage| plan.retain(storage))
             ),
-            Err(StoreRuntimeError::ConstructionInvariantUnverified)
+            Err(baozi_operation::__retained_store_integration::authority::StoreOutputStorageBuildError::Runtime(StoreRuntimeError::ConstructionInvariantUnverified))
         ));
         assert_eq!(source.primitives()[1].corner_count, 6);
         assert_eq!(

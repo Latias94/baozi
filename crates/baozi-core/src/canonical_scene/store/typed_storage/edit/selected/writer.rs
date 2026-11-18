@@ -4,14 +4,16 @@ use baozi_operation::__retained_store_integration::authority::{
 
 use super::super::super::build::{BYTE_COPY_CHUNK_BYTES, backing_bytes, finish};
 use super::super::super::finite::{FiniteScalar, FiniteScalarPool};
-use super::super::super::indices::{GeometryU32Pool, StoredTopologyPayload};
+use super::super::super::indices::{
+    GeometryIndexWriteError, GeometryU32Pool, StoredTopologyPayload,
+};
 use super::*;
 
 pub(super) fn retain_fields<O, PP, U, D>(
     plan: GeometrySelectionPlan<'_>,
     index: usize,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-) -> Result<PrimitiveFieldChanges, StoreRuntimeError<D>>
+) -> Result<PrimitiveFieldChanges, GeometryEditBuildError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -120,19 +122,21 @@ where
         row.corner_count = u32::try_from(count).map_err(|_| map_build(overflow()))?;
         row.face_count =
             u32::try_from(origins.triangles.len()).map_err(|_| map_build(overflow()))?;
-        Some(Some(retain_topology(source, origins, storage)?))
+        Some(Some(retain_topology(
+            mapping.row,
+            source,
+            origins,
+            storage,
+        )?))
     } else {
         None
     };
-    storage
-        .execution()
-        .run_unit(|| PrimitiveFieldChanges {
-            row,
-            primary,
-            secondary,
-            topology,
-        })
-        .map_err(StoreRuntimeError::from)
+    Ok(storage.execution().run_unit(|| PrimitiveFieldChanges {
+        row,
+        primary,
+        secondary,
+        topology,
+    })?)
 }
 
 struct Writer<'borrow, 'storage, 'op, O, PP, U, D>
@@ -334,10 +338,11 @@ where
 }
 
 fn retain_topology<O, PP, U, D>(
+    primitive: usize,
     source: &StoredPrimitive,
     origins: SceneTriangleOrigins<'_>,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-) -> Result<UniqueOutputStorage<StoredTopologyPayload>, StoreRuntimeError<D>>
+) -> Result<UniqueOutputStorage<StoredTopologyPayload>, GeometryEditBuildError<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -350,36 +355,42 @@ where
         .checked_mul(3)
         .ok_or(StoreRuntimeError::AccountingOverflow)?;
     let plan = capacity::<u32, StoreRuntimeError<D>>(count).map_err(map_build)?;
-    storage
-        .build_unique::<_, std::convert::Infallible, 1>([plan], 0, |control| {
-            let mut build = || {
-                let mut values = GeometryU32Pool::allocate(plan)?;
-                let indices = values.append_indices(
-                    plan,
-                    source.vertex_count,
-                    origins.triangles.iter().flatten().map(|&corner| {
-                        source.indices().map_or(Ok(corner), |indices| {
+    storage.build_unique::<_, GeometryIndexOutOfRange, 1>([plan], 0, |control| {
+        let mut values = GeometryU32Pool::allocate(plan).map_err(map_build)?;
+        let indices = values
+            .append_indices(
+                plan,
+                primitive,
+                source.vertex_count,
+                origins.triangles.iter().flatten().map(|&corner| {
+                    source
+                        .indices()
+                        .map_or(Ok(corner), |indices| {
                             indices
                                 .get(corner as usize)
                                 .copied()
                                 .ok_or(TypedStorageBuildError::Invariant)
                         })
-                    }),
-                    control,
-                )?;
-                let bytes = finish(&values, plan)?;
-                Ok((
-                    StoredTopologyPayload {
-                        values,
-                        indices: Some(indices),
-                        polygon_boundaries: None,
-                    },
-                    bytes,
-                ))
-            };
-            build().map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
-        })
-        .map_err(StoreOutputStorageBuildError::into_runtime)
+                        .map(|value| (corner as usize, value))
+                }),
+                control,
+            )
+            .map_err(|error| match error {
+                GeometryIndexWriteError::Storage(error) => {
+                    StoreOutputStorageBuildError::Runtime(map_build(error))
+                }
+                GeometryIndexWriteError::OutOfRange(error) => control.reject_construction(error),
+            })?;
+        let bytes = finish(&values, plan).map_err(map_build)?;
+        Ok((
+            StoredTopologyPayload {
+                values,
+                indices: Some(indices),
+                polygon_boundaries: None,
+            },
+            bytes,
+        ))
+    })
 }
 
 /// A complete changed field. No source owner is retained by this construction description.

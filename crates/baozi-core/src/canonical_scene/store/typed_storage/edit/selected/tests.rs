@@ -179,7 +179,7 @@ fn retain(plan: GeometrySelectionPlan<'_>) -> (GeometryChanges, u64) {
             let before = execution.consumed_work()?;
             assert_eq!(before, 0, "invocation startup must not charge work");
             let output = execution.with_output_storage(|storage| plan.retain(storage))?;
-            Ok::<_, StoreRuntimeError<fixtures::Dimension>>((
+            Ok::<_, GeometryEditBuildError<fixtures::Dimension>>((
                 output,
                 execution.consumed_work()? - before,
             ))
@@ -776,6 +776,7 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
             let indices = source.primitives()[0].indices().unwrap();
             let output = values.append_indices(
                 capacity,
+                0,
                 count,
                 edits[0]
                     .origins
@@ -783,10 +784,15 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
                     .triangles
                     .iter()
                     .flatten()
-                    .map(|&corner| Ok(indices[corner as usize])),
+                    .map(|&corner| Ok((corner as usize, indices[corner as usize]))),
                 &mut Control::default(),
             );
-            assert!(matches!(output, Err(TypedStorageBuildError::Invariant)));
+            assert!(matches!(output, Err(
+                crate::canonical_scene::store::typed_storage::indices::GeometryIndexWriteError::OutOfRange(
+                    GeometryIndexOutOfRange { primitive: 0, corner: 0, index: 3, vertex_count }
+                )
+            ) if vertex_count == count));
+            assert!(values.is_empty());
         } else {
             let mut operation = fixtures::fixture_operation();
             let output = operation.with_output_execution(|execution| {
@@ -912,9 +918,11 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
             if stop_at.is_some() {
                 assert!(matches!(
                     &result,
-                    Err(StoreRuntimeError::Control(ControlCause::Cancelled {
-                        origin: CancellationOrigin::Signal,
-                    }))
+                    Err(StoreOutputStorageBuildError::Runtime(
+                        StoreRuntimeError::Control(ControlCause::Cancelled {
+                            origin: CancellationOrigin::Signal,
+                        })
+                    ))
                 ));
             } else {
                 assert!(result.is_ok());
@@ -1117,7 +1125,9 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
             if invalid.is_some() {
                 assert!(matches!(
                     result,
-                    Err(StoreRuntimeError::ConstructionInvariantUnverified)
+                    Err(StoreOutputStorageBuildError::Runtime(
+                        StoreRuntimeError::ConstructionInvariantUnverified
+                    ))
                 ));
             } else {
                 let changes = result.unwrap();

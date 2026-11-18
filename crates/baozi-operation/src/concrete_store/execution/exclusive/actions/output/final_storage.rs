@@ -229,7 +229,7 @@ impl<
         &mut self,
         capacities: [CapacityPlan; N],
         semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
+        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreOutputStorageBuildError<R, D>>,
         build: impl FnOnce(
             Prepared,
             &mut StoreOutputExecution<'op, O, PP, U, D>,
@@ -258,7 +258,7 @@ impl<
         &mut self,
         capacities: [CapacityPlan; N],
         semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
+        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreOutputStorageBuildError<R, D>>,
         build: impl FnOnce(
             Prepared,
             &mut StoreOutputExecution<'op, O, PP, U, D>,
@@ -290,7 +290,7 @@ impl<
         &mut self,
         capacities: [CapacityPlan; N],
         semantic_bytes: u64,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
+        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreOutputStorageBuildError<R, D>>,
         build: impl FnOnce(
             Prepared,
             &mut StoreOutputExecution<'op, O, PP, U, D>,
@@ -307,7 +307,7 @@ impl<
         capacities: [CapacityPlan; N],
         semantic_bytes: u64,
         header_bytes: Result<u64, StoreRuntimeError<D>>,
-        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreRuntimeError<D>>,
+        prepare: impl FnOnce(&mut Self) -> Result<Prepared, StoreOutputStorageBuildError<R, D>>,
         build: impl FnOnce(
             Prepared,
             &mut StoreOutputExecution<'op, O, PP, U, D>,
@@ -336,8 +336,13 @@ impl<
             .checked_add(envelope)
             .ok_or(StoreRuntimeError::AccountingOverflow)?;
         self.resize(total)?;
-        let prepared =
-            prepare(self).map_err(|cause| StoreRuntimeError::from(self.execution.reject(cause)))?;
+        let prepared = match prepare(self) {
+            Ok(value) => value,
+            Err(StoreOutputStorageBuildError::Runtime(cause)) => {
+                return Err(self.execution.reject(cause).into());
+            }
+            Err(cause) => return Err(cause),
+        };
         if let Some(cause) = &self.execution.sticky {
             return Err(StoreOutputStorageBuildError::Runtime(cause.clone()));
         }

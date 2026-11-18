@@ -17,4 +17,14 @@ pub enum SceneEditCompileError {
     /// The retained source did not satisfy the edit plan's invariants.
     #[error("the validated Scene cannot support the requested edit")]
     InvalidSource,
+    /// An actual source corner cannot address the receiving primitive's vertex domain.
+    #[error(
+        "source primitive {primitive} corner {corner} index {index} is outside vertex count {vertex_count}"
+    )]
+    VertexIndexOutOfRange {
+        primitive: usize,
+        corner: usize,
+        index: u32,
+        vertex_count: u32,
+    },
 }

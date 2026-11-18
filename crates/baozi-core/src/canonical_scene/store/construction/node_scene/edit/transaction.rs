@@ -23,6 +23,7 @@ use crate::SceneValidationLimits;
 use crate::canonical_scene::store::api::scene::ValidatedScene;
 use crate::canonical_scene::store::construction::node_scene::geometry::map_build;
 use crate::canonical_scene::store::typed_storage::build::TypedStorageBuildControl;
+use crate::canonical_scene::store::typed_storage::edit::GeometryEditBuildError;
 #[cfg(test)]
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
@@ -42,7 +43,7 @@ use crate::identity::{PrimitiveId, SceneGenerationId};
 use crate::space_conversion::{SourceSpaceError, TargetSpace};
 use baozi_operation::__retained_store_integration::authority::{
     DirectStoreOperation, StoreActionExecution, StoreBuiltOutput, StoreOutputExecution,
-    StoreOutputOrigin, StoreOutputStorage,
+    StoreOutputOrigin, StoreOutputStorage, StoreOutputStorageBuildError,
 };
 use baozi_operation::{
     OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError, StoreWorkError,
@@ -415,6 +416,22 @@ where
 impl<D> From<StoreWorkError<D>> for SceneEditRejection<D> {
     fn from(cause: StoreWorkError<D>) -> Self {
         Self::Runtime(cause.into())
+    }
+}
+
+impl<D> From<GeometryEditBuildError<D>> for SceneEditRejection<D> {
+    fn from(cause: GeometryEditBuildError<D>) -> Self {
+        match cause {
+            StoreOutputStorageBuildError::Runtime(cause) => Self::Runtime(cause),
+            StoreOutputStorageBuildError::Rejected(cause) => {
+                Self::Compile(SceneEditCompileError::VertexIndexOutOfRange {
+                    primitive: cause.primitive,
+                    corner: cause.corner,
+                    index: cause.index,
+                    vertex_count: cause.vertex_count,
+                })
+            }
+        }
     }
 }
 
