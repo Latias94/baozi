@@ -31,6 +31,11 @@ pub(crate) enum Event {
         len: usize,
         capacity: usize,
     },
+    GeneratedBufferCaptured {
+        address: usize,
+        len: usize,
+        capacity: usize,
+    },
     PreparationSelectionDropped {
         address: usize,
         len: usize,
@@ -239,7 +244,7 @@ pub(super) fn preparation_returned(prepared: Option<&ScratchVec<input::PreparedP
     });
 }
 
-pub(super) fn selection_ready(prepared: &ScratchVec<input::PreparedPrimitive>) {
+pub(super) fn capture_starting(prepared: &ScratchVec<input::PreparedPrimitive>) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace else { return };
         // Earlier preparation temporaries may have reused the same allocator addresses.
@@ -417,6 +422,37 @@ impl Trace {
         dropped
     }
 
+    fn captured(&self, name: &str) -> usize {
+        let buffer = self
+            .buffers
+            .iter()
+            .find(|buffer| buffer.name == name)
+            .unwrap();
+        let mut matches = self.events.iter().enumerate().filter_map(|(index, event)| {
+            if let Event::GeneratedBufferCaptured {
+                address,
+                len,
+                capacity,
+            } = *event
+                && address == buffer.address
+            {
+                assert_eq!(len, buffer.len);
+                assert!(capacity >= len);
+                Some(index)
+            } else {
+                None
+            }
+        });
+        let captured = matches
+            .next()
+            .expect("the actual generated allocation moves into Core");
+        assert!(
+            matches.next().is_none(),
+            "one owner handoff per generated allocation"
+        );
+        captured
+    }
+
     fn assert_cleanup(&self, branch: Branch) -> StoreTerminalCause {
         assert_eq!(
             self.buffers.len(),
@@ -439,13 +475,16 @@ impl Trace {
         // reservation before the observation below, independently of the core build outcome.
         assert!(self.at(Event::BuildStarted) < selection_dropped);
         let prepared = self.dropped("prepared");
-        for name in ["triangles", "face_offsets", "normals"] {
+        for name in ["triangles", "face_offsets"] {
             let dropped = self.dropped(name);
             assert!(
                 selection_dropped < dropped && dropped < prepared,
                 "{name} cleanup order"
             );
         }
+        assert!(self.captured("normals") < self.at(Event::BuildStarted));
+        // Core owns the captured backing from construction onward. On success it belongs to
+        // the published field; on rejection Core drops it with the partial selection/output.
         assert!(
             prepared < preparing,
             "real scratch must be gone before terminal preparation"
@@ -465,7 +504,7 @@ impl Trace {
 }
 
 #[test]
-fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze() {
+fn changed_selection_preserves_generated_backing_and_drops_temporary_scratch_before_freeze() {
     let (mut scene, import) = crate::test_fixtures::canonical_quad_import().into_parts();
     let input_target = target(&scene);
     let input_bits = bits(scene.primitive(input_target).unwrap().positions().unwrap());
@@ -517,6 +556,21 @@ fn changed_selection_drops_real_scratch_before_candidate_publication_and_freeze(
     assert_eq!(
         bits(primitive.normals(AttributeDomain::Corner).unwrap()),
         trace.normal_bits
+    );
+    let output_address = match primitive.normals(AttributeDomain::Corner).unwrap().data() {
+        AttributeData::DenseF32 { values, .. } => values.as_ptr() as usize,
+        AttributeData::DenseF64 { values, .. } => values.as_ptr() as usize,
+        _ => panic!("generated normals retain their actual scalar width"),
+    };
+    assert_eq!(
+        output_address,
+        trace
+            .buffers
+            .iter()
+            .find(|buffer| buffer.name == "normals")
+            .unwrap()
+            .address,
+        "the final field owns the original generated allocation",
     );
     let expected_indices: Vec<_> = trace
         .corner_origins
@@ -612,9 +666,11 @@ fn final_publication_cancellation_retains_original_error_after_scratch_and_sourc
     assert_eq!(terminal.code(), 1);
     let preparing = trace.at(Event::Preparing(Branch::Candidate));
     assert!(trace.at(Event::PreparedEditDropped) < trace.dropped("prepared"));
-    for name in ["triangles", "face_offsets", "normals", "prepared"] {
+    for name in ["triangles", "face_offsets", "prepared"] {
         assert!(trace.dropped(name) < preparing);
     }
+    // Generated normals already belong to the candidate; final cancellation drops its root.
+    assert!(trace.captured("normals") < preparing);
     assert!(preparing < trace.at(Event::PublicationProgress));
     assert_eq!(primitive_snapshots(&scene), original);
     assert!(import.matches_scene(&scene));

@@ -14,7 +14,7 @@ use baozi_operation::{OperationControl, StoreRuntimeError};
 
 use crate::attribute::{AttributeDomain, AttributeSemantic, CustomAttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::edit::plan::{
-    BoundSelectedGeometryEdit, BoundSpaceEdit,
+    BoundSpaceEdit, profile_plan,
 };
 use crate::canonical_scene::store::construction::node_scene::tests::{
     single_trs_batch, successful_parts, test_limits,
@@ -52,12 +52,15 @@ use crate::{FormatId, SceneValidationLimits};
 use super::super::tests::{direct_scene_edit_operation, publish_selected_edit, publish_space_edit};
 use super::super::transaction::{
     SceneEditDirectCompletion, SceneEditRejection, SceneGeometryPlanScratch,
-    SceneGeometryReplacement, SceneSpaceConversionEvidence,
+    SceneSpaceConversionEvidence,
 };
 use super::NodeSceneEditProfilePlan;
 use crate::ValidatedScene;
-use crate::canonical_scene::store::typed_storage::edit::selected::{
-    GeometrySelectionPlan, SelectionRow,
+use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan;
+
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    self, GeometryReplacementFixture as SceneGeometryReplacement,
+    GeometrySelectionRow as SelectionRow, geometry_fixture_rows,
 };
 
 const GENERATED_NORMALS: [[f32; 3]; 6] = [[0.0, 0.0, 1.0]; 6];
@@ -305,8 +308,8 @@ fn selected_profile_plan<'input>(
     edits: &[SceneGeometryReplacement<'input>],
     rows: &mut Vec<SelectionRow<'input>>,
 ) -> ProfileValidationFacts {
-    rows.clear();
-    rows.extend(edits.iter().copied().map(SelectionRow::for_test));
+    let mut operation = fixtures::fixture_operation();
+    *rows = geometry_fixture_rows(&mut operation, edits.iter().copied());
     let geometry = GeometrySelectionPlan::try_new(
         input.read_geometry(),
         input.read_deformation(),
@@ -316,9 +319,12 @@ fn selected_profile_plan<'input>(
     )
     .unwrap();
     ProfileValidationFacts::from(
-        BoundSelectedGeometryEdit::try_new::<TestDimension>(input, geometry, &mut || Ok(()))
-            .unwrap()
-            .profile,
+        profile_plan(
+            input,
+            super::ProfileEditTargets::Selection(&geometry),
+            &mut || Ok(()),
+        )
+        .unwrap(),
     )
 }
 
@@ -406,9 +412,12 @@ fn space_profile_facts(
     )
     .unwrap();
     ProfileValidationFacts::from(
-        BoundSpaceEdit::try_new::<TestDimension>(input, space, &mut || Ok(()))
-            .unwrap()
-            .profile,
+        BoundSpaceEdit::<
+            crate::canonical_scene::store::construction::SceneConstructionOwner,
+            TestDimension,
+        >::try_new(input, space, &mut || Ok(()))
+        .unwrap()
+        .profile,
     )
 }
 
@@ -532,8 +541,10 @@ struct ProfileValidationFacts {
     output_counts: crate::canonical_scene::store::production::ProfileOwnerCounts,
     rewrites_payloads: bool,
 }
-impl From<NodeSceneEditProfilePlan<'_>> for ProfileValidationFacts {
-    fn from(plan: NodeSceneEditProfilePlan<'_>) -> Self {
+impl<O: baozi_operation::OperationOwner, D: Copy> From<NodeSceneEditProfilePlan<'_, '_, '_, O, D>>
+    for ProfileValidationFacts
+{
+    fn from(plan: NodeSceneEditProfilePlan<'_, '_, '_, O, D>) -> Self {
         Self {
             output_counts: plan.output_counts,
             rewrites_payloads: plan
@@ -674,7 +685,8 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
     replacement.normals = Some(VectorValues::F32(&GENERATED_NORMALS));
     replacement.remove_tangents = true;
     let edits = [replacement];
-    let mut rows = [SelectionRow::for_test(edits[0])];
+    let mut operation = fixtures::fixture_operation();
+    let mut rows = geometry_fixture_rows(&mut operation, edits.iter().copied());
     let geometry = GeometrySelectionPlan::try_new(
         input.as_node_scene().read_geometry(),
         input.as_node_scene().read_deformation(),
@@ -683,7 +695,7 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
         &mut Control::default(),
     )
     .unwrap();
-    let targets = super::ProfileEditTargets::Selection(geometry);
+    let targets = super::ProfileEditTargets::Selection(&geometry);
     assert!(targets.contains_output_attribute(0, 1));
     assert!(targets.contains_output_attribute(0, 4));
     assert!(!targets.contains_output_attribute(0, 5));
@@ -1188,9 +1200,11 @@ fn winding_conversion_keeps_direct_declarations_and_owner_indices() {
     )
     .unwrap();
 
-    let pending =
-        BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
-            .unwrap();
+    let pending = BoundSpaceEdit::<
+        crate::canonical_scene::store::construction::SceneConstructionOwner,
+        TestDimension,
+    >::try_new(input.as_node_scene(), space, &mut || Ok(()))
+    .unwrap();
     let plan = ProfileValidationFacts::from(pending.profile);
     let entries_before = scene_tables(&input).profile.state.metadata_entries.as_ptr();
     let metadata_before = metadata_backing(&scene_tables(&input).profile);
@@ -1263,9 +1277,11 @@ fn declaration_only_conversion_preserves_node_geometry_and_metadata_backing() {
         &mut Control::default(),
     )
     .unwrap();
-    let pending =
-        BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
-            .unwrap();
+    let pending = BoundSpaceEdit::<
+        crate::canonical_scene::store::construction::SceneConstructionOwner,
+        TestDimension,
+    >::try_new(input.as_node_scene(), space, &mut || Ok(()))
+    .unwrap();
     let plan = ProfileValidationFacts::from(pending.profile);
 
     let directory_before = scene_tables(&input).geometry.logical_meshes().as_ptr();
@@ -1344,9 +1360,11 @@ fn space_conversion_preserves_actual_deformation_and_curve_values() {
     assert!(space.deformation().changes_storage());
     assert!(space.animation().changes_storage());
 
-    let pending =
-        BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
-            .unwrap();
+    let pending = BoundSpaceEdit::<
+        crate::canonical_scene::store::construction::SceneConstructionOwner,
+        TestDimension,
+    >::try_new(input.as_node_scene(), space, &mut || Ok(()))
+    .unwrap();
     let plan = ProfileValidationFacts::from(pending.profile);
     // 1 skin + 2 bind matrices + 4 deltas + 8 xyz tuples;
     // 3 channels + 18 values + 4 in derivatives + 4 out derivatives.
@@ -1432,9 +1450,11 @@ fn winding_and_declaration_edits_preserve_populated_deformation_and_animation_wi
         .unwrap();
         assert!(!space.deformation().changes_storage());
         assert!(!space.animation().changes_storage());
-        let pending =
-            BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
-                .unwrap();
+        let pending = BoundSpaceEdit::<
+            crate::canonical_scene::store::construction::SceneConstructionOwner,
+            TestDimension,
+        >::try_new(input.as_node_scene(), space, &mut || Ok(()))
+        .unwrap();
         let plan = ProfileValidationFacts::from(pending.profile);
 
         let numeric_before = numeric_payload_bits(&input);
@@ -1601,9 +1621,11 @@ fn spatial_conversion_preserves_camera_and_light_correspondence() {
         &mut Control::default(),
     )
     .unwrap();
-    let pending =
-        BoundSpaceEdit::try_new::<TestDimension>(input.as_node_scene(), space, &mut || Ok(()))
-            .unwrap();
+    let pending = BoundSpaceEdit::<
+        crate::canonical_scene::store::construction::SceneConstructionOwner,
+        TestDimension,
+    >::try_new(input.as_node_scene(), space, &mut || Ok(()))
+    .unwrap();
     let plan = ProfileValidationFacts::from(pending.profile);
 
     let node_correspondence: Vec<_> = input

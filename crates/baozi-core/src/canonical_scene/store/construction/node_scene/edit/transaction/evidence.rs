@@ -28,9 +28,9 @@ pub(super) struct SelectionFacts {
 }
 
 impl SelectionFacts {
-    pub(super) fn from_changes(
+    pub(super) fn from_changes<O: OperationOwner, D: Copy>(
         input: &SceneStorage,
-        plan: GeometrySelectionPlan<'_>,
+        plan: &GeometrySelectionPlan<'_, '_, O, D>,
         output: &SelectedSceneChanges,
         reconstruction_work_items: u64,
     ) -> Option<Self> {
@@ -109,7 +109,7 @@ pub(super) struct SpaceConversionEvidenceDraft {
 
 pub(super) fn build_selection_remaps<O, PP, U, D>(
     execution: &mut StoreActionExecution<'_, O, PP, U, D>,
-    plan: GeometrySelectionPlan<'_>,
+    plan: &GeometrySelectionPlan<'_, '_, O, D>,
     dimension: usize,
 ) -> Result<StoreBuiltOutput<SelectionRemaps>, SceneEditRejection<D>>
 where
@@ -182,8 +182,8 @@ where
                 input_target: edit.target,
                 vertex_count: primitive.vertex_count,
                 source_corner_count: primitive.corner_count,
-                preserves_source_fields: !(edit.normals.is_some() && mapping.normal.is_some()
-                    || (edit.tangents.is_some() || edit.remove_tangents)
+                preserves_source_fields: !(mapping.generated_normal && mapping.normal.is_some()
+                    || (mapping.generated_tangent || edit.remove_tangents)
                         && mapping.tangent.is_some()),
                 corner_range: corner_start..corner_start + origins.triangles.len() * 3,
                 face_range: face_start..face_start + origins.face_offsets.len(),

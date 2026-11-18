@@ -13,25 +13,25 @@ use baozi_operation::{
 /// One invocation owns this scratch through construction and central validation of edit evidence.
 /// Rows drop before their reservation; destroy the owner before terminal preparation.
 pub struct SceneGeometryPlanStorage<'input, O: OperationOwner, D: Copy> {
-    rows: Vec<SelectionRow<'input>>,
+    rows: Vec<SelectionRow<'input, O, D>>,
     reservation: RetainedStoreReservation<O, D>,
 }
 
-/// Exclusive initialization capability. A sealed plan borrows this owner's rows immutably,
-/// preventing their reuse while any plan, profile selector, or postflight view remains live.
-pub struct SceneGeometryPlanScratch<'borrow, 'input> {
-    rows: &'borrow mut [SelectionRow<'input>],
+/// Exclusive selection capability. Retention takes each generated field exactly once;
+/// the same rows keep their source mapping for profile and postflight evidence.
+pub struct SceneGeometryPlanScratch<'borrow, 'input, O: OperationOwner, D: Copy> {
+    rows: &'borrow mut [SelectionRow<'input, O, D>],
 }
 
-impl<'borrow, 'input> SceneGeometryPlanScratch<'borrow, 'input> {
+impl<'borrow, 'input, O: OperationOwner, D: Copy> SceneGeometryPlanScratch<'borrow, 'input, O, D> {
     #[cfg(test)]
     pub(in crate::canonical_scene::store) fn replacements(
         &self,
-    ) -> impl ExactSizeIterator<Item = &SceneGeometryReplacement<'input>> {
+    ) -> impl ExactSizeIterator<Item = &SceneGeometryReplacement<'input, O, D>> {
         self.rows.iter().map(|row| &row.replacement)
     }
 
-    pub(super) fn into_rows(self) -> &'borrow mut [SelectionRow<'input>] {
+    pub(super) fn into_rows(self) -> &'borrow mut [SelectionRow<'input, O, D>] {
         self.rows
     }
 }
@@ -46,13 +46,13 @@ impl<'input, O: OperationOwner, D: Copy> SceneGeometryPlanStorage<'input, O, D> 
     pub fn try_new<PP: ProgressPhase, U: ProgressUnit>(
         operation: &mut StoreActionExecution<'_, O, PP, U, D>,
         scratch_dimension: usize,
-        mut replacements: impl ExactSizeIterator<Item = SceneGeometryReplacement<'input>>,
+        mut replacements: impl ExactSizeIterator<Item = SceneGeometryReplacement<'input, O, D>>,
     ) -> Result<Self, StoreRuntimeError<D>>
     where
         D: Debug + Send + Sync + 'static,
     {
         let count = replacements.len();
-        let plan = CapacityPlan::for_type::<SelectionRow<'input>>(0, 0, count)
+        let plan = CapacityPlan::for_type::<SelectionRow<'input, O, D>>(0, 0, count)
             .map_err(|cause| StoreRuntimeError::Plan(cause.into()))?;
         let bytes = plan
             .envelope_delta_bytes()
@@ -87,7 +87,7 @@ impl<'input, O: OperationOwner, D: Copy> SceneGeometryPlanStorage<'input, O, D> 
         Ok(storage)
     }
 
-    pub fn scratch(&mut self) -> SceneGeometryPlanScratch<'_, 'input> {
+    pub fn scratch(&mut self) -> SceneGeometryPlanScratch<'_, 'input, O, D> {
         SceneGeometryPlanScratch {
             rows: self.rows.as_mut_slice(),
         }
@@ -95,9 +95,9 @@ impl<'input, O: OperationOwner, D: Copy> SceneGeometryPlanStorage<'input, O, D> 
 }
 
 #[cfg(test)]
-impl<'borrow, 'input> SceneGeometryPlanScratch<'borrow, 'input> {
+impl<'borrow, 'input, O: OperationOwner, D: Copy> SceneGeometryPlanScratch<'borrow, 'input, O, D> {
     pub(in crate::canonical_scene::store) fn for_test(
-        rows: &'borrow mut [SelectionRow<'input>],
+        rows: &'borrow mut [SelectionRow<'input, O, D>],
     ) -> Self {
         Self { rows }
     }

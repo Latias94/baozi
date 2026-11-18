@@ -35,7 +35,9 @@ pub use super::super::construction::node_scene::{
     SceneConstructionRejection, SceneDirectCompletion, SceneGeometryOutput, SceneHead,
     SceneHeadFunction, SceneTailFunction, finish_scene_tail,
 };
-pub use super::super::typed_storage::edit::VectorValues as SceneVectorValues;
+pub use super::super::typed_storage::edit::{
+    SceneGeneratedVectorBuffer, VectorValues as SceneVectorValues,
+};
 pub use super::construction::{SceneConstruction, SceneConstructionStartError};
 
 impl<E: Copy> SceneConstruction<'_, E> {

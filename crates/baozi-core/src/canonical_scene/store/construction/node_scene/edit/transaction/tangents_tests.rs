@@ -1,5 +1,6 @@
 use super::*;
 use crate::attribute::AttributeDomain;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryReplacementFixture as SceneGeometryReplacement;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::f64_bits;
 
 fn precision_source(

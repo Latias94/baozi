@@ -1,5 +1,9 @@
 //! The actual candidate/direct-operation seam owns evidence through terminal acceptance.
 
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    GeometryReplacementFixture as SceneGeometryReplacement, capture_geometry_fixtures,
+};
+
 use super::super::super::tests::{
     EditOperation, direct_scene_edit_operation, publish_space_edit, try_build_geometry_scene,
 };
@@ -45,7 +49,6 @@ fn build_geometry(
     operation: &mut EditOperation<'_>,
     evidence_dimension: usize,
 ) -> super::super::SceneGeometryEditCandidate {
-    use super::super::{SceneGeometryPlanStorage, SceneGeometryReplacement};
     use crate::canonical_scene::store::construction::TestDimension;
     use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 
@@ -67,7 +70,7 @@ fn build_geometry(
     }];
     let mut rows = operation
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(
+            capture_geometry_fixtures(
                 execution,
                 TestDimension::ScratchBytes as usize,
                 replacements.into_iter(),

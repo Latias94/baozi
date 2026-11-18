@@ -81,7 +81,9 @@ impl Drop for RetainedStorageAttribution {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ledger::{DimensionPolicy, Ledger, LedgerCause, LedgerLimits, PublicationState};
+    use crate::ledger::{
+        CounterClass, DimensionPolicy, Ledger, LedgerCause, LedgerLimits, PublicationState,
+    };
 
     struct Owner;
     impl OperationOwner for Owner {}
@@ -101,6 +103,128 @@ mod tests {
             .unwrap(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn merging_live_owners_preserves_actual_classification_and_aggregate_peaks() {
+        for (bytes, root_retained) in [(7, false), (7, true), (0, false)] {
+            let mut ledger = ledger();
+            let mut source = ledger.reserve(0, bytes).unwrap();
+            let mut root = ledger.reserve(1, 2).unwrap();
+            source.retain_for_output().unwrap();
+            if root_retained {
+                root.retain_for_output().unwrap();
+            }
+            ledger
+                .view()
+                .storage_view()
+                .merge_retained_into(&mut source, &mut root)
+                .unwrap();
+            {
+                let state = ledger.state.read();
+                assert_eq!(state.current_live_bytes, bytes + 2);
+                assert_eq!(state.peak_live_bytes, bytes + 2);
+                assert_eq!(state.active_reservations, 1);
+                assert_eq!(state.retained_output_reservations, u64::from(root_retained));
+                assert_eq!(
+                    state.retained_output_bytes,
+                    if root_retained { bytes + 2 } else { 0 }
+                );
+                assert_eq!(state.dimensions[0].state.current_live_bytes, 0);
+                assert_eq!(state.dimensions[0].state.retained_output_bytes, 0);
+                assert_eq!(state.dimensions[0].state.peak_live_bytes, bytes);
+                assert_eq!(state.dimensions[1].state.current_live_bytes, bytes + 2);
+                assert_eq!(state.dimensions[1].state.peak_live_bytes, bytes + 2);
+                assert_eq!(
+                    state.dimensions[1].state.retained_output_bytes,
+                    state.retained_output_bytes
+                );
+            }
+            assert_eq!(root.bytes(), bytes + 2);
+            assert_eq!(root.core.retained_output, root_retained);
+            assert!(!source.core.active);
+            assert!(source.core.owner.is_none());
+            assert!(source.core.retained_output_owner.is_none());
+            assert_eq!(
+                ledger
+                    .view()
+                    .storage_view()
+                    .merge_retained_into(&mut source, &mut root),
+                Err(LedgerCause::OwnerMismatch)
+            );
+            drop(source);
+            assert_eq!(ledger.state.read().current_live_bytes, bytes + 2);
+            root.retain_for_output().unwrap();
+            assert_eq!(ledger.state.read().retained_output_bytes, bytes + 2);
+            assert_eq!(ledger.state.read().retained_output_reservations, 1);
+            drop(root);
+            assert_eq!(ledger.state.read().current_live_bytes, 0);
+            assert_eq!(ledger.state.read().active_reservations, 0);
+            assert_eq!(ledger.state.read().retained_output_bytes, 0);
+            assert_eq!(ledger.state.read().retained_output_reservations, 0);
+        }
+    }
+
+    #[test]
+    fn merge_denial_preserves_both_tokens_and_all_original_storage_rows() {
+        let mut ledger = ledger();
+        let mut source = ledger.reserve(0, 7).unwrap();
+        let mut root = ledger.reserve(1, 2).unwrap();
+        source.retain_for_output().unwrap();
+        root.retain_for_output().unwrap();
+        ledger
+            .tighten_dimension_policy(1, DimensionPolicy::reservable_bytes(0, 0, 8))
+            .unwrap();
+        let before = format!("{:?}", *ledger.state.read());
+        assert_eq!(
+            ledger
+                .view()
+                .storage_view()
+                .merge_retained_into(&mut source, &mut root),
+            Err(LedgerCause::LimitExceeded {
+                class: CounterClass::Live,
+                dimension: Dimension::Output,
+                value: 9,
+                limit: 8,
+            })
+        );
+        assert_eq!(format!("{:?}", *ledger.state.read()), before);
+        assert_eq!((source.bytes(), root.bytes()), (7, 2));
+        assert!(source.core.active && root.core.active);
+        assert!(source.core.retained_output && root.core.retained_output);
+
+        let mut other = self::ledger();
+        let mut foreign = other.reserve(0, 1).unwrap();
+        let other_before = format!("{:?}", *other.state.read());
+        assert_eq!(
+            ledger
+                .view()
+                .storage_view()
+                .merge_retained_into(&mut foreign, &mut root),
+            Err(LedgerCause::OwnerMismatch)
+        );
+        assert_eq!(format!("{:?}", *ledger.state.read()), before);
+        assert_eq!(format!("{:?}", *other.state.read()), other_before);
+        assert_eq!(foreign.bytes(), 1);
+
+        ledger.state.write().dimensions[1].state.current_live_bytes = u64::MAX;
+        let overflow_before = format!("{:?}", *ledger.state.read());
+        assert_eq!(
+            ledger
+                .view()
+                .storage_view()
+                .merge_retained_into(&mut source, &mut root),
+            Err(LedgerCause::ArithmeticOverflow {
+                class: CounterClass::Live,
+                dimension: Dimension::Output,
+            })
+        );
+        assert_eq!(format!("{:?}", *ledger.state.read()), overflow_before);
+        assert_eq!((source.bytes(), root.bytes()), (7, 2));
+        ledger.state.write().dimensions[1].state.current_live_bytes = 2;
+        drop((source, root));
+        assert_eq!(ledger.state.read().current_live_bytes, 0);
+        assert_eq!(ledger.state.read().active_reservations, 0);
     }
 
     #[test]

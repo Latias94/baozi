@@ -35,9 +35,9 @@ use super::super::{
     StoredTangentConventions, StoredTangentEncoding, TextRange,
 };
 use super::{
-    EditResult, GeometryEditBuildError, GeometryStorage, StoredAttribute,
-    StoredAttributePayload as Payload, StoredPrimitive, TableRange, TypedStorageBuildControl,
-    TypedStorageBuildError, VectorValues, capacity, overflow,
+    EditResult, GeometryEditBuildError, GeometryStorage, SceneGeneratedVectorBuffer,
+    StoredAttribute, StoredAttributePayload as Payload, StoredPrimitive, TableRange,
+    TypedStorageBuildControl, TypedStorageBuildError, capacity, overflow,
 };
 
 /// Exact source-corner triples and source-face prefix offsets. Strip/fan assembly is not rotated.
@@ -48,12 +48,11 @@ pub struct SceneTriangleOrigins<'a> {
 }
 
 /// Primitive-local provisional output. Only the common transaction can resolve its source rows.
-#[derive(Clone, Copy)]
-pub struct SceneGeometryReplacement<'a> {
+pub struct SceneGeometryReplacement<'a, O: OperationOwner, D: Copy> {
     pub target: PrimitiveId,
     pub origins: Option<SceneTriangleOrigins<'a>>,
-    pub normals: Option<VectorValues<'a, 3>>,
-    pub tangents: Option<VectorValues<'a, 4>>,
+    pub normals: Option<SceneGeneratedVectorBuffer<3, O, D>>,
+    pub tangents: Option<SceneGeneratedVectorBuffer<4, O, D>>,
     pub remove_tangents: bool,
     /// Generated Normal domain (Vertex or Corner) when `normals` is present.
     /// Otherwise selects the authored Normal dependency for tangent generation.
@@ -62,7 +61,7 @@ pub struct SceneGeometryReplacement<'a> {
     pub uv_domain: AttributeDomain,
 }
 
-impl SceneGeometryReplacement<'_> {
+impl<O: OperationOwner, D: Copy> SceneGeometryReplacement<'_, O, D> {
     pub const fn new(target: PrimitiveId) -> Self {
         Self {
             target,
@@ -96,6 +95,8 @@ pub(in crate::canonical_scene::store) struct LocalMapping {
     pub primary_output_count: usize,
     pub primary_name_bytes: usize,
     pub primary_changed: bool,
+    pub generated_normal: bool,
+    pub generated_tangent: bool,
     pub project_secondary: bool,
     pub normal: Option<u32>,
     pub tangent: Option<u32>,
@@ -111,6 +112,8 @@ impl LocalMapping {
         primary_output_count: 0,
         primary_name_bytes: 0,
         primary_changed: false,
+        generated_normal: false,
+        generated_tangent: false,
         project_secondary: false,
         normal: None,
         tangent: None,
@@ -119,8 +122,8 @@ impl LocalMapping {
     };
 }
 
-pub(in crate::canonical_scene::store) struct SelectionRow<'input> {
-    replacement: SceneGeometryReplacement<'input>,
+pub(in crate::canonical_scene::store) struct SelectionRow<'input, O: OperationOwner, D: Copy> {
+    replacement: SceneGeometryReplacement<'input, O, D>,
     mapping: LocalMapping,
 }
 
@@ -141,9 +144,9 @@ impl<E> From<TypedStorageBuildError<E>> for GeometrySelectionPlanError<E> {
 }
 
 #[cfg(test)]
-impl<'input> SelectionRow<'input> {
+impl<'input, O: OperationOwner, D: Copy> SelectionRow<'input, O, D> {
     pub(in crate::canonical_scene::store) fn for_test(
-        replacement: SceneGeometryReplacement<'input>,
+        replacement: SceneGeometryReplacement<'input, O, D>,
     ) -> Self {
         Self {
             replacement,
@@ -153,10 +156,14 @@ impl<'input> SelectionRow<'input> {
 }
 
 /// No per-target GeometryStorage, whole-Scene intermediate, or per-target full-source plan exists.
-#[derive(Clone, Copy)]
-pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
+pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<
+    'a,
+    'input,
+    O: OperationOwner,
+    D: Copy,
+> {
     source: &'a GeometryStorage,
-    rows: &'a [SelectionRow<'a>],
+    rows: &'a mut [SelectionRow<'input, O, D>],
     row_capacity: Option<CapacityPlan>,
     reconstructed_primitive_count: usize,
     first_reconstructed: usize,
@@ -164,12 +171,12 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
     remap_counts: (usize, usize, usize),
 }
 
-impl<'a> GeometrySelectionPlan<'a> {
-    pub(in crate::canonical_scene::store) fn try_new<'input: 'a, C: TypedStorageBuildControl>(
+impl<'a, 'input: 'a, O: OperationOwner, D: Copy> GeometrySelectionPlan<'a, 'input, O, D> {
+    pub(in crate::canonical_scene::store) fn try_new<C: TypedStorageBuildControl>(
         source: &'a GeometryStorage,
         deformation: &DeformationStorage,
         generation: SceneGenerationId,
-        scratch: SceneGeometryPlanScratch<'a, 'input>,
+        scratch: SceneGeometryPlanScratch<'a, 'input, O, D>,
         control: &mut C,
     ) -> Result<Self, GeometrySelectionPlanError<C::Error>> {
         let rows = scratch.into_rows();
@@ -211,6 +218,8 @@ impl<'a> GeometrySelectionPlan<'a> {
                         .ok_or(GeometrySelectionPlanError::InvalidTarget)?;
                     *mapping = LocalMapping {
                         row,
+                        generated_normal: edit.normals.is_some(),
+                        generated_tangent: edit.tangents.is_some(),
                         ..LocalMapping::EMPTY
                     };
                     Ok((row, primitive))
@@ -258,9 +267,10 @@ impl<'a> GeometrySelectionPlan<'a> {
                                 && edit.normals.is_none()
                                 && attribute.domain == edit.normal_domain;
                             if wide
-                                && (normal_dependency && edit.normals.is_some_and(|v| !v.is_f64())
+                                && (normal_dependency
+                                    && edit.normals.as_ref().is_some_and(|v| !v.is_f64())
                                     || tangent_dependency
-                                        && edit.tangents.is_some_and(|v| !v.is_f64()))
+                                        && edit.tangents.as_ref().is_some_and(|v| !v.is_f64()))
                             {
                                 return Err(GeometrySelectionPlanError::PrecisionLoss {
                                     semantic: match attribute.semantic {
@@ -272,7 +282,7 @@ impl<'a> GeometrySelectionPlan<'a> {
                                 });
                             }
                         }
-                        record_dependency::<C::Error>(attribute, local, edit, mapping)
+                        record_dependency::<C::Error, O, D>(attribute, local, edit, mapping)
                             .map_err(GeometrySelectionPlanError::Build)
                     })
                     .map_err(TypedStorageBuildError::Control)??;
@@ -293,7 +303,11 @@ impl<'a> GeometrySelectionPlan<'a> {
                         attributes.get(index)
                     })
                     .map_err(TypedStorageBuildError::Control)?;
-                if edit.tangents.is_some_and(|values| !values.is_f64()) {
+                if edit
+                    .tangents
+                    .as_ref()
+                    .is_some_and(|values| !values.is_f64())
+                {
                     if uv.is_some_and(|attribute| {
                         matches!(
                             attribute.payload.as_ref(),
@@ -304,7 +318,11 @@ impl<'a> GeometrySelectionPlan<'a> {
                             semantic: AttributeSemanticKind::Texcoord,
                         });
                     }
-                    if edit.normals.is_some_and(VectorValues::is_f64) {
+                    if edit
+                        .normals
+                        .as_ref()
+                        .is_some_and(SceneGeneratedVectorBuffer::is_f64)
+                    {
                         return Err(GeometrySelectionPlanError::PrecisionLoss {
                             semantic: AttributeSemanticKind::Normal,
                         });
@@ -396,32 +414,32 @@ impl<'a> GeometrySelectionPlan<'a> {
         })
     }
 
-    pub(in crate::canonical_scene::store) const fn reconstructed_primitive_count(self) -> usize {
+    pub(in crate::canonical_scene::store) const fn reconstructed_primitive_count(&self) -> usize {
         self.reconstructed_primitive_count
     }
-    pub(in crate::canonical_scene::store) const fn source_geometry(self) -> &'a GeometryStorage {
+    pub(in crate::canonical_scene::store) const fn source_geometry(&self) -> &'a GeometryStorage {
         self.source
     }
-    pub(in crate::canonical_scene::store) const fn len(self) -> usize {
+    pub(in crate::canonical_scene::store) const fn len(&self) -> usize {
         self.rows.len()
     }
-    pub(in crate::canonical_scene::store) const fn field_effects(self) -> GeometryFieldEffects {
+    pub(in crate::canonical_scene::store) const fn field_effects(&self) -> GeometryFieldEffects {
         self.field_effects
     }
-    pub(in crate::canonical_scene::store) const fn remap_counts(self) -> (usize, usize, usize) {
+    pub(in crate::canonical_scene::store) const fn remap_counts(&self) -> (usize, usize, usize) {
         self.remap_counts
     }
     pub(in crate::canonical_scene::store) fn replacement(
-        self,
+        &self,
         index: usize,
-    ) -> Option<&'a SceneGeometryReplacement<'a>> {
+    ) -> Option<&SceneGeometryReplacement<'input, O, D>> {
         self.rows.get(index).map(|row| &row.replacement)
     }
-    pub(in crate::canonical_scene::store) fn mapping(self, index: usize) -> LocalMapping {
+    pub(in crate::canonical_scene::store) fn mapping(&self, index: usize) -> LocalMapping {
         self.rows[index].mapping
     }
-    pub(in crate::canonical_scene::store) fn retain<O, PP, U, D>(
-        self,
+    pub(in crate::canonical_scene::store) fn retain<PP, U>(
+        &mut self,
         storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     ) -> Result<GeometryChanges, GeometryEditBuildError<D>>
     where
@@ -478,7 +496,8 @@ impl<'a> GeometrySelectionPlan<'a> {
             0,
             |storage| {
                 let mut rows = allocate(capacity).map_err(map_build)?;
-                for (index, selection) in self.rows.iter().enumerate() {
+                for index in 0..self.rows.len() {
+                    let selection = &self.rows[index];
                     let changed = storage
                         .execution()
                         .run_unit(|| mapping_changed(&selection.replacement, selection.mapping))?;
@@ -507,7 +526,7 @@ impl<'a> GeometrySelectionPlan<'a> {
     }
 
     pub(in crate::canonical_scene::store) fn contains_output_attribute(
-        self,
+        &self,
         primitive: u32,
         local: u32,
     ) -> bool {
@@ -528,7 +547,7 @@ impl<'a> GeometrySelectionPlan<'a> {
     }
 
     pub(in crate::canonical_scene::store) fn output_attribute(
-        self,
+        &self,
         primitive: u32,
         local: u32,
     ) -> Option<u32> {
@@ -547,26 +566,26 @@ impl<'a> GeometrySelectionPlan<'a> {
         };
         let m = row.mapping;
         let edit = &row.replacement;
-        if m.normal == Some(local) && edit.normals.is_some() {
+        if m.normal == Some(local) && m.generated_normal {
             return m.output_normal;
         }
-        if m.tangent == Some(local) && (edit.tangents.is_some() || edit.remove_tangents) {
-            return if edit.tangents.is_some() {
+        if m.tangent == Some(local) && (m.generated_tangent || edit.remove_tangents) {
+            return if m.generated_tangent {
                 m.output_tangent
             } else {
                 None
             };
         }
         let removed_before =
-            usize::from(edit.normals.is_some() && m.normal.is_some_and(|index| index < local))
+            usize::from(m.generated_normal && m.normal.is_some_and(|index| index < local))
                 + usize::from(
-                    (edit.tangents.is_some() || edit.remove_tangents)
+                    (m.generated_tangent || edit.remove_tangents)
                         && m.tangent.is_some_and(|index| index < local),
                 );
         let mut output = (local as usize).checked_sub(removed_before)?;
         for added in [
-            m.output_normal.filter(|_| edit.normals.is_some()),
-            m.output_tangent.filter(|_| edit.tangents.is_some()),
+            m.output_normal.filter(|_| m.generated_normal),
+            m.output_tangent.filter(|_| m.generated_tangent),
         ]
         .into_iter()
         .flatten()
@@ -581,9 +600,9 @@ impl<'a> GeometrySelectionPlan<'a> {
     }
 }
 
-fn validate_local<C: TypedStorageBuildControl>(
+fn validate_local<O: OperationOwner, D: Copy, C: TypedStorageBuildControl>(
     p: &StoredPrimitive,
-    edit: &SceneGeometryReplacement<'_>,
+    edit: &SceneGeometryReplacement<'_, O, D>,
     control: &mut C,
 ) -> EditResult<(), C::Error> {
     if let Some(origins) = edit.origins {
@@ -658,7 +677,7 @@ fn validate_local<C: TypedStorageBuildControl>(
         None => p.corner_count as usize,
     };
     u32::try_from(corners).map_err(|_| overflow())?;
-    if let Some(values) = edit.normals {
+    if let Some(values) = &edit.normals {
         let expected = match edit.normal_domain {
             AttributeDomain::Vertex => p.vertex_count as usize,
             AttributeDomain::Corner => corners,
@@ -668,7 +687,7 @@ fn validate_local<C: TypedStorageBuildControl>(
             return Err(TypedStorageBuildError::Invariant);
         }
     }
-    if edit.tangents.is_some_and(|v| v.len() != corners) {
+    if edit.tangents.as_ref().is_some_and(|v| v.len() != corners) {
         return Err(TypedStorageBuildError::Invariant);
     }
     Ok(())
@@ -678,28 +697,31 @@ fn validate_local<C: TypedStorageBuildControl>(
 #[derive(Clone, Copy)]
 enum AttributeOutput<'a> {
     Source(&'a StoredAttribute),
-    Normal(AttributeDomain, VectorValues<'a, 3>),
-    Tangent(VectorValues<'a, 4>),
+    Normal(AttributeDomain),
+    Tangent,
 }
 
 struct AttributeOutputs<'a> {
     source: std::slice::Iter<'a, StoredAttribute>,
     current: Option<&'a StoredAttribute>,
-    normal: Option<(AttributeDomain, VectorValues<'a, 3>)>,
-    tangent: Option<VectorValues<'a, 4>>,
+    normal: Option<AttributeDomain>,
+    tangent: bool,
     remove_normals: bool,
     remove_tangents: bool,
 }
 
 impl<'a> AttributeOutputs<'a> {
-    fn new(source: &'a [StoredAttribute], edit: &SceneGeometryReplacement<'a>) -> Self {
+    fn new<O: OperationOwner, D: Copy>(
+        source: &'a [StoredAttribute],
+        edit: &SceneGeometryReplacement<'_, O, D>,
+    ) -> Self {
         let mut source = source.iter();
         let current = source.next();
         Self {
             source,
             current,
-            normal: edit.normals.map(|values| (edit.normal_domain, values)),
-            tangent: edit.tangents,
+            normal: edit.normals.as_ref().map(|_| edit.normal_domain),
+            tangent: edit.tangents.is_some(),
             remove_normals: edit.normals.is_some(),
             remove_tangents: edit.remove_tangents || edit.tangents.is_some(),
         }
@@ -712,21 +734,19 @@ impl<'a> Iterator for AttributeOutputs<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             let Some(attribute) = self.current else {
-                return self
-                    .normal
-                    .take()
-                    .map(|(domain, values)| AttributeOutput::Normal(domain, values))
-                    .or_else(|| self.tangent.take().map(AttributeOutput::Tangent));
+                return self.normal.take().map(AttributeOutput::Normal).or_else(|| {
+                    std::mem::take(&mut self.tangent).then_some(AttributeOutput::Tangent)
+                });
             };
             if attribute.semantic != Semantic::Position
-                && let Some((domain, values)) = self.normal.take()
+                && let Some(domain) = self.normal.take()
             {
-                return Some(AttributeOutput::Normal(domain, values));
+                return Some(AttributeOutput::Normal(domain));
             }
             if !matches!(attribute.semantic, Semantic::Position | Semantic::Normal)
-                && let Some(values) = self.tangent.take()
+                && std::mem::take(&mut self.tangent)
             {
-                return Some(AttributeOutput::Tangent(values));
+                return Some(AttributeOutput::Tangent);
             }
             self.current = self.source.next();
             if self.remove_normals && attribute.semantic == Semantic::Normal
@@ -739,16 +759,19 @@ impl<'a> Iterator for AttributeOutputs<'a> {
     }
 }
 
-fn mapping_changed(edit: &SceneGeometryReplacement<'_>, mapping: LocalMapping) -> bool {
+fn mapping_changed<O: OperationOwner, D: Copy>(
+    edit: &SceneGeometryReplacement<'_, O, D>,
+    mapping: LocalMapping,
+) -> bool {
     edit.origins.is_some()
-        || edit.normals.is_some()
-        || edit.tangents.is_some()
+        || mapping.generated_normal
+        || mapping.generated_tangent
         || edit.remove_tangents && mapping.tangent.is_some()
 }
 
-fn plan_local<C: TypedStorageBuildControl>(
+fn plan_local<O: OperationOwner, D: Copy, C: TypedStorageBuildControl>(
     source: &StoredPrimitive,
-    edit: &SceneGeometryReplacement<'_>,
+    edit: &SceneGeometryReplacement<'_, O, D>,
     mapping: &mut LocalMapping,
     control: &mut C,
 ) -> EditResult<(), C::Error> {
@@ -765,8 +788,8 @@ fn plan_local<C: TypedStorageBuildControl>(
             .run_unit(|| -> EditResult<(), C::Error> {
                 mapping.output_count = mapping.output_count.checked_add(1).ok_or_else(overflow)?;
                 match output {
-                    AttributeOutput::Normal(_, _) => mapping.output_normal = Some(index),
-                    AttributeOutput::Tangent(_) => mapping.output_tangent = Some(index),
+                    AttributeOutput::Normal(_) => mapping.output_normal = Some(index),
+                    AttributeOutput::Tangent => mapping.output_tangent = Some(index),
                     AttributeOutput::Source(attribute) => {
                         if changed {
                             mapping.primary_changed |=
@@ -814,10 +837,10 @@ fn plan_local<C: TypedStorageBuildControl>(
     Ok(())
 }
 
-fn record_dependency<E>(
+fn record_dependency<E, O: OperationOwner, D: Copy>(
     attribute: &StoredAttribute,
     index: usize,
-    edit: &SceneGeometryReplacement<'_>,
+    edit: &SceneGeometryReplacement<'_, O, D>,
     mapping: &mut LocalMapping,
 ) -> EditResult<bool, E> {
     let index = u32::try_from(index).map_err(|_| overflow())?;
@@ -906,9 +929,9 @@ fn plan_name<E>(
     Ok(())
 }
 
-fn projection_origins<'a>(
+fn projection_origins<'a, O: OperationOwner, D: Copy>(
     attribute: &StoredAttribute,
-    edit: &SceneGeometryReplacement<'a>,
+    edit: &SceneGeometryReplacement<'a, O, D>,
 ) -> Option<SceneTriangleOrigins<'a>> {
     edit.origins.filter(|_| {
         matches!(
@@ -927,7 +950,7 @@ fn map_build<D>(error: TypedStorageBuildError<StoreRuntimeError<D>>) -> StoreRun
     }
 }
 
-impl std::fmt::Debug for GeometrySelectionPlan<'_> {
+impl<O: OperationOwner, D: Copy> std::fmt::Debug for GeometrySelectionPlan<'_, '_, O, D> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GeometrySelectionPlan")
             .field("targets", &self.len())

@@ -297,25 +297,25 @@ pub(super) struct PublishedEdit<E> {
 
 pub(super) fn publish_selected_edit(
     input: &mut crate::ValidatedScene,
-    replacements: &[super::transaction::SceneGeometryReplacement<'_>],
+    replacements: &[crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryReplacementFixture<'_>],
 ) -> PublishedEdit<super::transaction::SceneGeometrySelectionEvidence> {
     try_publish_selected_edit(input, replacements).unwrap()
 }
 
 pub(super) fn try_publish_selected_edit(
     input: &mut crate::ValidatedScene,
-    replacements: &[super::transaction::SceneGeometryReplacement<'_>],
+    replacements: &[crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryReplacementFixture<'_>],
 ) -> Result<
     PublishedEdit<super::transaction::SceneGeometrySelectionEvidence>,
     super::transaction::SceneEditRejection<TestDimension>,
 > {
-    use super::transaction::SceneGeometryPlanStorage;
+    use crate::canonical_scene::store::typed_storage::geometry::fixtures::capture_geometry_fixtures;
 
     let (mut operation, policy, evidence_dimension) =
         direct_scene_edit_operation(input, OperationControl::default());
     let mut mappings = operation
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(
+            capture_geometry_fixtures(
                 execution,
                 policy.scratch_dimension,
                 replacements.iter().copied(),

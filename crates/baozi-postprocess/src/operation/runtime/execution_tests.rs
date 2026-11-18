@@ -839,7 +839,7 @@ fn selection_scratch_observes_entry_reservation_and_exit_control_before_returnin
             SceneGeometryPlanStorage::try_new(
                 runtime,
                 PostProcessDimension::ScratchBytes as usize,
-                std::iter::repeat_n(SceneGeometryReplacement::new(target), count),
+                (0..count).map(|_| SceneGeometryReplacement::new(target)),
             )
         });
         match result {

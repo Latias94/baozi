@@ -1,5 +1,7 @@
 //! Direct edits retain unchanged backing, independent evidence and actual shared payload aliases.
 
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryReplacementFixture as SceneGeometryReplacement;
+
 use super::super::super::tests::{
     PublishedEdit, build_populated_spatial_scene, direct_scene_edit_operation,
     publish_selected_edit, publish_space_edit, try_build_geometry_scene,
@@ -141,9 +143,9 @@ fn numeric_aliases_outlive_the_scene_and_unchanged_topology_stays_in_place() {
     let normals = [[0.0_f64, 0.0, 1.0]; 3];
     let report = publish_selected_edit(
         &mut scene,
-        &[super::super::SceneGeometryReplacement {
+        &[SceneGeometryReplacement {
             normals: Some(VectorValues::F64(&normals)),
-            ..super::super::SceneGeometryReplacement::new(target)
+            ..SceneGeometryReplacement::new(target)
         }],
     );
     let geometry = scene.as_node_scene().read_geometry();

@@ -49,6 +49,24 @@ than automatic implementation.
 **Implemented library follow-up — 2026-11-19**
 
 **Current complete source authority:** The
+[generated-field ownership cut](../reviews/2026-11-19-generated-field-ownership.md)
+moves the actual Normal/Tangent Vec and original scratch admission into canonical
+storage. Atomic destination admission replaces the second backing/copy; numerical
+qualification, first cause, cancellation and unchanged-Scene failure remain.
+Workspace 2,970/six skips, thirty doctests, strict checks and all consumers pass.
+Ten archives match 615 Rust members/ten READMEs, with twelve feature configurations
+and both external suites passing. Two reversed original32-memory comparisons
+show zero stable gains/regressions. Actual public-workflow operation peaks fall
+1,639,280 to 1,049,248 bytes for F32 and 3,277,680 to 2,097,855 for F64; the
+original fixed F64 budget fails before adoption in both versions and is preserved.
+The `357c7a20` executable passes both complete110 model/precision rounds, with
+44/42 paths above 1.2x and nine above 3x each, seven repeating. All five RSS
+ratios pass 3x. Current OBJ1 memory Prepare is 27.479/24.500 us versus
+5.146/4.917 us; STL1 Import is 58.458/59.417 us versus 14.333/13.771 us.
+No ordinary speedup or principal small-call repair is claimed. U9 and the
+original timing goal remain active.
+
+**Previous complete source authority:** The
 [precise edit-index correction](../reviews/2026-11-19-edit-index-errors.md)
 closes the audit's U3.5 detail gap at the existing checked write. Original source
 primitive/corner/index/count survive the actual selected/space builders and

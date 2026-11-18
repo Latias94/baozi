@@ -97,15 +97,18 @@ pub(super) struct PreparedPrimitive {
 }
 
 impl PreparedPrimitive {
-    pub(super) fn replacement(&self) -> SceneGeometryReplacement<'_> {
+    pub(super) fn take_replacement(
+        &mut self,
+    ) -> SceneGeometryReplacement<'_, crate::operation::PostProcessOwner, crate::PostProcessDimension>
+    {
         SceneGeometryReplacement {
             target: self.target,
             origins: self.origins.as_ref().map(|origins| SceneTriangleOrigins {
                 triangles: origins.triangles.values(),
                 face_offsets: origins.face_offsets.values(),
             }),
-            normals: self.normals.as_ref().map(|normals| normals.values()),
-            tangents: self.tangents.as_ref().map(|tangents| tangents.values()),
+            normals: self.normals.take().map(|normals| normals.into_buffer()),
+            tangents: self.tangents.take().map(|tangents| tangents.into_buffer()),
             remove_tangents: self.remove_tangents,
             normal_domain: self.normal_domain,
             uv_set: self.uv_set,

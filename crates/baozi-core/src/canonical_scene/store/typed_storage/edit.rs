@@ -29,10 +29,13 @@ mod tangents_tests;
 
 type EditResult<T, E> = Result<T, TypedStorageBuildError<E>>;
 
+mod generated;
+pub use generated::SceneGeneratedVectorBuffer;
+
 pub(in crate::canonical_scene::store) type GeometryEditBuildError<D> =
     StoreOutputStorageBuildError<GeometryIndexOutOfRange, D>;
 
-/// Borrowed generated vectors at their selected output width.
+/// Readonly vectors at their selected output width.
 #[derive(Debug, Clone, Copy)]
 pub enum VectorValues<'a, const N: usize> {
     F32(&'a [[f32; N]]),
@@ -87,12 +90,13 @@ mod tests {
     use super::selected::tests::EMPTY_DEFORMATION;
     use super::selected::{
         GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,
-        SceneGeometryReplacement, SceneTriangleOrigins, SelectionRow,
+        SceneTriangleOrigins,
     };
     use super::*;
     use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
     use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-        GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation,
+        GeometryFixtureData, GeometryFixtures, GeometryReplacement as SceneGeometryReplacement,
+        GeometrySelectionRow as SelectionRow, finish_geometry_edit, fixture_operation,
         geometry_facts,
     };
     use crate::canonical_scene::store::typed_storage::tests::{
@@ -320,18 +324,20 @@ mod tests {
             ),
             Ok(Ok(true))
         );
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
         edit.origins = Some(origins());
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = fixture_operation();
+
         let output = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
@@ -540,18 +546,20 @@ mod tests {
                 ),
                 Ok(Ok(true))
             );
+            let mut operation = fixture_operation();
             let mut edit = SceneGeometryReplacement::new(target());
             edit.origins = Some(origins());
+            let generation = edit.target.generation();
             let mut rows = [SelectionRow::for_test(edit)];
-            let plan = GeometrySelectionPlan::try_new(
+            let mut plan = GeometrySelectionPlan::try_new(
                 &source,
                 &EMPTY_DEFORMATION,
-                edit.target.generation(),
+                generation,
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
             .unwrap();
-            let mut operation = fixture_operation();
+
             let output = operation
                 .with_output_execution(|execution| {
                     execution.with_output_storage(|storage| plan.retain(storage))
@@ -639,13 +647,14 @@ mod tests {
         let source = fixtures.finish(data);
         let mut edit = SceneGeometryReplacement::new(target());
         edit.origins = Some(origins());
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
         let mut planned = false;
         let allocations = allocation_counter::measure(|| {
             planned = GeometrySelectionPlan::try_new(
                 &source,
                 &EMPTY_DEFORMATION,
-                edit.target.generation(),
+                generation,
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
@@ -664,12 +673,13 @@ mod tests {
                 triangles: &triangles,
                 face_offsets: &FACE_OFFSETS,
             });
+            let generation = edit.target.generation();
             let mut rows = [SelectionRow::for_test(edit)];
             assert!(matches!(
                 GeometrySelectionPlan::try_new(
                     &source,
                     &EMPTY_DEFORMATION,
-                    edit.target.generation(),
+                    generation,
                     SceneGeometryPlanScratch::for_test(&mut rows),
                     &mut Control::default()
                 ),
@@ -684,12 +694,13 @@ mod tests {
                 triangles: &TRIANGLES,
                 face_offsets: &offsets,
             });
+            let generation = edit.target.generation();
             let mut rows = [SelectionRow::for_test(edit)];
             assert!(matches!(
                 GeometrySelectionPlan::try_new(
                     &source,
                     &EMPTY_DEFORMATION,
-                    edit.target.generation(),
+                    generation,
                     SceneGeometryPlanScratch::for_test(&mut rows),
                     &mut Control::default()
                 ),
@@ -777,21 +788,23 @@ mod tests {
         );
         let triangles = [[0, 1, 2], [0, 2, 3]];
         let offsets = [0, 2];
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
         edit.origins = Some(SceneTriangleOrigins {
             triangles: &triangles,
             face_offsets: &offsets,
         });
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = fixture_operation();
+
         let output = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))

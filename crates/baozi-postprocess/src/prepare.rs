@@ -259,37 +259,35 @@ fn execute_prepared(
 ) -> Result<EditTerminal<SceneGeometrySelectionEvidence>, EditFailure> {
     let mut transaction =
         crate::operation::runtime::DirectEditTransaction::from_operation(source, operation);
-    let prepared = match prepared {
+    let mut prepared = match prepared {
         Ok(prepared) => prepared,
         Err(cause) => {
             return finish_no_output(transaction, Some((REJECTION_CODE, cause)), invocation_error);
         }
     };
+    #[cfg(test)]
+    cleanup_tests::capture_starting(&prepared);
     let candidate = {
         let selection = transaction.with_action_execution(|_, runtime| {
             baozi_core::__scene_integration::integration::SceneGeometryPlanStorage::try_new(
                 runtime,
                 PostProcessDimension::ScratchBytes as usize,
                 prepared
-                    .values()
-                    .iter()
-                    .map(input::PreparedPrimitive::replacement),
+                    .values_mut()
+                    .iter_mut()
+                    .map(input::PreparedPrimitive::take_replacement),
             )
         });
         match selection {
-            Ok(selection) => {
-                #[cfg(test)]
-                cleanup_tests::selection_ready(&prepared);
-                build_changed(
-                    &mut transaction,
-                    PreparedEdit {
-                        selection,
-                        limits: baozi_core::SceneValidationLimits::default()
-                            .with_max_work(options.budgets.max_work_actions)
-                            .with_max_scratch_bytes(options.budgets.storage_bytes),
-                    },
-                )
-            }
+            Ok(selection) => build_changed(
+                &mut transaction,
+                PreparedEdit {
+                    selection,
+                    limits: baozi_core::SceneValidationLimits::default()
+                        .with_max_work(options.budgets.max_work_actions)
+                        .with_max_scratch_bytes(options.budgets.storage_bytes),
+                },
+            ),
             Err(cause) => {
                 drop(prepared);
                 return finish_no_output(

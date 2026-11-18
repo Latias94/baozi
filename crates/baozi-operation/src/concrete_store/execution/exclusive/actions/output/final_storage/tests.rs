@@ -9,6 +9,7 @@ use crate::{
     StorePreparationFailureClass, StoreTerminalCause,
 };
 use std::convert::Infallible;
+use std::mem::size_of;
 use std::sync::{Arc as StdArc, Mutex};
 
 type Execution<'op> = StoreOutputExecution<'op, TestOwner, TestProgress, TestUnit, TestDimension>;
@@ -25,6 +26,28 @@ fn ledger_probe(execution: &Execution<'_>) -> LedgerTestProbe<TestDimension> {
         .storage
         .test_shared_probe()
         .expect("real storage admission has issued a shared ledger")
+}
+
+fn scratch_vec<T>(
+    execution: &mut Execution<'_>,
+    count: usize,
+) -> Result<(Vec<T>, RetainedStoreReservation<TestOwner, TestDimension>), RuntimeError> {
+    let plan = CapacityPlan::for_type::<T>(0, 0, count)
+        .map_err(|cause| RuntimeError::Plan(cause.into()))?;
+    let mut reservation = execution.actions.reserve_retained(
+        execution.policy.scratch_dimension,
+        plan.envelope_delta_bytes()
+            .map_err(|cause| RuntimeError::Plan(cause.into()))?,
+    )?;
+    let mut values = Vec::new();
+    values
+        .try_reserve_exact(plan.allocator_additional())
+        .map_err(|_| RuntimeError::AllocationFailed)?;
+    let actual = plan
+        .finish(0, values.capacity())
+        .map_err(|cause| RuntimeError::Plan(cause.into()))?;
+    execution.actions.resize(&mut reservation, actual)?;
+    Ok((values, reservation))
 }
 
 struct Payload {
@@ -47,19 +70,24 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
     let drops = DropLog::default();
     crate::retained::fail_next_final_owner_allocation();
     let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
+        let mut source = scratch_vec::<u8>(execution, 4)?;
+        execution.run_unit(|| source.0.extend_from_slice(&[11, 17]))?;
         execution.with_output_storage::<_, RuntimeError>(|storage| {
             storage
                 .build_shared_prepared::<_, _, Infallible, 0>(
                     [],
                     0,
-                    |storage| Ok(ledger_probe(storage.execution())),
-                    |ledger, execution| {
-                        let value = execution.run_unit(|| Payload {
+                    |storage| {
+                        let ledger = ledger_probe(storage.execution());
+                        Ok((storage.adopt_scratch_vec(source)?, ledger))
+                    },
+                    |(bytes, ledger), _| {
+                        let value = Payload {
                             tag: 9,
-                            bytes: Vec::new(),
+                            bytes,
                             ledger,
                             drops: StdArc::clone(&drops),
-                        })?;
+                        };
                         Ok((value, 0))
                     },
                 )
@@ -71,7 +99,10 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
     let observed = drops.lock().unwrap();
     assert_eq!(
         observed.as_slice(),
-        &[(9, SharedOutputStorage::<Payload>::header_bytes().unwrap())]
+        &[(
+            9,
+            SharedOutputStorage::<Payload>::header_bytes().unwrap() + 4
+        )]
     );
     assert_eq!(ledger.current_live_bytes(), 0);
     assert_eq!(ledger.active_reservations(), 0);
@@ -82,6 +113,199 @@ fn failed_shared_header_drops_the_complete_value_before_the_root_refund() {
     assert!(finished.output.is_none());
     assert_eq!(finished.resources.attempted_work(), 1);
     assert_eq!(finished.resources.consumed_work(), 1);
+}
+
+#[test]
+fn adopted_scratch_preserves_pointer_and_fits_the_exact_aggregate_limit() {
+    let keys = test_keys();
+    let backing = 4 * size_of::<[f32; 3]>() as u64;
+    let total = backing + SharedOutputStorage::<Vec<f32>>::header_bytes().unwrap();
+    let limits = LedgerLimits::new(
+        total,
+        [
+            (
+                TestDimension::ScratchBytes,
+                DimensionPolicy::reservable_bytes(0, 0, total),
+            ),
+            (
+                TestDimension::RetainedBytes,
+                DimensionPolicy::reservable_bytes(0, 0, total),
+            ),
+            (TestDimension::Work, DimensionPolicy::counter(1, 1)),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let mut operation =
+        TestOperation::try_new(OperationControl::default(), limits, execution_policy(keys))
+            .unwrap();
+    let (root, origin, address) = operation
+        .with_output_execution::<_, RuntimeError>(|execution| {
+            let mut source = scratch_vec::<[f32; 3]>(execution, 4)?;
+            execution.run_unit(|| source.0.extend_from_slice(&[[1.0, -0.0, 0.0]; 4]))?;
+            let address = source.0.as_ptr().cast::<f32>();
+            let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
+                storage
+                    .build_shared_prepared::<_, _, Infallible, 0>(
+                        [],
+                        0,
+                        |storage| {
+                            let ledger = ledger_probe(storage.execution());
+                            assert_eq!(ledger.current_live_bytes(), total);
+                            assert_eq!(ledger.active_reservations(), 2);
+                            let values = storage.adopt_scratch_vec(source)?;
+                            assert_eq!(values.as_ptr().cast::<f32>(), address);
+                            assert_eq!(ledger.current_live_bytes(), total);
+                            assert_eq!(ledger.active_reservations(), 1);
+                            assert_eq!(storage.execution().consumed_work()?, 1);
+                            Ok(values.into_flattened())
+                        },
+                        |values, _| Ok((values, 0)),
+                    )
+                    .map_err(StoreOutputStorageBuildError::into_runtime)
+            })?;
+            Ok((root, execution.origin(), address))
+        })
+        .unwrap();
+    assert_eq!(root.as_ref().as_ref().as_ptr(), address);
+    assert_eq!(root.as_ref().as_ref().capacity(), 12);
+    assert_eq!(
+        root.as_ref().as_ref().as_slice(),
+        [[1.0, -0.0, 0.0]; 4].as_flattened()
+    );
+    assert_eq!(root.as_ref().as_ref()[1].to_bits(), (-0.0_f32).to_bits());
+    assert_eq!(
+        operation
+            .dimension(keys.dimension)
+            .unwrap()
+            .current_live_bytes(),
+        0
+    );
+    assert_eq!(
+        operation
+            .dimension(keys.retained_dimension)
+            .unwrap()
+            .current_live_bytes(),
+        total
+    );
+    let ledger = operation.test_shared_probe();
+    assert_eq!(ledger.current_live_bytes(), total);
+    assert_eq!(ledger.active_reservations(), 1);
+    let finished = operation
+        .finish_output(Some((origin, root)), None, test_final_progress(), || Ok(7))
+        .unwrap();
+    assert_eq!(finished.terminal_cause, StoreTerminalCause::Success);
+    assert_eq!(finished.resources.peak_live_bytes(), total);
+    assert_eq!(finished.resources.peak_staging_bytes(), backing);
+    assert_eq!(
+        (
+            finished.resources.attempted_work(),
+            finished.resources.consumed_work()
+        ),
+        (1, 1)
+    );
+    assert!(!ledger.is_available());
+    let (root, _) = finished.output.unwrap();
+    assert_eq!(root.into_inner().as_ref().as_ptr(), address);
+}
+
+#[test]
+fn adoption_rejects_scratch_without_its_required_retained_classification() {
+    let (mut operation, _) = direct_operation(OperationControl::default(), 0);
+    let header = SharedOutputStorage::<Vec<u8>>::header_bytes().unwrap();
+    let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
+        let source = (Vec::<u8>::new(), execution.reserve(0)?);
+        execution.with_output_storage::<_, RuntimeError>(|storage| {
+            storage
+                .build_shared_prepared::<_, _, Infallible, 0>(
+                    [],
+                    0,
+                    |storage| {
+                        let ledger = ledger_probe(storage.execution());
+                        assert_eq!(ledger.active_reservations(), 2);
+                        let adopted = storage.adopt_scratch_vec(source);
+                        assert_eq!(ledger.current_live_bytes(), header);
+                        assert_eq!(storage.bytes(), header);
+                        assert_eq!(ledger.active_reservations(), 1);
+                        adopted.map_err(StoreOutputStorageBuildError::from)
+                    },
+                    |values, _| Ok((values, 0)),
+                )
+                .map_err(StoreOutputStorageBuildError::into_runtime)
+        })
+    });
+    assert_eq!(
+        result.err(),
+        Some(RuntimeError::ConstructionInvariantUnverified)
+    );
+    let ledger = operation.test_shared_probe();
+    assert_eq!(ledger.current_live_bytes(), 0);
+    assert_eq!(ledger.active_reservations(), 0);
+    let finished = operation
+        .finish_without_output(None, test_final_progress())
+        .unwrap();
+    assert_eq!(finished.resources.attempted_work(), 0);
+    assert_eq!(finished.resources.consumed_work(), 0);
+}
+
+#[test]
+fn mismatched_scratch_bytes_drop_before_refund_and_keep_the_first_failure_sticky() {
+    let (mut operation, _) = direct_operation(OperationControl::default(), 1);
+    let drops = DropLog::default();
+    let mut charged = 0;
+    let result = operation.with_output_execution::<_, RuntimeError>(|execution| {
+        let mut source = scratch_vec::<Payload>(execution, 1)?;
+        let spare = scratch_vec::<u8>(execution, 0)?;
+        let ledger = ledger_probe(execution);
+        execution.run_unit(|| {
+            source.0.push(Payload {
+                tag: 31,
+                bytes: Vec::new(),
+                ledger,
+                drops: StdArc::clone(&drops),
+            })
+        })?;
+        let source_bytes = source.0.capacity() as u64 * size_of::<Payload>() as u64 - 1;
+        execution.actions.resize(&mut source.1, source_bytes)?;
+        let header = SharedOutputStorage::<Vec<Payload>>::header_bytes().unwrap();
+        charged = source_bytes + header;
+        execution.with_output_storage::<_, RuntimeError>(|storage| {
+            storage
+                .build_shared_prepared::<_, Vec<Payload>, Infallible, 0>(
+                    [],
+                    0,
+                    |storage| {
+                        let ledger = ledger_probe(storage.execution());
+                        assert_eq!(ledger.current_live_bytes(), charged);
+                        let cause = storage.adopt_scratch_vec(source).err().unwrap();
+                        assert_eq!(cause, RuntimeError::ConstructionInvariantUnverified);
+                        assert_eq!(ledger.current_live_bytes(), header);
+                        assert_eq!(storage.bytes(), header);
+                        assert_eq!(storage.adopt_scratch_vec(spare).err(), Some(cause.clone()));
+                        assert_eq!(ledger.active_reservations(), 1);
+                        Err(cause.into())
+                    },
+                    |values, _| Ok((values, 0)),
+                )
+                .map_err(StoreOutputStorageBuildError::into_runtime)
+        })
+    });
+    assert_eq!(
+        result.err(),
+        Some(RuntimeError::ConstructionInvariantUnverified)
+    );
+    assert_eq!(*drops.lock().unwrap(), [(31, charged)]);
+    let ledger = operation.test_shared_probe();
+    assert_eq!(ledger.current_live_bytes(), 0);
+    assert_eq!(ledger.active_reservations(), 0);
+    let finished = operation
+        .finish_without_output(None, test_final_progress())
+        .unwrap();
+    assert!(
+        matches!(finished.terminal_cause, StoreTerminalCause::Failure(cause)
+        if cause.class() == StorePreparationFailureClass::ProductGraph)
+    );
+    assert_eq!(finished.resources.peak_live_bytes(), charged);
 }
 
 #[test]
@@ -900,23 +1124,21 @@ fn late_cancellation_and_generation_rejection_drop_the_root_without_publication(
             8,
         );
         let drops = DropLog::default();
-        let plan = CapacityPlan::for_type::<u8>(0, 0, 4).unwrap();
         let (root, origin) = operation
             .with_output_execution::<_, RuntimeError>(|execution| {
+                let mut source = scratch_vec::<u8>(execution, 4)?;
+                execution.run_unit(|| source.0.push(11))?;
+                execution.run_unit(|| source.0.push(17))?;
                 let root = execution.with_output_storage::<_, RuntimeError>(|storage| {
                     storage
-                        .build_shared_prepared::<_, _, Infallible, 1>(
-                            [plan],
+                        .build_shared_prepared::<_, _, Infallible, 0>(
+                            [],
                             0,
-                            |storage| Ok(ledger_probe(storage.execution())),
-                            |ledger, execution| {
-                                let mut bytes = Vec::<u8>::new();
-                                bytes
-                                    .try_reserve_exact(plan.allocator_additional())
-                                    .map_err(|_| RuntimeError::AllocationFailed)?;
-                                let actual = plan.finish(0, bytes.capacity()).unwrap();
-                                execution.run_unit(|| bytes.push(11))?;
-                                execution.run_unit(|| bytes.push(17))?;
+                            |storage| {
+                                let ledger = ledger_probe(storage.execution());
+                                Ok((storage.adopt_scratch_vec(source)?, ledger))
+                            },
+                            |(bytes, ledger), _| {
                                 Ok((
                                     Payload {
                                         tag: 1,
@@ -924,7 +1146,7 @@ fn late_cancellation_and_generation_rejection_drop_the_root_without_publication(
                                         ledger,
                                         drops: StdArc::clone(&drops),
                                     },
-                                    actual,
+                                    0,
                                 ))
                             },
                         )

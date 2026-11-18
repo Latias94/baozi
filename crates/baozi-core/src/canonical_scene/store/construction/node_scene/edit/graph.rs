@@ -6,15 +6,18 @@ use baozi_operation::__retained_store_integration::authority::{
 use baozi_operation::{OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError};
 
 use super::super::geometry::map_storage_build;
-use super::plan::{BoundSelectedGeometryEdit, BoundSpaceEdit};
-use super::profile::retain_edited_profile;
+use super::plan::{
+    BoundSelectedGeometryEdit, BoundSpaceEdit, NodeSceneEditPlanError, profile_plan,
+};
+use super::profile::{ProfileEditTargets, retain_edited_profile};
+use super::transaction::{SceneEditRejection, map_plan};
 use crate::canonical_scene::store::typed_storage::edit::GeometryEditBuildError;
 use crate::canonical_scene::store::typed_storage::{SceneTableChanges, SelectedSceneChanges};
 
 pub(super) fn construct_selected_edit<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    pending: &BoundSelectedGeometryEdit<'_>,
-) -> Result<SelectedSceneChanges, GeometryEditBuildError<D>>
+    pending: &mut BoundSelectedGeometryEdit<'_, '_, O, D>,
+) -> Result<SelectedSceneChanges, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
@@ -22,13 +25,25 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let geometry = pending.geometry.retain(storage)?;
-    let profile = retain_edited_profile(storage, pending.input, pending.profile)?;
+    let profile = profile_plan(
+        pending.input,
+        ProfileEditTargets::Selection(&pending.geometry),
+        &mut || {
+            storage
+                .execution()
+                .run_unit(|| ())
+                .map_err(StoreRuntimeError::from)
+                .map_err(NodeSceneEditPlanError::from)
+        },
+    )
+    .map_err(map_plan)?;
+    let profile = retain_edited_profile(storage, pending.input, profile)?;
     Ok(SelectedSceneChanges { geometry, profile })
 }
 
 pub(super) fn construct_space_edit<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
-    pending: &BoundSpaceEdit<'_>,
+    pending: &BoundSpaceEdit<'_, O, D>,
 ) -> Result<SceneTableChanges, GeometryEditBuildError<D>>
 where
     O: OperationOwner,

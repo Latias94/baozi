@@ -1,8 +1,10 @@
-use super::writer::{append_selector, write_generated_f32, write_generated_f64};
+use super::super::VectorValues;
+use super::writer::append_selector;
 use super::*;
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
     self, GeometryFixture, GeometryFixtureData, GeometryFixtures,
+    GeometryReplacementFixture as SceneGeometryReplacement, geometry_fixture_rows,
 };
 use crate::canonical_scene::store::typed_storage::indices::GeometryU32Pool;
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
@@ -172,8 +174,15 @@ fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
 
 // Sparse batch retention counts selected-row inspection, changed row pushes and payload writes.
 // Publication swaps belong to the caller; invocation startup charges no work.
-fn retain(plan: GeometrySelectionPlan<'_>) -> (GeometryChanges, u64) {
-    let mut operation = fixtures::fixture_operation();
+fn retain(
+    mut plan: GeometrySelectionPlan<
+        '_,
+        '_,
+        crate::canonical_scene::store::construction::SceneConstructionOwner,
+        fixtures::Dimension,
+    >,
+    mut operation: fixtures::FixtureOperation,
+) -> (GeometryChanges, u64) {
     let (output, work) = operation
         .with_output_execution(|execution| {
             let before = execution.consumed_work()?;
@@ -220,9 +229,10 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     );
     let mut source = fixtures.finish(data);
     let normals = vec![[0.0_f64, -0.0, 1.0]; CORNERS];
+    let mut operation = fixtures::fixture_operation();
     let mut edits = requests(1);
     edits[0].normals = Some(VectorValues::F64(&normals));
-    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+    let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
     let mut planning = Control {
         completed: 0,
         stop: Some(32),
@@ -239,7 +249,7 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     assert_eq!(plan.reconstructed_primitive_count(), 1);
     assert_eq!(plan.mapping(0).output_count, 2);
     let source_facts = fixtures::geometry_facts(&source);
-    let (mut retained, work) = retain(plan);
+    let (mut retained, work) = retain(plan, operation);
     let GeometryChanges::Single { row, fields, stats } = &retained else {
         panic!("one changed row retains its field groups")
     };
@@ -341,10 +351,11 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     );
     let source = fixtures.finish(data);
     let normals = [[1.0_f64, -0.0, 0.0], [0.0, 1.0, -0.0], [-0.0, 0.0, 1.0]];
+    let mut operation = fixtures::fixture_operation();
     let mut edits = requests(1);
     edits[0].normal_domain = AttributeDomain::Vertex;
     edits[0].normals = Some(VectorValues::F64(&normals));
-    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+    let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
     let plan = GeometrySelectionPlan::try_new(
         &source,
         &EMPTY_DEFORMATION,
@@ -358,7 +369,7 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     assert_eq!(plan.output_attribute(0, 1), Some(1));
     assert!(plan.contains_output_attribute(0, 1));
     let source_facts = fixtures::geometry_facts(&source);
-    let (retained, work) = retain(plan);
+    let (retained, work) = retain(plan, operation);
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
     let output = &retained;
@@ -461,6 +472,7 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
             Vec::new(),
         );
         let source = fixtures.finish(data);
+        let mut operation = fixtures::fixture_operation();
         let mut edits = requests(1);
         edits[0].origins = Some(SceneTriangleOrigins {
             triangles: &[[0, 1, 2], [1, 3, 2]],
@@ -469,7 +481,7 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
         edits[0].normal_domain = domain;
         edits[0].normals = Some(VectorValues::F64(normals));
         edits[0].tangents = Some(VectorValues::F64(&[[1.0, 0.0, 0.0, 1.0]; 6]));
-        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+        let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
         let plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
@@ -479,7 +491,7 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
         )
         .unwrap();
         let source_facts = fixtures::geometry_facts(&source);
-        let (retained, _) = retain(plan);
+        let (retained, _) = retain(plan, operation);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
@@ -546,6 +558,7 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
         (AttributeDomain::Vertex, 4, Some(4)),
         (AttributeDomain::Corner, 6, Some(4)),
     ] {
+        let mut operation = fixtures::fixture_operation();
         let mut edits = requests(1);
         edits[0].origins = Some(SceneTriangleOrigins {
             triangles: &[[0, 1, 2], [1, 3, 2]],
@@ -554,7 +567,7 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
         edits[0].normal_domain = domain;
         edits[0].normals = Some(VectorValues::F64(&normals[..count]));
         edits[0].tangents = tangent_count.map(|count| VectorValues::F64(&tangents[..count]));
-        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+        let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
         assert!(matches!(
             GeometrySelectionPlan::try_new(
                 &source,
@@ -580,11 +593,12 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
     let mut previous = None;
     for count in [32, 128, 512] {
         let mut source = source(count, TopologyKind::TriangleList);
+        let mut operation = fixtures::fixture_operation();
         let mut edits = requests(count);
         for edit in &mut edits {
             edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
         }
-        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+        let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
         let scratch = SceneGeometryPlanScratch::for_test(&mut rows);
         let mut plan = None;
         let allocations = allocation_counter::measure(|| {
@@ -604,7 +618,7 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         assert_eq!(plan.reconstructed_primitive_count(), count);
         assert!(plan.row_capacity.is_some());
         let source_facts = fixtures::geometry_facts(&source);
-        let (mut retained, work) = retain(plan);
+        let (mut retained, work) = retain(plan, operation);
         let GeometryChanges::Bulk { fields, stats } = &retained else {
             panic!("complete changed coverage retains dense field groups")
         };
@@ -678,12 +692,13 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         (TopologyKind::TriangleFan, [[1, 2, 0], [2, 3, 0]]),
     ] {
         let mut source = source(1, topology);
+        let mut operation = fixtures::fixture_operation();
         let mut edits = requests(1);
         edits[0].origins = Some(SceneTriangleOrigins {
             triangles: &expected,
             face_offsets: &[0, 1, 2],
         });
-        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+        let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
         let plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
@@ -698,11 +713,8 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
             triangles: &rotated,
             face_offsets: &[0, 1, 2],
         });
-        let mut invalid_rows: Vec<_> = invalid
-            .iter()
-            .copied()
-            .map(SelectionRow::for_test)
-            .collect();
+        let mut invalid_rows: Vec<_> =
+            geometry_fixture_rows(&mut operation, invalid.iter().copied());
         assert!(
             GeometrySelectionPlan::try_new(
                 &source,
@@ -715,7 +727,7 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         );
         assert!(source.primitives().topologies().contains(topology));
         let source_facts = fixtures::geometry_facts(&source);
-        let (mut retained, _) = retain(plan);
+        let (mut retained, _) = retain(plan, operation);
         source_facts.assert_reversible(&mut source.data, &mut retained);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
@@ -754,13 +766,14 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
             Vec::new(),
         );
         let source = fixtures.finish(data);
+        let mut operation = fixtures::fixture_operation();
         let mut edits = requests(1);
         edits[0].origins = Some(SceneTriangleOrigins {
             triangles: &[[0, 1, 2], [1, 3, 2]],
             face_offsets: &[0, 1, 2],
         });
-        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
-        let plan = GeometrySelectionPlan::try_new(
+        let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
             edits[0].target.generation(),
@@ -794,7 +807,6 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
             ) if vertex_count == count));
             assert!(values.is_empty());
         } else {
-            let mut operation = fixtures::fixture_operation();
             let output = operation.with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
             });
@@ -817,11 +829,12 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
 fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
     let source = source(3, TopologyKind::TriangleList);
     let facts = fixtures::geometry_facts(&source);
+    let mut operation = fixtures::fixture_operation();
     let mut edits = requests(3);
     for edit in &mut edits {
         edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
     }
-    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+    let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
     let mut control = Control::default();
     GeometrySelectionPlan::try_new(
         &source,
@@ -832,7 +845,7 @@ fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
     )
     .unwrap();
     for stop in 0..control.completed {
-        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+        let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
         let result = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
@@ -888,16 +901,6 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
     for edit in &mut edits {
         edit.normals = Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 3]));
     }
-    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
-    let plan = GeometrySelectionPlan::try_new(
-        &source,
-        &EMPTY_DEFORMATION,
-        edits[0].target.generation(),
-        SceneGeometryPlanScratch::for_test(&mut rows),
-        &mut Control::default(),
-    )
-    .unwrap();
-
     let attempt = |stop_at: Option<u64>| {
         let polls = Cell::new(0);
         let completed = Cell::new(0);
@@ -910,6 +913,15 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
                 stop: Arc::clone(&stop),
             });
             let mut operation = fixtures::fixture_operation_with_control(control);
+            let mut rows = geometry_fixture_rows(&mut operation, edits.iter().copied());
+            let mut plan = GeometrySelectionPlan::try_new(
+                &source,
+                &EMPTY_DEFORMATION,
+                edits[0].target.generation(),
+                SceneGeometryPlanScratch::for_test(&mut rows),
+                &mut Control::default(),
+            )
+            .unwrap();
             seen.store(0, Ordering::SeqCst);
             stop.store(stop_at.unwrap_or(u64::MAX), Ordering::SeqCst);
             let result = operation.with_output_execution(|execution| {
@@ -929,6 +941,7 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
             }
             polls.set(seen.load(Ordering::SeqCst));
             drop(result);
+            drop(rows);
             let finished = operation
                 .finish_output::<(), ()>(
                     None,
@@ -981,6 +994,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             let count = prefix + 5;
             let mut source = source(count, TopologyKind::TriangleList);
             let all_edits = requests(count);
+            let mut operation = fixtures::fixture_operation();
             let mut edits = vec![all_edits[prefix], all_edits[prefix + 3]];
             for edit in &mut edits {
                 edit.normals = Some(VectorValues::F64(&normals));
@@ -988,7 +1002,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             if inspect_unchanged {
                 edits.insert(1, all_edits[prefix + 1]);
             }
-            let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+            let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
             let mut plan = None;
             let allocations = allocation_counter::measure(|| {
                 plan = Some(
@@ -1008,7 +1022,7 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
             assert_eq!(plan.reconstructed_primitive_count(), 2);
             assert_eq!(plan.row_capacity.unwrap().desired_capacity(), 2);
             let original = fixtures::geometry_facts(&source);
-            let (mut changes, work) = retain(plan);
+            let (mut changes, work) = retain(plan, operation);
             let GeometryChanges::Batch { rows, stats } = &changes else {
                 panic!("two changed rows retain only their indexed owners")
             };
@@ -1105,11 +1119,12 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
                     normals[row][0] = f64::NAN;
                 }
             }
+            let mut operation = fixtures::fixture_operation();
             let mut edits = requests(1);
             edits[0].normals = Some(VectorValues::F64(&normals));
             edits[0].tangents = Some(VectorValues::F64(&tangents));
-            let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
-            let plan = GeometrySelectionPlan::try_new(
+            let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
+            let mut plan = GeometrySelectionPlan::try_new(
                 &source,
                 &EMPTY_DEFORMATION,
                 edits[0].target.generation(),
@@ -1118,7 +1133,6 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
             )
             .unwrap();
 
-            let mut operation = fixtures::fixture_operation();
             let result = operation.with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
             });
@@ -1164,48 +1178,60 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
 }
 
 #[test]
-fn generated_vector_writes_keep_only_complete_valid_batches_and_preserve_control_errors() {
+fn generated_vector_retention_rejects_invalid_batches_and_preserves_control_errors() {
+    use super::writer::retain_generated;
+    use baozi_operation::{CancellationSignal, ControlCause, OperationControl};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    struct CancelAtPoll(Arc<AtomicU64>, Arc<AtomicU64>);
+    impl CancellationSignal for CancelAtPoll {
+        fn is_cancelled(&self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst) >= self.1.load(Ordering::SeqCst)
+        }
+    }
+
     for f64_width in [false, true] {
         for invalid in [0, 7, 8] {
-            for stop in [None, Some((invalid / GENERATED_VECTORS_PER_ACTION) as u64)] {
+            let attempt = |stop_at: Option<u64>| {
+                let seen = Arc::new(AtomicU64::new(0));
+                let stop = Arc::new(AtomicU64::new(u64::MAX));
+                let control = OperationControl::default()
+                    .with_cancellation(CancelAtPoll(Arc::clone(&seen), Arc::clone(&stop)));
+                let mut operation = fixtures::fixture_operation_with_control(control);
                 let mut values = [[0.0_f64, -0.0, 1.0]; 9];
                 values[invalid][2] = 0.5;
-                let f32_values = values.map(|value| value.map(|value| value as f32));
-                let f32_plan = CapacityPlan::for_type::<f32>(0, 0, 27).unwrap();
-                let f64_plan = CapacityPlan::for_type::<f64>(0, 0, 27).unwrap();
-                let mut f32_output = FiniteScalarPool::allocate::<u64>(f32_plan).unwrap();
-                let mut f64_output = FiniteScalarPool::allocate::<u64>(f64_plan).unwrap();
-                let mut control = Control { completed: 0, stop };
-                let mut result = Ok(());
-                for (batch, f32_batch) in values
-                    .chunks(GENERATED_VECTORS_PER_ACTION)
-                    .zip(f32_values.chunks(GENERATED_VECTORS_PER_ACTION))
-                {
-                    result = if f64_width {
-                        write_generated_f64(&mut f64_output, f64_plan, batch, &mut control)
-                    } else {
-                        write_generated_f32(&mut f32_output, f32_plan, f32_batch, &mut control)
-                    };
-                    if result.is_err() {
-                        break;
-                    }
-                }
-                if let Some(stop) = stop {
-                    assert!(
-                        matches!(result, Err(TypedStorageBuildError::Control(at)) if at == stop)
-                    );
-                    assert_eq!(control.completed, stop);
+                let buffer = if f64_width {
+                    fixtures::generated_f64(&mut operation, values.to_vec())
                 } else {
-                    assert!(matches!(result, Err(TypedStorageBuildError::Invariant)));
-                    assert_eq!(
-                        control.completed,
-                        (invalid / GENERATED_VECTORS_PER_ACTION + 1) as u64
-                    );
+                    fixtures::generated_f32(
+                        &mut operation,
+                        values.map(|value| value.map(|value| value as f32)).to_vec(),
+                    )
+                };
+                seen.store(0, Ordering::SeqCst);
+                stop.store(stop_at.unwrap_or(u64::MAX), Ordering::SeqCst);
+                let result = operation.with_output_execution(|execution| {
+                    execution.with_output_storage(|storage| retain_generated(buffer, storage))
+                });
+                if stop_at.is_some() {
+                    assert!(matches!(
+                        result,
+                        Err(StoreRuntimeError::Control(ControlCause::Cancelled { .. }))
+                    ));
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(StoreRuntimeError::ConstructionInvariantUnverified)
+                    ));
                 }
-                let retained =
-                    invalid / GENERATED_VECTORS_PER_ACTION * GENERATED_VECTORS_PER_ACTION * 3;
-                assert_eq!(f64_output.len(), if f64_width { retained } else { 0 });
-                assert_eq!(f32_output.len(), if f64_width { 0 } else { retained });
+                seen.load(Ordering::SeqCst)
+            };
+            let polls = attempt(None);
+            for stop in 0..polls {
+                attempt(Some(stop));
             }
         }
     }
@@ -1259,8 +1285,9 @@ fn unchanged_topology_preserves_exact_presence_and_original_backings() {
         let attributes = source_attributes(&mut fixtures, topology);
         data.primitives[0] = fixtures.primitive(row, indices, sizes, attributes, Vec::new());
         let source = fixtures.finish(data);
+        let mut operation = fixtures::fixture_operation();
         let edits = requests(1);
-        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+        let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
         let plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
@@ -1271,7 +1298,7 @@ fn unchanged_topology_preserves_exact_presence_and_original_backings() {
         .unwrap();
         assert_eq!(plan.reconstructed_primitive_count(), 0);
         let source_facts = fixtures::geometry_facts(&source);
-        let (retained, work) = retain(plan);
+        let (retained, work) = retain(plan, operation);
         assert!(matches!(&retained, GeometryChanges::Unchanged));
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
@@ -1352,10 +1379,11 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
             Vec::new(),
         );
         let source = fixtures.finish(data);
+        let mut operation = fixtures::fixture_operation();
         let mut edits = requests(1);
         edits[0].normal_domain = domain;
         edits[0].tangents = Some(VectorValues::F64(&[[1.0, 0.0, 0.0, 1.0]; 3]));
-        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+        let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
         let plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
@@ -1368,7 +1396,7 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         assert_eq!(plan.output_attribute(0, normal), Some(normal));
         assert_eq!(plan.mapping(0).output_tangent, Some(4));
         let source_facts = fixtures::geometry_facts(&source);
-        let (retained, _) = retain(plan);
+        let (retained, _) = retain(plan, operation);
         let retained = fixtures::apply_geometry_changes(source.data, retained);
         let source = source_facts;
         let output = &retained;
@@ -1452,12 +1480,13 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         b"cornerface".to_vec(),
     );
     let mut source = fixtures.finish(data);
+    let mut operation = fixtures::fixture_operation();
     let mut edits = requests(1);
     edits[0].origins = Some(SceneTriangleOrigins {
         triangles: &[[0, 1, 2], [0, 2, 3]],
         face_offsets: &[0, 2],
     });
-    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+    let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
     let plan = GeometrySelectionPlan::try_new(
         &source,
         &EMPTY_DEFORMATION,
@@ -1470,7 +1499,7 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
         .map(|local| plan.output_attribute(0, local))
         .collect();
     let source_facts = fixtures::geometry_facts(&source);
-    let (mut retained, _) = retain(plan);
+    let (mut retained, _) = retain(plan, operation);
     source_facts.assert_reversible(&mut source.data, &mut retained);
     let retained = fixtures::apply_geometry_changes(source.data, retained);
     let source = source_facts;
@@ -1610,9 +1639,10 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
         source.primitives()[0].attributes()[0].payload.as_ref(),
         source.primitives()[0].attributes()[1].payload.as_ref(),
     ));
+    let mut operation = fixtures::fixture_operation();
     let mut edits = requests(1);
     edits[0].normals = Some(VectorValues::F64(&[[0.0, 1.0, 0.0]; 3]));
-    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+    let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
     let plan = GeometrySelectionPlan::try_new(
         &source,
         &EMPTY_DEFORMATION,
@@ -1623,7 +1653,7 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     .unwrap();
     assert_eq!(plan.output_attribute(0, 1), Some(1));
     let source_facts = fixtures::geometry_facts(&source);
-    let (first, _) = retain(plan);
+    let (first, _) = retain(plan, operation);
     let first = fixtures::apply_geometry_changes(source.data, first);
     let source = source_facts;
     assert!(!std::ptr::eq(
@@ -1657,8 +1687,9 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
 
     drop(source);
 
+    let mut operation = fixtures::fixture_operation();
     edits[0].normals = Some(VectorValues::F64(&[[1.0, 0.0, 0.0]; 3]));
-    let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+    let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
     let plan = GeometrySelectionPlan::try_new(
         &first,
         &EMPTY_DEFORMATION,
@@ -1668,7 +1699,7 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     )
     .unwrap();
     let first_facts = fixtures::geometry_facts(&first);
-    let (second, _) = retain(plan);
+    let (second, _) = retain(plan, operation);
     let second = fixtures::apply_geometry_changes(first, second);
     let first = first_facts;
     assert_eq!(
@@ -1786,10 +1817,11 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         data.primitives[0] =
             fixtures.primitive(data.primitives[0].view(), None, None, attributes, names);
         let mut source = fixtures.finish(data);
+        let mut operation = fixtures::fixture_operation();
         let mut edits = requests(1);
         edits[0].remove_tangents = !replace;
         edits[0].tangents = replace.then_some(VectorValues::F64(&[[0.0, 1.0, 0.0, 1.0]; 3]));
-        let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
+        let mut rows: Vec<_> = geometry_fixture_rows(&mut operation, edits.iter().copied());
         let plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
@@ -1803,7 +1835,7 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         assert_eq!(plan.output_attribute(0, 2), replace.then_some(2));
         assert_eq!(plan.output_attribute(0, 3), Some(custom_local));
         let facts = fixtures::geometry_facts(&source);
-        let (mut changes, _) = retain(plan);
+        let (mut changes, _) = retain(plan, operation);
         facts.assert_reversible(&mut source.data, &mut changes);
         let output = fixtures::apply_geometry_changes(source.data, changes);
         let primitive = &output.primitives()[0];

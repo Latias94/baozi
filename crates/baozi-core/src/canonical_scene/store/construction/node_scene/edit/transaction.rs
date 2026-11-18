@@ -259,11 +259,11 @@ pub struct SceneSpaceEditCandidate {
     evidence: evidence::SpaceConversionEvidenceDraft,
 }
 
-struct BuiltGeometryEdit<'a> {
+struct BuiltGeometryEdit<'a, 'input, O: OperationOwner, D: Copy> {
     changes: StoreBuiltOutput<SelectedSceneChanges>,
     origin: StoreOutputOrigin,
     facts: evidence::SelectionFacts,
-    plan: GeometrySelectionPlan<'a>,
+    plan: GeometrySelectionPlan<'a, 'input, O, D>,
     source_generation: SceneGenerationId,
 }
 
@@ -302,7 +302,7 @@ where
     /// Builds owned tables and evidence from a short borrow of the prepared selection.
     pub fn build_geometry<'build, 'input: 'build>(
         &'build mut self,
-        scratch: SceneGeometryPlanScratch<'build, 'input>,
+        scratch: SceneGeometryPlanScratch<'build, 'input, O, D>,
         limits: SceneValidationLimits,
         evidence_dimension: usize,
     ) -> Result<SceneGeometryEditCandidate, SceneEditRejection<D>>
@@ -318,7 +318,7 @@ where
             None
         } else {
             Some(self.operation.with_action_execution(|execution| {
-                evidence::build_selection_remaps(execution, built.plan, evidence_dimension)
+                evidence::build_selection_remaps(execution, &built.plan, evidence_dimension)
             })?)
         };
         Ok(SceneGeometryEditCandidate {
@@ -382,24 +382,25 @@ where
 
 fn materialize_geometry<'build, 'input: 'build, O, PP, U, D>(
     input: &'build ValidatedScene,
-    scratch: SceneGeometryPlanScratch<'build, 'input>,
+    scratch: SceneGeometryPlanScratch<'build, 'input, O, D>,
     semantic: &mut StoreOutputExecution<'_, O, PP, U, D>,
-) -> Result<BuiltGeometryEdit<'build>, SceneEditRejection<D>>
+) -> Result<BuiltGeometryEdit<'build, 'input, O, D>, SceneEditRejection<D>>
 where
     O: OperationOwner,
     PP: ProgressPhase,
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    let pending = selected::plan(input, scratch, semantic)?;
-    let plan = pending.geometry;
+    let mut pending = selected::plan(input, scratch, semantic)?;
     let before_retention = semantic.consumed_work()?;
-    let changes = semantic
-        .with_output_storage(|storage| super::graph::construct_selected_edit(storage, &pending))?;
+    let changes = semantic.with_output_storage(|storage| {
+        super::graph::construct_selected_edit(storage, &mut pending)
+    })?;
     let reconstruction_work_items = semantic.consumed_work()? - before_retention;
+    let plan = pending.geometry;
     let facts = evidence::SelectionFacts::from_changes(
         input.as_node_scene(),
-        plan,
+        &plan,
         changes.as_ref(),
         reconstruction_work_items,
     )
@@ -504,7 +505,7 @@ impl<D> SceneEditRejection<D> {
     }
 }
 
-fn map_plan<D>(cause: NodeSceneEditPlanError<D>) -> SceneEditRejection<D> {
+pub(super) fn map_plan<D>(cause: NodeSceneEditPlanError<D>) -> SceneEditRejection<D> {
     match cause {
         NodeSceneEditPlanError::Runtime(cause) => cause.into(),
         NodeSceneEditPlanError::ValidationPlan(cause) => StoreRuntimeError::Plan(cause).into(),

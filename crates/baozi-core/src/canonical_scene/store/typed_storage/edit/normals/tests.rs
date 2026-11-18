@@ -2,15 +2,15 @@ use crate::attribute::AttributeDomain;
 use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError,
 };
-use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::edit::selected::tests::EMPTY_DEFORMATION;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
     GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,
-    SceneGeometryReplacement, SelectionRow,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, geometry_facts,
+    GeometryFixtureData, GeometryFixtures, GeometryReplacement as SceneGeometryReplacement,
+    GeometrySelectionRow as SelectionRow, finish_geometry_edit, fixture_operation, generated_f32,
+    generated_f64, geometry_facts,
 };
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
@@ -398,20 +398,22 @@ fn removing_tangents_compacts_primary_text_and_preserves_secondary_name_owners()
         ),
         Ok(Ok(true))
     );
+    let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target(1));
-    edit.normals = Some(VectorValues::F32(&NORMALS));
+    edit.normals = Some(generated_f32(&mut operation, NORMALS.to_vec()));
     edit.remove_tangents = true;
+    let generation = edit.target.generation();
     let mut rows = [SelectionRow::for_test(edit)];
-    let plan = GeometrySelectionPlan::try_new(
+    let mut plan = GeometrySelectionPlan::try_new(
         &source,
         &EMPTY_DEFORMATION,
-        edit.target.generation(),
+        generation,
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
     assert_eq!(plan.mapping(0).primary_name_bytes, 0);
-    let mut operation = fixture_operation();
+
     let output = operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| plan.retain(storage))
@@ -577,14 +579,16 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
         ),
         Ok(Ok(true))
     );
+    let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target(1));
-    edit.normals = Some(VectorValues::F32(&NORMALS));
+    edit.normals = Some(generated_f32(&mut operation, NORMALS.to_vec()));
     edit.remove_tangents = true;
+    let generation = edit.target.generation();
     let mut rows = [SelectionRow::for_test(edit)];
-    let plan = GeometrySelectionPlan::try_new(
+    let mut plan = GeometrySelectionPlan::try_new(
         &source,
         &EMPTY_DEFORMATION,
-        edit.target.generation(),
+        generation,
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -593,7 +597,7 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     let output_attribute = plan.output_attribute(2, retained_attribute).unwrap();
     assert_eq!(output_attribute, retained_attribute);
     assert_eq!(plan.mapping(0).primary_name_bytes, 0);
-    let mut operation = fixture_operation();
+
     let output = operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| plan.retain(storage))
@@ -705,14 +709,21 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
                 ),
                 Ok(Ok(true))
             );
+            let mut operation = fixture_operation();
             let mut edit = SceneGeometryReplacement::new(target(1));
-            edit.normals = Some(VectorValues::F32(&NORMALS));
+            let candidate = generated_f32(&mut operation, NORMALS.to_vec());
+            let original_backing = match candidate.values() {
+                super::VectorValues::F32(values) => values.as_ptr().cast::<f32>(),
+                _ => unreachable!(),
+            };
+            edit.normals = Some(candidate);
             edit.remove_tangents = true;
+            let generation = edit.target.generation();
             let mut rows = [SelectionRow::for_test(edit)];
-            let plan = GeometrySelectionPlan::try_new(
+            let mut plan = GeometrySelectionPlan::try_new(
                 &source,
                 &EMPTY_DEFORMATION,
-                edit.target.generation(),
+                generation,
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
@@ -723,7 +734,7 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             if tangent {
                 assert_eq!(plan.output_attribute(1, if normal { 2 } else { 1 }), None);
             }
-            let mut operation = fixture_operation();
+
             let output = operation
                 .with_output_execution(|execution| {
                     execution.with_output_storage(|storage| plan.retain(storage))
@@ -747,6 +758,24 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             let output = finish_geometry_edit(operation, source.data, output);
             let source = source_facts;
             let output = &output;
+            let generated = output.primitives()[1]
+                .attributes()
+                .iter()
+                .find(|attribute| attribute.semantic == Semantic::Normal)
+                .unwrap();
+            assert_eq!(generated.domain, AttributeDomain::Corner);
+            let Payload::DenseF32(values) = generated.payload.as_ref() else {
+                unreachable!()
+            };
+            assert_eq!(values.as_ptr(), original_backing);
+            assert_eq!(
+                values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                NORMALS
+                    .as_flattened()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>()
+            );
             assert_eq!(output_attribute_count, output.attribute_count());
             let mut validation = Control::default();
             assert_eq!(
@@ -1025,23 +1054,29 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
         let mut fixtures = GeometryFixtures::new();
         let data = geometry(&mut fixtures, had_normal, had_tangent);
         let source = fixtures.finish(data);
-        let candidate = VectorValues::F64(&normals);
+        let mut operation = fixture_operation();
+        let candidate = generated_f64(&mut operation, normals.to_vec());
+        let original_backing = match candidate.values() {
+            super::VectorValues::F64(values) => values.as_ptr().cast::<f64>(),
+            _ => unreachable!(),
+        };
         assert!(candidate.is_f64());
         assert!(!candidate.is_empty());
         let mut edit = SceneGeometryReplacement::new(target(1));
         edit.normals = Some(candidate);
         edit.remove_tangents = true;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
         let normal_row = plan.mapping(0).output_normal.unwrap() as usize;
-        let mut operation = fixture_operation();
+
         let output = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
@@ -1059,6 +1094,10 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
             ),
             Ok(Ok(true))
         );
+        assert_eq!(
+            output.primitives()[1].attributes()[normal_row].domain,
+            AttributeDomain::Corner
+        );
         let Payload::DenseF64(values) = output.primitives()[1]
             .attributes()
             .get(normal_row)
@@ -1068,6 +1107,7 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
         else {
             panic!("generated normals retain F64")
         };
+        assert_eq!(values.as_ptr(), original_backing);
         assert_eq!(
             values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             normals
@@ -1108,18 +1148,20 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
     ] {
         let mut normals = [[0.0, 0.0, 1.0]; 6];
         normals[5] = invalid;
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target(1));
-        edit.normals = Some(VectorValues::F64(&normals));
+        edit.normals = Some(generated_f64(&mut operation, normals.to_vec()));
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = fixture_operation();
+
         assert!(matches!(
             operation.with_output_execution(
                 |execution| execution.with_output_storage(|storage| plan.retain(storage))
@@ -1152,18 +1194,20 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         let data = geometry(&mut fixtures, true, false);
         let source = fixtures.finish(data);
         let normals = [normal; 6];
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target(1));
-        edit.normals = Some(VectorValues::F64(&normals));
+        edit.normals = Some(generated_f64(&mut operation, normals.to_vec()));
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = fixture_operation();
+
         let output = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
@@ -1206,14 +1250,16 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
             ),
             Ok(Ok(true))
         );
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target(1));
-        edit.normals = Some(VectorValues::F32(&NORMALS));
+        edit.normals = Some(generated_f32(&mut operation, NORMALS.to_vec()));
         edit.remove_tangents = true;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1223,7 +1269,7 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
             output_row,
             source_row + usize::from(!normal) - usize::from(tangent)
         );
-        let mut operation = fixture_operation();
+
         let output = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
@@ -1283,13 +1329,15 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     let mut fixtures = GeometryFixtures::new();
     let data = geometry(&mut fixtures, true, true);
     let source = fixtures.finish(data);
+    let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target(0));
-    edit.normals = Some(VectorValues::F32(&NORMALS[..3]));
+    edit.normals = Some(generated_f32(&mut operation, NORMALS[..3].to_vec()));
+    let generation = edit.target.generation();
     let mut rows = [SelectionRow::for_test(edit)];
-    let plan = GeometrySelectionPlan::try_new(
+    let mut plan = GeometrySelectionPlan::try_new(
         &source,
         &EMPTY_DEFORMATION,
-        edit.target.generation(),
+        generation,
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -1300,7 +1348,7 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     assert_eq!(mapping.output_normal, Some(1));
     assert!(plan.contains_output_attribute(0, 1));
     assert_eq!(plan.output_attribute(1, 0), Some(0));
-    let mut operation = fixture_operation();
+
     let output = operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| plan.retain(storage))
@@ -1344,16 +1392,18 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
     let data = geometry(&mut fixtures, true, true);
     let source = fixtures.finish(data);
     let facts = geometry_facts(&source);
+    let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target(1));
-    edit.normals = Some(VectorValues::F32(&NORMALS));
+    edit.normals = Some(generated_f32(&mut operation, NORMALS.to_vec()));
     edit.remove_tangents = true;
+    let generation = edit.target.generation();
     let mut rows = [SelectionRow::for_test(edit)];
     let mut planned = false;
     let allocation = allocation_counter::measure(|| {
         planned = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1363,14 +1413,16 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
     assert_eq!(allocation.count_total, 0);
     assert_eq!(allocation.bytes_total, 0);
     for local in [2, 3, u32::MAX] {
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target(local));
-        edit.normals = Some(VectorValues::F32(&NORMALS));
+        edit.normals = Some(generated_f32(&mut operation, NORMALS.to_vec()));
         edit.remove_tangents = true;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
         let result = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         );
@@ -1390,15 +1442,17 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
         facts.assert_unchanged(&source);
     }
     for normals in [&NORMALS[..0], &NORMALS[..5], &[[0.0, 0.0, 1.0]; 7][..]] {
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target(1));
-        edit.normals = Some(VectorValues::F32(normals));
+        edit.normals = Some(generated_f32(&mut operation, (normals).to_vec()));
         edit.remove_tangents = true;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
         assert!(matches!(
             GeometrySelectionPlan::try_new(
                 &source,
                 &EMPTY_DEFORMATION,
-                edit.target.generation(),
+                generation,
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default()
             ),
@@ -1427,19 +1481,21 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
     ] {
         let mut normals = NORMALS;
         normals[3] = bad;
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target(1));
-        edit.normals = Some(VectorValues::F32(&normals));
+        edit.normals = Some(generated_f32(&mut operation, normals.to_vec()));
         edit.remove_tangents = true;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = fixture_operation();
+
         assert!(matches!(
             operation.with_output_execution(
                 |execution| execution.with_output_storage(|storage| plan.retain(storage))
@@ -1454,19 +1510,21 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
         facts.assert_unchanged(&source);
     }
     let rounded = [[1.0_f32 / 3.0_f32.sqrt(); 3]; 6];
+    let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target(1));
-    edit.normals = Some(VectorValues::F32(&rounded));
+    edit.normals = Some(generated_f32(&mut operation, rounded.to_vec()));
     edit.remove_tangents = true;
+    let generation = edit.target.generation();
     let mut rows = [SelectionRow::for_test(edit)];
-    let plan = GeometrySelectionPlan::try_new(
+    let mut plan = GeometrySelectionPlan::try_new(
         &source,
         &EMPTY_DEFORMATION,
-        edit.target.generation(),
+        generation,
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
-    let mut operation = fixture_operation();
+
     let output = operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| plan.retain(storage))

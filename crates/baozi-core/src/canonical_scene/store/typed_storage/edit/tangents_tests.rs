@@ -2,15 +2,15 @@ use crate::attribute::AttributeDomain;
 use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError,
 };
-use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::edit::selected::tests::EMPTY_DEFORMATION;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
     GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,
-    SceneGeometryReplacement, SelectionRow,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
-    GeometryFixtureData, GeometryFixtures, finish_geometry_edit, fixture_operation, geometry_facts,
+    GeometryFixtureData, GeometryFixtures, GeometryReplacement as SceneGeometryReplacement,
+    GeometrySelectionRow as SelectionRow, finish_geometry_edit, fixture_operation, generated_f32,
+    generated_f64, geometry_facts,
 };
 use crate::canonical_scene::store::typed_storage::tests::{relation_appearance, relation_nodes};
 use crate::canonical_scene::store::typed_storage::validation::TypedStorageValidationControl;
@@ -328,11 +328,18 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             ),
             Ok(Ok(true))
         );
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
-        edit.tangents = Some(VectorValues::F32(&TANGENTS));
+        let candidate = generated_f32(&mut operation, TANGENTS.to_vec());
+        let original_backing = match candidate.values() {
+            super::VectorValues::F32(values) => values.as_ptr().cast::<f32>(),
+            _ => unreachable!(),
+        };
+        edit.tangents = Some(candidate);
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
         let mut plan = None;
         let allocation = allocation_counter::measure(|| {
@@ -340,7 +347,7 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
                 GeometrySelectionPlan::try_new(
                     &source,
                     &EMPTY_DEFORMATION,
-                    edit.target.generation(),
+                    generation,
                     SceneGeometryPlanScratch::for_test(&mut rows),
                     &mut Control::default(),
                 )
@@ -349,12 +356,12 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         });
         assert_eq!(allocation.count_total, 0);
         assert_eq!(allocation.bytes_total, 0);
-        let plan = plan.unwrap();
+        let mut plan = plan.unwrap();
         let mapping = plan.mapping(0);
         assert_eq!(mapping.output_tangent, Some(3));
         assert_eq!(mapping.normal, Some(1));
         assert_eq!(mapping.tangent, had_tangent.then_some(3));
-        let mut operation = fixture_operation();
+
         let output = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
@@ -375,6 +382,24 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
         let output = finish_geometry_edit(operation, source.data, output);
         let source = source_facts;
         let output = &output;
+        let generated = output.primitives()[1]
+            .attributes()
+            .iter()
+            .find(|attribute| attribute.semantic == Semantic::Tangent)
+            .unwrap();
+        assert_eq!(generated.domain, AttributeDomain::Corner);
+        let Payload::DenseF32(values) = generated.payload.as_ref() else {
+            unreachable!()
+        };
+        assert_eq!(values.as_ptr(), original_backing);
+        assert_eq!(
+            values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            TANGENTS
+                .as_flattened()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>()
+        );
         assert_eq!(
             [
                 output.logical_meshes().as_ptr() as usize,
@@ -616,22 +641,29 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
         let mut fixtures = GeometryFixtures::new();
         let data = geometry(&mut fixtures, had_tangent);
         let source = fixtures.finish(data);
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
-        edit.tangents = Some(VectorValues::F64(&tangents));
+        let candidate = generated_f64(&mut operation, tangents.to_vec());
+        let original_backing = match candidate.values() {
+            super::VectorValues::F64(values) => values.as_ptr().cast::<f64>(),
+            _ => unreachable!(),
+        };
+        edit.tangents = Some(candidate);
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
         let tangent_row = plan.mapping(0).output_tangent.unwrap() as usize;
-        let mut operation = fixture_operation();
+
         let output = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
@@ -653,10 +685,12 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
             .attributes()
             .get(tangent_row)
             .unwrap();
+        assert_eq!(row.domain, AttributeDomain::Corner);
         assert_eq!(row.tangent_conventions, Some(GENERATED_CONVENTIONS));
         let Payload::DenseF64(values) = row.payload.as_ref() else {
             panic!("generated tangents retain F64")
         };
+        assert_eq!(values.as_ptr(), original_backing);
         assert_eq!(
             values.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
             tangents
@@ -697,21 +731,23 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
     ] {
         let mut tangents = [[1.0, 0.0, 0.0, 1.0]; 6];
         tangents[5] = invalid;
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
-        edit.tangents = Some(VectorValues::F64(&tangents));
+        edit.tangents = Some(generated_f64(&mut operation, tangents.to_vec()));
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = fixture_operation();
+
         assert!(matches!(
             operation.with_output_execution(
                 |execution| execution.with_output_storage(|storage| plan.retain(storage))
@@ -729,21 +765,23 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
         facts.assert_unchanged(&source);
     }
     let tangents = [[1.0 + 3.0 * f64::EPSILON, 0.0, 0.0, 1.0]; 6];
+    let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target());
-    edit.tangents = Some(VectorValues::F64(&tangents));
+    edit.tangents = Some(generated_f64(&mut operation, tangents.to_vec()));
     edit.normal_domain = AttributeDomain::Vertex;
     edit.uv_set = 7;
     edit.uv_domain = AttributeDomain::Corner;
+    let generation = edit.target.generation();
     let mut rows = [SelectionRow::for_test(edit)];
-    let plan = GeometrySelectionPlan::try_new(
+    let mut plan = GeometrySelectionPlan::try_new(
         &source,
         &EMPTY_DEFORMATION,
-        edit.target.generation(),
+        generation,
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
     .unwrap();
-    let mut operation = fixture_operation();
+
     let output = operation
         .with_output_execution(|execution| {
             execution.with_output_storage(|storage| plan.retain(storage))
@@ -786,23 +824,25 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
             ),
             Ok(Ok(true))
         );
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
-        edit.tangents = Some(VectorValues::F32(&TANGENTS));
+        edit.tangents = Some(generated_f32(&mut operation, TANGENTS.to_vec()));
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
         let output_row = plan.output_attribute(1, source_row as u32).unwrap() as usize;
         assert_eq!(output_row, source_row + usize::from(!had_tangent));
-        let mut operation = fixture_operation();
+
         let output = operation
             .with_output_execution(|execution| {
                 execution.with_output_storage(|storage| plan.retain(storage))
@@ -879,17 +919,19 @@ fn selection_rejects_duplicate_source_tangents() {
     });
     let source = fixtures.finish(data);
     let facts = geometry_facts(&source);
+    let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target());
-    edit.tangents = Some(VectorValues::F32(&TANGENTS));
+    edit.tangents = Some(generated_f32(&mut operation, TANGENTS.to_vec()));
     edit.normal_domain = AttributeDomain::Vertex;
     edit.uv_set = 7;
     edit.uv_domain = AttributeDomain::Corner;
+    let generation = edit.target.generation();
     let mut rows = [SelectionRow::for_test(edit)];
     assert!(matches!(
         GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default()
         ),
@@ -915,21 +957,23 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
     ] {
         let mut tangents = TANGENTS;
         tangents[5] = value;
+        let mut operation = fixture_operation();
         let mut edit = SceneGeometryReplacement::new(target());
-        edit.tangents = Some(VectorValues::F32(&tangents));
+        edit.tangents = Some(generated_f32(&mut operation, tangents.to_vec()));
         edit.normal_domain = AttributeDomain::Vertex;
         edit.uv_set = 7;
         edit.uv_domain = AttributeDomain::Corner;
+        let generation = edit.target.generation();
         let mut rows = [SelectionRow::for_test(edit)];
-        let plan = GeometrySelectionPlan::try_new(
+        let mut plan = GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
-        let mut operation = fixture_operation();
+
         assert!(matches!(
             operation.with_output_execution(
                 |execution| execution.with_output_storage(|storage| plan.retain(storage))
@@ -942,17 +986,19 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
         );
         facts.assert_unchanged(&source);
     }
+    let mut operation = fixture_operation();
     let mut edit = SceneGeometryReplacement::new(target());
-    edit.tangents = Some(VectorValues::F32(&TANGENTS[..5]));
+    edit.tangents = Some(generated_f32(&mut operation, TANGENTS[..5].to_vec()));
     edit.normal_domain = AttributeDomain::Vertex;
     edit.uv_set = 7;
     edit.uv_domain = AttributeDomain::Corner;
+    let generation = edit.target.generation();
     let mut rows = [SelectionRow::for_test(edit)];
     assert!(matches!(
         GeometrySelectionPlan::try_new(
             &source,
             &EMPTY_DEFORMATION,
-            edit.target.generation(),
+            generation,
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default()
         ),

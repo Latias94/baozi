@@ -66,6 +66,14 @@ where
                 .is_some_and(|candidate| candidate.as_ptr() == Arc::as_ptr(owner))
     }
 
+    pub(super) fn disarm_after_merge(&mut self) {
+        self.active = false;
+        self.bytes = 0;
+        self.retained_output = false;
+        self.owner = None;
+        self.retained_output_owner = None;
+    }
+
     fn release(&mut self) {
         if !self.active {
             return;
@@ -176,6 +184,14 @@ where
     /// Returns the live bytes owned by this token.
     pub(crate) const fn bytes(&self) -> u64 {
         self.core.bytes
+    }
+
+    pub(crate) const fn dimension_position(&self) -> usize {
+        self.core.dimension_position
+    }
+
+    pub(crate) const fn is_retained_output(&self) -> bool {
+        self.core.retained_output
     }
 
     /// Transfers positioned attribution onto the original shared ledger without allocating.

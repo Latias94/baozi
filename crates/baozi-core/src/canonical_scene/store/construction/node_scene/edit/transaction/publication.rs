@@ -282,8 +282,9 @@ impl SceneGeometrySelectionEvidence {
     pub const fn output_generation(&self) -> SceneGenerationId {
         self.output_generation
     }
-    /// Actual completed-work delta on the original executor for geometry and Profile retention.
-    /// Planning and detached selection-evidence construction are excluded.
+    /// Completed work on the original executor for geometry and Profile materialization,
+    /// including metadata planning after generated fields move into geometry storage.
+    /// Initial selection planning and detached selection-evidence construction are excluded.
     pub const fn reconstruction_work_items(&self) -> u64 {
         self.facts.reconstruction_work_items
     }

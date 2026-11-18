@@ -3,7 +3,9 @@
     reason = "resource and control failures propagate inline without rejection-path allocation"
 )]
 
-use baozi_core::__scene_integration::integration::{SceneTriangleOrigins, SceneVectorValues};
+use baozi_core::__scene_integration::integration::{
+    SceneGeneratedVectorBuffer, SceneTriangleOrigins, SceneVectorValues,
+};
 use baozi_core::{AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef};
 
 use super::{TangentIssue, kernel};
@@ -31,10 +33,22 @@ enum TangentValues {
 }
 
 impl GeneratedTangents {
-    pub(crate) fn values(&self) -> SceneVectorValues<'_, 4> {
-        match &self.values {
-            TangentValues::F32(values) => SceneVectorValues::F32(values.values()),
-            TangentValues::F64(values) => SceneVectorValues::F64(values.values()),
+    pub(crate) fn into_buffer(
+        self,
+    ) -> SceneGeneratedVectorBuffer<
+        4,
+        crate::operation::PostProcessOwner,
+        crate::PostProcessDimension,
+    > {
+        match self.values {
+            TangentValues::F32(values) => {
+                let (values, reservation) = values.into_parts();
+                SceneGeneratedVectorBuffer::from_f32(values, reservation)
+            }
+            TangentValues::F64(values) => {
+                let (values, reservation) = values.into_parts();
+                SceneGeneratedVectorBuffer::from_f64(values, reservation)
+            }
         }
     }
 }

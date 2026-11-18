@@ -32,19 +32,27 @@ use baozi_operation::{
 };
 use std::fmt::Debug;
 
-#[derive(Debug, Clone, Copy)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "the source-bound geometry plan stays borrowed and allocation-free"
-)]
-pub(super) enum ProfileEditTargets<'scene> {
+#[derive(Debug)]
+pub(super) enum ProfileEditTargets<'view, 'scene, 'input, O: OperationOwner, D: Copy> {
     Selection(
-        crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<'scene>,
+        &'view crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelectionPlan<
+            'scene,
+            'input,
+            O,
+            D,
+        >,
     ),
     Space,
 }
 
-impl ProfileEditTargets<'_> {
+impl<O: OperationOwner, D: Copy> Copy for ProfileEditTargets<'_, '_, '_, O, D> {}
+impl<O: OperationOwner, D: Copy> Clone for ProfileEditTargets<'_, '_, '_, O, D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<O: OperationOwner, D: Copy> ProfileEditTargets<'_, '_, '_, O, D> {
     fn output_owner(self, source: CanonicalProfileOwner) -> Option<CanonicalProfileOwner> {
         match (self, source) {
             (Self::Selection(plan), CanonicalProfileOwner::Attribute { primitive, local }) => plan
@@ -141,23 +149,36 @@ impl<D, F: FnMut() -> Result<(), NodeSceneEditPlanError<D>>> TypedStorageBuildCo
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct NodeSceneEditProfilePlan<'scene> {
+pub(super) struct NodeSceneEditProfilePlan<'view, 'scene, 'input, O: OperationOwner, D: Copy> {
     output_counts: ProfileOwnerCounts,
-    rewrite: Option<ProfileStateRewrite<'scene>>,
+    rewrite: Option<ProfileStateRewrite<'view, 'scene, 'input, O, D>>,
 }
 
-#[derive(Clone, Copy)]
-struct ProfileStateRewrite<'scene> {
-    targets: ProfileEditTargets<'scene>,
+struct ProfileStateRewrite<'view, 'scene, 'input, O: OperationOwner, D: Copy> {
+    targets: ProfileEditTargets<'view, 'scene, 'input, O, D>,
     state: ProfileStatePlan,
-    metadata: MetadataEditPlan<ProfileEditTargets<'scene>>,
+    metadata: MetadataEditPlan<ProfileEditTargets<'view, 'scene, 'input, O, D>>,
 }
 
-impl<'scene> NodeSceneEditProfilePlan<'scene> {
-    pub(super) fn try_new<D>(
+impl<O: OperationOwner, D: Copy> Copy for NodeSceneEditProfilePlan<'_, '_, '_, O, D> {}
+impl<O: OperationOwner, D: Copy> Clone for NodeSceneEditProfilePlan<'_, '_, '_, O, D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<O: OperationOwner, D: Copy> Copy for ProfileStateRewrite<'_, '_, '_, O, D> {}
+impl<O: OperationOwner, D: Copy> Clone for ProfileStateRewrite<'_, '_, '_, O, D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'view, 'scene, 'input, O: OperationOwner, D: Copy>
+    NodeSceneEditProfilePlan<'view, 'scene, 'input, O, D>
+{
+    pub(super) fn try_new(
         input: &SceneStorage,
-        targets: ProfileEditTargets<'scene>,
+        targets: ProfileEditTargets<'view, 'scene, 'input, O, D>,
         output: SceneEvidenceCounts,
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
     ) -> Result<Self, NodeSceneEditPlanError<D>> {
@@ -210,7 +231,7 @@ impl<'scene> NodeSceneEditProfilePlan<'scene> {
     }
 }
 
-impl ProfileStateRewrite<'_> {
+impl<O: OperationOwner, D: Copy> ProfileStateRewrite<'_, '_, '_, O, D> {
     fn build_state<C: TypedStorageBuildControl>(
         self,
         input: &SceneStorage,
@@ -279,7 +300,7 @@ impl ProfileStateRewrite<'_> {
 pub(super) fn retain_edited_profile<O, PP, U, D>(
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
     input: &SceneStorage,
-    plan: NodeSceneEditProfilePlan<'_>,
+    plan: NodeSceneEditProfilePlan<'_, '_, '_, O, D>,
 ) -> Result<ProfileChanges, StoreRuntimeError<D>>
 where
     O: OperationOwner,
@@ -322,7 +343,7 @@ where
     })
 }
 
-impl MetadataOwnerEdit for ProfileEditTargets<'_> {
+impl<O: OperationOwner, D: Copy> MetadataOwnerEdit for ProfileEditTargets<'_, '_, '_, O, D> {
     fn output_owner(self, owner: CanonicalMetadataOwner) -> Option<CanonicalMetadataOwner> {
         match owner {
             CanonicalMetadataOwner::Entity(owner) => {

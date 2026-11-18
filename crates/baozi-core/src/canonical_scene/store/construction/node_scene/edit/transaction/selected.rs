@@ -13,11 +13,17 @@ pub use crate::canonical_scene::store::typed_storage::edit::selected::{
     SceneGeometryReplacement, SceneTriangleOrigins,
 };
 
-pub(super) fn plan<'a, 'input: 'a, D, C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>>(
+pub(super) fn plan<
+    'a,
+    'input: 'a,
+    O: OperationOwner,
+    D: Copy,
+    C: TypedStorageBuildControl<Error = StoreRuntimeError<D>>,
+>(
     input: &'a ValidatedScene,
-    scratch: SceneGeometryPlanScratch<'a, 'input>,
+    scratch: SceneGeometryPlanScratch<'a, 'input, O, D>,
     control: &mut C,
-) -> Result<BoundSelectedGeometryEdit<'a>, SceneEditRejection<D>> {
+) -> Result<BoundSelectedGeometryEdit<'a, 'input, O, D>, SceneEditRejection<D>> {
     let source = input.as_node_scene();
     let geometry = GeometrySelectionPlan::try_new(
         source.read_geometry(),
@@ -38,10 +44,8 @@ pub(super) fn plan<'a, 'input: 'a, D, C: TypedStorageBuildControl<Error = StoreR
             SceneEditRejection::MorphDependency { semantic }
         }
     })?;
-    BoundSelectedGeometryEdit::try_new(source, geometry, &mut || {
-        control
-            .run_unit(|| ())
-            .map_err(NodeSceneEditPlanError::from)
+    Ok(BoundSelectedGeometryEdit {
+        input: source,
+        geometry,
     })
-    .map_err(map_plan)
 }

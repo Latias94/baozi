@@ -7,6 +7,9 @@ use crate::canonical_scene::store::construction::node_scene::edit::transaction::
 use crate::canonical_scene::store::construction::{TestDimension, final_progress};
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::f64_bits;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    GeometryReplacementFixture as SceneGeometryReplacement, capture_geometry_fixtures,
+};
 use baozi_operation::{
     CounterClass, DimensionPolicy, LedgerCause, OperationControl, ProgressDecision,
     StoreCompletionError, StorePreparationFailureClass,
@@ -125,7 +128,7 @@ fn build_targets(
     });
     let mut rows = operation
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(
+            capture_geometry_fixtures(
                 execution,
                 TestDimension::ScratchBytes as usize,
                 replacements,

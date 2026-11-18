@@ -1,4 +1,4 @@
-use baozi_operation::StorePlanError;
+use baozi_operation::{OperationOwner, StorePlanError};
 use thiserror::Error;
 
 use super::super::{SceneEvidenceCounts, SceneStorage};
@@ -7,11 +7,11 @@ use crate::canonical_scene::store::typed_storage::edit::selected::GeometrySelect
 use crate::canonical_scene::store::typed_storage::edit::space::SceneSpacePlan;
 
 /// Every immutable cardinality needed to plan later operation-owned materialization.
-fn profile_plan<'scene, D>(
+pub(super) fn profile_plan<'view, 'scene, 'input, O: OperationOwner, D: Copy>(
     input: &SceneStorage,
-    targets: ProfileEditTargets<'scene>,
+    targets: ProfileEditTargets<'view, 'scene, 'input, O, D>,
     poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
-) -> Result<NodeSceneEditProfilePlan<'scene>, NodeSceneEditPlanError<D>> {
+) -> Result<NodeSceneEditProfilePlan<'view, 'scene, 'input, O, D>, NodeSceneEditPlanError<D>> {
     let output = SceneEvidenceCounts::from_tables(&input.tables).ok_or(
         NodeSceneEditPlanError::InvalidSource {
             reason: "source Scene lengths exceed the canonical count domain",
@@ -20,35 +20,19 @@ fn profile_plan<'scene, D>(
     NodeSceneEditProfilePlan::try_new(input, targets, output, poll)
 }
 
-pub(super) struct BoundSelectedGeometryEdit<'scene> {
+pub(super) struct BoundSelectedGeometryEdit<'scene, 'input, O: OperationOwner, D: Copy> {
     pub(super) input: &'scene SceneStorage,
-    pub(super) geometry: GeometrySelectionPlan<'scene>,
-    pub(super) profile: NodeSceneEditProfilePlan<'scene>,
+    pub(super) geometry: GeometrySelectionPlan<'scene, 'input, O, D>,
 }
 
-impl<'scene> BoundSelectedGeometryEdit<'scene> {
-    pub(super) fn try_new<D>(
-        input: &'scene SceneStorage,
-        geometry: GeometrySelectionPlan<'scene>,
-        poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,
-    ) -> Result<Self, NodeSceneEditPlanError<D>> {
-        let profile = profile_plan(input, ProfileEditTargets::Selection(geometry), poll)?;
-        Ok(Self {
-            input,
-            geometry,
-            profile,
-        })
-    }
-}
-
-pub(super) struct BoundSpaceEdit<'scene> {
+pub(super) struct BoundSpaceEdit<'scene, O: OperationOwner, D: Copy> {
     pub(super) input: &'scene SceneStorage,
     pub(super) space: SceneSpacePlan<'scene>,
-    pub(super) profile: NodeSceneEditProfilePlan<'scene>,
+    pub(super) profile: NodeSceneEditProfilePlan<'scene, 'scene, 'scene, O, D>,
 }
 
-impl<'scene> BoundSpaceEdit<'scene> {
-    pub(super) fn try_new<D>(
+impl<'scene, O: OperationOwner, D: Copy> BoundSpaceEdit<'scene, O, D> {
+    pub(super) fn try_new(
         input: &'scene SceneStorage,
         space: SceneSpacePlan<'scene>,
         poll: &mut impl FnMut() -> Result<(), NodeSceneEditPlanError<D>>,

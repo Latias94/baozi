@@ -1,6 +1,11 @@
 //! Exercise shared request composition and dependency refusal through the real core transaction.
 
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
+    GeometryReplacementFixture as SceneGeometryReplacement, capture_geometry_fixtures,
+};
+
 use super::super::{SceneGeometrySelectionEvidence, materialize_geometry};
+use super::SceneGeometryReplacement as CoreGeometryReplacement;
 use super::*;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::edit::tests::direct_scene_edit_operation;
@@ -174,9 +179,9 @@ fn captured_selection_keeps_one_request_through_planning_and_evidence() {
                 policy.scratch_dimension,
                 targets.iter().copied().map(|target| {
                     calls.set(calls.get() + 1);
-                    SceneGeometryReplacement {
+                    CoreGeometryReplacement {
                         remove_tangents: remove_tangents.get(),
-                        ..SceneGeometryReplacement::new(target)
+                        ..CoreGeometryReplacement::new(target)
                     }
                 }),
             )
@@ -269,7 +274,7 @@ fn inconsistent_selection_length_releases_storage_and_keeps_returned_prefix() {
                 execution,
                 policy.scratch_dimension,
                 Miscounted {
-                    inner: std::iter::repeat_n(SceneGeometryReplacement::new(target), actual),
+                    inner: (0..actual).map(|_| CoreGeometryReplacement::new(target)),
                     declared,
                     calls: &calls,
                 },
@@ -338,16 +343,12 @@ fn run(
         direct_scene_edit_operation(scene, OperationControl::default());
     let mut mappings = operation
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(
-                execution,
-                policy.scratch_dimension,
-                edits.iter().copied(),
-            )
+            capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
         })
         .unwrap();
     let mut secondary = operation
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(
+            capture_geometry_fixtures(
                 execution,
                 policy.scratch_dimension,
                 edits.iter().copied().skip(1).take(usize::from(replan)),
@@ -356,7 +357,7 @@ fn run(
         .unwrap();
     let mut rejected = operation
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(
+            capture_geometry_fixtures(
                 execution,
                 policy.scratch_dimension,
                 edits.iter().copied().skip(1).take(usize::from(replan)),
@@ -493,7 +494,7 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
         );
         let mut mappings = operation
             .with_action_execution(|_, execution| {
-                SceneGeometryPlanStorage::try_new(
+                capture_geometry_fixtures(
                     execution,
                     policy.scratch_dimension,
                     edits.iter().copied(),
@@ -518,7 +519,7 @@ fn evidence_writer_charges_actual_typed_rows_and_preserves_cancelled_copy_prefix
             at.store(cancellation_at, Ordering::Relaxed);
         }
         let result = operation.operation.with_action_execution(|execution| {
-            evidence::build_selection_remaps(execution, built.plan, evidence_dimension)
+            evidence::build_selection_remaps(execution, &built.plan, evidence_dimension)
         });
         if cancelled {
             assert!(matches!(
@@ -681,11 +682,7 @@ fn earlier_shape_rejection_precedes_a_later_foreign_generation_and_preserves_the
         direct_scene_edit_operation(&mut input, OperationControl::default());
     let mut mappings = operation
         .with_action_execution(|_, execution| {
-            SceneGeometryPlanStorage::try_new(
-                execution,
-                policy.scratch_dimension,
-                edits.iter().copied(),
-            )
+            capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
         })
         .unwrap();
     let cause = match operation.build_geometry(
@@ -976,7 +973,7 @@ fn field_only_edit_accepts_zero_evidence_capacity_and_reports_owned_counts() {
                     evidence_dimension,
                     DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, 0),
                 )?;
-                SceneGeometryPlanStorage::try_new(
+                capture_geometry_fixtures(
                     execution,
                     policy.scratch_dimension,
                     edits.iter().copied(),
@@ -1102,7 +1099,7 @@ fn selected_construction_keeps_the_exact_core_work_ceiling() {
             .unwrap();
         let mut mappings = operation
             .with_action_execution(|_, execution| {
-                SceneGeometryPlanStorage::try_new(
+                capture_geometry_fixtures(
                     execution,
                     policy.scratch_dimension,
                     edits.iter().copied(),
@@ -1216,11 +1213,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
                 evidence_dimension,
                 DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, bytes - 1),
             )?;
-            SceneGeometryPlanStorage::try_new(
-                execution,
-                policy.scratch_dimension,
-                edits.iter().copied(),
-            )
+            capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
         })
         .unwrap();
     let result = operation.build_geometry(
@@ -1268,11 +1261,7 @@ fn evidence_capacity_denial_keeps_the_source_and_original_ledger_cause() {
                 evidence_dimension,
                 DimensionPolicy::reservable_bytes(8 << 20, 8 << 20, bytes),
             )?;
-            SceneGeometryPlanStorage::try_new(
-                execution,
-                policy.scratch_dimension,
-                edits.iter().copied(),
-            )
+            capture_geometry_fixtures(execution, policy.scratch_dimension, edits.iter().copied())
         })
         .unwrap();
     let candidate = sibling
@@ -1355,7 +1344,7 @@ fn final_cancellation_releases_retained_remaps_and_preserves_the_source() {
         );
         let mut mappings = operation
             .with_action_execution(|_, execution| {
-                SceneGeometryPlanStorage::try_new(
+                capture_geometry_fixtures(
                     execution,
                     policy.scratch_dimension,
                     edits.iter().copied(),

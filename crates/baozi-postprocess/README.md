@@ -99,8 +99,9 @@ the actual result. The current work contract is `typed-scene-preparation-actions
 It counts actual planning, changed-domain writes, metadata closure and typed evidence copying;
 removed whole-Scene reconstruction has no synthetic replacement charge.
 Preparation stores each prepared descriptor and its computed mapping in one admitted
-selection table. Prepared numerical/origin buffers remain borrowed until construction
-and detached evidence finish. Capturing each descriptor once keeps dependency checks,
+selection table. Prepared origin buffers remain borrowed until construction and
+detached evidence finish. Capture moves each generated Normal/Tangent Vec and its
+original capacity reservation into the actual selection row. Capturing each descriptor once keeps dependency checks,
 writes and reports tied to the same request; there is no separate replacement Vec or
 repeated lazy provider. Removed descriptor allocation and mapping-initialization stages
 add no dummy charges or cancellation polls.
@@ -114,6 +115,16 @@ The public explicit-selection path continues to resolve every requested ID in ca
 order before duplicate or topology rejection. The removed whole-selection source
 qualification traversal contributes no work actions or cancellation polls; attempted
 and completed prefixes reflect the actions that actually execute under the same v1 contract.
+
+Generated fields keep that same allocation through canonical publication. Core
+checks the actual finite/unit/sign constraints in its existing bounded writer,
+flattens the original array Vec without copying and transfers its admitted bytes
+from scratch into the existing pending output root under one storage guard.
+The destination limit is checked before either owner changes; aggregate live
+bytes do not increase merely because ownership moves. The field's shared header
+remains a real admitted allocation. Failure destroys partial fields before root
+accounting is released, and every returned error preserves the original Scene.
+No borrowed generated-payload reconstruction or compatibility route remains.
 
 Read-only discovery carries the first changed primitive's field binding into
 owned numerical preparation. The original operation starts while the Scene is

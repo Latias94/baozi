@@ -233,6 +233,31 @@ impl<T> ScratchVec<T> {
             .as_mut()
             .expect("a live scratch owner has storage")
     }
+
+    pub(crate) fn into_parts(
+        mut self,
+    ) -> (
+        Vec<T>,
+        RetainedStoreReservation<PostProcessOwner, PostProcessDimension>,
+    ) {
+        let values = self
+            .values
+            .take()
+            .expect("a live scratch owner has storage");
+        let reservation = self
+            .reservation
+            .take()
+            .expect("a live scratch owner retains its capacity charge");
+        #[cfg(test)]
+        crate::prepare::cleanup_tests::record(
+            crate::prepare::cleanup_tests::Event::GeneratedBufferCaptured {
+                address: values.as_ptr() as usize,
+                len: values.len(),
+                capacity: values.capacity(),
+            },
+        );
+        (values, reservation)
+    }
 }
 
 impl<T> Drop for ScratchVec<T> {

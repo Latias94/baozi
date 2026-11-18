@@ -3,7 +3,6 @@
 use crate::ValidatedScene;
 use crate::attribute::{AttributeDomain, AttributeSemantic};
 use crate::canonical_scene::store::construction::node_scene::edit::tests::publish_selected_edit;
-use crate::canonical_scene::store::construction::node_scene::edit::transaction::SceneGeometryReplacement;
 use crate::canonical_scene::store::construction::node_scene::tests::{
     single_trs_batch, successful_parts, test_limits,
 };
@@ -12,6 +11,7 @@ use crate::canonical_scene::store::construction::node_scene::{
 };
 use crate::canonical_scene::store::production::*;
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
+use crate::canonical_scene::store::typed_storage::geometry::fixtures::GeometryReplacementFixture as SceneGeometryReplacement;
 use crate::extension::ExtensionValueRef;
 use crate::identity::SceneGenerationId;
 use crate::namespaced::NamespacedName;

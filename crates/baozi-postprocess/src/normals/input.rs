@@ -3,7 +3,7 @@
     reason = "runtime and kernel failures stay inline when allocation or cancellation rejects work"
 )]
 
-use baozi_core::__scene_integration::integration::SceneVectorValues;
+use baozi_core::__scene_integration::integration::{SceneGeneratedVectorBuffer, SceneVectorValues};
 use baozi_core::{AttributeDomain, AttributeRef};
 use baozi_operation::{StorePlanError, StoreRuntimeError};
 
@@ -176,6 +176,22 @@ impl GeneratedNormals {
         match &self.normals {
             NormalValues::F32(values) => SceneVectorValues::F32(values.values()),
             NormalValues::F64(values) => SceneVectorValues::F64(values.values()),
+        }
+    }
+
+    pub(crate) fn into_buffer(
+        self,
+    ) -> SceneGeneratedVectorBuffer<3, crate::operation::PostProcessOwner, PostProcessDimension>
+    {
+        match self.normals {
+            NormalValues::F32(values) => {
+                let (values, reservation) = values.into_parts();
+                SceneGeneratedVectorBuffer::from_f32(values, reservation)
+            }
+            NormalValues::F64(values) => {
+                let (values, reservation) = values.into_parts();
+                SceneGeneratedVectorBuffer::from_f64(values, reservation)
+            }
         }
     }
 

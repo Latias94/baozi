@@ -968,6 +968,102 @@ where
         Ok(())
     }
 
+    fn merge_retained_core_in(
+        storage: &Arc<Mutex<Option<LedgerState<D>>>>,
+        source: &mut ReservationCore<O, D>,
+        root: &mut ReservationCore<O, D>,
+    ) -> Result<(), LedgerCause<D>> {
+        let mut state = lock(storage);
+        Self::ensure_open_header(&state.header)?;
+        if !source.is_owned_by(storage) || !root.is_owned_by(storage) {
+            return Err(LedgerCause::OwnerMismatch);
+        }
+        if !source.active || !root.active {
+            return Err(LedgerCause::InactiveReservation);
+        }
+        if source.dimension_position == root.dimension_position {
+            return Err(LedgerCause::StateShapeMismatch);
+        }
+        let source_row = state
+            .dimensions
+            .get(source.dimension_position)
+            .ok_or(LedgerCause::StateShapeMismatch)?;
+        let root_row = state
+            .dimensions
+            .get(root.dimension_position)
+            .ok_or(LedgerCause::StateShapeMismatch)?;
+        let dimension = root.dimension;
+        let limit = root_row
+            .policy
+            .live_byte_limit
+            .ok_or(LedgerCause::DimensionNotReservable { dimension })?;
+        let overflow = || LedgerCause::ArithmeticOverflow {
+            class: CounterClass::Live,
+            dimension,
+        };
+        let bytes = source.bytes;
+        let root_bytes = root.bytes.checked_add(bytes).ok_or_else(overflow)?;
+        let source_live = source_row
+            .state
+            .current_live_bytes
+            .checked_sub(bytes)
+            .ok_or(LedgerCause::StateShapeMismatch)?;
+        let root_live = root_row
+            .state
+            .current_live_bytes
+            .checked_add(bytes)
+            .ok_or_else(overflow)?;
+        if root_live > limit {
+            return Err(LedgerCause::LimitExceeded {
+                class: CounterClass::Live,
+                dimension,
+                value: root_live,
+                limit,
+            });
+        }
+        let source_retained = if source.retained_output { bytes } else { 0 };
+        let root_retained = if root.retained_output { bytes } else { 0 };
+        let source_retained_bytes = source_row
+            .state
+            .retained_output_bytes
+            .checked_sub(source_retained)
+            .ok_or(LedgerCause::StateShapeMismatch)?;
+        let root_retained_bytes = root_row
+            .state
+            .retained_output_bytes
+            .checked_add(root_retained)
+            .ok_or_else(overflow)?;
+        let retained_bytes = state
+            .retained_output_bytes
+            .checked_sub(source_retained)
+            .ok_or(LedgerCause::StateShapeMismatch)?
+            .checked_add(root_retained)
+            .ok_or_else(overflow)?;
+        let active_reservations = state
+            .active_reservations
+            .checked_sub(1)
+            .ok_or(LedgerCause::StateShapeMismatch)?;
+        let retained_reservations = state
+            .retained_output_reservations
+            .checked_sub(u64::from(source.retained_output))
+            .ok_or(LedgerCause::StateShapeMismatch)?;
+
+        // Move attribution only: the backing remains live under the same aggregate charge.
+        let source_row = &mut state.dimensions[source.dimension_position].state;
+        source_row.current_live_bytes = source_live;
+        source_row.retained_output_bytes = source_retained_bytes;
+        let root_row = &mut state.dimensions[root.dimension_position].state;
+        root_row.current_live_bytes = root_live;
+        root_row.peak_live_bytes = root_row.peak_live_bytes.max(root_live);
+        root_row.retained_output_bytes = root_retained_bytes;
+        state.active_reservations = active_reservations;
+        state.retained_output_bytes = retained_bytes;
+        state.retained_output_reservations = retained_reservations;
+        root.bytes = root_bytes;
+        source.disarm_after_merge();
+        Ok(())
+    }
+
     pub(crate) fn known_administrative_bytes(&self, progress_bytes: u64) -> Option<u64> {
         let storage = self.state.read();
         let buffers = [

@@ -10,7 +10,7 @@ use super::super::super::indices::{
 use super::*;
 
 pub(super) fn retain_fields<O, PP, U, D>(
-    plan: GeometrySelectionPlan<'_>,
+    plan: &mut GeometrySelectionPlan<'_, '_, O, D>,
     index: usize,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
 ) -> Result<PrimitiveFieldChanges, GeometryEditBuildError<D>>
@@ -21,11 +21,14 @@ where
     D: Copy + Debug + Send + Sync + 'static,
 {
     let mapping = plan.mapping(index);
-    let source = &plan.source.primitives()[mapping.row];
+    let geometry = plan.source;
+    let source = &geometry.primitives()[mapping.row];
     let primary = source.primary();
-    let edit = plan
-        .replacement(index)
-        .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?;
+    let edit = &mut plan
+        .rows
+        .get_mut(index)
+        .ok_or(StoreRuntimeError::ConstructionInvariantUnverified)?
+        .replacement;
     let primary = if !mapping.primary_changed {
         None
     } else {
@@ -176,7 +179,7 @@ where
     fn write_primary(
         mut self,
         source: &StoredAttributeBlock,
-        edit: &SceneGeometryReplacement<'_>,
+        edit: &mut SceneGeometryReplacement<'_, O, D>,
     ) -> EditResult<(), StoreRuntimeError<D>> {
         for attribute in AttributeOutputs::new(source.attributes(), edit) {
             self.attribute(source, attribute, edit)?;
@@ -188,7 +191,7 @@ where
         &mut self,
         source: &StoredAttributeBlock,
         attribute: AttributeOutput<'_>,
-        edit: &SceneGeometryReplacement<'_>,
+        edit: &mut SceneGeometryReplacement<'_, O, D>,
     ) -> EditResult<(), StoreRuntimeError<D>> {
         let attribute = match attribute {
             AttributeOutput::Source(attribute) => {
@@ -230,29 +233,41 @@ where
                     payload,
                 }
             }
-            AttributeOutput::Normal(domain, values) => StoredAttribute {
-                semantic: Semantic::Normal,
-                tangent_conventions: None,
-                source_origin: None,
-                domain,
-                lanes: 3,
-                element_count: u32::try_from(values.len()).map_err(|_| overflow())?,
-                payload: retain_generated(values, self.storage)
-                    .map_err(TypedStorageBuildError::Control)?,
-            },
-            AttributeOutput::Tangent(values) => StoredAttribute {
-                semantic: Semantic::Tangent,
-                tangent_conventions: Some(StoredTangentConventions {
-                    basis: StoredTangentBasis::TriangleUvDerivative,
-                    encoding: StoredTangentEncoding::SignInW,
-                }),
-                source_origin: None,
-                domain: AttributeDomain::Corner,
-                lanes: 4,
-                element_count: u32::try_from(values.len()).map_err(|_| overflow())?,
-                payload: retain_generated(values, self.storage)
-                    .map_err(TypedStorageBuildError::Control)?,
-            },
+            AttributeOutput::Normal(domain) => {
+                let values = edit
+                    .normals
+                    .take()
+                    .ok_or(TypedStorageBuildError::Invariant)?;
+                StoredAttribute {
+                    semantic: Semantic::Normal,
+                    tangent_conventions: None,
+                    source_origin: None,
+                    domain,
+                    lanes: 3,
+                    element_count: u32::try_from(values.len()).map_err(|_| overflow())?,
+                    payload: retain_generated(values, self.storage)
+                        .map_err(TypedStorageBuildError::Control)?,
+                }
+            }
+            AttributeOutput::Tangent => {
+                let values = edit
+                    .tangents
+                    .take()
+                    .ok_or(TypedStorageBuildError::Invariant)?;
+                StoredAttribute {
+                    semantic: Semantic::Tangent,
+                    tangent_conventions: Some(StoredTangentConventions {
+                        basis: StoredTangentBasis::TriangleUvDerivative,
+                        encoding: StoredTangentEncoding::SignInW,
+                    }),
+                    source_origin: None,
+                    domain: AttributeDomain::Corner,
+                    lanes: 4,
+                    element_count: u32::try_from(values.len()).map_err(|_| overflow())?,
+                    payload: retain_generated(values, self.storage)
+                        .map_err(TypedStorageBuildError::Control)?,
+                }
+            }
         };
         push_value(
             self.attributes,
@@ -298,7 +313,7 @@ where
 
 fn retain_secondary<O, PP, U, D>(
     source: &StoredAttributeBlock,
-    edit: &SceneGeometryReplacement<'_>,
+    edit: &mut SceneGeometryReplacement<'_, O, D>,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
 ) -> Result<Vec<StoredAttribute>, StoreRuntimeError<D>>
 where
@@ -787,8 +802,8 @@ pub(super) fn append_selector<C: TypedStorageBuildControl>(
         .map_err(TypedStorageBuildError::Control)?
 }
 
-fn retain_generated<const N: usize, O, PP, U, D>(
-    values: VectorValues<'_, N>,
+pub(super) fn retain_generated<const N: usize, O, PP, U, D>(
+    buffer: SceneGeneratedVectorBuffer<N, O, D>,
     storage: &mut StoreOutputStorage<'_, '_, O, PP, U, D>,
 ) -> Result<SharedOutputStorage<Payload>, StoreRuntimeError<D>>
 where
@@ -797,75 +812,61 @@ where
     U: ProgressUnit,
     D: Copy + Debug + Send + Sync + 'static,
 {
-    match values {
-        VectorValues::F32(values) => {
-            let plan = capacity::<f32, StoreRuntimeError<D>>(values.as_flattened().len())
-                .map_err(map_build)?;
-            storage
-                .build_shared::<_, std::convert::Infallible, 1>([plan], 0, |control| {
-                    let mut build = || {
-                        let mut output = FiniteScalarPool::allocate(plan)?;
-                        for batch in values.chunks(GENERATED_VECTORS_PER_ACTION) {
-                            write_generated_f32(&mut output, plan, batch, control)?;
-                        }
-                        let bytes = output.finish(plan)?;
-                        Ok((Payload::DenseF32(output), bytes))
-                    };
-                    build().map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
-                })
-                .map_err(StoreOutputStorageBuildError::into_runtime)
-        }
-        VectorValues::F64(values) => {
-            let plan = capacity::<f64, StoreRuntimeError<D>>(values.as_flattened().len())
-                .map_err(map_build)?;
-            storage
-                .build_shared::<_, std::convert::Infallible, 1>([plan], 0, |control| {
-                    let mut build = || {
-                        let mut output = FiniteScalarPool::allocate(plan)?;
-                        for batch in values.chunks(GENERATED_VECTORS_PER_ACTION) {
-                            write_generated_f64(&mut output, plan, batch, control)?;
-                        }
-                        let bytes = output.finish(plan)?;
-                        Ok((Payload::DenseF64(output), bytes))
-                    };
-                    build().map_err(|cause| StoreOutputStorageBuildError::Runtime(map_build(cause)))
-                })
-                .map_err(StoreOutputStorageBuildError::into_runtime)
-        }
-    }
-}
+    use super::super::VectorValues;
+    use super::super::generated::GeneratedVectorStorage;
 
-macro_rules! generated_writer {
-    ($name:ident, $ty:ty, $variant:ident) => {
-        pub(super) fn $name<const N: usize, C: TypedStorageBuildControl>(
-            output: &mut FiniteScalarPool<$ty>,
-            plan: CapacityPlan,
-            values: &[[$ty; N]],
-            control: &mut C,
-        ) -> EditResult<(), C::Error> {
-            control
-                .run_bounded_unit(values.as_flattened().len() as u16, || {
-                    let tolerance = VectorValues::$variant(values).unit_length_tolerance();
-                    if !matches!(N, 3 | 4)
-                        || !values.iter().all(|value| {
-                            let value = value.map(f64::from);
-                            value.iter().all(|value| value.is_finite())
-                                && (value[..3].iter().map(|value| value * value).sum::<f64>() - 1.0)
-                                    .abs()
-                                    <= tolerance
-                                && (N == 3 || value[3].abs() == 1.0)
-                        })
-                    {
-                        return Err(TypedStorageBuildError::Invariant);
+    storage
+        .build_shared_prepared::<_, _, std::convert::Infallible, 0>(
+            [],
+            0,
+            |storage| {
+                macro_rules! adopt {
+                    ($values:expr, $reservation:expr, $width:ident, $payload:ident) => {{
+                        // Keep the allocation before its token through every fallible check.
+                        let backing = ($values, $reservation);
+                        for batch in backing.0.chunks(GENERATED_VECTORS_PER_ACTION) {
+                            let valid = storage
+                                .execution()
+                                .run_bounded(batch.as_flattened().len() as u16, || {
+                                    let tolerance =
+                                        VectorValues::$width(batch).unit_length_tolerance();
+                                    matches!(N, 3 | 4)
+                                        && batch.iter().all(|value| {
+                                            let value = value.map(f64::from);
+                                            value.iter().all(|value| value.is_finite())
+                                                && (value[..3]
+                                                    .iter()
+                                                    .map(|value| value * value)
+                                                    .sum::<f64>()
+                                                    - 1.0)
+                                                    .abs()
+                                                    <= tolerance
+                                                && (N == 3 || value[3].abs() == 1.0)
+                                        })
+                                })
+                                .map_err(StoreRuntimeError::from)?;
+                            if !valid {
+                                return Err(
+                                    StoreRuntimeError::ConstructionInvariantUnverified.into()
+                                );
+                            }
+                        }
+                        let values =
+                            storage.adopt_scratch_vec((backing.0.into_flattened(), backing.1))?;
+                        Payload::$payload(FiniteScalarPool::from_validated_vec(values))
+                    }};
+                }
+                Ok(match buffer.storage {
+                    GeneratedVectorStorage::F32(values, reservation) => {
+                        adopt!(values, reservation, F32, DenseF32)
                     }
-                    output
-                        .try_extend_tuple(values.as_flattened(), plan)
-                        .map_err(|_| TypedStorageBuildError::Invariant)
+                    GeneratedVectorStorage::F64(values, reservation) => {
+                        adopt!(values, reservation, F64, DenseF64)
+                    }
                 })
-                .map_err(TypedStorageBuildError::Control)?
-        }
-    };
+            },
+            // The original backing is already part of the pending root; only its header is new.
+            |payload, _| Ok((payload, 0)),
+        )
+        .map_err(StoreOutputStorageBuildError::into_runtime)
 }
-
-generated_writer!(write_generated_f32, f32, F32);
-generated_writer!(write_generated_f64, f64, F64);
