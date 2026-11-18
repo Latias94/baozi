@@ -305,6 +305,43 @@ mod error_tests {
     }
 
     #[test]
+    fn unknown_terminal_rejection_keeps_class_code_and_original_scene() {
+        let (mut scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
+        let generation = scene.generation();
+        let transaction = crate::operation::runtime::plan_runtime()
+            .unwrap()
+            .start(
+                &mut scene,
+                crate::PostProcessControl::default().into_runtime(),
+            )
+            .unwrap();
+        let code = 0x5050_00f1;
+        let completed = transaction
+            .finish_without_output(Some(code), final_progress())
+            .unwrap();
+        let StoreTerminalCause::Failure(failure) = completed.terminal_cause else {
+            panic!("the original requested rejection must remain terminal")
+        };
+        let cause = terminal_cause(failure, None, completed.control_cause);
+        assert!(matches!(
+            cause,
+            PostProcessCause::PublicationRejected {
+                class: StorePreparationFailureClass::Requested,
+                code: actual,
+            } if actual == code
+        ));
+        assert_eq!(
+            cause.to_string(),
+            format!(
+                "Scene edit publication failed: Requested, code {code}; further detail unavailable"
+            )
+        );
+        assert!(std::error::Error::source(&cause).is_none());
+        assert_eq!(scene.generation(), generation);
+        assert!(import.matches_scene(&scene));
+    }
+
+    #[test]
     fn source_space_rejection_keeps_its_owned_detailed_reason() {
         let (mut scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
         let generation = scene.generation();

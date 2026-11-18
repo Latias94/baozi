@@ -1,7 +1,7 @@
-//! A source-bound selection, planned by shape and built into privately owned geometry.
+//! A source-bound selection, qualified and mapped once before privately owned geometry writes.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 mod storage;
 pub use storage::{SceneGeometryPlanScratch, SceneGeometryPlanStorage};
@@ -20,11 +20,13 @@ use baozi_operation::{
     CapacityPlan, OperationOwner, ProgressPhase, ProgressUnit, StoreRuntimeError,
 };
 
-use crate::attribute::AttributeDomain;
+use crate::attribute::{AttributeDomain, AttributeSemanticKind};
+use crate::deform::MorphDeltaSemantic;
 use crate::geometry::TopologyKind;
-use crate::identity::PrimitiveId;
+use crate::identity::{PrimitiveId, SceneGenerationId};
 
 use super::super::build::{allocate, finish, push};
+use super::super::deformation::DeformationStorage;
 use super::super::indices::{AttributeBlockChanges, PrimitiveFieldChanges, StoredAttributeBlock};
 use super::super::{
     GeometryChanges, PrimitiveRowChange, StoredAttributeSemantic as Semantic, StoredTangentBasis,
@@ -120,6 +122,22 @@ pub(in crate::canonical_scene::store) struct SelectionRow<'input> {
     mapping: LocalMapping,
 }
 
+#[derive(Debug)]
+pub(in crate::canonical_scene::store) enum GeometrySelectionPlanError<E> {
+    Build(TypedStorageBuildError<E>),
+    InvalidTarget,
+    InvalidSource,
+    TangentDependency,
+    PrecisionLoss { semantic: AttributeSemanticKind },
+    MorphDependency { semantic: MorphDeltaSemantic },
+}
+
+impl<E> From<TypedStorageBuildError<E>> for GeometrySelectionPlanError<E> {
+    fn from(error: TypedStorageBuildError<E>) -> Self {
+        Self::Build(error)
+    }
+}
+
 #[cfg(test)]
 impl<'input> SelectionRow<'input> {
     pub(in crate::canonical_scene::store) fn for_test(
@@ -147,10 +165,15 @@ pub(in crate::canonical_scene::store) struct GeometrySelectionPlan<'a> {
 impl<'a> GeometrySelectionPlan<'a> {
     pub(in crate::canonical_scene::store) fn try_new<'input: 'a, C: TypedStorageBuildControl>(
         source: &'a GeometryStorage,
+        deformation: &DeformationStorage,
+        generation: SceneGenerationId,
         scratch: SceneGeometryPlanScratch<'a, 'input>,
         control: &mut C,
-    ) -> EditResult<Self, C::Error> {
+    ) -> Result<Self, GeometrySelectionPlanError<C::Error>> {
         let rows = scratch.into_rows();
+        if rows.is_empty() {
+            return Err(GeometrySelectionPlanError::InvalidTarget);
+        }
         let mut previous = None;
         let mut remap_count = 0_usize;
         let mut corner_count = 0_usize;
@@ -162,27 +185,143 @@ impl<'a> GeometrySelectionPlan<'a> {
         for (index, selection) in rows.iter_mut().enumerate() {
             let edit = &selection.replacement;
             let mapping = &mut selection.mapping;
-            let row = control
+            let (row, primitive) = control
                 .run_unit(|| {
+                    if edit.target.generation() != generation {
+                        return Err(GeometrySelectionPlanError::InvalidTarget);
+                    }
                     let mesh = source
                         .logical_meshes()
-                        .get(edit.target.logical_mesh().index() as usize)?;
-                    let row = ((edit.target.local() as usize) < mesh.primitives.len())
-                        .then(|| mesh.primitives.start() + edit.target.local() as usize)?;
+                        .get(edit.target.logical_mesh().index() as usize)
+                        .ok_or(GeometrySelectionPlanError::InvalidTarget)?;
+                    let local = edit.target.local() as usize;
+                    if local >= mesh.primitives.len() {
+                        return Err(GeometrySelectionPlanError::InvalidTarget);
+                    }
+                    let row = mesh
+                        .primitives
+                        .start()
+                        .checked_add(local)
+                        .ok_or(GeometrySelectionPlanError::InvalidTarget)?;
+                    let primitive = source
+                        .primitives()
+                        .get(row)
+                        .ok_or(GeometrySelectionPlanError::InvalidTarget)?;
                     *mapping = LocalMapping {
                         row,
                         ..LocalMapping::EMPTY
                     };
-                    Some(row)
+                    Ok((row, primitive))
                 })
-                .map_err(TypedStorageBuildError::Control)?
-                .ok_or(TypedStorageBuildError::Invariant)?;
+                .map_err(TypedStorageBuildError::Control)??;
+            let changes_directions =
+                edit.normals.is_some() || edit.tangents.is_some() || edit.remove_tangents;
+            if changes_directions {
+                check_morph_dependencies(
+                    deformation,
+                    source,
+                    row,
+                    |semantic| match semantic {
+                        MorphDeltaSemantic::Position => false,
+                        MorphDeltaSemantic::Normal => {
+                            edit.normals.is_some() || edit.tangents.is_some()
+                        }
+                        MorphDeltaSemantic::Tangent => changes_directions,
+                    },
+                    control,
+                )?;
+            }
+            let mut duplicate_dependencies = false;
+            for (local, attribute) in primitive.primary().attributes().iter().enumerate() {
+                duplicate_dependencies |= control
+                    .run_unit(|| {
+                        if changes_directions {
+                            if edit.normals.is_some()
+                                && edit.tangents.is_none()
+                                && !edit.remove_tangents
+                                && attribute.semantic == Semantic::Tangent
+                            {
+                                return Err(GeometrySelectionPlanError::TangentDependency);
+                            }
+                            let wide = matches!(
+                                attribute.payload.as_ref(),
+                                Payload::DenseF64(_) | Payload::SparseF64 { .. }
+                            );
+                            let normal_dependency =
+                                matches!(attribute.semantic, Semantic::Position | Semantic::Normal);
+                            let tangent_dependency = matches!(
+                                attribute.semantic,
+                                Semantic::Position | Semantic::Tangent
+                            ) || attribute.semantic == Semantic::Normal
+                                && edit.normals.is_none()
+                                && attribute.domain == edit.normal_domain;
+                            if wide
+                                && (normal_dependency && edit.normals.is_some_and(|v| !v.is_f64())
+                                    || tangent_dependency
+                                        && edit.tangents.is_some_and(|v| !v.is_f64()))
+                            {
+                                return Err(GeometrySelectionPlanError::PrecisionLoss {
+                                    semantic: match attribute.semantic {
+                                        Semantic::Position => AttributeSemanticKind::Position,
+                                        Semantic::Normal => AttributeSemanticKind::Normal,
+                                        Semantic::Tangent => AttributeSemanticKind::Tangent,
+                                        _ => AttributeSemanticKind::Texcoord,
+                                    },
+                                });
+                            }
+                        }
+                        record_dependency::<C::Error>(attribute, local, edit, mapping)
+                            .map_err(GeometrySelectionPlanError::Build)
+                    })
+                    .map_err(TypedStorageBuildError::Control)??;
+            }
+            if edit.tangents.is_some() {
+                let uv = control
+                    .run_unit(|| {
+                        let secondary = primitive.secondary()?.as_ref();
+                        let attributes = secondary.attributes();
+                        let index = attributes
+                            .binary_search_by(|attribute| match attribute.semantic {
+                                Semantic::Texcoord(set) => {
+                                    (set, attribute.domain).cmp(&(edit.uv_set, edit.uv_domain))
+                                }
+                                _ => std::cmp::Ordering::Greater,
+                            })
+                            .ok()?;
+                        attributes.get(index)
+                    })
+                    .map_err(TypedStorageBuildError::Control)?;
+                if edit.tangents.is_some_and(|values| !values.is_f64()) {
+                    if uv.is_some_and(|attribute| {
+                        matches!(
+                            attribute.payload.as_ref(),
+                            Payload::DenseF64(_) | Payload::SparseF64 { .. }
+                        )
+                    }) {
+                        return Err(GeometrySelectionPlanError::PrecisionLoss {
+                            semantic: AttributeSemanticKind::Texcoord,
+                        });
+                    }
+                    if edit.normals.is_some_and(VectorValues::is_f64) {
+                        return Err(GeometrySelectionPlanError::PrecisionLoss {
+                            semantic: AttributeSemanticKind::Normal,
+                        });
+                    }
+                }
+                let has_normal = edit.normals.is_some() || mapping.normal.is_some();
+                let has_uv = uv.is_some_and(|attribute| attribute.lanes == 2);
+                if !has_normal || !has_uv {
+                    return Err(GeometrySelectionPlanError::InvalidSource);
+                }
+            }
             if previous.is_some_and(|old| old >= row) {
-                return Err(TypedStorageBuildError::Invariant);
+                return Err(TypedStorageBuildError::Invariant.into());
             }
             previous = Some(row);
-            validate_local(source, edit, row, control)?;
-            let primitive = &source.primitives()[row];
+            validate_local(primitive, edit, control)?;
+            if duplicate_dependencies {
+                return Err(TypedStorageBuildError::Invariant.into());
+            }
             plan_local(primitive, edit, mapping, control)?;
             let writes_normal = edit.normals.is_some();
             let writes_tangent = edit.tangents.is_some();
@@ -445,15 +584,10 @@ impl<'a> GeometrySelectionPlan<'a> {
 }
 
 fn validate_local<C: TypedStorageBuildControl>(
-    source: &GeometryStorage,
+    p: &StoredPrimitive,
     edit: &SceneGeometryReplacement<'_>,
-    row: usize,
     control: &mut C,
 ) -> EditResult<(), C::Error> {
-    let p = source
-        .primitives()
-        .get(row)
-        .ok_or(TypedStorageBuildError::Invariant)?;
     if let Some(origins) = edit.origins {
         if origins.face_offsets.len() != p.face_count as usize + 1
             || origins.face_offsets.first() != Some(&0)
@@ -623,11 +757,6 @@ fn plan_local<C: TypedStorageBuildControl>(
     let primary = source.primary();
     let attributes = primary.attributes();
     mapping.source_count = source.attributes().len();
-    for (local, attribute) in attributes.iter().enumerate() {
-        control
-            .run_unit(|| record_dependency(attribute, local, edit, mapping))
-            .map_err(TypedStorageBuildError::Control)??;
-    }
     let changed = mapping_changed(edit, *mapping);
     mapping.primary_changed = edit.normals.is_some()
         || edit.tangents.is_some()
@@ -692,7 +821,7 @@ fn record_dependency<E>(
     index: usize,
     edit: &SceneGeometryReplacement<'_>,
     mapping: &mut LocalMapping,
-) -> EditResult<(), E> {
+) -> EditResult<bool, E> {
     let index = u32::try_from(index).map_err(|_| overflow())?;
     let duplicate = match attribute.semantic {
         Semantic::Normal if edit.normals.is_some() || attribute.domain == edit.normal_domain => {
@@ -704,11 +833,45 @@ fn record_dependency<E>(
         }
         _ => false,
     };
-    if duplicate {
-        Err(TypedStorageBuildError::Invariant)
-    } else {
-        Ok(())
+    Ok(duplicate)
+}
+
+fn check_morph_dependencies<C: TypedStorageBuildControl>(
+    deformation: &DeformationStorage,
+    geometry: &GeometryStorage,
+    target: usize,
+    invalidates: impl Fn(MorphDeltaSemantic) -> bool,
+    control: &mut C,
+) -> Result<(), GeometrySelectionPlanError<C::Error>> {
+    let targets = control
+        .run_unit(|| {
+            deformation
+                .primitive(geometry, target)
+                .and_then(|primitive| primitive.morph_targets.get(&deformation.morph_targets))
+                .ok_or(GeometrySelectionPlanError::InvalidSource)
+        })
+        .map_err(TypedStorageBuildError::Control)??;
+    for target in targets {
+        let deltas = control
+            .run_unit(|| {
+                target
+                    .deltas
+                    .get(&deformation.morph_deltas)
+                    .ok_or(GeometrySelectionPlanError::InvalidSource)
+            })
+            .map_err(TypedStorageBuildError::Control)??;
+        for delta in deltas {
+            if control
+                .run_unit(|| invalidates(delta.semantic))
+                .map_err(TypedStorageBuildError::Control)?
+            {
+                return Err(GeometrySelectionPlanError::MorphDependency {
+                    semantic: delta.semantic,
+                });
+            }
+        }
     }
+    Ok(())
 }
 
 fn attribute_names(attribute: &StoredAttribute) -> [Option<TextRange>; 3] {

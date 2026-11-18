@@ -3,8 +3,10 @@ use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError,
 };
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
+use crate::canonical_scene::store::typed_storage::edit::selected::tests::EMPTY_DEFORMATION;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
-    GeometrySelectionPlan, SceneGeometryPlanScratch, SceneGeometryReplacement, SelectionRow,
+    GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,
+    SceneGeometryReplacement, SelectionRow,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
@@ -337,6 +339,8 @@ fn add_and_replace_share_sparse_fields_and_preserve_exact_declaration_text() {
             plan = Some(
                 GeometrySelectionPlan::try_new(
                     &source,
+                    &EMPTY_DEFORMATION,
+                    edit.target.generation(),
                     SceneGeometryPlanScratch::for_test(&mut rows),
                     &mut Control::default(),
                 )
@@ -620,6 +624,8 @@ fn generated_f64_tangents_have_independent_fields_and_preserve_candidate_bits() 
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -699,6 +705,8 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -729,6 +737,8 @@ fn f64_tangent_writes_check_unit_tolerance_handedness_and_finite_candidates() {
     let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edit.target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -784,6 +794,8 @@ fn sparse_f64_is_shared_through_tangent_addition_and_replacement() {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -876,10 +888,14 @@ fn selection_rejects_duplicate_source_tangents() {
     assert!(matches!(
         GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default()
         ),
-        Err(TypedStorageBuildError::Invariant)
+        Err(GeometrySelectionPlanError::Build(
+            TypedStorageBuildError::Invariant
+        ))
     ));
     facts.assert_unchanged(&source);
 }
@@ -907,6 +923,8 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -933,10 +951,14 @@ fn invalid_generated_tangent_values_and_counts_are_rejected() {
     assert!(matches!(
         GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default()
         ),
-        Err(TypedStorageBuildError::Invariant)
+        Err(GeometrySelectionPlanError::Build(
+            TypedStorageBuildError::Invariant
+        ))
     ));
     facts.assert_unchanged(&source);
 }

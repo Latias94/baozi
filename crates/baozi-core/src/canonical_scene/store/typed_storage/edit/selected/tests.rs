@@ -10,6 +10,29 @@ use crate::canonical_scene::store::typed_storage::validation::TypedStorageValida
 use crate::canonical_scene::store::typed_storage::{StoredLogicalMesh, StoredPrimitiveView};
 use crate::identity::{LogicalMeshId, SceneGenerationId};
 
+mod morph;
+
+pub(in crate::canonical_scene::store) const EMPTY_DEFORMATION: DeformationStorage =
+    DeformationStorage {
+        skins: Vec::new(),
+        logical_morphs: Vec::new(),
+        morph_definitions: Vec::new(),
+        primitives: Vec::new(),
+        morph_targets: Vec::new(),
+        morph_deltas: Vec::new(),
+        mesh_instances: Vec::new(),
+        joints: Vec::new(),
+        inverse_bind_matrices: Vec::new(),
+        names: Vec::new(),
+        influence_vertex_offsets: Vec::new(),
+        influence_joints: Vec::new(),
+        influence_weights: Vec::new(),
+        influence_source_orders: Vec::new(),
+        morph_weights: Vec::new(),
+        morph_values: Vec::new(),
+        morph_sparse_indices: Vec::new(),
+    };
+
 #[derive(Default)]
 struct Control {
     completed: u64,
@@ -119,6 +142,22 @@ fn source(count: usize, topology: TopologyKind) -> GeometryFixture {
     fixtures.finish(data)
 }
 
+fn texcoords(fixtures: &mut GeometryFixtures, count: u32) -> StoredAttribute {
+    StoredAttribute {
+        source_origin: None,
+        semantic: Semantic::Texcoord(0),
+        tangent_conventions: None,
+        domain: AttributeDomain::Vertex,
+        lanes: 2,
+        element_count: count,
+        payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(&vec![
+            0.0;
+            count as usize
+                * 2
+        ]))),
+    }
+}
+
 fn requests<'a>(count: usize) -> Vec<SceneGeometryReplacement<'a>> {
     let generation = SceneGenerationId::allocate().unwrap();
     (0..count)
@@ -190,6 +229,8 @@ fn planning_admits_only_changed_primitive_fields_without_future_scalar_writes() 
     };
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edits[0].target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut planning,
     )
@@ -306,6 +347,8 @@ fn generated_vertex_normals_keep_logical_cardinality_and_indexed_samples_after_s
     let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edits[0].target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -408,7 +451,8 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
     ] {
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
-        let attributes = source_attributes(&mut fixtures, TopologyKind::TriangleStrip);
+        let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleStrip);
+        attributes.push(texcoords(&mut fixtures, 4));
         data.primitives[0] = fixtures.primitive(
             data.primitives[0].view(),
             Some(&[3, 0, 2, 1]),
@@ -428,6 +472,8 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
         let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edits[0].target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -476,7 +522,8 @@ fn generated_normals_keep_their_domain_when_lowering_indexed_topology() {
 fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleStrip);
-    let attributes = source_attributes(&mut fixtures, TopologyKind::TriangleStrip);
+    let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleStrip);
+    attributes.push(texcoords(&mut fixtures, 4));
     data.primitives[0] = fixtures.primitive(
         data.primitives[0].view(),
         Some(&[3, 0, 2, 1]),
@@ -511,10 +558,14 @@ fn invalid_generated_domains_and_cardinalities_are_rejected_before_retention() {
         assert!(matches!(
             GeometrySelectionPlan::try_new(
                 &source,
+                &EMPTY_DEFORMATION,
+                edits[0].target.generation(),
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             ),
-            Err(TypedStorageBuildError::Invariant)
+            Err(GeometrySelectionPlanError::Build(
+                TypedStorageBuildError::Invariant
+            ))
         ));
 
         assert_eq!(source.primitives()[0].vertex_count, 4);
@@ -538,7 +589,14 @@ fn selected_reconstruction_is_once_linear_and_bit_preserving_at_32_128_512() {
         let mut plan = None;
         let allocations = allocation_counter::measure(|| {
             plan = Some(
-                GeometrySelectionPlan::try_new(&source, scratch, &mut Control::default()).unwrap(),
+                GeometrySelectionPlan::try_new(
+                    &source,
+                    &EMPTY_DEFORMATION,
+                    edits[0].target.generation(),
+                    scratch,
+                    &mut Control::default(),
+                )
+                .unwrap(),
             );
         });
         assert_eq!(allocations.count_total, 0);
@@ -628,6 +686,8 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edits[0].target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -646,6 +706,8 @@ fn lowering_checks_exact_strip_parity_and_fan_origin_rotation() {
         assert!(
             GeometrySelectionPlan::try_new(
                 &source,
+                &EMPTY_DEFORMATION,
+                invalid[0].target.generation(),
                 SceneGeometryPlanScratch::for_test(&mut invalid_rows),
                 &mut Control::default(),
             )
@@ -700,6 +762,8 @@ fn indexed_lowering_uses_source_indices_and_rejects_out_of_domain_writes() {
         let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edits[0].target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -755,6 +819,8 @@ fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
     let mut control = Control::default();
     GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edits[0].target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut control,
     )
@@ -763,13 +829,19 @@ fn every_planning_action_is_cancellable_and_source_remains_unchanged() {
         let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let result = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edits[0].target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control {
                 completed: 0,
                 stop: Some(stop),
             },
         );
-        assert!(matches!(result, Err(TypedStorageBuildError::Control(actual)) if actual == stop));
+        assert!(matches!(
+            result,
+            Err(GeometrySelectionPlanError::Build(TypedStorageBuildError::Control(actual)))
+                if actual == stop
+        ));
         facts.assert_unchanged(&source);
     }
     assert_eq!(source.attribute_count(), 3);
@@ -813,6 +885,8 @@ fn retention_cancellation_releases_private_fields_at_every_real_control_poll() {
     let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edits[0].target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -912,6 +986,8 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
                 plan = Some(
                     GeometrySelectionPlan::try_new(
                         &source,
+                        &EMPTY_DEFORMATION,
+                        edits[0].target.generation(),
                         SceneGeometryPlanScratch::for_test(&mut rows),
                         &mut Control::default(),
                     )
@@ -995,7 +1071,8 @@ fn two_changed_rows_keep_owner_capacity_and_work_independent_of_unrelated_prefix
 fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
     let mut fixtures = GeometryFixtures::new();
     let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
-    let attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
+    let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
+    attributes.push(texcoords(&mut fixtures, 3));
     data.primitives[0] = fixtures.primitive(
         StoredPrimitiveView {
             corner_count: 9,
@@ -1026,6 +1103,8 @@ fn generated_field_batches_check_invalid_rows_across_the_short_tail() {
             let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
             let plan = GeometrySelectionPlan::try_new(
                 &source,
+                &EMPTY_DEFORMATION,
+                edits[0].target.generation(),
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
@@ -1174,6 +1253,8 @@ fn unchanged_topology_preserves_exact_presence_and_original_backings() {
         let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edits[0].target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1267,6 +1348,8 @@ fn tangent_dependency_mapping_uses_the_selected_authored_normal_domain() {
         let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edits[0].target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1367,6 +1450,8 @@ fn lowering_shares_vertex_payloads_and_rebuilds_corner_face_fields_with_sparse_b
     let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edits[0].target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -1520,6 +1605,8 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edits[0].target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -1564,6 +1651,8 @@ fn repeated_normal_replacement_releases_obsolete_fields_and_preserves_directory(
     let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
     let plan = GeometrySelectionPlan::try_new(
         &first,
+        &EMPTY_DEFORMATION,
+        edits[0].target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -1635,6 +1724,17 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         let mut fixtures = GeometryFixtures::new();
         let mut data = source_data(&mut fixtures, 1, TopologyKind::TriangleList);
         let mut attributes = source_attributes(&mut fixtures, TopologyKind::TriangleList);
+        attributes.push(StoredAttribute {
+            source_origin: None,
+            semantic: Semantic::Normal,
+            tangent_conventions: None,
+            domain: AttributeDomain::Corner,
+            lanes: 3,
+            element_count: 3,
+            payload: fixtures.field(Payload::DenseF64(FiniteScalarPool::fixture(
+                &[0.0, 0.0, 1.0].repeat(3),
+            ))),
+        });
         let basis = b"vendor:basis";
         let encoding = b"vendor:encoding";
         let custom = b"keep:name";
@@ -1672,6 +1772,7 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
             element_count: 3,
             payload: fixtures.field(Payload::DenseU32(vec![7, 11, 13])),
         });
+        attributes.push(texcoords(&mut fixtures, 3));
         data.primitives[0] =
             fixtures.primitive(data.primitives[0].view(), None, None, attributes, names);
         let mut source = fixtures.finish(data);
@@ -1681,14 +1782,16 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         let mut rows: Vec<_> = edits.iter().copied().map(SelectionRow::for_test).collect();
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edits[0].target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
         .unwrap();
-        let custom_local = if replace { 2 } else { 1 };
+        let custom_local = if replace { 3 } else { 2 };
         assert_eq!(plan.mapping(0).primary_name_bytes, 0);
-        assert_eq!(plan.output_attribute(0, 1), replace.then_some(1));
-        assert_eq!(plan.output_attribute(0, 2), Some(custom_local));
+        assert_eq!(plan.output_attribute(0, 2), replace.then_some(2));
+        assert_eq!(plan.output_attribute(0, 3), Some(custom_local));
         let facts = fixtures::geometry_facts(&source);
         let (mut changes, _) = retain(plan);
         facts.assert_reversible(&mut source.data, &mut changes);
@@ -1723,7 +1826,7 @@ fn removing_or_replacing_namespaced_tangents_releases_primary_text_and_shares_cu
         assert_eq!(name.get(names), Some("keep:name"));
         assert!(std::ptr::eq(
             attribute.payload.as_ref(),
-            facts.primitives()[0].attributes()[2].payload.as_ref(),
+            facts.primitives()[0].attributes()[3].payload.as_ref(),
         ));
         check_relations(&output);
         drop(facts);

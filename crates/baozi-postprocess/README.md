@@ -104,6 +104,16 @@ and detached evidence finish. Capturing each descriptor once keeps dependency ch
 writes and reports tied to the same request; there is no separate replacement Vec or
 repeated lazy provider. Removed descriptor allocation and mapping-initialization stages
 add no dummy charges or cancellation polls.
+The selection plan resolves each captured target once against its actual geometry,
+deformation and generation. In canonical replacement order it checks that target's
+morph and primary-field dependencies, records dependency indices in the same primary
+descriptor actions, looks up only its selected UV, then validates shape and maps outputs.
+Each target finishes before the next starts, so an earlier malformed shape precedes a
+later invalid target or dependency. Dependencies still precede shape within one target.
+The public explicit-selection path continues to resolve every requested ID in caller
+order before duplicate or topology rejection. The removed whole-selection source
+qualification traversal contributes no work actions or cancellation polls; attempted
+and completed prefixes reflect the actions that actually execute under the same v1 contract.
 
 Read-only discovery carries the first changed primitive's field binding into
 owned numerical preparation. The original operation starts while the Scene is

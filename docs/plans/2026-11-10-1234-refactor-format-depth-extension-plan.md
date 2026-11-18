@@ -48,7 +48,22 @@ than automatic implementation.
 
 **Implemented library follow-up — 2026-11-19**
 
-The subsequent [current native attribution](../reviews/2026-11-19-current-primary-native.md)
+The [selected-source single pass](../reviews/2026-11-19-selected-source-single-pass.md)
+subsequently removes the separate all-selection source qualifier. The existing
+planning loop resolves each target once, qualifies dependencies and maps outputs;
+private malformed batches use canonical sequential first-error order. Public
+explicit-ID lookup order, numerical policies, actual work, terminal precedence
+and original-Scene rollback remain. Workspace 2,964/six skips, thirty doctests,
+strict workspace/Assets checks and Assets 146/one skip pass. Two reversed original32
+memory comparisons pass every oracle with zero stable gains and zero stable
+regressions. OBJ1 Prepare is nominally 28.438/27.250 to 27.729/25.854 us, below
+both IQRs; no latency repair is claimed. Retain the complete responsibility cut.
+The bounded completion audit leaves U3.5's precise internal edit-index detail open;
+its existing unavailable-detail fallback gap is covered by a new passing test.
+Batch complete110/RSS/packages with that required follow-up rather than infer
+current complete qualification from this subset. U9 and the original goal stay active.
+
+The earlier [current native attribution](../reviews/2026-11-19-current-primary-native.md)
 records four actual original endpoint captures, all model/precision checks,
 UUID/range qualification and zero trace gaps. STL1 Import is 84,736/85,444
 instructions with 39/3 distinct main text fault pages for Baozi/Assimp.
@@ -57,10 +72,10 @@ normal-generation subtrees are 3,802/4,343. The observed Prepare excess is
 outside Baozi's smaller generation subtree. A bounded source audit identifies
 no complete local normal/selected-field duty deletion, so no speculative
 algorithm replacement or retired layout/control trial is selected. Counts
-are diagnostic, not ordinary latency or removable-cost estimates. Production,
-complete qualification and the remaining timing failures below are unchanged.
+are diagnostic, not ordinary latency or removable-cost estimates. That attribution
+alone changes no production source, complete qualification or timing failures.
 
-**Final source authority:** The subsequent one-file
+**Last complete110/RSS/package authority:** The subsequent one-file
 [direct spatial reader](../reviews/2026-11-19-direct-spatial-fields.md) copies
 camera/light/space fields from their validated owner while preserving live
 snapshot traversal. Core/Postprocess 1,114/six skips, strict Core and Assets

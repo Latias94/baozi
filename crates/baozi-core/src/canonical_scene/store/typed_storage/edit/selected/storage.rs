@@ -24,10 +24,7 @@ pub struct SceneGeometryPlanScratch<'borrow, 'input> {
 }
 
 impl<'borrow, 'input> SceneGeometryPlanScratch<'borrow, 'input> {
-    pub(in crate::canonical_scene::store) fn len(&self) -> usize {
-        self.rows.len()
-    }
-
+    #[cfg(test)]
     pub(in crate::canonical_scene::store) fn replacements(
         &self,
     ) -> impl ExactSizeIterator<Item = &SceneGeometryReplacement<'input>> {
@@ -45,7 +42,7 @@ impl<'input, O: OperationOwner, D: Copy> SceneGeometryPlanStorage<'input, O, D> 
         reason = "rejection retains the existing inline operation failure"
     )]
     /// Uses the ordinary action region's entry, reservation and successful-exit checkpoints.
-    /// Captures each descriptor once, before any selected-request preflight or planning.
+    /// Captures each descriptor once, before source qualification and mapping in canonical order.
     pub fn try_new<PP: ProgressPhase, U: ProgressUnit>(
         operation: &mut StoreActionExecution<'_, O, PP, U, D>,
         scratch_dimension: usize,

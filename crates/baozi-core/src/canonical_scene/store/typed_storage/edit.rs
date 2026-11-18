@@ -79,9 +79,10 @@ fn overflow<E>() -> TypedStorageBuildError<E> {
 
 #[cfg(test)]
 mod tests {
+    use super::selected::tests::EMPTY_DEFORMATION;
     use super::selected::{
-        GeometrySelectionPlan, SceneGeometryPlanScratch, SceneGeometryReplacement,
-        SceneTriangleOrigins, SelectionRow,
+        GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,
+        SceneGeometryReplacement, SceneTriangleOrigins, SelectionRow,
     };
     use super::*;
     use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
@@ -319,6 +320,8 @@ mod tests {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -537,6 +540,8 @@ mod tests {
             let mut rows = [SelectionRow::for_test(edit)];
             let plan = GeometrySelectionPlan::try_new(
                 &source,
+                &EMPTY_DEFORMATION,
+                edit.target.generation(),
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
@@ -634,6 +639,8 @@ mod tests {
         let allocations = allocation_counter::measure(|| {
             planned = GeometrySelectionPlan::try_new(
                 &source,
+                &EMPTY_DEFORMATION,
+                edit.target.generation(),
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
@@ -656,10 +663,14 @@ mod tests {
             assert!(matches!(
                 GeometrySelectionPlan::try_new(
                     &source,
+                    &EMPTY_DEFORMATION,
+                    edit.target.generation(),
                     SceneGeometryPlanScratch::for_test(&mut rows),
                     &mut Control::default()
                 ),
-                Err(TypedStorageBuildError::Invariant)
+                Err(GeometrySelectionPlanError::Build(
+                    TypedStorageBuildError::Invariant
+                ))
             ));
         }
         for offsets in [[1, 2, 3], [0, 1, 3], [0, 3, 2], [0, 2, 4]] {
@@ -672,10 +683,14 @@ mod tests {
             assert!(matches!(
                 GeometrySelectionPlan::try_new(
                     &source,
+                    &EMPTY_DEFORMATION,
+                    edit.target.generation(),
                     SceneGeometryPlanScratch::for_test(&mut rows),
                     &mut Control::default()
                 ),
-                Err(TypedStorageBuildError::Invariant)
+                Err(GeometrySelectionPlanError::Build(
+                    TypedStorageBuildError::Invariant
+                ))
             ));
         }
     }
@@ -765,6 +780,8 @@ mod tests {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )

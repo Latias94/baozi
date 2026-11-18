@@ -401,6 +401,8 @@ fn run(
             .with_output_execution(|execution| {
                 let b = GeometrySelectionPlan::try_new(
                     source.as_node_scene().read_geometry(),
+                    source.as_node_scene().read_deformation(),
+                    source.generation(),
                     secondary.scratch(),
                     execution,
                 )
@@ -409,6 +411,8 @@ fn run(
                 assert!(
                     GeometrySelectionPlan::try_new(
                         source.as_node_scene().read_geometry(),
+                        source.as_node_scene().read_deformation(),
+                        source.generation(),
                         rejected.scratch(),
                         &mut FailAfter(5)
                     )
@@ -644,6 +648,75 @@ fn shared_strip_fan_requests_survive_successful_and_rejected_secondary_plans_thr
         ids[1].rebind(evidence.output_generation())
     );
     drop(evidence);
+}
+
+#[test]
+fn earlier_shape_rejection_precedes_a_later_foreign_generation_and_preserves_the_source() {
+    let original = source(false, false);
+    let mut input = ValidatedScene::from_node_scene(original.scene);
+    let generation = input.generation();
+    let targets: Vec<_> = input
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .take(2)
+        .map(|primitive| primitive.id())
+        .collect();
+    let geometry = input.as_node_scene().read_geometry();
+    let original_bits = f64_bits(geometry);
+    let fields = geometry.primitives()[0].field_backings();
+    let edits = [
+        SceneGeometryReplacement {
+            origins: Some(SceneTriangleOrigins {
+                triangles: &[[0, 1, 2], [1, 3, 2]],
+                face_offsets: &[0, 1, 2],
+            }),
+            normals: Some(VectorValues::F64(&[[0.0, 0.0, 1.0]; 5])),
+            ..SceneGeometryReplacement::new(targets[0])
+        },
+        SceneGeometryReplacement::new(targets[1].rebind(SceneGenerationId::allocate().unwrap())),
+    ];
+    let (mut operation, policy, evidence_dimension) =
+        direct_scene_edit_operation(&mut input, OperationControl::default());
+    let mut mappings = operation
+        .with_action_execution(|_, execution| {
+            SceneGeometryPlanStorage::try_new(
+                execution,
+                policy.scratch_dimension,
+                edits.iter().copied(),
+            )
+        })
+        .unwrap();
+    let cause = match operation.build_geometry(
+        mappings.scratch(),
+        SceneValidationLimits::default(),
+        evidence_dimension,
+    ) {
+        Ok(_) => panic!("five generated normals cannot cover six output corners"),
+        Err(cause) => cause,
+    };
+    assert!(matches!(
+        cause,
+        SceneEditRejection::Runtime(StoreRuntimeError::ConstructionInvariantUnverified)
+    ));
+    drop(mappings);
+    let completed = operation
+        .finish_without_output(Some(cause.stable_code()), final_progress())
+        .unwrap();
+    assert!(completed.evidence.is_none());
+    // Two captures, one target resolution, one morph lookup, one descriptor and two triangles.
+    assert_eq!(completed.resources.attempted_work(), 7);
+    assert_eq!(completed.resources.consumed_work(), 7);
+    assert_eq!(input.generation(), generation);
+    let geometry = input.as_node_scene().read_geometry();
+    assert_eq!(f64_bits(geometry), original_bits);
+    assert_eq!(geometry.primitives()[0].field_backings(), fields);
+    assert_eq!(
+        input.primitive(targets[0]).unwrap().topology(),
+        TopologyKind::TriangleStrip
+    );
+    assert!(input.primitive(targets[1]).is_ok());
 }
 
 #[test]

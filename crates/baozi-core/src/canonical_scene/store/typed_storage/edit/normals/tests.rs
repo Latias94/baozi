@@ -3,8 +3,10 @@ use crate::canonical_scene::store::typed_storage::build::{
     TypedStorageBuildControl, TypedStorageBuildError,
 };
 use crate::canonical_scene::store::typed_storage::edit::VectorValues;
+use crate::canonical_scene::store::typed_storage::edit::selected::tests::EMPTY_DEFORMATION;
 use crate::canonical_scene::store::typed_storage::edit::selected::{
-    GeometrySelectionPlan, SceneGeometryPlanScratch, SceneGeometryReplacement, SelectionRow,
+    GeometrySelectionPlan, GeometrySelectionPlanError, SceneGeometryPlanScratch,
+    SceneGeometryReplacement, SelectionRow,
 };
 use crate::canonical_scene::store::typed_storage::finite::FiniteScalarPool;
 use crate::canonical_scene::store::typed_storage::geometry::fixtures::{
@@ -402,6 +404,8 @@ fn removing_tangents_compacts_primary_text_and_preserves_secondary_name_owners()
     let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edit.target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -579,6 +583,8 @@ fn removing_target_tangent_preserves_other_primitive_tangent_conventions_and_nam
     let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edit.target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -705,6 +711,8 @@ fn replace_and_add_keep_canonical_order_and_share_unchanged_fields() {
             let mut rows = [SelectionRow::for_test(edit)];
             let plan = GeometrySelectionPlan::try_new(
                 &source,
+                &EMPTY_DEFORMATION,
+                edit.target.generation(),
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default(),
             )
@@ -1026,6 +1034,8 @@ fn generated_f64_normals_have_independent_fields_and_preserve_candidate_bits() {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1103,6 +1113,8 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1145,6 +1157,8 @@ fn f64_normal_writes_use_f64_unit_tolerance_and_reject_nonfinite_candidates() {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1198,6 +1212,8 @@ fn sparse_f64_is_shared_through_normal_addition_and_replacement() {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1272,6 +1288,8 @@ fn add_at_end_of_position_only_range_preserves_later_primitives_and_their_tangen
     let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edit.target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
@@ -1334,6 +1352,8 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
     let allocation = allocation_counter::measure(|| {
         planned = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1347,14 +1367,26 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
         edit.normals = Some(VectorValues::F32(&NORMALS));
         edit.remove_tangents = true;
         let mut rows = [SelectionRow::for_test(edit)];
-        assert!(matches!(
-            GeometrySelectionPlan::try_new(
-                &source,
-                SceneGeometryPlanScratch::for_test(&mut rows),
-                &mut Control::default()
-            ),
-            Err(TypedStorageBuildError::Invariant)
-        ));
+        let result = GeometrySelectionPlan::try_new(
+            &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
+            SceneGeometryPlanScratch::for_test(&mut rows),
+            &mut Control::default(),
+        );
+        if local == 2 {
+            assert!(matches!(
+                result,
+                Err(GeometrySelectionPlanError::Build(
+                    TypedStorageBuildError::Invariant
+                ))
+            ));
+        } else {
+            assert!(matches!(
+                result,
+                Err(GeometrySelectionPlanError::InvalidTarget)
+            ));
+        }
         facts.assert_unchanged(&source);
     }
     for normals in [&NORMALS[..0], &NORMALS[..5], &[[0.0, 0.0, 1.0]; 7][..]] {
@@ -1365,10 +1397,14 @@ fn selection_checks_targets_and_cardinality_without_allocating() {
         assert!(matches!(
             GeometrySelectionPlan::try_new(
                 &source,
+                &EMPTY_DEFORMATION,
+                edit.target.generation(),
                 SceneGeometryPlanScratch::for_test(&mut rows),
                 &mut Control::default()
             ),
-            Err(TypedStorageBuildError::Invariant)
+            Err(GeometrySelectionPlanError::Build(
+                TypedStorageBuildError::Invariant
+            ))
         ));
         facts.assert_unchanged(&source);
     }
@@ -1397,6 +1433,8 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
         let mut rows = [SelectionRow::for_test(edit)];
         let plan = GeometrySelectionPlan::try_new(
             &source,
+            &EMPTY_DEFORMATION,
+            edit.target.generation(),
             SceneGeometryPlanScratch::for_test(&mut rows),
             &mut Control::default(),
         )
@@ -1422,6 +1460,8 @@ fn f32_normal_writes_reject_invalid_vectors_and_accept_rounded_unit_vectors() {
     let mut rows = [SelectionRow::for_test(edit)];
     let plan = GeometrySelectionPlan::try_new(
         &source,
+        &EMPTY_DEFORMATION,
+        edit.target.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )

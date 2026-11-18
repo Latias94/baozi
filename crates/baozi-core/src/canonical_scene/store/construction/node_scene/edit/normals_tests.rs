@@ -309,6 +309,8 @@ fn selected_profile_plan<'input>(
     rows.extend(edits.iter().copied().map(SelectionRow::for_test));
     let geometry = GeometrySelectionPlan::try_new(
         input.read_geometry(),
+        input.read_deformation(),
+        input.generation(),
         SceneGeometryPlanScratch::for_test(rows),
         &mut Control::default(),
     )
@@ -675,6 +677,8 @@ fn selected_metadata_membership_checks_generated_and_unchanged_local_fields() {
     let mut rows = [SelectionRow::for_test(edits[0])];
     let geometry = GeometrySelectionPlan::try_new(
         input.as_node_scene().read_geometry(),
+        input.as_node_scene().read_deformation(),
+        input.generation(),
         SceneGeometryPlanScratch::for_test(&mut rows),
         &mut Control::default(),
     )
