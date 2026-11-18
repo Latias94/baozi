@@ -33,7 +33,7 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, GeometryFieldEffects, NormalCause, NormalMode, NormalOptions,
+    ExistingNormals, GeometryFieldEffects, NormalMode, NormalOptions, PostProcessCause,
     PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessResourceEvidence,
     PostProcessRunDisposition, PostProcessRunError, generate_normals,
 };
@@ -857,16 +857,21 @@ fn default_tangent_rejection_returns_the_original_scene_and_all_metadata() {
                 .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Vertex)
                 .is_some()
         );
-        let PostProcessRunError::Normals { failure: normal } = &failure else {
-            panic!("typed normal-generation rejection");
+        let PostProcessRunError::Rejected {
+            operation,
+            cause: PostProcessCause::InvalidatedTangent,
+            resources,
+        } = &failure
+        else {
+            panic!("expected a rejection for invalidated tangents: {failure:?}");
         };
-        assert!(matches!(
-            normal.cause(),
-            NormalCause::TangentsRequireRemoval
-        ));
-        let resources = normal
-            .resources()
-            .expect("actual terminal resource evidence");
+        assert_eq!(
+            *operation,
+            PostProcessOperation::GenerateNormals {
+                target: input,
+                options
+            }
+        );
         assert_finished(resources);
         drop(import_evidence);
         assert_eq!(snapshot(&scene), before);

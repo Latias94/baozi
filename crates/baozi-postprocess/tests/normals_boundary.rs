@@ -2,10 +2,9 @@ mod common;
 
 use baozi_core::{AttributeData, AttributeDomain, AttributeSemanticRef};
 use baozi_postprocess::{
-    ExistingNormals, GeometryFieldEffects, NormalCause, NormalIssue, NormalMode, NormalOptions,
-    PostProcessCancellationOrigin, PostProcessCancellationToken, PostProcessControl,
-    PostProcessControlCause, PostProcessOperation, PostProcessRunDisposition, PostProcessRunError,
-    generate_normals,
+    CancellationOrigin, ControlCause, ExistingNormals, GeometryFieldEffects, NormalIssue,
+    NormalMode, NormalOptions, PostProcessCancellationToken, PostProcessCause, PostProcessControl,
+    PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, generate_normals,
 };
 use common::import_obj;
 
@@ -298,10 +297,11 @@ fn degenerate_and_cancelled_generation_return_the_original_scene() {
         if cancelled {
             cancellation.cancel();
         }
+        let options = NormalOptions::default();
         let failure = generate_normals(
             &mut scene,
             target,
-            NormalOptions::default(),
+            options,
             baozi_postprocess::TangentPolicy::Preserve,
             PostProcessControl::default().with_cancellation(cancellation),
         )
@@ -315,25 +315,27 @@ fn degenerate_and_cancelled_generation_return_the_original_scene() {
                 .normals(AttributeDomain::Corner)
                 .is_none()
         );
-        let PostProcessRunError::Normals { failure } = &failure else {
-            panic!("normal error");
+        let PostProcessRunError::Rejected {
+            operation, cause, ..
+        } = &failure
+        else {
+            panic!("expected a normal rejection: {failure:?}");
         };
+        assert_eq!(
+            *operation,
+            PostProcessOperation::GenerateNormals { target, options }
+        );
         assert!(matches!(
-            (cancelled, failure.cause()),
+            (cancelled, cause),
             (
                 false,
-                NormalCause::Issue {
-                    issue: NormalIssue::DegenerateFace { face: 0 }
-                }
+                PostProcessCause::Normal(NormalIssue::DegenerateFace { face: 0 })
             ) | (
                 true,
-                NormalCause::Control {
-                    cause: PostProcessControlCause::Cancelled {
-                        origin: PostProcessCancellationOrigin::Signal
-                    }
-                }
+                PostProcessCause::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal
+                })
             )
         ));
-        assert!(failure.resources().is_some());
     }
 }

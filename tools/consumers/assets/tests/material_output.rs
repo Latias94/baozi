@@ -863,8 +863,8 @@ fn source_format_keeps_real_uv1_normal_map_fields_without_inventing_mikk_tangent
 #[test]
 fn explicit_tangent_removal_rejects_authored_tangent_morphs_atomically() -> Result<()> {
     use baozi::postprocess::{
-        NormalOptions, NormalOrientation, PostProcessRunError, PreparationCause, TangentPolicy,
-        TrianglePreparationOptions, prepare_triangles,
+        NormalOptions, NormalOrientation, PostProcessCause, PostProcessOperation,
+        PostProcessRunError, TangentPolicy, TrianglePreparationOptions, prepare_triangles,
     };
     use baozi_asset_consumer::NormalIntent;
     let (mut document, payload) = document();
@@ -910,13 +910,17 @@ fn explicit_tangent_removal_rejects_authored_tangent_morphs_atomically() -> Resu
     )
     .unwrap_err();
     for error in [failure.as_ref(), &rejected] {
-        let PostProcessRunError::Preparation { failure: reason } = error else {
-            panic!("expected original preparation failure: {error:?}");
-        };
-        assert!(matches!(
-            reason.cause(),
-            PreparationCause::MorphDependency(baozi::MorphDeltaSemantic::Tangent)
-        ));
+        assert!(
+            matches!(
+                error,
+                PostProcessRunError::Rejected {
+                    operation: PostProcessOperation::PrepareTriangles { .. },
+                    cause: PostProcessCause::MorphDependency(baozi::MorphDeltaSemantic::Tangent),
+                    ..
+                }
+            ),
+            "expected original preparation failure: {error:?}"
+        );
     }
     assert_eq!(scene.generation(), generation);
     assert!(evidence.matches_scene(&scene));

@@ -6,7 +6,9 @@
 use super::super::cleanup_tests::Event as CleanupEvent;
 use super::*;
 use crate::{
-    GeometryFieldEffects, PostProcessControl, PostProcessRunDisposition, SceneEditLimitUnit,
+    CancellationOrigin, ControlCause, GeometryFieldEffects, PostProcessControl,
+    PostProcessOperation, PostProcessResourceEvidence, PostProcessRunDisposition,
+    PostProcessRunError, SceneEditLimitUnit,
 };
 use baozi_operation::{
     CancellationSignal, CounterClass, DimensionPolicy, LedgerCause,
@@ -218,7 +220,7 @@ pub(in crate::prepare) fn returned_leaf(
 pub(in crate::prepare) fn lookup_returned<T>(
     work: (u64, u64),
     values: &[PrimitiveRef<'_>],
-    result: &Result<Result<T, baozi_core::SceneLookupError>, PreparationCause>,
+    result: &Result<Result<T, baozi_core::SceneLookupError>, PostProcessCause>,
 ) {
     returned_leaf(work, values, result.is_ok());
     let Ok(Err(cause)) = result else { return };
@@ -415,23 +417,29 @@ fn source_snapshot(scene: &ValidatedScene) -> Vec<SourcePrimitive> {
 
 fn owned_unattached_failure(
     scene: ValidatedScene,
-    error: crate::PostProcessRunError,
+    error: PostProcessRunError,
     import: baozi_import::ImportEvidence,
     original: &[SourcePrimitive],
-) -> crate::PreparationFailure {
-    assert_eq!(scene.generation(), original[0].target.generation());
+) -> (PostProcessCause, PostProcessResourceEvidence) {
+    let generation = original[0].target.generation();
+    assert_eq!(scene.generation(), generation);
     assert!(import.matches_scene(&scene));
     assert_eq!(source_snapshot(&scene), original);
     drop(scene);
     drop(import);
-    let crate::PostProcessRunError::Preparation { failure } = error else {
+    let PostProcessRunError::Rejected {
+        operation:
+            PostProcessOperation::PrepareTriangles {
+                input_generation, ..
+            },
+        cause,
+        resources,
+    } = error
+    else {
         panic!("selection rejection retains its typed preparation error");
     };
-    assert!(
-        failure.resources().is_some(),
-        "owned original operation facts"
-    );
-    failure
+    assert_eq!(input_generation, generation);
+    (cause, resources)
 }
 
 #[test]
@@ -469,11 +477,16 @@ fn actual_discovery_selection_denies_each_leaf_before_its_closure() {
             trace.rejected.as_ref().unwrap().work,
             (before.0 + 1, before.1)
         );
-        let failure = owned_unattached_failure(scene, error, import, &original);
-        assert!(matches!(failure.cause(), PreparationCause::Limit {
-            resource: "preparation work", unit: SceneEditLimitUnit::WorkActions, actual, maximum,
-        } if (*actual, *maximum) == (before.0 + 1, before.1)));
-        let resources = failure.resources().unwrap();
+        let (cause, resources) = owned_unattached_failure(scene, error, import, &original);
+        assert!(matches!(
+            cause,
+            PostProcessCause::Limit {
+                resource: "preparation work",
+                unit: SceneEditLimitUnit::WorkActions,
+                actual,
+                maximum,
+            } if (actual, maximum) == (before.0 + 1, before.1)
+        ));
         assert_eq!(resources.attempted_work_actions(), before.0 + 1);
         assert_eq!(resources.consumed_work_actions(), before.1);
         let actual =
@@ -511,14 +524,13 @@ fn actual_discovery_lookup_cancellation_preserves_the_completed_reader_prefix() 
         trace.polls, rejected.polls,
         "known-error cleanup does not poll"
     );
-    let failure = owned_unattached_failure(scene, error, import, &original);
+    let (cause, resources) = owned_unattached_failure(scene, error, import, &original);
     assert!(matches!(
-        failure.cause(),
-        PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
-            origin: crate::PostProcessCancellationOrigin::Signal,
+        cause,
+        PostProcessCause::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal,
         })
     ));
-    let resources = failure.resources().unwrap();
     assert_eq!(resources.attempted_work_actions(), interval as u64);
     assert_eq!(resources.consumed_work_actions(), interval as u64);
 }
@@ -569,9 +581,8 @@ fn initial_lookup_error_completes_before_duplicate_semantics_storage_and_cleanup
             .iter()
             .any(|event| matches!(event, Event::Binding(_) | Event::BeforeAdoption))
     );
-    let failure = owned_unattached_failure(scene, error, import, &original);
-    assert!(matches!(failure.cause(), PreparationCause::Target(cause) if *cause == expected));
-    let resources = failure.resources().unwrap();
+    let (cause, resources) = owned_unattached_failure(scene, error, import, &original);
+    assert!(matches!(cause, PostProcessCause::Target(actual) if actual == expected));
     assert_eq!(
         (
             resources.attempted_work_actions(),
@@ -624,23 +635,15 @@ fn unordered_backing_stays_identical_through_adoption_and_failure_release() {
             event,
             Event::Cleanup(CleanupEvent::ScratchDropped { .. } | CleanupEvent::BuildStarted)
         )));
-        let failure = owned_unattached_failure(scene, error, import, &original);
-        let source = match (fault, failure.cause()) {
-            (Fault::DenyAdoption, PreparationCause::Runtime(source)) => source,
-            (
-                Fault::DenyNumericStorage,
-                PreparationCause::Normal(crate::NormalCause::Runtime { source }),
-            ) => source,
-            _ => panic!("original stage retains its capacity admission failure: {failure:?}"),
-        };
-        let StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+        let (cause, resources) = owned_unattached_failure(scene, error, import, &original);
+        let PostProcessCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
             dimension,
             class,
             value,
             limit,
-        }) = source
+        })) = &cause
         else {
-            panic!("original capacity admission failure: {failure:?}")
+            panic!("original capacity admission failure: {cause:?}")
         };
         assert_eq!(*dimension, crate::PostProcessDimension::ScratchBytes);
         assert_eq!(*class, CounterClass::Live);
@@ -656,7 +659,6 @@ fn unordered_backing_stays_identical_through_adoption_and_failure_release() {
             }
             _ => unreachable!(),
         }
-        let resources = failure.resources().unwrap();
         assert_eq!(resources.peak_staging_bytes(), actual);
         assert_eq!(
             resources.attempted_work_actions(),

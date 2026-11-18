@@ -4,9 +4,9 @@
 )]
 
 use super::*;
-use crate::PostProcessDimension;
 use crate::operation::runtime::{ActiveRuntime, ScratchVec};
 use crate::operation::{PostProcessProgressPhase, PostProcessProgressUnit};
+use crate::{CancellationOrigin, ControlCause, PostProcessDimension};
 use baozi_core::__scene_integration::integration::SceneVectorValues;
 use baozi_core::{AttributeData, AttributeDomain};
 use baozi_operation::{
@@ -566,19 +566,20 @@ fn changed_selection_drops_real_scratch_before_rejected_build_publication() {
     assert!(import.matches_scene(&scene));
     drop(scene);
     drop(import);
-    let PostProcessRunError::Preparation { failure } = error else {
+    let PostProcessRunError::Rejected {
+        operation: PostProcessOperation::PrepareTriangles { .. },
+        cause,
+        ..
+    } = error
+    else {
         panic!("typed preparation failure")
     };
     assert!(matches!(
-        failure.cause(),
-        PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
-            origin: crate::PostProcessCancellationOrigin::Signal,
+        cause,
+        PostProcessCause::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal,
         })
     ));
-    assert!(
-        failure.resources().is_some(),
-        "the direct completion retains its terminal facts"
-    );
 }
 
 #[test]
@@ -619,33 +620,33 @@ fn final_publication_cancellation_retains_original_error_after_scratch_and_sourc
     assert!(import.matches_scene(&scene));
     drop(scene);
     drop(import);
-    let PostProcessRunError::Preparation { failure } = error else {
+    let PostProcessRunError::Rejected {
+        operation: PostProcessOperation::PrepareTriangles { .. },
+        cause,
+        resources,
+    } = &error
+    else {
         panic!("the direct final control rejection must keep its typed cause: {error:?}")
     };
-    let original = std::error::Error::source(&failure)
+    let original = std::error::Error::source(&error)
         .unwrap()
-        .downcast_ref::<PreparationCause>()
+        .downcast_ref::<PostProcessCause>()
         .unwrap();
-    assert!(std::ptr::eq(failure.cause(), original));
-    assert!(matches!(
-        original,
-        PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
-            origin: crate::PostProcessCancellationOrigin::Observer,
-        })
-    ));
+    assert!(std::ptr::eq(cause, original));
+    let PostProcessCause::Control(cause) = original else {
+        panic!("the original final control cause: {original:?}")
+    };
     let control = std::error::Error::source(original)
         .unwrap()
-        .downcast_ref::<crate::PostProcessControlCause>()
+        .downcast_ref::<ControlCause>()
         .unwrap();
-    assert!(matches!(
+    assert!(std::ptr::eq(cause, control));
+    assert_eq!(
         control,
-        crate::PostProcessControlCause::Cancelled {
-            origin: crate::PostProcessCancellationOrigin::Observer,
+        &ControlCause::Cancelled {
+            origin: CancellationOrigin::Observer,
         }
-    ));
-    let resources = failure
-        .resources()
-        .expect("the original direct terminal facts");
+    );
     let prefix = trace.preparation_prefix();
     assert_eq!(prefix, (2, 2));
     assert!(resources.attempted_work_actions() > prefix.0);
@@ -705,18 +706,27 @@ fn unattached_failure_after_source_drop(
     import: baozi_import::ImportEvidence,
     original: &[PrimitiveSnapshot],
     expect_staging: bool,
-) -> PreparationFailure {
-    assert_eq!(scene.generation(), original[0].target.generation());
+) -> (PostProcessCause, PostProcessResourceEvidence) {
+    let generation = original[0].target.generation();
+    assert_eq!(scene.generation(), generation);
     assert!(import.matches_scene(&scene));
     assert_eq!(primitive_snapshots(&scene), original);
     drop(scene);
     drop(import);
-    let PostProcessRunError::Preparation { failure } = error else {
+    let PostProcessRunError::Rejected {
+        operation:
+            PostProcessOperation::PrepareTriangles {
+                input_generation, ..
+            },
+        cause,
+        resources,
+    } = error
+    else {
         panic!("typed preparation failure");
     };
-    let resources = failure.resources().expect("the original unattached ledger");
+    assert_eq!(input_generation, generation);
     assert_eq!(resources.peak_staging_bytes() > 0, expect_staging);
-    failure
+    (cause, resources)
 }
 
 impl Trace {
@@ -804,15 +814,16 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
         assert!(trace.at(Event::BeforePreparedOutput) < trace.dropped(name));
         assert!(trace.dropped(name) < trace.dropped("selected"));
     }
-    let failure = unattached_failure_after_source_drop(scene, failure, import, &original, true);
-    let PreparationCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+    let (cause, resources) =
+        unattached_failure_after_source_drop(scene, failure, import, &original, true);
+    let PostProcessCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
         dimension,
         class,
         value,
         limit,
-    })) = failure.cause()
+    })) = &cause
     else {
-        panic!("the real output storage admission must fail: {failure:?}");
+        panic!("the real output storage admission must fail: {cause:?}");
     };
     assert_eq!(*dimension, PostProcessDimension::ScratchBytes);
     assert_eq!(*class, CounterClass::Live);
@@ -820,7 +831,6 @@ fn first_lowered_payload_drops_when_actual_delayed_output_storage_is_denied() {
     assert_eq!(*value, *limit + trace.output_reservation_bytes);
     let before = trace.work_before.unwrap();
     assert_eq!(trace.work_after_tightening, Some(before));
-    let resources = failure.resources().unwrap();
     let prefix = trace.preparation_prefix();
     assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0);
     assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1);
@@ -857,22 +867,22 @@ fn denied_second_backfill_append_drops_real_initialized_prefix_and_pending_lower
         event,
         Event::PreparedPrefixReady(2..) | Event::PreparationReturned(_)
     )));
-    let failure = unattached_failure_after_source_drop(scene, failure, import, &original, true);
-    let PreparationCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
+    let (cause, resources) =
+        unattached_failure_after_source_drop(scene, failure, import, &original, true);
+    let PostProcessCause::Runtime(StoreRuntimeError::Ledger(LedgerCause::LimitExceeded {
         dimension,
         class,
         value,
         limit,
-    })) = failure.cause()
+    })) = &cause
     else {
-        panic!("the second backfill append admission must fail: {failure:?}");
+        panic!("the second backfill append admission must fail: {cause:?}");
     };
     let before = trace.work_before.unwrap();
     assert_eq!(trace.work_after_tightening, Some(before));
     assert_eq!(*dimension, PostProcessDimension::Work);
     assert_eq!(*class, CounterClass::Consumed);
     assert_eq!((*value, *limit), (before.1 + 2, before.1 + 1));
-    let resources = failure.resources().unwrap();
     let prefix = trace.preparation_prefix();
     assert_eq!(resources.attempted_work_actions(), prefix.0 + before.0 + 2);
     assert_eq!(resources.consumed_work_actions(), prefix.1 + before.1 + 1);
@@ -949,11 +959,12 @@ fn successful_preparation_exit_cancels_both_real_results_before_attachment() {
         } else {
             trace.assert_unchanged_selection_dropped(count);
         }
-        let failure = unattached_failure_after_source_drop(scene, failure, import, &original, true);
+        let (cause, _) =
+            unattached_failure_after_source_drop(scene, failure, import, &original, true);
         assert!(matches!(
-            failure.cause(),
-            PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
-                origin: crate::PostProcessCancellationOrigin::Signal,
+            cause,
+            PostProcessCause::Control(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
             })
         ));
     }
@@ -1018,15 +1029,19 @@ fn unattached_final_observer_cancels_after_selection_cleanup_and_keeps_owned_fin
                 .count(),
             1
         );
-        let failure = unattached_failure_after_source_drop(
+        let (cause, resources) = unattached_failure_after_source_drop(
             scene,
             failure,
             import,
             &original,
             selection_len > 1,
         );
-        assert!(matches!(failure.cause(), PreparationCause::FinalControl));
-        let resources = failure.resources().unwrap();
+        assert!(matches!(
+            cause,
+            PostProcessCause::Control(ControlCause::Cancelled {
+                origin: CancellationOrigin::Observer,
+            })
+        ));
         if selection_len == 0 {
             assert_eq!(resources.consumed_work_actions(), 0);
         } else {

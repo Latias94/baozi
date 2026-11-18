@@ -14,9 +14,9 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, GeometryFieldEffects, NormalCause, NormalOptions, PostProcessControl,
-    PostProcessOperation, PostProcessRunError, TangentOptions, TangentPolicy, generate_normals,
-    generate_tangents,
+    ExistingNormals, GeometryFieldEffects, NormalMode, NormalOptions, PostProcessCause,
+    PostProcessControl, PostProcessOperation, PostProcessRunError, TangentIssue, TangentOptions,
+    TangentPolicy, generate_normals, generate_tangents,
 };
 
 #[derive(Clone, Copy)]
@@ -205,6 +205,59 @@ impl Format for DomainImporter {
 }
 
 #[test]
+fn tangent_stage_rejection_retains_the_requested_normal_operation() {
+    let (mut scene, import) = common::import_obj(
+        b"v 0 0 0\nv 1 0 0\nv 0 1 0\n\
+          vt 0 0\nvt 0 0\nvt 0 0\nf 1/1 2/2 3/3\n",
+    )
+    .into_parts();
+    let target = scene
+        .meshes()
+        .next()
+        .unwrap()
+        .primitives()
+        .next()
+        .unwrap()
+        .id();
+    let options = NormalOptions {
+        mode: NormalMode::Flat,
+        ..Default::default()
+    };
+    let failure = generate_normals(
+        &mut scene,
+        target,
+        options,
+        TangentPolicy::Generate(TangentOptions::new(
+            AttributeDomain::Corner,
+            0,
+            AttributeDomain::Corner,
+        )),
+        PostProcessControl::default(),
+    )
+    .expect_err("degenerate UVs must reject the combined edit");
+    let PostProcessRunError::Rejected {
+        operation,
+        cause: PostProcessCause::Tangent(TangentIssue::DegenerateUv { face: 0 }),
+        ..
+    } = &failure
+    else {
+        panic!("expected a tangent-stage rejection: {failure:?}");
+    };
+    assert_eq!(
+        *operation,
+        PostProcessOperation::GenerateNormals { target, options }
+    );
+    assert!(import.matches_scene(&scene));
+    let primitive = scene.primitive(target).unwrap();
+    assert!(primitive.normals(AttributeDomain::Corner).is_none());
+    assert!(
+        primitive
+            .attribute(AttributeSemanticRef::Tangent, AttributeDomain::Corner)
+            .is_none()
+    );
+}
+
+#[test]
 fn valid_multiple_attribute_domains_fail_with_a_capability_error_before_replacement() {
     for fields in [MultipleFields::Normals, MultipleFields::Tangents] {
         let mut registry = RegistryBuilder::new();
@@ -239,28 +292,39 @@ fn valid_multiple_attribute_domains_fail_with_a_capability_error_before_replacem
                 .count(),
             2
         );
+        let options = NormalOptions {
+            existing: ExistingNormals::Replace,
+            ..NormalOptions::default()
+        };
         let failure = generate_normals(
             &mut scene,
             target,
-            NormalOptions {
-                existing: ExistingNormals::Replace,
-
-                ..NormalOptions::default()
-            },
-            baozi_postprocess::TangentPolicy::Remove,
+            options,
+            TangentPolicy::Remove,
             PostProcessControl::default(),
         )
         .unwrap_err();
         assert!(evidence.matches_scene(&scene));
         assert_eq!(scene.generation(), target.generation());
-        let PostProcessRunError::Normals { failure } = &failure else {
-            panic!("normal failure");
+        let PostProcessRunError::Rejected {
+            operation, cause, ..
+        } = &failure
+        else {
+            panic!("expected a normal rejection: {failure:?}");
         };
+        assert_eq!(
+            *operation,
+            PostProcessOperation::GenerateNormals { target, options }
+        );
         assert!(matches!(
-            (fields, failure.cause()),
-            (MultipleFields::Normals, NormalCause::MultipleNormalFields)
-                | (MultipleFields::Tangents, NormalCause::MultipleTangentFields)
+            (fields, cause),
+            (
+                MultipleFields::Normals,
+                PostProcessCause::MultipleNormalFields
+            ) | (
+                MultipleFields::Tangents,
+                PostProcessCause::MultipleTangentFields
+            )
         ));
-        assert!(failure.resources().is_some());
     }
 }

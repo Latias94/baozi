@@ -2,7 +2,7 @@
 
 pub(crate) mod input;
 
-use crate::{PostProcessControl, PostProcessReport, PostProcessRunError};
+use crate::{PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessRunError};
 use baozi_core::{PrimitiveId, ValidatedScene};
 
 /// Lowers one polygon, strip, or fan through the shared selected transaction, preserving exact
@@ -21,6 +21,6 @@ pub fn triangulate_primitive(
         crate::prepare::Selection::Explicit(&[target]),
         crate::TrianglePreparationOptions::default(),
         control,
-        crate::prepare::Invocation::Triangulation(target),
+        PostProcessOperation::Triangulate { target },
     )
 }

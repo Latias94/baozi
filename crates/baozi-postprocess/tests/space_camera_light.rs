@@ -29,8 +29,8 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    PostProcessControl, PostProcessResourceEvidence, PostProcessRunDisposition,
-    PostProcessRunError, SpaceConversionCause, SpaceConversionIssue, SpaceConversionOptions,
+    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessResourceEvidence,
+    PostProcessRunDisposition, PostProcessRunError, SpaceConversionIssue, SpaceConversionOptions,
     convert_scene_space,
 };
 
@@ -789,15 +789,15 @@ fn unrepresentable_planes_extents_and_ranges_return_typed_errors_and_the_origina
         assert!(evidence.matches_scene(&input), "{fixture:?}");
         assert_source(&input, fixture);
         assert_eq!(positions(&input).as_ptr(), position_ptr);
-        let PostProcessRunError::SpaceConversion { failure } = &failure else {
-            panic!("typed space-conversion failure expected: {fixture:?}");
+        let PostProcessRunError::Rejected {
+            operation: PostProcessOperation::ConvertSpace { .. },
+            cause: PostProcessCause::Space(issue),
+            ..
+        } = &failure
+        else {
+            panic!("typed space-conversion rejection expected for {fixture:?}: {failure:?}");
         };
-        assert!(
-            matches!(failure.cause(), SpaceConversionCause::Issue { issue } if *issue == expected),
-            "{fixture:?}: {:?}",
-            failure.cause()
-        );
-        assert!(failure.resources().is_some());
+        assert_eq!(*issue, expected, "{fixture:?}");
     }
 }
 

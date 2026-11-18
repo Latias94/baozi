@@ -6,6 +6,10 @@ use std::sync::{
 use super::*;
 
 use crate::test_fixtures as common;
+use crate::{
+    CancellationOrigin, ControlCause, PostProcessCause, PostProcessDimension,
+    PostProcessInvocationCause, StoreRuntimeError,
+};
 
 #[derive(Clone)]
 struct CancelAtPoll {
@@ -52,39 +56,33 @@ fn cancellation_during_work_and_publication_returns_an_usable_original_scene() {
                 scene.primitive(target).unwrap().topology(),
                 baozi_core::TopologyKind::Polygons
             );
-            let PostProcessRunError::Triangulation { failure } = &failure else {
-                if let PostProcessRunError::Invocation { failure } = &failure {
+            assert_eq!(
+                failure.operation(),
+                PostProcessOperation::Triangulate { target }
+            );
+            let expected = ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            };
+            match &failure {
+                PostProcessRunError::Rejected {
+                    cause: PostProcessCause::Control(cause),
+                    ..
+                } => assert_eq!(cause, &expected, "poll {stop}"),
+                PostProcessRunError::Invocation { failure, .. } => {
                     assert!(
                         matches!(
                             failure.cause(),
-                            crate::PostProcessInvocationCause::Runtime(
-                                baozi_operation::StoreRuntimeError::Control(_)
-                            )
+                            PostProcessInvocationCause::Runtime(StoreRuntimeError::Control(cause))
+                                if cause == &expected
                         ),
                         "{failure:?}"
                     );
-                    assert!(matches!(
-                        failure.control_cause(),
-                        Some(baozi_operation::ControlCause::Cancelled { .. })
-                    ));
-                    assert!(
-                        std::error::Error::source(failure.cause())
-                            .unwrap()
-                            .downcast_ref::<baozi_operation::StoreRuntimeError<crate::PostProcessDimension>>()
-                            .is_some()
-                    );
-                    return polls.load(Ordering::Relaxed);
+                    assert_eq!(failure.control_cause(), Some(&expected));
+                    let source = std::error::Error::source(failure.cause()).unwrap();
+                    assert!(source.is::<StoreRuntimeError<PostProcessDimension>>());
                 }
-                panic!("a started operation must retain its triangulation cause");
-            };
-            assert!(
-                matches!(
-                    failure.cause(),
-                    TriangulationCause::Control { .. } | TriangulationCause::FinalControl
-                ),
-                "{failure:?}"
-            );
-            assert!(failure.resources().is_some(), "ordinary cancellation must keep evidence");
+                _ => panic!("poll {stop}: {failure:?}"),
+            }
         }
         polls.load(Ordering::Relaxed)
     };

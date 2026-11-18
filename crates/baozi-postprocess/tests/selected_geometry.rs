@@ -20,10 +20,12 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, GeometryFieldEffects, NormalMode, NormalOptions, NormalOrientation,
-    PostProcessBudgets, PostProcessControl, TangentOptions, TangentPolicy,
-    TrianglePreparationOptions, generate_normals, list_vertices, prepare_scene_triangles,
-    prepare_triangles, triangulate_primitive,
+    CancellationOrigin, ControlCause, CounterClass, ExistingNormals, GeometryFieldEffects,
+    LedgerCause, NormalMode, NormalOptions, NormalOrientation, PostProcessBudgets,
+    PostProcessCancellationToken, PostProcessCause, PostProcessControl, PostProcessDimension,
+    PostProcessOperation, PostProcessRunError, SceneEditLimitUnit, StoreRuntimeError,
+    TangentOptions, TangentPolicy, TrianglePreparationOptions, generate_normals, list_vertices,
+    prepare_scene_triangles, prepare_triangles, triangulate_primitive,
 };
 
 const FORMAT: &str = "dev.baozi.test.selected-geometry";
@@ -423,17 +425,24 @@ fn unchanged_preparation_records_each_denied_action_and_releases_selection_stora
             assert_eq!(scene.generation(), generation);
             assert!(evidence.matches_scene(&scene));
             assert_eq!(field_bits(&scene), original);
-            let baozi_postprocess::PostProcessRunError::Preparation { failure: error } = &failure
+            let PostProcessRunError::Rejected {
+                cause, resources, ..
+            } = &failure
             else {
-                panic!("typed discovery failure")
+                panic!("typed discovery rejection expected: {failure:?}");
             };
             assert!(
-                matches!(error.cause(), baozi_postprocess::PreparationCause::Limit {
-                unit: baozi_postprocess::SceneEditLimitUnit::WorkActions,
-                actual, maximum: cap, ..
-            } if *actual == maximum + 1 && *cap == maximum)
+                matches!(
+                    cause,
+                    PostProcessCause::Limit {
+                        unit: SceneEditLimitUnit::WorkActions,
+                        actual,
+                        maximum: cap,
+                        ..
+                    } if *actual == maximum + 1 && *cap == maximum
+                ),
+                "the denied discovery action must retain its numerical cause: {cause:?}"
             );
-            let resources = error.resources().unwrap();
             assert_eq!(resources.attempted_work_actions(), maximum + 1);
             assert_eq!(resources.consumed_work_actions(), maximum);
         }
@@ -486,16 +495,14 @@ fn preparation_error_releases_prework_and_keeps_original_cause_without_retained_
         assert_eq!(scene.generation(), generation);
         assert!(evidence.matches_scene(&scene));
         assert_eq!(field_bits(&scene), original);
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
-            panic!("the original preparation error must survive direct finalization")
+        let PostProcessRunError::Rejected {
+            cause: PostProcessCause::DuplicateTarget,
+            resources,
+            ..
+        } = &failure
+        else {
+            panic!("duplicate rejection must retain its cause and prework evidence: {failure:?}");
         };
-        assert!(matches!(
-            failure.cause(),
-            baozi_postprocess::PreparationCause::DuplicateTarget
-        ));
-        let resources = failure
-            .resources()
-            .expect("real prework facts remain owned");
         assert!(resources.peak_staging_bytes() > 0);
         assert!(resources.consumed_work_actions() > 0);
         assert_eq!(
@@ -537,23 +544,20 @@ fn foreign_and_stale_handles_reject_before_no_effect_duplicate_selection() {
         assert_eq!(scene.generation(), generation);
         assert_eq!(field_bits(&scene), original);
         assert!(evidence.matches_scene(&scene));
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
-            panic!("the lookup failure retains its typed cause")
-        };
-        let baozi_postprocess::PreparationCause::Target(
-            baozi_core::SceneLookupError::GenerationMismatch {
-                expected, actual, ..
-            },
-        ) = failure.cause()
+        let PostProcessRunError::Rejected {
+            cause:
+                PostProcessCause::Target(SceneLookupError::GenerationMismatch {
+                    kind: SceneEntityKind::Primitive,
+                    expected,
+                    actual,
+                }),
+            ..
+        } = &failure
         else {
-            panic!("the handle error must precede duplicate rejection")
+            panic!("the primitive lookup rejection must precede duplicate rejection: {failure:?}");
         };
         assert_eq!(*expected, generation);
         assert_eq!(*actual, invalid.generation());
-        assert!(
-            failure.resources().is_some(),
-            "lookup prework retains evidence"
-        );
     }
 }
 
@@ -587,6 +591,7 @@ fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topolog
         TopologyKind::LineList
     );
     let original = field_bits(&scene);
+    let options = TrianglePreparationOptions::default();
     for (requested, expected_invalid) in [
         (
             vec![target, foreign, target, stale],
@@ -604,7 +609,7 @@ fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topolog
         let rejection = prepare_triangles(
             &mut scene,
             &requested,
-            TrianglePreparationOptions::default(),
+            options,
             PostProcessControl::default(),
         )
         .expect_err("lookup, duplicate, and topology failures retain their priority");
@@ -612,36 +617,40 @@ fn caller_order_lookup_failures_precede_valid_duplicates_and_unsupported_topolog
         assert_eq!(targets(&scene), original_targets);
         assert_eq!(field_bits(&scene), original);
         assert!(evidence.matches_scene(&scene));
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &rejection else {
-            panic!("selection rejection retains its typed preparation cause")
+        assert_eq!(
+            rejection.operation(),
+            PostProcessOperation::PrepareTriangles {
+                input_generation: generation,
+                options,
+            }
+        );
+        let PostProcessRunError::Rejected {
+            cause, resources, ..
+        } = &rejection
+        else {
+            panic!("selection must retain its rejection and prework evidence: {rejection:?}");
         };
         if let Some(expected_invalid) = expected_invalid {
-            let baozi_postprocess::PreparationCause::Target(
-                baozi_core::SceneLookupError::GenerationMismatch {
-                    expected, actual, ..
-                },
-            ) = failure.cause()
+            let PostProcessCause::Target(SceneLookupError::GenerationMismatch {
+                kind: SceneEntityKind::Primitive,
+                expected,
+                actual,
+            }) = cause
             else {
                 panic!(
-                    "the first caller-ordered lookup failure precedes duplicate and topology checks"
+                    "the first caller-ordered lookup failure precedes duplicate and topology checks: {cause:?}"
                 )
             };
             assert_eq!(*expected, generation);
             assert_eq!(*actual, expected_invalid);
         } else if requested.len() == 2 {
-            assert!(matches!(
-                failure.cause(),
-                baozi_postprocess::PreparationCause::DuplicateTarget
-            ));
+            assert!(matches!(cause, PostProcessCause::DuplicateTarget));
         } else {
             assert!(matches!(
-                failure.cause(),
-                baozi_postprocess::PreparationCause::UnsupportedTopology(TopologyKind::LineList)
+                cause,
+                PostProcessCause::UnsupportedTopology(TopologyKind::LineList)
             ));
         }
-        let resources = failure
-            .resources()
-            .expect("selection prework retains real facts");
         assert!(resources.consumed_work_actions() > 0);
         assert_eq!(
             resources.attempted_work_actions(),
@@ -710,17 +719,15 @@ fn zero_face_selection_still_requires_supported_topology_and_lowering_policy() {
             assert_eq!(scene.generation(), generation);
             assert_eq!(field_bits(&scene), original);
             assert!(evidence.matches_scene(&scene));
-            let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
-                panic!("the topology rejection retains its typed cause")
-            };
-            assert!(matches!(
-                failure.cause(),
-                baozi_postprocess::PreparationCause::UnsupportedTopology(actual)
-                    if *actual == topology
-            ));
             assert!(
-                failure.resources().is_some(),
-                "topology prework retains evidence"
+                matches!(
+                    &failure,
+                    PostProcessRunError::Rejected {
+                        cause: PostProcessCause::UnsupportedTopology(actual),
+                        ..
+                    } if *actual == topology
+                ),
+                "the rejection must retain the actual topology and prework evidence: {failure:?}"
             );
         }
     }
@@ -1096,7 +1103,7 @@ fn scene_selection_empty_and_non_surfaces_preserve_authored_fields_without_stora
         assert_eq!(resources.attempted_work_actions(), 0);
         assert_eq!(resources.consumed_work_actions(), 0);
         assert_eq!(resources.peak_staging_bytes(), 0);
-        let token = baozi_postprocess::PostProcessCancellationToken::new();
+        let token = PostProcessCancellationToken::new();
         token.cancel();
         let error = prepare_scene_triangles(
             &mut scene,
@@ -1105,14 +1112,18 @@ fn scene_selection_empty_and_non_surfaces_preserve_authored_fields_without_stora
         )
         .unwrap_err();
         assert_eq!(scene.generation(), generation);
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = error else {
-            panic!("empty and non-surface Scenes still observe immediate cancellation")
+        let PostProcessRunError::Rejected {
+            cause:
+                PostProcessCause::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal,
+                }),
+            resources,
+            ..
+        } = &error
+        else {
+            panic!("empty and non-surface Scenes must observe signal cancellation: {error:?}");
         };
-        assert!(matches!(
-            failure.cause(),
-            baozi_postprocess::PreparationCause::Control(_)
-        ));
-        assert_eq!(failure.resources().unwrap().attempted_work_actions(), 0);
+        assert_eq!(resources.attempted_work_actions(), 0);
     }
 }
 
@@ -1171,7 +1182,7 @@ fn scene_selection_preserved_lists_and_non_surfaces_need_no_work_or_storage() {
         assert_eq!(resources.consumed_work_actions(), 0);
         assert_eq!(resources.peak_staging_bytes(), 0);
 
-        let token = baozi_postprocess::PostProcessCancellationToken::new();
+        let token = PostProcessCancellationToken::new();
         token.cancel();
         let error = prepare_scene_triangles(
             &mut scene,
@@ -1183,18 +1194,17 @@ fn scene_selection_preserved_lists_and_non_surfaces_need_no_work_or_storage() {
         assert!(evidence.matches_scene(&scene));
         assert_eq!(targets(&scene), original_ids);
         assert_eq!(field_bits(&scene), original);
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = error else {
-            panic!("the summary fast path retains the typed control rejection")
+        let PostProcessRunError::Rejected {
+            cause:
+                PostProcessCause::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal,
+                }),
+            resources,
+            ..
+        } = &error
+        else {
+            panic!("the summary fast path must retain its cancellation and evidence: {error:?}");
         };
-        assert!(matches!(
-            failure.cause(),
-            baozi_postprocess::PreparationCause::Control(
-                baozi_postprocess::PostProcessControlCause::Cancelled {
-                    origin: baozi_postprocess::PostProcessCancellationOrigin::Signal,
-                }
-            )
-        ));
-        let resources = failure.resources().unwrap();
         assert_eq!(resources.attempted_work_actions(), 0);
         assert_eq!(resources.consumed_work_actions(), 0);
         assert_eq!(resources.peak_staging_bytes(), 0);
@@ -1261,23 +1271,25 @@ fn scene_selection_exact_real_work_and_one_short_budgets_keep_atomicity() {
                 assert_eq!(scene.generation(), generation);
                 assert!(evidence.matches_scene(&scene));
                 assert_eq!(field_bits(&scene), original);
-                let baozi_postprocess::PostProcessRunError::Preparation { failure } = error else {
-                    panic!("a denied work action retains its typed preparation failure")
-                };
-                match failure.cause() {
-                    baozi_postprocess::PreparationCause::Runtime(
-                        baozi_postprocess::StoreRuntimeError::Ledger(
-                            baozi_postprocess::LedgerCause::LimitExceeded {
-                                dimension: baozi_postprocess::PostProcessDimension::Work,
-                                class: baozi_postprocess::CounterClass::Attempted,
+                let PostProcessRunError::Rejected {
+                    cause:
+                        PostProcessCause::Runtime(StoreRuntimeError::Ledger(
+                            LedgerCause::LimitExceeded {
+                                dimension: PostProcessDimension::Work,
+                                class: CounterClass::Attempted,
                                 value,
                                 limit,
                             },
-                        ),
-                    ) => assert_eq!(*value, *limit + 1),
-                    _ => panic!("the real denied action retains its numerical cause: {failure:?}"),
-                }
-                let resources = failure.resources().unwrap();
+                        )),
+                    resources,
+                    ..
+                } = &error
+                else {
+                    panic!(
+                        "the denied action must retain its ledger cause and evidence: {error:?}"
+                    );
+                };
+                assert_eq!(*value, *limit + 1);
                 assert_eq!(resources.attempted_work_actions(), maximum + 1);
                 assert_eq!(resources.consumed_work_actions(), maximum);
             }
@@ -1755,12 +1767,9 @@ fn later_target_failure_and_limits_return_exact_original_generation_and_payload(
         assert_eq!(scene.generation(), generation);
         assert_eq!(field_bits(&scene), original);
         assert!(evidence.matches_scene(&scene));
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
-            panic!("a started transaction retains its typed failure")
+        let PostProcessRunError::Rejected { resources, .. } = &failure else {
+            panic!("a started transaction must retain real terminal evidence: {failure:?}");
         };
-        let resources = failure
-            .resources()
-            .expect("post-start rejection publishes real terminal evidence");
         // Attempted includes the denied envelope; no work from it may complete.
         assert!(resources.attempted_work_actions() >= resources.consumed_work_actions());
         assert!(resources.consumed_work_actions() <= options.budgets.max_work_actions);
@@ -1785,7 +1794,7 @@ fn pre_cancelled_selection_preserves_the_original_scene() {
             original_targets.as_slice()
         };
         let original = field_bits(&scene);
-        let token = baozi_postprocess::PostProcessCancellationToken::new();
+        let token = PostProcessCancellationToken::new();
         token.cancel();
         let failure = prepare_triangles(
             &mut scene,
@@ -1798,20 +1807,17 @@ fn pre_cancelled_selection_preserves_the_original_scene() {
         assert_eq!(targets(&scene), original_targets);
         assert_eq!(field_bits(&scene), original);
         assert!(evidence.matches_scene(&scene));
-        let baozi_postprocess::PostProcessRunError::Preparation { failure } = &failure else {
-            panic!("pre-cancellation retains its typed preparation cause")
+        let PostProcessRunError::Rejected {
+            cause:
+                PostProcessCause::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal,
+                }),
+            resources,
+            ..
+        } = &failure
+        else {
+            panic!("pre-cancellation must retain its signal cause and evidence: {failure:?}");
         };
-        assert!(matches!(
-            failure.cause(),
-            baozi_postprocess::PreparationCause::Control(
-                baozi_postprocess::PostProcessControlCause::Cancelled {
-                    origin: baozi_postprocess::PostProcessCancellationOrigin::Signal
-                }
-            )
-        ));
-        let resources = failure
-            .resources()
-            .expect("pre-cancellation retains real terminal evidence");
         assert_eq!(resources.attempted_work_actions(), 0);
         assert_eq!(resources.consumed_work_actions(), 0);
     }

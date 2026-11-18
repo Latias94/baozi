@@ -1,4 +1,5 @@
 use super::*;
+use crate::{CancellationOrigin, ControlCause, PostProcessInvocationCause, StoreRuntimeError};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -111,32 +112,33 @@ fn cancellation_during_later_preparation_validation_and_publication_returns_orig
                     *expected
                 );
             }
-            let PostProcessRunError::Preparation { failure } = &failure else {
-                if let PostProcessRunError::Invocation { failure } = &failure {
-                    assert!(matches!(
-                        failure.control_cause(),
-                        Some(baozi_operation::ControlCause::Cancelled { .. })
-                    ));
+            assert_eq!(
+                failure.operation(),
+                PostProcessOperation::PrepareTriangles {
+                    input_generation: generation,
+                    options,
+                }
+            );
+            let expected = ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            };
+            match &failure {
+                PostProcessRunError::Rejected {
+                    cause: PostProcessCause::Control(cause),
+                    ..
+                } => assert_eq!(cause, &expected, "poll {at}"),
+                PostProcessRunError::Invocation { failure, .. } => {
                     assert!(matches!(
                         failure.cause(),
-                        crate::PostProcessInvocationCause::Runtime(
-                            baozi_operation::StoreRuntimeError::Control(_)
-                        )
+                        PostProcessInvocationCause::Runtime(StoreRuntimeError::Control(cause))
+                            if cause == &expected
                     ));
-                    assert!(
-                        std::error::Error::source(failure.cause())
-                            .unwrap()
-                            .downcast_ref::<baozi_operation::StoreRuntimeError<crate::PostProcessDimension>>()
-                            .is_some()
-                    );
-                    continue;
+                    assert_eq!(failure.control_cause(), Some(&expected));
+                    let source = std::error::Error::source(failure.cause()).unwrap();
+                    assert!(source.is::<StoreRuntimeError<PostProcessDimension>>());
                 }
-                panic!("preparation failure")
-            };
-            assert!(
-                failure.resources().is_some(),
-                "ordinary cancellation retains terminal facts"
-            );
+                _ => panic!("poll {at}: {failure:?}"),
+            }
         }
     }
 }
@@ -167,16 +169,20 @@ fn read_only_selection_cancellation_stops_at_the_bounded_work_frontier() {
     .unwrap_err();
     assert_eq!(scene.generation(), generation);
     assert!(import.matches_scene(&scene));
-    let PostProcessRunError::Preparation { failure } = &failure else {
+    let PostProcessRunError::Rejected {
+        operation: PostProcessOperation::PrepareTriangles { .. },
+        cause,
+        resources,
+    } = failure
+    else {
         panic!("typed read-only control failure")
     };
     assert!(matches!(
-        failure.cause(),
-        PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
-            origin: crate::PostProcessCancellationOrigin::Signal,
+        cause,
+        PostProcessCause::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal,
         })
     ));
-    let resources = failure.resources().unwrap();
     assert_eq!(resources.attempted_work_actions(), interval as u64);
     assert_eq!(resources.consumed_work_actions(), interval as u64);
     assert_eq!(resources.peak_staging_bytes(), 0);
@@ -217,16 +223,20 @@ fn scene_non_surface_prefix_cancellation_stops_at_the_bounded_work_frontier() {
             .collect::<Vec<_>>(),
         targets
     );
-    let PostProcessRunError::Preparation { failure } = error else {
+    let PostProcessRunError::Rejected {
+        operation: PostProcessOperation::PrepareTriangles { .. },
+        cause,
+        resources,
+    } = error
+    else {
         panic!("retained primitives must remain inside bounded read-only control")
     };
     assert!(matches!(
-        failure.cause(),
-        PreparationCause::Control(crate::PostProcessControlCause::Cancelled {
-            origin: crate::PostProcessCancellationOrigin::Signal,
+        cause,
+        PostProcessCause::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal,
         })
     ));
-    let resources = failure.resources().unwrap();
     assert_eq!(resources.attempted_work_actions(), interval as u64);
     assert_eq!(resources.consumed_work_actions(), interval as u64);
     assert_eq!(resources.peak_staging_bytes(), 0);
@@ -272,11 +282,20 @@ fn unchanged_scene_final_progress_cancellation_keeps_original_generation() {
     assert_eq!(observed.load(Ordering::Relaxed), 1);
     assert_eq!(scene.generation(), generation);
     assert!(import.matches_scene(&scene));
-    let PostProcessRunError::Preparation { failure } = error else {
+    let PostProcessRunError::Rejected {
+        operation: PostProcessOperation::PrepareTriangles { .. },
+        cause,
+        resources,
+    } = error
+    else {
         panic!("the unchanged entry retains its final-control rejection")
     };
-    assert!(matches!(failure.cause(), PreparationCause::FinalControl));
-    let resources = failure.resources().unwrap();
+    assert!(matches!(
+        cause,
+        PostProcessCause::Control(ControlCause::Cancelled {
+            origin: CancellationOrigin::Observer,
+        })
+    ));
     assert_eq!(resources.attempted_work_actions(), 0);
     assert_eq!(resources.consumed_work_actions(), 0);
     assert_eq!(resources.peak_staging_bytes(), 0);
@@ -311,14 +330,20 @@ fn preserved_surface_summary_keeps_initial_and_final_control() {
             assert_eq!(report.resources().consumed_work_actions(), 0);
             assert_eq!(report.resources().peak_staging_bytes(), 0);
         } else {
-            let PostProcessRunError::Preparation { failure } = result.unwrap_err() else {
+            let PostProcessRunError::Rejected {
+                operation: PostProcessOperation::PrepareTriangles { .. },
+                cause,
+                resources,
+            } = result.unwrap_err()
+            else {
                 panic!("read-only control preserves the original preparation cause")
             };
             assert!(matches!(
-                failure.cause(),
-                PreparationCause::Control(_) | PreparationCause::FinalControl
+                cause,
+                PostProcessCause::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal,
+                })
             ));
-            let resources = failure.resources().unwrap();
             assert_eq!(resources.attempted_work_actions(), 0);
             assert_eq!(resources.consumed_work_actions(), 0);
         }

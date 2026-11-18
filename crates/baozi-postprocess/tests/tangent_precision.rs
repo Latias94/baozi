@@ -12,8 +12,9 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    GeometryNumericIssue, PostProcessControl, PostProcessRunDisposition, PostProcessRunError,
-    TangentCause, TangentIssue, TangentOptions, generate_tangents,
+    GeometryNumericIssue, PostProcessCause, PostProcessControl, PostProcessOperation,
+    PostProcessRunDisposition, PostProcessRunError, TangentIssue, TangentOptions,
+    generate_tangents,
 };
 
 const FORMAT: &str = "dev.baozi.test.tangent-precision";
@@ -358,17 +359,25 @@ fn common_primitive_scale_includes_the_used_sparse_default() {
         .unwrap()
         .id();
     let generation = scene.generation();
-    let failure = generate_tangents(
-        &mut scene,
-        target,
-        TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Corner),
-        PostProcessControl::default(),
-    )
-    .unwrap_err();
+    let options = TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Corner);
+    let failure =
+        generate_tangents(&mut scene, target, options, PostProcessControl::default()).unwrap_err();
     assert_eq!(scene.generation(), generation);
-    assert!(matches!(&failure, PostProcessRunError::Tangents { failure }
-    if matches!(failure.cause(), TangentCause::Issue { issue: TangentIssue::Scaling {
-        semantic: baozi_core::AttributeSemanticKind::Position,
-        element: Some(1), issue: GeometryNumericIssue::ScalingUnderflow,
-    }})));
+    let PostProcessRunError::Rejected {
+        operation,
+        cause:
+            PostProcessCause::Tangent(TangentIssue::Scaling {
+                semantic: baozi_core::AttributeSemanticKind::Position,
+                element: Some(1),
+                issue: GeometryNumericIssue::ScalingUnderflow,
+            }),
+        ..
+    } = &failure
+    else {
+        panic!("expected position scaling underflow: {failure:?}");
+    };
+    assert_eq!(
+        *operation,
+        PostProcessOperation::GenerateTangents { target, options }
+    );
 }

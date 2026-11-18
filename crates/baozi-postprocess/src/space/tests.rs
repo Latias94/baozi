@@ -5,6 +5,10 @@ use std::sync::{
 
 use super::*;
 use crate::test_fixtures as common;
+use crate::{
+    CancellationOrigin, ControlCause, PostProcessCause, PostProcessDimension,
+    PostProcessInvocationCause, StoreRuntimeError,
+};
 
 #[derive(Clone)]
 struct CancelAtPoll {
@@ -42,9 +46,10 @@ fn conversion_cancellation_during_planning_validation_and_publication_releases_a
             polls: polls.clone(),
             stop,
         };
+        let conversion_options = options();
         let result = convert_scene_space(
             &mut scene,
-            options(),
+            conversion_options,
             PostProcessControl::default().with_cancellation_signal(signal),
         );
         if stop == usize::MAX {
@@ -54,42 +59,36 @@ fn conversion_cancellation_during_planning_validation_and_publication_releases_a
             assert_eq!(scene.generation(), generation);
             assert!(evidence.matches_scene(&scene));
             assert_eq!(scene.space().unit_scale_to_meters, None);
-            let PostProcessRunError::SpaceConversion { failure } = &error else {
-                if let PostProcessRunError::Invocation { failure } = &error {
+            assert_eq!(
+                error.operation(),
+                PostProcessOperation::ConvertSpace {
+                    input_generation: generation,
+                    options: conversion_options,
+                }
+            );
+            let expected = ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            };
+            match &error {
+                PostProcessRunError::Rejected {
+                    cause: PostProcessCause::Control(cause),
+                    ..
+                } => assert_eq!(cause, &expected, "poll {stop}"),
+                PostProcessRunError::Invocation { failure, .. } => {
                     assert!(
                         matches!(
                             failure.cause(),
-                            crate::PostProcessInvocationCause::Runtime(
-                                baozi_operation::StoreRuntimeError::Control(_)
-                            )
+                            PostProcessInvocationCause::Runtime(StoreRuntimeError::Control(cause))
+                                if cause == &expected
                         ),
                         "{failure:?}"
                     );
-                    assert!(matches!(
-                        failure.control_cause(),
-                        Some(baozi_operation::ControlCause::Cancelled { .. })
-                    ));
-                    assert!(
-                        std::error::Error::source(failure.cause())
-                            .unwrap()
-                            .downcast_ref::<baozi_operation::StoreRuntimeError<crate::PostProcessDimension>>()
-                            .is_some()
-                    );
-                    return polls.load(Ordering::Relaxed);
+                    assert_eq!(failure.control_cause(), Some(&expected));
+                    let source = std::error::Error::source(failure.cause()).unwrap();
+                    assert!(source.is::<StoreRuntimeError<PostProcessDimension>>());
                 }
-                panic!("space conversion failure");
-            };
-            assert!(
-                matches!(
-                    failure.cause(),
-                    SpaceConversionCause::Control { .. } | SpaceConversionCause::FinalControl
-                ),
-                "{failure:?}"
-            );
-            assert!(
-                failure.resources().is_some(),
-                "ordinary cancellation retains terminal evidence"
-            );
+                _ => panic!("poll {stop}: {error:?}"),
+            }
         }
         polls.load(Ordering::Relaxed)
     };

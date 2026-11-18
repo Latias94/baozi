@@ -31,6 +31,34 @@ pub enum PostProcessOperation {
     },
 }
 
+impl std::fmt::Display for PostProcessOperation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Triangulate { .. } => "triangulation",
+            Self::GenerateNormals { .. } => "normal generation",
+            Self::GenerateTangents { .. } => "tangent generation",
+            Self::PrepareTriangles { .. } => "triangle preparation",
+            Self::ConvertSpace { .. } => "scene space conversion",
+        })
+    }
+}
+
+impl PostProcessOperation {
+    pub(crate) const fn input_generation(self) -> SceneGenerationId {
+        match self {
+            Self::Triangulate { target }
+            | Self::GenerateNormals { target, .. }
+            | Self::GenerateTangents { target, .. } => target.generation(),
+            Self::ConvertSpace {
+                input_generation, ..
+            }
+            | Self::PrepareTriangles {
+                input_generation, ..
+            } => input_generation,
+        }
+    }
+}
+
 /// The successful disposition of one direct post-process invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -77,17 +105,13 @@ impl PostProcessReport {
     }
 
     pub(crate) fn space_conversion(
-        input_generation: SceneGenerationId,
-        options: SpaceConversionOptions,
+        operation: PostProcessOperation,
         output_generation: SceneGenerationId,
         resources: PostProcessResourceEvidence,
         effects: Option<SpaceConversionReport>,
     ) -> Self {
         Self {
-            operation: PostProcessOperation::ConvertSpace {
-                input_generation,
-                options,
-            },
+            operation,
             output_generation,
             resources,
             result: effects.map_or(
@@ -117,17 +141,7 @@ impl PostProcessReport {
 
     /// Returns the generation of the input target evaluated by this invocation.
     pub const fn input_generation(&self) -> SceneGenerationId {
-        match self.operation {
-            PostProcessOperation::Triangulate { target }
-            | PostProcessOperation::GenerateNormals { target, .. }
-            | PostProcessOperation::GenerateTangents { target, .. } => target.generation(),
-            PostProcessOperation::ConvertSpace {
-                input_generation, ..
-            }
-            | PostProcessOperation::PrepareTriangles {
-                input_generation, ..
-            } => input_generation,
-        }
+        self.operation.input_generation()
     }
 
     /// Returns the generation of the caller's Scene after the successful operation.

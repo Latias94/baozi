@@ -17,8 +17,8 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    PostProcessControl, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
-    TriangulationCause, TriangulationIssue, triangulate_primitive,
+    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessReport,
+    PostProcessRunDisposition, PostProcessRunError, TriangulationIssue, triangulate_primitive,
 };
 
 const FORMAT: &str = "dev.baozi.test.triangulation-precision";
@@ -353,16 +353,19 @@ fn precision_contract_degenerate_f64_polygon_returns_numeric_cause_and_original_
         let primitive = scene.primitive(target).unwrap();
         assert_eq!(primitive.topology(), TopologyKind::Polygons);
         assert_positions(primitive, fixture);
-        let PostProcessRunError::Triangulation { failure } = &failure else {
-            panic!("F64 numeric rejection must retain triangulation evidence");
-        };
-        assert!(matches!(
-            failure.cause(),
-            TriangulationCause::Polygon {
-                face: 0,
-                issue: TriangulationIssue::Degenerate
-            }
-        ));
-        assert!(failure.resources().is_some());
+        assert!(
+            matches!(
+                &failure,
+                PostProcessRunError::Rejected {
+                    operation: PostProcessOperation::Triangulate { target: actual },
+                    cause: PostProcessCause::Polygon {
+                        face: 0,
+                        issue: TriangulationIssue::Degenerate,
+                    },
+                    ..
+                } if *actual == target
+            ),
+            "F64 numeric rejection must retain the target, face, and issue: {failure:?}"
+        );
     }
 }

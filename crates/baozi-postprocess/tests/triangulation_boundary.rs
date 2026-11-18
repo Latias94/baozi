@@ -2,8 +2,8 @@ mod common;
 
 use baozi_core::{AttributeDomain, TopologyKind};
 use baozi_postprocess::{
-    GeometryFieldEffects, PostProcessCancellationOrigin, PostProcessCancellationToken,
-    PostProcessControl, PostProcessControlCause, PostProcessOperation, PostProcessRunDisposition,
+    CancellationOrigin, ControlCause, GeometryFieldEffects, PostProcessCancellationToken,
+    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessRunDisposition,
     PostProcessRunError, PrimitiveCorner, PrimitiveFace, TriangulationRemapError,
     triangulate_primitive,
 };
@@ -186,23 +186,25 @@ fn cancelled_triangulation_returns_the_original_scene() {
         PostProcessControl::default().with_cancellation(cancellation),
     )
     .expect_err("pre-cancelled triangulation must fail closed");
-    let failure = match failure {
-        PostProcessRunError::Triangulation { failure } => failure,
-        other => panic!("expected a triangulation failure, got {other:?}"),
-    };
 
     assert_eq!(scene.generation(), generation);
     assert!(import_evidence.matches_scene(&scene));
     assert!(scene.primitive(primitive_id).is_ok());
+    assert_eq!(
+        failure.operation(),
+        PostProcessOperation::Triangulate {
+            target: primitive_id
+        }
+    );
     assert!(matches!(
-        failure.cause(),
-        baozi_postprocess::TriangulationCause::Control {
-            cause: PostProcessControlCause::Cancelled {
-                origin: PostProcessCancellationOrigin::Signal
-            }
+        &failure,
+        PostProcessRunError::Rejected {
+            cause: PostProcessCause::Control(ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal
+            }),
+            ..
         }
     ));
-    assert!(failure.resources().is_some());
 }
 
 #[test]
@@ -215,22 +217,21 @@ fn malformed_polygon_rejection_preserves_the_original_primitive() {
     let original_indices = primitive.indices().unwrap().to_vec();
     let failure = triangulate_primitive(&mut scene, target, PostProcessControl::default())
         .expect_err("a self-intersecting ring must not publish an output");
-    let error = failure;
     assert_eq!(scene.generation(), generation);
     assert!(import_evidence.matches_scene(&scene));
     let original = scene.primitive(target).unwrap();
     assert_eq!(original.topology(), TopologyKind::Polygons);
     assert_eq!(original.indices().unwrap(), original_indices);
-    let PostProcessRunError::Triangulation { failure } = error else {
-        panic!("the malformed ring must retain a typed triangulation failure");
-    };
-    assert!(matches!(
-        failure.cause(),
-        baozi_postprocess::TriangulationCause::Polygon { .. }
-    ));
     assert!(
-        failure.resources().is_some(),
-        "rejection must retain terminal evidence"
+        matches!(
+            &failure,
+            PostProcessRunError::Rejected {
+                operation: PostProcessOperation::Triangulate { target: actual },
+                cause: PostProcessCause::Polygon { face: 0, .. },
+                ..
+            } if *actual == target
+        ),
+        "the malformed ring must retain the target, polygon cause, and terminal evidence: {failure:?}"
     );
 }
 

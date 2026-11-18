@@ -20,8 +20,8 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    PostProcessControl, PostProcessRunError, SpaceConversionCause, SpaceConversionIssue,
-    SpaceConversionOptions, convert_scene_space,
+    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessRunError,
+    SpaceConversionIssue, SpaceConversionOptions, convert_scene_space,
 };
 
 #[derive(Clone, Copy)]
@@ -289,13 +289,15 @@ fn unsupported_present_semantics_return_typed_locations_without_a_new_generation
         let failure = convert_scene_space(&mut scene, reflection(), PostProcessControl::default())
             .unwrap_err();
         assert_eq!(scene.generation(), generation);
-        let PostProcessRunError::SpaceConversion { failure } = &failure else {
-            panic!("space failure");
+        let PostProcessRunError::Rejected {
+            operation: PostProcessOperation::ConvertSpace { .. },
+            cause: PostProcessCause::Space(issue),
+            ..
+        } = &failure
+        else {
+            panic!("typed space-conversion rejection expected: {failure:?}");
         };
-        assert!(
-            matches!(failure.cause(), SpaceConversionCause::Issue { issue } if *issue == expected)
-        );
-        assert!(failure.resources().is_some());
+        assert_eq!(*issue, expected);
     }
 }
 

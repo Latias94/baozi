@@ -3,11 +3,11 @@ mod common;
 use baozi_core::{PrimitiveId, TopologyKind, ValidatedScene};
 use baozi_operation::{LedgerEvidenceError, LedgerEvidencePurpose, LedgerLimitsError};
 use baozi_postprocess::{
-    PostProcessCancellationOrigin, PostProcessCancellationToken, PostProcessControl,
-    PostProcessControlCause, PostProcessDimension, PostProcessInvocationCause,
+    CancellationOrigin, ControlCause, PostProcessBudgets, PostProcessCancellationToken,
+    PostProcessCause, PostProcessControl, PostProcessDimension, PostProcessInvocationCause,
     PostProcessOperation, PostProcessReport, PostProcessResourceEvidence,
-    PostProcessRunDisposition, PostProcessRunError, TriangulationCause, TriangulationFailure,
-    TriangulationRemap, triangulate_primitive,
+    PostProcessRunDisposition, PostProcessRunError, SceneEditCompileError,
+    TrianglePreparationOptions, TriangulationRemap, prepare_triangles, triangulate_primitive,
 };
 use common::{canonical_quad_import, canonical_triangle_import};
 use std::error::Error;
@@ -59,14 +59,12 @@ fn expired_deadline_returns_the_original_scene_and_terminal_control_evidence() {
         .checked_sub(Duration::from_secs(1))
         .expect("the monotonic clock should have at least one second of history");
 
-    let failure = triangulate_primitive(
+    let error = triangulate_primitive(
         &mut scene,
         target,
         PostProcessControl::default().with_deadline(deadline),
     )
     .expect_err("an expired deadline must stop the direct operation");
-    assert_eq!(scene.generation(), generation);
-    let error = failure;
 
     assert_eq!(scene.generation(), generation);
     assert!(evidence.matches_scene(&scene));
@@ -74,18 +72,18 @@ fn expired_deadline_returns_the_original_scene_and_terminal_control_evidence() {
         scene.primitive(target).unwrap().topology(),
         TopologyKind::Polygons
     );
-    let PostProcessRunError::Triangulation { failure } = error else {
-        panic!("a started operation must retain its triangulation failure");
+    assert_eq!(
+        error.operation(),
+        PostProcessOperation::Triangulate { target }
+    );
+    let PostProcessRunError::Rejected {
+        cause: PostProcessCause::Control(ControlCause::DeadlineExceeded),
+        resources,
+        ..
+    } = &error
+    else {
+        panic!("deadline rejection must retain its cause and terminal evidence: {error:?}");
     };
-    assert!(matches!(
-        failure.cause(),
-        TriangulationCause::Control {
-            cause: PostProcessControlCause::DeadlineExceeded
-        }
-    ));
-    let resources = failure
-        .resources()
-        .expect("deadline rejection must retain real terminal evidence");
     assert_eq!(resources.attempted_work_actions(), 0);
     assert_eq!(resources.consumed_work_actions(), 0);
     assert_eq!(resources.peak_live_bytes(), 0);
@@ -98,20 +96,20 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
     let target = primitive_id(&scene);
     let snapshot_limits = baozi_core::SceneSnapshotLimits::try_new(4096, 16, 100_000).unwrap();
     let before = scene.capture_snapshot(snapshot_limits).unwrap();
-    let failure = baozi_postprocess::prepare_triangles(
-        &mut scene,
-        &[target],
-        baozi_postprocess::TrianglePreparationOptions {
-            budgets: baozi_postprocess::PostProcessBudgets {
-                storage_bytes: 0,
-                ..Default::default()
-            },
+    let options = TrianglePreparationOptions {
+        budgets: PostProcessBudgets {
+            storage_bytes: 0,
             ..Default::default()
         },
+        ..Default::default()
+    };
+    let error = prepare_triangles(
+        &mut scene,
+        &[target],
+        options,
         PostProcessControl::default(),
     )
     .expect_err("a changed invocation cannot admit its real ledger storage with a zero budget");
-    let error = failure;
     assert_eq!(scene.generation(), generation);
     assert!(evidence.matches_scene(&scene));
     let after = scene.capture_snapshot(snapshot_limits).unwrap();
@@ -123,7 +121,14 @@ fn changed_budget_rejection_keeps_actual_work_after_input_is_released() {
     );
     drop(scene);
     drop(evidence);
-    let PostProcessRunError::Invocation { failure } = &error else {
+    assert_eq!(
+        error.operation(),
+        PostProcessOperation::PrepareTriangles {
+            input_generation: generation,
+            options,
+        }
+    );
+    let PostProcessRunError::Invocation { failure, .. } = &error else {
         panic!("the pre-invocation planning rejection must remain typed: {error:?}");
     };
     let invocation = error
@@ -218,25 +223,21 @@ fn public_direct_operation_types_preserve_thread_transfer_contracts() {
     assert_send_sync::<baozi_postprocess::StoreRuntimeError<PostProcessDimension>>();
     assert_send_sync::<PostProcessOperation>();
     assert_send_sync::<PostProcessCancellationToken>();
-    assert_send_sync::<PostProcessControlCause>();
+    assert_send_sync::<ControlCause>();
     assert_send_sync::<PostProcessReport>();
     assert_send_sync::<PostProcessResourceEvidence>();
+    assert_send_sync::<PostProcessCause>();
     assert_send_sync::<PostProcessInvocationCause>();
     assert_send_sync::<baozi_postprocess::PostProcessInvocationFailure>();
     assert_send_sync::<PostProcessRunError>();
-    assert_send_sync::<TriangulationCause>();
-    assert_send_sync::<TriangulationFailure>();
+    assert_send_sync::<SceneEditCompileError>();
     assert_send_sync::<TriangulationRemap<'static>>();
     assert_send_sync::<baozi_postprocess::NormalMode>();
     assert_send_sync::<baozi_postprocess::NormalOptions>();
-    assert_send_sync::<baozi_postprocess::NormalCause>();
-    assert_send_sync::<baozi_postprocess::NormalFailure>();
     assert_send_sync::<baozi_postprocess::PostProcessOutcome>();
     assert_send_sync::<baozi_postprocess::GeometryPreparationReport>();
     assert_send_sync::<baozi_postprocess::GeometryFieldEffects>();
     assert_send_sync::<baozi_postprocess::SpaceConversionOptions>();
-    assert_send_sync::<baozi_postprocess::SpaceConversionCause>();
-    assert_send_sync::<baozi_postprocess::SpaceConversionFailure>();
     assert_send_sync::<baozi_postprocess::SpaceConversionReport>();
     assert_send::<PostProcessControl>();
 }
@@ -287,7 +288,7 @@ fn failure_source_chain_retains_the_direct_cause_and_terminal_evidence() {
     let target = primitive_id(&scene);
     let cancellation = PostProcessCancellationToken::new();
     cancellation.cancel();
-    let failure = triangulate_primitive(
+    let error = triangulate_primitive(
         &mut scene,
         target,
         PostProcessControl::default().with_cancellation(cancellation),
@@ -295,23 +296,32 @@ fn failure_source_chain_retains_the_direct_cause_and_terminal_evidence() {
     .expect_err("pre-cancelled triangulation must fail");
 
     assert!(evidence.matches_scene(&scene));
-    let operation = Error::source(&failure)
-        .and_then(|source| source.downcast_ref::<TriangulationFailure>())
-        .expect("the invocation error must retain direct-operation evidence");
-    let cause = Error::source(operation)
-        .and_then(|source| source.downcast_ref::<TriangulationCause>())
-        .expect("direct-operation evidence must retain the typed cause");
-    assert!(matches!(
-        cause,
-        TriangulationCause::Control {
-            cause: PostProcessControlCause::Cancelled {
-                origin: PostProcessCancellationOrigin::Signal
-            }
+    let PostProcessRunError::Rejected {
+        cause, resources, ..
+    } = &error
+    else {
+        panic!("ordinary cancellation must retain its rejection and terminal evidence: {error:?}");
+    };
+    let original = error
+        .source()
+        .and_then(|source| source.downcast_ref::<PostProcessCause>())
+        .expect("the run error keeps the original rejection cause");
+    assert!(std::ptr::eq(cause, original));
+    let PostProcessCause::Control(control) = original else {
+        panic!("the rejection retains the original control cause: {original:?}");
+    };
+    let original_control = original
+        .source()
+        .and_then(|source| source.downcast_ref::<ControlCause>())
+        .expect("the rejection cause keeps the original control error");
+    assert!(std::ptr::eq(control, original_control));
+    assert_eq!(
+        *original_control,
+        ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal,
         }
-    ));
-    let resources = operation
-        .resources()
-        .expect("ordinary cancellation must retain terminal evidence");
+    );
+    assert!(original_control.source().is_none());
     assert_eq!(resources.attempted_work_actions(), 0);
     assert_eq!(resources.consumed_work_actions(), 0);
     assert_eq!(resources.peak_live_bytes(), 0);

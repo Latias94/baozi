@@ -2,9 +2,9 @@ use baozi::{
     AttributeData, AttributeDomain, AttributeRef, Handedness, SceneLookupError, SceneSpaceField,
     SourceSpaceError, TopologyKind,
     postprocess::{
-        GeometryFieldEffects, GeometryPreparationReport, NormalMode, PostProcessOperation,
-        PostProcessOutcome, PostProcessReport, PostProcessRunDisposition, PostProcessRunError,
-        SpaceConversionCause, TriangulationCause,
+        GeometryFieldEffects, GeometryPreparationReport, NormalMode, PostProcessCause,
+        PostProcessOperation, PostProcessOutcome, PostProcessReport, PostProcessRunDisposition,
+        PostProcessRunError,
     },
 };
 
@@ -309,13 +309,14 @@ fn rejected_polygon_preserves_generation_digest_and_borrowed_readability() {
         ))
         .unwrap();
         let error = run.triangulation.as_ref().unwrap().as_ref().unwrap_err();
-        let PostProcessRunError::Triangulation { failure } = error else {
-            panic!("the seed must reach triangulation rejection");
+        let PostProcessRunError::Rejected {
+            operation: PostProcessOperation::Triangulate { target },
+            cause: PostProcessCause::Polygon { .. },
+            ..
+        } = error
+        else {
+            panic!("the seed must reach triangulation rejection: {error:?}");
         };
-        assert!(matches!(
-            failure.cause(),
-            TriangulationCause::Polygon { .. }
-        ));
         assert_original(&run);
         let primitive = run
             .scene
@@ -325,6 +326,7 @@ fn rejected_polygon_preserves_generation_digest_and_borrowed_readability() {
             .primitives()
             .next()
             .unwrap();
+        assert_eq!(*target, primitive.id());
         assert_eq!(primitive.topology(), TopologyKind::Polygons);
         assert_eq!(primitive.indices(), Some([0, 1, 2, 3].as_slice()));
     }
@@ -337,17 +339,19 @@ fn missing_source_conventions_reject_without_changing_the_input() {
     ))
     .unwrap();
     let error = run.conversion.as_ref().unwrap().as_ref().unwrap_err();
-    let PostProcessRunError::SpaceConversion { failure } = error else {
-        panic!("the seed must reach source convention rejection");
-    };
-    assert!(matches!(
-        failure.cause(),
-        SpaceConversionCause::Source {
-            source: SourceSpaceError::MissingSourceConvention {
-                field: SceneSpaceField::Handedness
-            }
-        }
-    ));
+    assert!(
+        matches!(
+            error,
+            PostProcessRunError::Rejected {
+                operation: PostProcessOperation::ConvertSpace { input_generation, .. },
+                cause: PostProcessCause::SourceSpace(SourceSpaceError::MissingSourceConvention {
+                    field: SceneSpaceField::Handedness
+                }),
+                ..
+            } if *input_generation == run.input_generation
+        ),
+        "the seed must reach source convention rejection: {error:?}"
+    );
     assert_original(&run);
 }
 

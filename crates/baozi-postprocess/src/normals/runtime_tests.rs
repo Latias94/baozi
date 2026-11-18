@@ -4,7 +4,10 @@ use std::sync::{
 };
 
 use super::*;
-use crate::{GeometryFieldEffects, PostProcessRunError};
+use crate::{
+    CancellationOrigin, ControlCause, GeometryFieldEffects, PostProcessCause, PostProcessDimension,
+    PostProcessInvocationCause, StoreRuntimeError,
+};
 use baozi_core::AttributeSemanticRef;
 
 use crate::test_fixtures as common;
@@ -48,10 +51,11 @@ fn run(stop: usize, panic: bool) -> usize {
         stop,
         panic,
     });
+    let options = NormalOptions::default();
     let result = generate_normals(
         &mut scene,
         target,
-        NormalOptions::default(),
+        options,
         crate::TangentPolicy::Preserve,
         control,
     );
@@ -88,39 +92,37 @@ fn run(stop: usize, panic: bool) -> usize {
                 .is_none()
         );
         assert_eq!(original.indices(), Some([0, 1, 2, 0, 3, 1].as_slice()));
-        let PostProcessRunError::Normals { failure } = &failure else {
-            if let PostProcessRunError::Invocation { failure } = &failure {
+        assert_eq!(
+            failure.operation(),
+            PostProcessOperation::GenerateNormals { target, options }
+        );
+        let expected = if panic {
+            ControlCause::CancellationSignalPanicked
+        } else {
+            ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            }
+        };
+        match &failure {
+            PostProcessRunError::Rejected {
+                cause: PostProcessCause::Control(cause),
+                ..
+            } => assert_eq!(cause, &expected, "poll {stop}"),
+            PostProcessRunError::Invocation { failure, .. } => {
                 assert!(
                     matches!(
                         failure.cause(),
-                        crate::PostProcessInvocationCause::Runtime(
-                            baozi_operation::StoreRuntimeError::Control(_)
-                        )
+                        PostProcessInvocationCause::Runtime(StoreRuntimeError::Control(cause))
+                            if cause == &expected
                     ),
                     "{failure:?}"
                 );
-                assert!(failure.control_cause().is_some());
-                assert!(
-                    std::error::Error::source(failure.cause())
-                        .unwrap()
-                        .downcast_ref::<baozi_operation::StoreRuntimeError<crate::PostProcessDimension>>()
-                        .is_some()
-                );
-                return polls.load(Ordering::Relaxed);
+                assert_eq!(failure.control_cause(), Some(&expected));
+                let source = std::error::Error::source(failure.cause()).unwrap();
+                assert!(source.is::<StoreRuntimeError<PostProcessDimension>>());
             }
-            panic!("a started normal operation must retain its typed failure");
-        };
-        assert!(
-            matches!(
-                failure.cause(),
-                NormalCause::Control { .. } | NormalCause::FinalControl
-            ),
-            "poll {stop}: {failure:?}"
-        );
-        assert!(
-            failure.resources().is_some(),
-            "ordinary control failure keeps evidence"
-        );
+            _ => panic!("poll {stop}: {failure:?}"),
+        }
     }
     polls.load(Ordering::Relaxed)
 }

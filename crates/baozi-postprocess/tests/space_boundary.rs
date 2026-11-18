@@ -5,9 +5,10 @@ use baozi_core::{
     SceneSpaceField, SourceSpaceError, TargetSpace, ValidatedScene,
 };
 use baozi_postprocess::{
-    NormalOptions, PostProcessCancellationToken, PostProcessControl, PostProcessControlCause,
-    PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, SpaceConversionCause,
-    SpaceConversionOptions, convert_scene_space, generate_normals, triangulate_primitive,
+    CancellationOrigin, ControlCause, NormalOptions, PostProcessCancellationToken,
+    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessRunDisposition,
+    PostProcessRunError, SpaceConversionOptions, convert_scene_space, generate_normals,
+    triangulate_primitive,
 };
 
 const QUAD: &[u8] = b"v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n\
@@ -205,18 +206,19 @@ fn missing_source_facts_return_the_original_scene_and_typed_reason() {
     .unwrap_err();
     assert_eq!(scene.generation(), generation);
     assert!(evidence.matches_scene(&scene));
-    let PostProcessRunError::SpaceConversion { failure } = &failure else {
-        panic!("space failure");
-    };
-    assert!(matches!(
-        failure.cause(),
-        SpaceConversionCause::Source {
-            source: SourceSpaceError::MissingSourceConvention {
-                field: SceneSpaceField::Handedness
+    assert!(
+        matches!(
+            &failure,
+            PostProcessRunError::Rejected {
+                operation: PostProcessOperation::ConvertSpace { .. },
+                cause: PostProcessCause::SourceSpace(SourceSpaceError::MissingSourceConvention {
+                    field: SceneSpaceField::Handedness
+                }),
+                ..
             }
-        }
-    ));
-    assert!(failure.resources().is_some());
+        ),
+        "the rejection must retain the missing source convention: {failure:?}"
+    );
 }
 
 #[test]
@@ -240,20 +242,19 @@ fn source_assumptions_cannot_override_known_scene_facts() {
     .unwrap_err();
     assert_eq!(scene.generation(), generation);
     assert!(report.matches_scene(&scene));
-    let PostProcessRunError::SpaceConversion { failure } = &failure else {
-        panic!("space failure");
-    };
-    assert!(matches!(
-        failure.cause(),
-        SpaceConversionCause::Source {
-            source: SourceSpaceError::SourceAssumptionConflict {
+    let PostProcessRunError::Rejected {
+        operation: PostProcessOperation::ConvertSpace { .. },
+        cause:
+            PostProcessCause::SourceSpace(SourceSpaceError::SourceAssumptionConflict {
                 field: SceneSpaceField::Handedness,
                 declared: ConventionValue::Handedness(Handedness::Right),
                 assumed: ConventionValue::Handedness(Handedness::Left),
-            }
-        }
-    ));
-    assert!(failure.resources().is_some());
+            }),
+        ..
+    } = &failure
+    else {
+        panic!("the rejection must retain the declared and assumed handedness: {failure:?}");
+    };
 }
 
 #[test]
@@ -262,33 +263,34 @@ fn cancelled_and_expired_conversion_preserve_the_original_scene() {
         let (mut scene, evidence) = common::canonical_triangle_import().into_parts();
         let generation = scene.generation();
         let cancellation = PostProcessCancellationToken::new();
-        let control = if cancelled {
+        let (control, expected) = if cancelled {
             cancellation.cancel();
-            PostProcessControl::default().with_cancellation(cancellation)
+            (
+                PostProcessControl::default().with_cancellation(cancellation),
+                ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal,
+                },
+            )
         } else {
-            PostProcessControl::default()
-                .with_deadline(std::time::Instant::now() - std::time::Duration::from_secs(1))
+            (
+                PostProcessControl::default()
+                    .with_deadline(std::time::Instant::now() - std::time::Duration::from_secs(1)),
+                ControlCause::DeadlineExceeded,
+            )
         };
         let failure =
             convert_scene_space(&mut scene, options(reflected_centimeters()), control).unwrap_err();
         assert_eq!(scene.generation(), generation);
         assert!(evidence.matches_scene(&scene));
-        let PostProcessRunError::SpaceConversion { failure } = &failure else {
-            panic!("space failure");
+        let PostProcessRunError::Rejected {
+            operation: PostProcessOperation::ConvertSpace { .. },
+            cause: PostProcessCause::Control(cause),
+            ..
+        } = &failure
+        else {
+            panic!("the conversion must retain its control rejection: {failure:?}");
         };
-        assert!(matches!(
-            failure.cause(),
-            SpaceConversionCause::Control { .. }
-        ));
-        if !cancelled {
-            assert!(matches!(
-                failure.cause(),
-                SpaceConversionCause::Control {
-                    cause: PostProcessControlCause::DeadlineExceeded
-                }
-            ));
-        }
-        assert!(failure.resources().is_some());
+        assert_eq!(*cause, expected);
     }
 }
 

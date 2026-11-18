@@ -6,11 +6,11 @@ use baozi::{
     AssetPath, AttributeDomain, AttributeElement, Axis, FrontFaceWinding, Handedness, PrimitiveId,
     PrimitiveRef, SceneGenerationId, SceneLookupError, TargetSpace, TopologyKind, ValidatedScene,
     postprocess::{
-        ExistingNormals, NormalCause, NormalMode, NormalOptions, PostProcessBudgets,
-        PostProcessCancellationOrigin, PostProcessCancellationToken, PostProcessControl,
-        PostProcessControlCause, PostProcessOutcome, PostProcessReport, PostProcessRunDisposition,
-        PostProcessRunError, SpaceConversionCause, SpaceConversionOptions, TangentPolicy,
-        TrianglePreparationOptions, TriangulationCause, convert_scene_space, generate_normals,
+        CancellationOrigin, ControlCause, ExistingNormals, NormalMode, NormalOptions,
+        PostProcessBudgets, PostProcessCancellationToken, PostProcessCause, PostProcessControl,
+        PostProcessInvocationCause, PostProcessOutcome, PostProcessReport,
+        PostProcessRunDisposition, PostProcessRunError, SpaceConversionOptions, StoreRuntimeError,
+        TangentPolicy, TrianglePreparationOptions, convert_scene_space, generate_normals,
         prepare_triangles, triangle_vertices, triangulate_primitive,
     },
 };
@@ -319,15 +319,13 @@ fn finish_edit(
             // Allocation/startup can fail before the first cancellation checkpoint. Fixed seed
             // regressions still require actual token cancellation under healthy resource admission.
             let startup_failure = match &failure {
-                PostProcessRunError::Invocation { failure } => match failure.cause() {
-                    baozi::postprocess::PostProcessInvocationCause::Limits(_) => true,
-                    baozi::postprocess::PostProcessInvocationCause::Runtime(cause) => matches!(
-                        cause,
-                        baozi::postprocess::StoreRuntimeError::AllocationFailed
-                            | baozi::postprocess::StoreRuntimeError::Ledger(_)
-                    ),
-                    _ => false,
-                },
+                PostProcessRunError::Invocation { failure, .. } => matches!(
+                    failure.cause(),
+                    PostProcessInvocationCause::Limits(_)
+                        | PostProcessInvocationCause::Runtime(
+                            StoreRuntimeError::AllocationFailed | StoreRuntimeError::Ledger(_)
+                        )
+                ),
                 _ => false,
             };
             if cancelled && !startup_failure {
@@ -339,45 +337,21 @@ fn finish_edit(
 }
 
 pub fn assert_token_cancellation(error: &PostProcessRunError) {
-    if let PostProcessRunError::Invocation { failure } = error {
-        assert!(
-            matches!(
-                failure.cause(),
-                baozi::postprocess::PostProcessInvocationCause::Runtime(
-                    baozi::postprocess::StoreRuntimeError::Control(
-                        baozi::ControlCause::Cancelled {
-                            origin: baozi::CancellationOrigin::Signal,
-                        }
-                    )
-                )
-            ),
-            "expected startup token cancellation, found {failure:?}"
-        );
-        return;
-    }
     let cause = match error {
-        PostProcessRunError::Triangulation { failure } => match failure.cause() {
-            TriangulationCause::Control { cause } => cause,
-            other => panic!("expected token cancellation, found {other:?}"),
+        PostProcessRunError::Rejected {
+            cause: PostProcessCause::Control(cause),
+            ..
+        } => cause,
+        PostProcessRunError::Invocation { failure, .. } => match failure.cause() {
+            PostProcessInvocationCause::Runtime(StoreRuntimeError::Control(cause)) => cause,
+            other => panic!("expected startup token cancellation, found {other:?}"),
         },
-        PostProcessRunError::Normals { failure } => match failure.cause() {
-            NormalCause::Control { cause } => cause,
-            other => panic!("expected token cancellation, found {other:?}"),
-        },
-        PostProcessRunError::SpaceConversion { failure } => match failure.cause() {
-            SpaceConversionCause::Control { cause } => cause,
-            other => panic!("expected token cancellation, found {other:?}"),
-        },
-        PostProcessRunError::Preparation { failure } => match failure.cause() {
-            baozi::postprocess::PreparationCause::Control(cause) => cause,
-            other => panic!("expected token cancellation, found {other:?}"),
-        },
-        other => panic!("expected a started edit with token cancellation, found {other:?}"),
+        other => panic!("expected token cancellation, found {other:?}"),
     };
     assert_eq!(
         *cause,
-        PostProcessControlCause::Cancelled {
-            origin: PostProcessCancellationOrigin::Signal
+        ControlCause::Cancelled {
+            origin: CancellationOrigin::Signal
         }
     );
 }

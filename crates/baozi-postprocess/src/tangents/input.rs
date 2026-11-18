@@ -5,27 +5,10 @@
 
 use baozi_core::__scene_integration::integration::{SceneTriangleOrigins, SceneVectorValues};
 use baozi_core::{AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef};
-use baozi_operation::StoreRuntimeError;
 
 use super::{TangentIssue, kernel};
-use crate::PostProcessDimension;
+use crate::PostProcessCause;
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
-
-#[derive(Debug)]
-pub(crate) enum InputError {
-    Positions,
-    NormalField,
-    UvField,
-    UnsupportedDomain,
-    Issue(TangentIssue),
-    Runtime(StoreRuntimeError<PostProcessDimension>),
-}
-
-impl From<StoreRuntimeError<PostProcessDimension>> for InputError {
-    fn from(error: StoreRuntimeError<PostProcessDimension>) -> Self {
-        Self::Runtime(error)
-    }
-}
 
 pub(crate) struct TangentInput<'s> {
     corners: u32,
@@ -59,7 +42,7 @@ impl GeneratedTangents {
 pub(crate) fn generate(
     source: TangentInput<'_>,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<GeneratedTangents, InputError> {
+) -> Result<GeneratedTangents, PostProcessCause> {
     enum PendingTangents {
         F32(Option<ScratchVec<[f32; 4]>>),
         F64(Option<ScratchVec<[f64; 4]>>),
@@ -128,7 +111,7 @@ pub(crate) fn generate(
                         uvs.map(|p| p.map(|v| v as f32)),
                     )
                 })?
-                .map_err(InputError::Issue)?;
+                .map_err(PostProcessCause::Tangent)?;
                 append_triangle(values, generated, source.corners as usize, operation)?;
             }
             PendingTangents::F64(values) => {
@@ -141,7 +124,7 @@ pub(crate) fn generate(
                         source.sources,
                     )
                 })?
-                .map_err(InputError::Issue)?;
+                .map_err(PostProcessCause::Tangent)?;
                 append_triangle(values, generated, source.corners as usize, operation)?;
             }
         }
@@ -164,7 +147,7 @@ fn append_triangle<T>(
     generated: [T; 3],
     count: usize,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<(), InputError> {
+) -> Result<(), PostProcessCause> {
     let values = match values {
         Some(values) => values,
         None => values.insert(ScratchVec::new(operation, count)?),
@@ -188,7 +171,7 @@ fn visit_scalars(
     attribute: AttributeRef<'_>,
     operation: &mut ActiveRuntime<'_>,
     mut visit: impl FnMut(f64) -> Result<(), crate::GeometryNumericIssue>,
-) -> Result<(), InputError> {
+) -> Result<(), PostProcessCause> {
     fn run<T: Copy + Into<f64>>(
         attribute: AttributeRef<'_>,
         values: &[T],
@@ -196,7 +179,7 @@ fn visit_scalars(
         indices: Option<&[u32]>,
         operation: &mut ActiveRuntime<'_>,
         visit: &mut impl FnMut(f64) -> Result<(), crate::GeometryNumericIssue>,
-    ) -> Result<(), InputError> {
+    ) -> Result<(), PostProcessCause> {
         for (index, value) in values.iter().chain(default).enumerate() {
             run_unit(operation, || visit((*value).into()))?.map_err(|issue| {
                 let element = if index >= values.len() {
@@ -205,7 +188,7 @@ fn visit_scalars(
                     let row = index / usize::from(attribute.lanes());
                     Some(indices.map_or(row, |indices| indices[row] as usize))
                 };
-                InputError::Issue(TangentIssue::Scaling {
+                PostProcessCause::Tangent(TangentIssue::Scaling {
                     semantic: if attribute.semantic() == AttributeSemanticRef::Position {
                         baozi_core::AttributeSemanticKind::Position
                     } else {
@@ -261,14 +244,14 @@ fn visit_scalars(
             operation,
             &mut visit,
         ),
-        _ => Err(InputError::Positions),
+        _ => Err(PostProcessCause::Positions),
     }
 }
 
 pub(crate) fn admit_scale(
     attribute: AttributeRef<'_>,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<crate::precision::Pow2Scale, InputError> {
+) -> Result<crate::precision::Pow2Scale, PostProcessCause> {
     let mut maximum = 0.0;
     visit_scalars(attribute, operation, |value| {
         crate::precision::observe_magnitude(&mut maximum, value)
@@ -286,19 +269,19 @@ pub(crate) fn read<const N: usize>(
     corner: usize,
     face: usize,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<[f64; N], InputError> {
+) -> Result<[f64; N], PostProcessCause> {
     let index = match attribute.domain() {
         AttributeDomain::Vertex => vertex,
         AttributeDomain::Corner => corner,
         AttributeDomain::Face => face,
         AttributeDomain::Instance => {
-            return Err(InputError::UnsupportedDomain);
+            return Err(PostProcessCause::UnsupportedTangentDomain);
         }
     };
     let invalid = || match attribute.semantic() {
-        AttributeSemanticRef::Position => InputError::Positions,
-        AttributeSemanticRef::Normal => InputError::NormalField,
-        _ => InputError::UvField,
+        AttributeSemanticRef::Position => PostProcessCause::Positions,
+        AttributeSemanticRef::Normal => PostProcessCause::NormalField,
+        _ => PostProcessCause::UvField,
     };
     let data = attribute.data();
     let sparse = match data {
@@ -376,7 +359,7 @@ impl<'a> TangentInput<'a> {
         origins: Option<SceneTriangleOrigins<'a>>,
         replaced_wide: bool,
         operation: &mut ActiveRuntime<'_>,
-    ) -> Result<Self, InputError> {
+    ) -> Result<Self, PostProcessCause> {
         let normal_wide = match normals {
             ProjectedNormals::Authored(a) => is_f64(a),
             ProjectedNormals::Generated(normals) => normals.values().is_f64(),

@@ -8,10 +8,10 @@ mod options;
 #[cfg(test)]
 mod runtime_tests;
 
-pub use error::{NormalCause, NormalFailure, NormalIssue};
+pub use error::NormalIssue;
 pub use options::{ExistingNormals, NormalMode, NormalOptions};
 
-use crate::{PostProcessControl, PostProcessReport, PostProcessRunError};
+use crate::{PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessRunError};
 use baozi_core::{PrimitiveId, ValidatedScene};
 
 /// Generates normals through the shared selected transaction. The explicit Tangent policy can
@@ -39,6 +39,6 @@ pub fn generate_normals(
             ..Default::default()
         },
         control,
-        crate::prepare::Invocation::Normals(target, options),
+        PostProcessOperation::GenerateNormals { target, options },
     )
 }

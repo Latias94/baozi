@@ -176,28 +176,30 @@ fn run() -> Result<()> {
 
 fn processing_result<T>(result: Result<T>, options: Options) -> Result<T> {
     use baozi::postprocess::{
-        LedgerCause, PostProcessDimension, PostProcessRunError, PreparationCause,
+        LedgerCause, PostProcessCause, PostProcessDimension, PostProcessRunError,
     };
     if let Err(error) = &result
-        && error.downcast_ref::<PostProcessRunError>().is_some()
+        && let Some(error) = error.downcast_ref::<PostProcessRunError>()
     {
-        let mut source = Some(error.as_ref());
-        let mut budget_denied = false;
-        while let Some(cause) = source {
-            budget_denied |= matches!(
-                cause.downcast_ref::<baozi::LedgerEvidenceError>(),
-                Some(baozi::LedgerEvidenceError::LimitExceeded { .. })
-            );
-            budget_denied |= matches!(
-                cause.downcast_ref::<PreparationCause>(),
-                Some(PreparationCause::Limit {
+        let mut budget_denied = matches!(
+            error,
+            PostProcessRunError::Rejected {
+                cause: PostProcessCause::Limit {
                     resource: "preparation work" | "preparation selection",
                     ..
-                })
-            );
-            if let Some(cause) = cause.downcast_ref::<LedgerCause<PostProcessDimension>>() {
-                budget_denied |= matches!(cause, LedgerCause::LimitExceeded { .. });
+                },
+                ..
             }
+        );
+        let mut source = std::error::Error::source(error);
+        while !budget_denied && let Some(cause) = source {
+            budget_denied = matches!(
+                cause.downcast_ref::<baozi::LedgerEvidenceError>(),
+                Some(baozi::LedgerEvidenceError::LimitExceeded { .. })
+            ) || matches!(
+                cause.downcast_ref::<LedgerCause<PostProcessDimension>>(),
+                Some(LedgerCause::LimitExceeded { .. })
+            );
             source = cause.source();
         }
         if budget_denied {

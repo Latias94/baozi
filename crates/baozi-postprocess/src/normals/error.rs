@@ -1,9 +1,5 @@
-use crate::error::project_control_cause;
-use crate::{PostProcessControlCause, PostProcessDimension, PostProcessResourceEvidence};
-use baozi_core::SceneLookupError;
-use baozi_operation::{ControlCause, StoreRuntimeError};
-use std::fmt;
-use thiserror::Error;
+use super::{input::InputError, kernel::Error};
+use crate::PostProcessCause;
 
 /// A numerical or topology failure detected while generating a normal field.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,257 +43,60 @@ pub enum NormalIssue {
     InvalidKernelShape,
 }
 
-/// Why one direct normal generation could not publish an output.
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum NormalCause {
-    #[error("the explicit tangent preparation failed: {cause}")]
-    Tangent {
-        #[source]
-        cause: crate::TangentCause,
-    },
-    #[error("the target primitive could not be looked up: {source}")]
-    Target {
-        #[source]
-        source: SceneLookupError,
-    },
-    #[error("normal generation requires TriangleList topology")]
-    UnsupportedTopology,
-    #[error("the validated primitive has no supported vertex POSITION stream")]
-    Positions,
-    #[error("the validated primitive has no supported Face smoothing-group stream")]
-    SmoothingGroups,
-    #[error("generating normals requires explicit removal of the invalidated TANGENT field")]
-    TangentsRequireRemoval,
-    #[error("normal generation cannot select or merge multiple authored NORMAL domains")]
-    MultipleNormalFields,
-    #[error("normal generation cannot remove multiple authored TANGENT domains")]
-    MultipleTangentFields,
-    #[error("normal generation would invalidate authored {semantic:?} morph deltas")]
-    MorphDeltas {
-        semantic: baozi_core::MorphDeltaSemantic,
-    },
-    #[error("normal generation failed: {issue:?}")]
-    Issue { issue: NormalIssue },
-    #[error("normal generation size or work bound overflowed")]
-    SizeOverflow,
-    #[error("normal generation stopped: {cause}")]
-    Control {
-        #[source]
-        cause: PostProcessControlCause,
-    },
-    #[error("operation control stopped final publication")]
-    FinalControl,
-    #[error("normal generation storage or work admission failed: {source}")]
-    Runtime {
-        #[source]
-        source: StoreRuntimeError<PostProcessDimension>,
-    },
-    #[error("the core rejected the geometry edit; detail unavailable")]
-    CoreRejected,
-    #[error("Scene-edit {resource} value {actual} exceeds limit {maximum} ({unit})")]
-    Limit {
-        resource: &'static str,
-        unit: crate::SceneEditLimitUnit,
-        actual: u64,
-        maximum: u64,
-    },
-    #[error("the Scene edit target is not valid for the input generation")]
-    CompileInvalidTarget,
-    #[error("the validated Scene semantic view could not be read")]
-    CompileSemanticRead,
-    #[error("the validated Scene cannot support the requested edit")]
-    CompileInvalidSource,
-    #[error("scene conversion cannot preserve a present semantic: {issue}")]
-    Space {
-        #[source]
-        issue: crate::SpaceConversionIssue,
-    },
-    #[error("source conventions cannot define the conversion: {source}")]
-    SourceSpace {
-        #[source]
-        source: baozi_core::SourceSpaceError,
-    },
-    #[error("normal generation would narrow its {semantic:?} precision dependency")]
-    PrecisionLoss {
-        semantic: baozi_core::AttributeSemanticKind,
-    },
-    #[error("the geometry edit could not publish its final generation; detail unavailable")]
-    Publication,
-    #[error("geometry edit publication failed: {class:?}, code {code}; further detail unavailable")]
-    PublicationRejected {
-        class: baozi_operation::StorePreparationFailureClass,
-        code: u32,
-    },
-    #[error("Scene generation admission was exhausted (code {code})")]
-    GenerationExhausted { code: u32 },
-}
-
-impl From<StoreRuntimeError<PostProcessDimension>> for NormalCause {
-    fn from(source: StoreRuntimeError<PostProcessDimension>) -> Self {
-        match source {
-            StoreRuntimeError::Control(cause) => Self::control(cause),
-            source => Self::Runtime { source },
-        }
-    }
-}
-
-impl NormalCause {
-    pub(crate) fn control(cause: ControlCause) -> Self {
-        Self::Control {
-            cause: project_control_cause(cause),
-        }
-    }
-}
-
-/// A typed direct-operation error and actual terminal resource observations, when available.
-///
-/// Resource observations are present only after terminal operation completion.
-/// Invocation failures are returned by the outer run boundary with their original owner.
-pub struct NormalFailure {
-    cause: NormalCause,
-    resources: Option<PostProcessResourceEvidence>,
-}
-
-impl NormalFailure {
-    pub(crate) const fn new(cause: NormalCause) -> Self {
-        Self {
-            cause,
-            resources: None,
-        }
-    }
-
-    pub(crate) fn terminal(cause: NormalCause, resources: PostProcessResourceEvidence) -> Self {
-        Self {
-            cause,
-            resources: Some(resources),
-        }
-    }
-
-    /// Returns the primary typed rejection.
-    pub const fn cause(&self) -> &NormalCause {
-        &self.cause
-    }
-
-    /// Returns resource evidence produced by terminal operation completion.
-    pub const fn resources(&self) -> Option<&PostProcessResourceEvidence> {
-        self.resources.as_ref()
-    }
-}
-
-impl fmt::Debug for NormalFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("NormalFailure")
-            .field("cause", &self.cause)
-            .field("resources", &self.resources)
-            .finish_non_exhaustive()
-    }
-}
-
-impl fmt::Display for NormalFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.cause.fmt(formatter)
-    }
-}
-
-impl std::error::Error for NormalFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.cause)
-    }
-}
-impl From<crate::scene_edit::EditSemanticFailure> for NormalFailure {
-    fn from(failure: crate::scene_edit::EditSemanticFailure) -> Self {
-        use crate::scene_edit::EditCause;
-        let cause = match failure.cause {
-            EditCause::Runtime { source } => NormalCause::Runtime { source },
-            EditCause::Control { cause } => NormalCause::Control { cause },
-            EditCause::FinalControl => NormalCause::FinalControl,
-            EditCause::TangentDependency => NormalCause::TangentsRequireRemoval,
-            EditCause::Limit {
-                resource,
-                unit,
-                actual,
-                maximum,
-            } => NormalCause::Limit {
-                resource,
-                unit,
-                actual,
-                maximum,
-            },
-            EditCause::CompileInvalidTarget => NormalCause::CompileInvalidTarget,
-            EditCause::CompileSemanticRead => NormalCause::CompileSemanticRead,
-            EditCause::CompileInvalidSource => NormalCause::CompileInvalidSource,
-            EditCause::PrecisionLoss { semantic } => NormalCause::PrecisionLoss { semantic },
-            EditCause::MorphDependency { semantic } => NormalCause::MorphDeltas { semantic },
-            EditCause::SpaceIssue { issue } => NormalCause::Space { issue },
-            EditCause::SourceSpace { source } => NormalCause::SourceSpace { source },
-            EditCause::Publication => NormalCause::Publication,
-            EditCause::PublicationRejected { class, code } => {
-                NormalCause::PublicationRejected { class, code }
-            }
-            EditCause::GenerationExhausted { code } => NormalCause::GenerationExhausted { code },
+impl From<InputError> for PostProcessCause {
+    fn from(error: InputError) -> Self {
+        let error = match error {
+            InputError::Kernel(error) => error,
+            InputError::Runtime(cause) => return cause.into(),
         };
-        Self {
-            cause,
-            resources: failure.resources,
-        }
-    }
-}
-
-impl From<super::input::InputError> for NormalCause {
-    fn from(error: super::input::InputError) -> Self {
-        use super::{input::InputError, kernel::Error};
-        match error {
-            InputError::Runtime(source) | InputError::Kernel(Error::Control(source)) => {
-                source.into()
-            }
-            InputError::Kernel(error) => Self::Issue {
-                issue: match error {
-                    Error::VertexOutOfBounds {
-                        corner,
-                        vertex,
-                        vertex_count,
-                    } => NormalIssue::VertexOutOfBounds {
-                        corner,
-                        vertex,
-                        vertex_count,
-                    },
-                    Error::DegenerateFace { face } => NormalIssue::DegenerateFace { face },
-                    Error::InvalidFaceCross { face } => NormalIssue::InvalidFaceCross { face },
-                    Error::InvalidSmoothSum {
-                        vertex,
-                        group,
-                        corner,
-                    } => NormalIssue::InvalidSmoothSum {
-                        vertex,
-                        group,
-                        corner,
-                    },
-                    Error::PositionNumerical {
-                        vertex,
-                        component,
-                        issue,
-                    } => NormalIssue::PositionNumerical {
-                        vertex,
-                        component,
-                        issue,
-                    },
-                    Error::Numerical { face, issue } => NormalIssue::Numerical { face, issue },
-                    Error::SmoothNumerical {
-                        vertex,
-                        group,
-                        corner,
-                        issue,
-                    } => NormalIssue::SmoothNumerical {
-                        vertex,
-                        group,
-                        corner,
-                        issue,
-                    },
-                    _ => NormalIssue::InvalidKernelShape,
-                },
+        let issue = match error {
+            Error::Control(cause) => return cause.into(),
+            Error::CornerCount { .. }
+            | Error::GroupCount { .. }
+            | Error::BufferLength { .. }
+            | Error::InvalidPositionStorage { .. } => NormalIssue::InvalidKernelShape,
+            Error::VertexOutOfBounds {
+                corner,
+                vertex,
+                vertex_count,
+            } => NormalIssue::VertexOutOfBounds {
+                corner,
+                vertex,
+                vertex_count,
             },
-        }
+            Error::DegenerateFace { face } => NormalIssue::DegenerateFace { face },
+            Error::InvalidFaceCross { face } => NormalIssue::InvalidFaceCross { face },
+            Error::InvalidSmoothSum {
+                vertex,
+                group,
+                corner,
+            } => NormalIssue::InvalidSmoothSum {
+                vertex,
+                group,
+                corner,
+            },
+            Error::PositionNumerical {
+                vertex,
+                component,
+                issue,
+            } => NormalIssue::PositionNumerical {
+                vertex,
+                component,
+                issue,
+            },
+            Error::Numerical { face, issue } => NormalIssue::Numerical { face, issue },
+            Error::SmoothNumerical {
+                vertex,
+                group,
+                corner,
+                issue,
+            } => NormalIssue::SmoothNumerical {
+                vertex,
+                group,
+                corner,
+                issue,
+            },
+        };
+        Self::Normal(issue)
     }
 }

@@ -8,10 +8,12 @@
 #[cfg(test)]
 use super::input::selection_tests::{self, Leaf};
 use super::input::{BoundPrimitive, SpatialBindings, scene_primitives};
-use super::{PreparationCause, Selection, TangentPolicy, TrianglePreparationOptions};
+use super::{Selection, TangentPolicy, TrianglePreparationOptions};
 use crate::operation::runtime::{ActiveRuntime, run_unit};
 use crate::operation::{PostProcessOwner, RuntimePostProcessControl};
-use crate::{PostProcessDimension, PostProcessResourceEvidence, SceneEditLimitUnit};
+use crate::{
+    PostProcessCause, PostProcessDimension, PostProcessResourceEvidence, SceneEditLimitUnit,
+};
 use baozi_core::{PrimitiveId, PrimitiveRef, TopologyKind, ValidatedScene};
 use baozi_operation::__retained_store_integration::authority::RetainedStoreReservation;
 use baozi_operation::{CapacityPlan, MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS, StoreRuntimeError};
@@ -84,7 +86,7 @@ impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>>> Prefix<'_, 'scene, I> {
     pub(super) fn next(
         &mut self,
         operation: &mut ActiveRuntime<'_>,
-    ) -> Result<Option<PrimitiveId>, PreparationCause> {
+    ) -> Result<Option<PrimitiveId>, PostProcessCause> {
         Ok(match self {
             Self::Empty => None,
             Self::Ids(ids) => run_unit(operation, || ids.next().copied())?,
@@ -110,7 +112,7 @@ impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone> SelectionCursor<'
     pub(super) fn adopt(
         &mut self,
         operation: &mut ActiveRuntime<'_>,
-    ) -> Result<(), PreparationCause> {
+    ) -> Result<(), PostProcessCause> {
         if let Self::Unordered { storage, .. } = self {
             // The host covers this same live Vec until the original ledger admits its capacity.
             #[cfg(test)]
@@ -129,13 +131,13 @@ impl<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone> SelectionCursor<'
         &mut self,
         scene: &'scene ValidatedScene,
         operation: &mut ActiveRuntime<'_>,
-    ) -> Result<Option<PrimitiveRef<'scene>>, PreparationCause> {
+    ) -> Result<Option<PrimitiveRef<'scene>>, PostProcessCause> {
         Ok(match self {
             Self::One(primitive) => primitive.take(),
             Self::Ordered { ids, next } => match ids.get(*next) {
                 Some(&id) => {
                     let primitive = run_unit(operation, || scene.primitive(id))?
-                        .map_err(PreparationCause::Target)?;
+                        .map_err(PostProcessCause::Target)?;
                     *next += 1;
                     Some(primitive)
                 }
@@ -182,7 +184,7 @@ impl Host {
     }
 
     #[inline(always)]
-    fn unit<T>(&mut self, action: impl FnOnce() -> T) -> Result<T, PreparationCause> {
+    fn unit<T>(&mut self, action: impl FnOnce() -> T) -> Result<T, PostProcessCause> {
         if usize::from(self.debt) == MAX_GEOMETRY_ACTIONS_BETWEEN_POLLS {
             self.control
                 .checkpoint()
@@ -195,7 +197,7 @@ impl Host {
             baozi_operation::StorePlanError::SizeOverflow,
         ))?;
         if self.attempted > self.maximum {
-            return Err(PreparationCause::Limit {
+            return Err(PostProcessCause::Limit {
                 resource: "preparation work",
                 unit: SceneEditLimitUnit::WorkActions,
                 actual: self.attempted,
@@ -222,7 +224,7 @@ impl Host {
                 impl Iterator<Item = PrimitiveRef<'scene>> + Clone + use<'scene>,
             >,
         >,
-        PreparationCause,
+        PostProcessCause,
     > {
         self.control
             .checkpoint()
@@ -250,7 +252,7 @@ impl Host {
             Selection::Explicit([target]) => {
                 let primitive = self
                     .unit(|| scene.primitive(*target))?
-                    .map_err(PreparationCause::Target)?;
+                    .map_err(PostProcessCause::Target)?;
                 SelectionCursor::One(Some(primitive))
             }
             Selection::Explicit(targets) => {
@@ -277,7 +279,7 @@ impl Host {
                     });
                     #[cfg(test)]
                     selection_tests::lookup_returned((self.attempted, self.consumed), &[], &lookup);
-                    ordered &= lookup?.map_err(PreparationCause::Target)?;
+                    ordered &= lookup?.map_err(PostProcessCause::Target)?;
                 }
                 if ordered {
                     SelectionCursor::Ordered {
@@ -336,7 +338,7 @@ impl Host {
                             &storage.values,
                             &lookup,
                         );
-                        let primitive = lookup?.map_err(PreparationCause::Target)?;
+                        let primitive = lookup?.map_err(PostProcessCause::Target)?;
                         #[cfg(test)]
                         selection_tests::before_leaf(
                             &mut self.maximum,
@@ -378,7 +380,7 @@ impl Host {
                             duplicate.is_ok(),
                         );
                         if duplicate? {
-                            return Err(PreparationCause::DuplicateTarget);
+                            return Err(PostProcessCause::DuplicateTarget);
                         }
                     }
                     SelectionCursor::Unordered { storage, next: 0 }
@@ -393,7 +395,7 @@ impl Host {
                     Some(&id) => {
                         let primitive = self
                             .unit(|| scene.primitive(id))?
-                            .map_err(PreparationCause::Target)?;
+                            .map_err(PostProcessCause::Target)?;
                         *next += 1;
                         Some(primitive)
                     }
@@ -424,9 +426,9 @@ impl Host {
         &self,
         bytes: u64,
         options: TrianglePreparationOptions,
-    ) -> Result<(), PreparationCause> {
+    ) -> Result<(), PostProcessCause> {
         if bytes > options.budgets.storage_bytes {
-            return Err(PreparationCause::Limit {
+            return Err(PostProcessCause::Limit {
                 resource: "preparation selection",
                 unit: SceneEditLimitUnit::Bytes,
                 actual: bytes,
@@ -442,7 +444,7 @@ impl Host {
         primitive: PrimitiveRef<'scene>,
         selection: Selection<'_>,
         options: TrianglePreparationOptions,
-    ) -> Result<Option<BoundPrimitive<'scene>>, PreparationCause> {
+    ) -> Result<Option<BoundPrimitive<'scene>>, PostProcessCause> {
         let (topology, faces) = self.unit(|| (primitive.topology(), primitive.face_count()))?;
         if !selection.prepares(topology, options.lowering)? || faces == 0 {
             return Ok(None);
@@ -469,7 +471,7 @@ impl Host {
         Ok(changes.then_some(bound))
     }
 
-    fn sort(&mut self, values: &mut [PrimitiveRef<'_>]) -> Result<(), PreparationCause> {
+    fn sort(&mut self, values: &mut [PrimitiveRef<'_>]) -> Result<(), PostProcessCause> {
         let len = values.len();
         for root in (0..values.len() / 2).rev() {
             self.sift(values, root, len)?;
@@ -504,7 +506,7 @@ impl Host {
         values: &mut [PrimitiveRef<'_>],
         mut root: usize,
         end: usize,
-    ) -> Result<(), PreparationCause> {
+    ) -> Result<(), PostProcessCause> {
         while let Some(left) = root
             .checked_mul(2)
             .and_then(|n| n.checked_add(1))

@@ -14,9 +14,6 @@ pub enum SceneEditCompileError {
     /// The request addressed an unavailable or foreign node.
     #[error("the Scene edit target is not valid for the input generation")]
     InvalidTarget,
-    /// The sealed Scene could not be read through its semantic view.
-    #[error("the validated Scene semantic view could not be read")]
-    SemanticRead,
     /// The retained source did not satisfy the edit plan's invariants.
     #[error("the validated Scene cannot support the requested edit")]
     InvalidSource,

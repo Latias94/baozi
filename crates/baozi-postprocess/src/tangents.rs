@@ -1,6 +1,5 @@
 //! Triangle UV Derivative v1 tangent generation using the concrete Scene edit transaction.
 
-mod error;
 pub(crate) mod input;
 pub(crate) mod kernel;
 mod options;
@@ -9,11 +8,10 @@ mod wide;
 #[cfg(test)]
 mod runtime_tests;
 
-pub use error::{TangentCause, TangentFailure};
 pub use kernel::TangentIssue;
 pub use options::{ExistingTangents, TangentOptions};
 
-use crate::{PostProcessControl, PostProcessReport, PostProcessRunError};
+use crate::{PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessRunError};
 use baozi_core::{PrimitiveId, ValidatedScene};
 
 /// Generates Triangle UV Derivative tangents through the shared selected transaction.
@@ -36,6 +34,6 @@ pub fn generate_tangents(
             ..Default::default()
         },
         control,
-        crate::prepare::Invocation::Tangents(target, options),
+        PostProcessOperation::GenerateTangents { target, options },
     )
 }

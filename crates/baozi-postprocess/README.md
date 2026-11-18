@@ -206,13 +206,16 @@ failures use native Rust panic and mutex semantics. Generation failure and local
 failures reject the current output and preserve the caller's original Scene. Unexpected generation
 panics unwind normally and destroy the private candidate.
 
-`PostProcessRunError::Invocation` owns the original `PostProcessInvocationCause`: limits
-(`LedgerLimitsError<PostProcessDimension>`), runtime (`StoreRuntimeError<PostProcessDimension>`)
-or completion (`StoreCompletionError<PostProcessDimension>`). Completion retains the original
-`Ledger(LedgerCause<PostProcessDimension>)`.
-Typed source chains, available detailed `control_cause()` and any real `preparation_resources()`
-prefix survive source/runtime drop. Startup and completion errors have no terminal resource snapshot.
-No performance improvement is claimed here.
+`PostProcessRunError::operation()` identifies the requested edit. `Rejected` owns one
+`PostProcessCause` with the actual work and resource observations. Match the cause for
+unsupported topology, numerical issues, or the original `ControlCause` or runtime ledger
+error. The source chain retains typed errors from lookup, control, storage and conversion.
+Later terminal control is available through the resource observations.
+
+`Invocation` owns the original `PostProcessInvocationFailure` and the requested operation.
+Its cause distinguishes limits, startup and completion. Inspect `control_cause()` for
+observed control details and `preparation_resources()` for any completed discovery prefix.
+The complete error can outlive the caller's Scene.
 
 Tangent generation explicitly selects the Normal domain and Texcoord set/domain, preserving
 authored Tangents by default. The allocation-free Triangle UV Derivative v1 kernel generates

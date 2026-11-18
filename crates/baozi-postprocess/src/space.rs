@@ -1,20 +1,18 @@
 //! Explicit, transactional conversion of Scene coordinate and unit declarations.
 
-mod error;
 mod report;
 #[cfg(test)]
 mod tests;
 
 pub use baozi_core::__scene_integration::integration::SceneSpaceConversionIssue as SpaceConversionIssue;
-pub use error::{SpaceConversionCause, SpaceConversionFailure};
 pub use report::SpaceConversionReport;
 
 use baozi_core::__scene_integration::integration::SceneSpaceConversionEvidence;
 use baozi_core::{SceneValidationLimits, TargetSpace, ValidatedScene};
 
 use crate::operation::runtime::{EditInvocationError, final_progress, plan_runtime};
-use crate::scene_edit::{EditFailure, EditTerminal, finish_changed, finish_read_only};
-use crate::{PostProcessControl, PostProcessReport, PostProcessRunError};
+use crate::scene_edit::{EditFailure, EditTerminal, finish_changed, finish_no_output};
+use crate::{PostProcessControl, PostProcessOperation, PostProcessReport, PostProcessRunError};
 
 /// Spatial conventions requested for the complete Scene.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -56,24 +54,22 @@ pub fn convert_scene_space(
 ) -> Result<PostProcessReport, PostProcessRunError> {
     #[cfg(feature = "tracing")]
     let _span = tracing::info_span!("baozi.postprocess.convert_space").entered();
+    let operation = PostProcessOperation::ConvertSpace {
+        input_generation: input.generation(),
+        options,
+    };
     let plan = match plan_runtime() {
         Ok(plan) => plan,
         Err(failure) => {
             return Err(PostProcessRunError::Invocation {
+                operation,
                 failure: failure.finish_unstarted(control.into_runtime()),
             });
         }
     };
-    let source_generation = input.generation();
     let mut invocation_error = None;
     let result = execute_conversion(input, options, control, plan, &mut invocation_error);
-    finish_conversion(
-        input,
-        options,
-        source_generation,
-        result,
-        &mut invocation_error,
-    )
+    finish_conversion(input.generation(), operation, result, invocation_error)
 }
 
 #[allow(clippy::result_large_err)]
@@ -96,7 +92,7 @@ fn execute_conversion(
         SceneValidationLimits::default(),
     ) {
         Ok(Some(candidate)) => Ok(candidate),
-        Ok(None) => return finish_read_only(transaction, None, invocation_error),
+        Ok(None) => return finish_no_output(transaction, None, invocation_error),
         Err(rejection) => Err(rejection),
     };
     finish_changed(
@@ -113,21 +109,15 @@ fn execute_conversion(
     reason = "the public error owns its original invocation failure without allocating"
 )]
 fn finish_conversion(
-    input: &mut ValidatedScene,
-    options: SpaceConversionOptions,
-    source_generation: baozi_core::SceneGenerationId,
+    output_generation: baozi_core::SceneGenerationId,
+    operation: PostProcessOperation,
     result: Result<EditTerminal<SceneSpaceConversionEvidence>, EditFailure>,
-    invocation_error: &mut Option<EditInvocationError>,
+    invocation_error: Option<EditInvocationError>,
 ) -> Result<PostProcessReport, PostProcessRunError> {
     match result {
         Ok(EditTerminal::Unchanged { resources }) => {
-            let report = PostProcessReport::space_conversion(
-                source_generation,
-                options,
-                input.generation(),
-                resources,
-                None,
-            );
+            let report =
+                PostProcessReport::space_conversion(operation, output_generation, resources, None);
             Ok(report)
         }
         Ok(EditTerminal::Changed {
@@ -136,23 +126,13 @@ fn finish_conversion(
         }) => {
             let effects = SpaceConversionReport::new(evidence);
             let report = PostProcessReport::space_conversion(
-                source_generation,
-                options,
-                input.generation(),
+                operation,
+                output_generation,
                 resources,
                 Some(effects),
             );
             Ok(report)
         }
-        Err(EditFailure::Invocation) => Err(PostProcessRunError::Invocation {
-            failure: invocation_error
-                .take()
-                .expect("the entry owns its original invocation error"),
-        }),
-        Err(EditFailure::Semantic(error)) => Err(failure(error.into())),
+        Err(error) => Err(error.into_error(operation, invocation_error)),
     }
-}
-
-fn failure(failure: SpaceConversionFailure) -> PostProcessRunError {
-    PostProcessRunError::SpaceConversion { failure }
 }

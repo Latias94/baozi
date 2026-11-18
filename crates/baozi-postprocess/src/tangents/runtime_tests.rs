@@ -5,7 +5,10 @@ use std::sync::{
 
 use super::*;
 use crate::test_fixtures;
-use crate::{GeometryFieldEffects, PostProcessRunError};
+use crate::{
+    CancellationOrigin, ControlCause, GeometryFieldEffects, PostProcessCause, PostProcessDimension,
+    PostProcessInvocationCause, StoreRuntimeError,
+};
 use baozi_core::{AttributeDomain, AttributeSemanticRef, SceneSnapshotLimits};
 
 #[derive(Clone)]
@@ -43,10 +46,11 @@ fn run(stop: usize, panic: bool) -> usize {
     let before = scene.capture_snapshot(limits).unwrap();
     let generation = scene.generation();
     let polls = Arc::new(AtomicUsize::new(0));
+    let options = TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Corner);
     let result = generate_tangents(
         &mut scene,
         target,
-        TangentOptions::new(AttributeDomain::Corner, 0, AttributeDomain::Corner),
+        options,
         PostProcessControl::default().with_cancellation_signal(StopAtPoll {
             polls: polls.clone(),
             stop,
@@ -89,39 +93,37 @@ fn run(stop: usize, panic: bool) -> usize {
         let after = scene.capture_snapshot(limits).unwrap();
         assert_eq!(after.digest(), before.digest());
         assert_eq!(after.preview(), before.preview());
-        let PostProcessRunError::Tangents { failure } = &failure else {
-            if let PostProcessRunError::Invocation { failure } = &failure {
+        assert_eq!(
+            failure.operation(),
+            PostProcessOperation::GenerateTangents { target, options }
+        );
+        let expected = if panic {
+            ControlCause::CancellationSignalPanicked
+        } else {
+            ControlCause::Cancelled {
+                origin: CancellationOrigin::Signal,
+            }
+        };
+        match &failure {
+            PostProcessRunError::Rejected {
+                cause: PostProcessCause::Control(cause),
+                ..
+            } => assert_eq!(cause, &expected, "poll {stop}"),
+            PostProcessRunError::Invocation { failure, .. } => {
                 assert!(
                     matches!(
                         failure.cause(),
-                        crate::PostProcessInvocationCause::Runtime(
-                            baozi_operation::StoreRuntimeError::Control(_)
-                        )
+                        PostProcessInvocationCause::Runtime(StoreRuntimeError::Control(cause))
+                            if cause == &expected
                     ),
                     "{failure:?}"
                 );
-                assert!(failure.control_cause().is_some());
-                assert!(
-                    std::error::Error::source(failure.cause())
-                        .unwrap()
-                        .downcast_ref::<baozi_operation::StoreRuntimeError<crate::PostProcessDimension>>()
-                        .is_some()
-                );
-                return polls.load(Ordering::Relaxed);
+                assert_eq!(failure.control_cause(), Some(&expected));
+                let source = std::error::Error::source(failure.cause()).unwrap();
+                assert!(source.is::<StoreRuntimeError<PostProcessDimension>>());
             }
-            panic!("a started tangent operation must retain its typed failure");
-        };
-        assert!(
-            matches!(
-                failure.cause(),
-                TangentCause::Control { .. } | TangentCause::FinalControl
-            ),
-            "poll {stop}: {failure:?}"
-        );
-        assert!(
-            failure.resources().is_some(),
-            "ordinary control failure evidence"
-        );
+            _ => panic!("poll {stop}: {failure:?}"),
+        }
     }
     polls.load(Ordering::Relaxed)
 }

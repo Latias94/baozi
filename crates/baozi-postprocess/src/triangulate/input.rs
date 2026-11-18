@@ -7,7 +7,7 @@ use baozi_core::{AttributeData, AttributeRef};
 
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
 use crate::triangulation::{CornerScratch, TriangulationError, WorkEvent, triangulate_polygon};
-use crate::{PostProcessDimension, TriangulationCause};
+use crate::{PostProcessCause, PostProcessDimension, SceneEditCompileError};
 
 const MAX_SPARSE_COMPARISONS: u64 = 33;
 
@@ -29,20 +29,17 @@ pub(crate) fn projected<'a>(
     face_sizes: &'a [u32],
     indices: Option<&'a [u32]>,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<PolygonInput<'a>, TriangulationCause> {
+) -> Result<PolygonInput<'a>, PostProcessCause> {
     let mut triangles = 0_usize;
     let mut max_corners = 0_usize;
     for &size in face_sizes {
         run_unit(operation, || {
             let size = size as usize;
             triangles = triangles
-                .checked_add(
-                    size.checked_sub(2)
-                        .ok_or(TriangulationCause::SizeOverflow)?,
-                )
-                .ok_or(TriangulationCause::SizeOverflow)?;
+                .checked_add(size.checked_sub(2).ok_or(PostProcessCause::SizeOverflow)?)
+                .ok_or(PostProcessCause::SizeOverflow)?;
             max_corners = max_corners.max(size);
-            Ok::<_, TriangulationCause>(())
+            Ok::<_, PostProcessCause>(())
         })??;
     }
     Ok(PolygonInput {
@@ -57,13 +54,13 @@ pub(crate) fn projected<'a>(
 pub(crate) fn build_origins(
     source: PolygonInput<'_>,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<Origins, TriangulationCause> {
+) -> Result<Origins, PostProcessCause> {
     let mut triangles = ScratchVec::new(operation, source.triangles)?;
     let prefixes = source
         .face_sizes
         .len()
         .checked_add(1)
-        .ok_or(TriangulationCause::SizeOverflow)?;
+        .ok_or(PostProcessCause::SizeOverflow)?;
     let mut face_offsets = ScratchVec::new(operation, prefixes)?;
     let mut positions = ScratchVec::new(operation, source.max_corners)?;
     let mut corners = ScratchVec::new(operation, source.max_corners)?;
@@ -82,17 +79,17 @@ pub(crate) fn build_origins(
             let (corner, vertex) = run_unit(operation, || {
                 let corner = first_corner
                     .checked_add(local)
-                    .ok_or(TriangulationCause::SizeOverflow)?;
+                    .ok_or(PostProcessCause::SizeOverflow)?;
                 let vertex = match source.indices {
                     Some(indices) => {
-                        *indices.get(corner).ok_or(TriangulationCause::Positions)? as usize
+                        *indices.get(corner).ok_or(PostProcessCause::Positions)? as usize
                     }
                     None => corner,
                 };
                 if vertex >= source.positions.len() {
-                    return Err(TriangulationCause::Positions);
+                    return Err(PostProcessCause::Positions);
                 }
-                Ok::<_, TriangulationCause>((corner, vertex))
+                Ok::<_, PostProcessCause>((corner, vertex))
             })??;
             let value = read_position(source.positions, vertex, operation)?;
             run_unit(operation, || {
@@ -102,7 +99,7 @@ pub(crate) fn build_origins(
                 if local < count - 2 {
                     output.values_mut().push([0; 3]);
                 }
-                Ok::<_, TriangulationCause>(())
+                Ok::<_, PostProcessCause>(())
             })??;
         }
         let mut control = |event| match event {
@@ -122,21 +119,21 @@ pub(crate) fn build_origins(
             run_unit(operation, || {
                 let mut checked = [0; 3];
                 for lane in 0..3 {
-                    checked[lane] = u32::try_from(triple[lane])
-                        .map_err(|_| TriangulationCause::SizeOverflow)?;
+                    checked[lane] =
+                        u32::try_from(triple[lane]).map_err(|_| PostProcessCause::SizeOverflow)?;
                 }
                 triangles.values_mut().push(checked);
-                Ok::<_, TriangulationCause>(())
+                Ok::<_, PostProcessCause>(())
             })??;
         }
         run_unit(operation, || {
             let end = u32::try_from(triangles.values().len())
-                .map_err(|_| TriangulationCause::SizeOverflow)?;
+                .map_err(|_| PostProcessCause::SizeOverflow)?;
             face_offsets.values_mut().push(end);
             first_corner = first_corner
                 .checked_add(count)
-                .ok_or(TriangulationCause::SizeOverflow)?;
-            Ok::<_, TriangulationCause>(())
+                .ok_or(PostProcessCause::SizeOverflow)?;
+            Ok::<_, PostProcessCause>(())
         })??;
     }
     operation.checkpoint()?;
@@ -150,7 +147,7 @@ fn read_position(
     attribute: AttributeRef<'_>,
     vertex: usize,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<[f64; 3], TriangulationCause> {
+) -> Result<[f64; 3], PostProcessCause> {
     let data = attribute.data();
     let index = match data {
         AttributeData::SparseF32 { indices, .. } | AttributeData::SparseF64 { indices, .. } => {
@@ -185,21 +182,19 @@ fn read_position(
             },
             None,
         ) => position_tuple(default, 0),
-        _ => Err(TriangulationCause::Positions),
+        _ => Err(PostProcessCause::Positions),
     })?
 }
 
 fn position_tuple<T: Copy + Into<f64>>(
     values: &[T],
     index: usize,
-) -> Result<[f64; 3], TriangulationCause> {
-    let start = index
-        .checked_mul(3)
-        .ok_or(TriangulationCause::SizeOverflow)?;
+) -> Result<[f64; 3], PostProcessCause> {
+    let start = index.checked_mul(3).ok_or(PostProcessCause::SizeOverflow)?;
     let values = values
         .get(start..)
         .and_then(|tail| tail.get(..3))
-        .ok_or(TriangulationCause::Positions)?;
+        .ok_or(PostProcessCause::Positions)?;
     Ok([values[0].into(), values[1].into(), values[2].into()])
 }
 
@@ -207,8 +202,8 @@ fn sparse_index(
     indices: &[u32],
     vertex: usize,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<Option<usize>, TriangulationCause> {
-    let vertex = u32::try_from(vertex).map_err(|_| TriangulationCause::Positions)?;
+) -> Result<Option<usize>, PostProcessCause> {
+    let vertex = u32::try_from(vertex).map_err(|_| PostProcessCause::Positions)?;
     let (mut low, mut high) = (0, indices.len());
     for _ in 0..MAX_SPARSE_COMPARISONS {
         if low == high {
@@ -224,16 +219,18 @@ fn sparse_index(
     if low == high {
         Ok(None)
     } else {
-        Err(TriangulationCause::CoreRejected)
+        Err(PostProcessCause::Compile(
+            SceneEditCompileError::InvalidSource,
+        ))
     }
 }
 
 fn polygon_cause(
     face: u32,
     cause: TriangulationError<baozi_operation::StoreRuntimeError<PostProcessDimension>>,
-) -> TriangulationCause {
+) -> PostProcessCause {
     match cause {
-        TriangulationError::Polygon(issue) => TriangulationCause::Polygon { face, issue },
+        TriangulationError::Polygon(issue) => PostProcessCause::Polygon { face, issue },
         TriangulationError::Control(cause) => cause.into(),
     }
 }

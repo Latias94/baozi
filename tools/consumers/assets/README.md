@@ -105,9 +105,9 @@ The default `PostProcessBudgets` allows 100,000,000 bounded work actions and 1,0
 bytes. These preparation budgets are separate from import limits and from application buffer
 allocations. Coordinate conversion retains its documented default operation limits; the two
 postprocess flags apply to triangle preparation, not conversion or a combined pipeline ledger.
-The CLI identifies preparation-budget denials through `PostProcessRunError` and its typed cause
-chain, keeping import-limit diagnostics separate. The `process` workflow owns its local Scene;
-on a postprocess error it returns the direct error and drops that Scene. Callers that need to
+The CLI identifies preparation-budget denials through the shared `PostProcessCause::Limit`
+and original Ledger errors in the source chain. The `process` workflow owns its local Scene.
+On a postprocess error it returns the direct error and drops that Scene. Callers that need to
 inspect or reuse a rejected input invoke preparation or conversion with their own mutable Scene.
 Normal-policy planning is included in postprocess time. Its fallible application metadata
 allocations, like detached buffers, are outside the library preparation storage ledger.

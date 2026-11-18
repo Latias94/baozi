@@ -21,8 +21,8 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    PostProcessControl, PostProcessResourceEvidence, PostProcessRunDisposition,
-    PostProcessRunError, SpaceConversionCause, SpaceConversionIssue, SpaceConversionOptions,
+    PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessResourceEvidence,
+    PostProcessRunDisposition, PostProcessRunError, SpaceConversionIssue, SpaceConversionOptions,
     convert_scene_space,
 };
 
@@ -633,13 +633,15 @@ fn overflow_and_underflow_return_typed_material_or_binding_errors_and_the_origin
         assert_appearance(&input, lengths, 64);
         assert_eq!(payload_addresses(&input), addresses);
         assert_eq!(input.capture_snapshot(limits).unwrap(), snapshot);
-        let PostProcessRunError::SpaceConversion { failure } = &failure else {
-            panic!("typed appearance space-conversion failure expected");
+        let PostProcessRunError::Rejected {
+            operation: PostProcessOperation::ConvertSpace { .. },
+            cause: PostProcessCause::Space(issue),
+            ..
+        } = &failure
+        else {
+            panic!("typed appearance space-conversion rejection expected: {failure:?}");
         };
-        assert!(matches!(
-            failure.cause(), SpaceConversionCause::Issue { issue } if *issue == expected
-        ));
-        assert!(failure.resources().is_some());
+        assert_eq!(*issue, expected);
     }
 }
 

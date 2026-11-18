@@ -4,7 +4,8 @@ use baozi_core::{
     AttributeData, AttributeDomain, AttributeRef, AttributeSemanticRef, Axis, FormatId,
     FrontFaceWinding, Handedness, MorphDeltaSemantic, PrimitiveId, PrimitiveRef, SceneLookupError,
     SceneProfileOwner, SceneSnapshot, SceneSnapshotLimits, SourceOriginLookupError,
-    TangentBasisRef, TangentConventionsRef, TangentEncodingRef, TargetSpace, ValidatedScene,
+    TangentBasisRef, TangentConventionsRef, TangentEncodingRef, TargetSpace, TopologyKind,
+    ValidatedScene,
 };
 use baozi_import::authoring::{
     AnimationAuthoringBatch, AppearanceAuthoringBatch, AttributeSemantic, AuthoringRange,
@@ -28,12 +29,14 @@ use baozi_import::{
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
 use baozi_postprocess::{
-    ExistingNormals, ExistingTangents, GeometryFieldEffects, NormalOptions,
-    PostProcessCancellationToken, PostProcessControl, PostProcessControlCause,
+    CancellationOrigin, ControlCause, CounterClass, ExistingNormals, ExistingTangents,
+    GeometryFieldEffects, LedgerCause, NormalOptions, PostProcessBudgets,
+    PostProcessCancellationToken, PostProcessCause, PostProcessControl, PostProcessDimension,
     PostProcessOperation, PostProcessRunDisposition, PostProcessRunError, SpaceConversionOptions,
-    TangentCause, TangentIssue, TangentOptions, convert_scene_space, generate_normals,
-    generate_tangents,
+    StoreRuntimeError, TangentOptions, TangentPolicy, TrianglePreparationOptions,
+    convert_scene_space, generate_normals, generate_tangents, prepare_triangles,
 };
+use std::error::Error;
 use std::sync::Arc;
 
 const TRIANGLE: &[u8] = b"v 0 0 0\nv 1 0 0\nv 0 1 0\n\
@@ -145,7 +148,7 @@ fn assert_rejected(
     target: PrimitiveId,
     options: TangentOptions,
     control: PostProcessControl,
-    expected: impl FnOnce(&TangentCause) -> bool,
+    expected: impl FnOnce(&PostProcessCause) -> bool,
 ) -> ValidatedScene {
     let generation = scene.generation();
     let readable_target = primitive(&scene).id();
@@ -159,18 +162,17 @@ fn assert_rejected(
     let after = snapshot(&scene);
     assert_eq!(after.digest(), before.digest());
     assert_eq!(after.preview(), before.preview());
-    let PostProcessRunError::Tangents { failure: tangent } = &failure else {
-        panic!("expected a typed tangent error: {failure:?}")
+    let PostProcessRunError::Rejected {
+        operation, cause, ..
+    } = &failure
+    else {
+        panic!("expected a tangent rejection: {failure:?}")
     };
-    assert!(
-        expected(tangent.cause()),
-        "unexpected cause: {:?}",
-        tangent.cause()
+    assert_eq!(
+        *operation,
+        PostProcessOperation::GenerateTangents { target, options }
     );
-    assert!(
-        tangent.resources().is_some(),
-        "ordinary terminal rejection evidence"
-    );
+    assert!(expected(cause), "unexpected cause: {cause:?}");
     assert_eq!(snapshot(&scene).digest(), before.digest());
     scene
 }
@@ -477,9 +479,7 @@ fn stale_and_foreign_targets_reject_without_changing_a_readable_scene() {
         |cause| {
             matches!(
                 cause,
-                TangentCause::Target {
-                    source: SceneLookupError::GenerationMismatch { .. }
-                }
+                PostProcessCause::Target(SceneLookupError::GenerationMismatch { .. })
             )
         },
     );
@@ -492,9 +492,7 @@ fn stale_and_foreign_targets_reject_without_changing_a_readable_scene() {
         |cause| {
             matches!(
                 cause,
-                TangentCause::Target {
-                    source: SceneLookupError::GenerationMismatch { .. }
-                }
+                PostProcessCause::Target(SceneLookupError::GenerationMismatch { .. })
             )
         },
     ));
@@ -529,9 +527,9 @@ fn wrong_uv_set_domains_and_missing_fields_have_typed_atomic_rejections() {
             PostProcessControl::default(),
             |cause| {
                 if expected_normal {
-                    matches!(cause, TangentCause::NormalField)
+                    matches!(cause, PostProcessCause::NormalField)
                 } else {
-                    matches!(cause, TangentCause::UvField)
+                    matches!(cause, PostProcessCause::UvField)
                 }
             },
         ));
@@ -555,9 +553,9 @@ fn wrong_uv_set_domains_and_missing_fields_have_typed_atomic_rejections() {
             PostProcessControl::default(),
             |cause| {
                 if expected_normal {
-                    matches!(cause, TangentCause::NormalField)
+                    matches!(cause, PostProcessCause::NormalField)
                 } else {
-                    matches!(cause, TangentCause::UvField)
+                    matches!(cause, PostProcessCause::UvField)
                 }
             },
         ));
@@ -574,22 +572,51 @@ fn wrong_uv_set_domains_and_missing_fields_have_typed_atomic_rejections() {
             target,
             options,
             PostProcessControl::default(),
-            |cause| matches!(cause, TangentCause::UnsupportedDomain),
+            |cause| matches!(cause, PostProcessCause::UnsupportedTangentDomain),
         ));
     }
 }
 
 #[test]
 fn polygons_and_degenerate_frames_reject_without_partial_publication() {
-    let scene = common::canonical_quad_scene();
+    let (scene, import_evidence) = common::canonical_quad_import().into_parts();
     let target = primitive(&scene).id();
-    drop(assert_rejected(
+    let mut scene = assert_rejected(
         scene,
         target,
         corner_options(),
         PostProcessControl::default(),
-        |cause| matches!(cause, TangentCause::UnsupportedTopology),
-    ));
+        |cause| {
+            matches!(
+                cause,
+                PostProcessCause::UnsupportedTopology(TopologyKind::Polygons)
+            )
+        },
+    );
+    let before = snapshot(&scene);
+    let options = NormalOptions::default();
+    let failure = generate_normals(
+        &mut scene,
+        target,
+        options,
+        TangentPolicy::Preserve,
+        PostProcessControl::default(),
+    )
+    .expect_err("normal generation requires triangle lists");
+    let PostProcessRunError::Rejected {
+        operation,
+        cause: PostProcessCause::UnsupportedTopology(TopologyKind::Polygons),
+        ..
+    } = &failure
+    else {
+        panic!("expected a polygon topology rejection: {failure:?}");
+    };
+    assert_eq!(
+        *operation,
+        PostProcessOperation::GenerateNormals { target, options }
+    );
+    assert!(import_evidence.matches_scene(&scene));
+    assert_eq!(snapshot(&scene).digest(), before.digest());
     let triangle = String::from_utf8(TRIANGLE.to_vec()).unwrap();
     let seam = String::from_utf8(MIRRORED_SEAM.to_vec()).unwrap();
     for source in [
@@ -611,14 +638,7 @@ fn polygons_and_degenerate_frames_reject_without_partial_publication() {
             target,
             corner_options(),
             PostProcessControl::default(),
-            |cause| {
-                if let TangentCause::Issue { issue } = cause {
-                    let _: &TangentIssue = issue;
-                    true
-                } else {
-                    false
-                }
-            },
+            |cause| matches!(cause, PostProcessCause::Tangent(_)),
         ));
     }
 }
@@ -637,9 +657,9 @@ fn precancelled_generation_returns_the_input_and_releases_resources() {
         |cause| {
             matches!(
                 cause,
-                TangentCause::Control {
-                    cause: PostProcessControlCause::Cancelled { .. }
-                }
+                PostProcessCause::Control(ControlCause::Cancelled {
+                    origin: CancellationOrigin::Signal
+                })
             )
         },
     ));
@@ -671,17 +691,18 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
     // The digest covers every index; only its diagnostic preview is deliberately bounded.
     let limits = SceneSnapshotLimits::try_new(4096, 16, 20_000_000).unwrap();
     let before = scene.capture_snapshot(limits).unwrap();
-    let failure = baozi_postprocess::prepare_triangles(
-        &mut scene,
-        &[target],
-        baozi_postprocess::TrianglePreparationOptions {
-            tangents: baozi_postprocess::TangentPolicy::Generate(vertex_options()),
-            budgets: baozi_postprocess::PostProcessBudgets {
-                max_work_actions: work_limit,
-                ..Default::default()
-            },
+    let options = TrianglePreparationOptions {
+        tangents: TangentPolicy::Generate(vertex_options()),
+        budgets: PostProcessBudgets {
+            max_work_actions: work_limit,
             ..Default::default()
         },
+        ..Default::default()
+    };
+    let failure = prepare_triangles(
+        &mut scene,
+        &[target],
+        options,
         PostProcessControl::default(),
     )
     .expect_err("the bounded allowance cannot complete indexed generation");
@@ -692,45 +713,52 @@ fn tight_selected_work_budget_rejects_indexed_generation_before_output_allocatio
     let after = scene.capture_snapshot(limits).unwrap();
     assert_eq!(after.digest(), before.digest());
     assert_eq!(after.preview(), before.preview());
-    let PostProcessRunError::Preparation {
-        failure: preparation,
+    let PostProcessRunError::Rejected {
+        operation,
+        cause,
+        resources,
     } = &failure
     else {
-        panic!("expected typed selected work admission failure")
+        panic!("expected typed selected work admission failure: {failure:?}")
     };
-    let baozi_postprocess::PreparationCause::Tangent(TangentCause::Runtime {
-        source:
-            baozi_operation::StoreRuntimeError::Ledger(baozi_operation::LedgerCause::LimitExceeded {
-                class: baozi_operation::CounterClass::Attempted,
+    assert_eq!(
+        *operation,
+        PostProcessOperation::PrepareTriangles {
+            input_generation: generation,
+            options
+        }
+    );
+    let PostProcessCause::Runtime(
+        runtime @ StoreRuntimeError::Ledger(
+            ledger @ LedgerCause::LimitExceeded {
+                class: CounterClass::Attempted,
                 dimension,
                 value,
                 limit,
-            }),
-    }) = preparation.cause()
+            },
+        ),
+    ) = cause
     else {
-        panic!("expected the actual tangent work admission failure, found {preparation:?}")
+        panic!("expected the actual tangent work admission failure, found {cause:?}")
     };
     assert_eq!(*value, limit + 1);
     assert_eq!(*limit, work_limit - DISCOVERY_WORK);
-    let tangent = std::error::Error::source(preparation.cause())
-        .unwrap()
-        .downcast_ref::<TangentCause>()
-        .expect("preparation retains the original tangent cause");
-    let runtime = std::error::Error::source(tangent)
-        .unwrap()
-        .downcast_ref::<baozi_operation::StoreRuntimeError<baozi_postprocess::PostProcessDimension>>()
+    let source_cause = failure
+        .source()
+        .and_then(|source| source.downcast_ref::<PostProcessCause>())
+        .expect("the rejection retains the shared cause");
+    assert!(std::ptr::eq(source_cause, cause));
+    let source_runtime = source_cause
+        .source()
+        .and_then(|source| source.downcast_ref::<StoreRuntimeError<PostProcessDimension>>())
         .expect("the real work denial remains in the error source chain");
-    assert!(matches!(
-        runtime,
-        baozi_operation::StoreRuntimeError::Ledger(baozi_operation::LedgerCause::LimitExceeded {
-            dimension: original_dimension,
-            class: baozi_operation::CounterClass::Attempted,
-            value: original_value,
-            limit: original_limit,
-        }) if original_dimension == dimension && original_value == value && original_limit == limit
-    ));
-    let resources = preparation.resources().unwrap();
-    assert_eq!(*dimension, baozi_postprocess::PostProcessDimension::Work);
+    assert!(std::ptr::eq(source_runtime, runtime));
+    let source_ledger = source_runtime
+        .source()
+        .and_then(|source| source.downcast_ref::<LedgerCause<PostProcessDimension>>())
+        .expect("the runtime retains the original ledger denial");
+    assert!(std::ptr::eq(source_ledger, ledger));
+    assert_eq!(*dimension, PostProcessDimension::Work);
     assert_eq!(resources.attempted_work_actions(), DISCOVERY_WORK + *value);
     assert_eq!(resources.attempted_work_actions(), work_limit + 1);
     assert_eq!(resources.consumed_work_actions(), work_limit);
@@ -1290,7 +1318,7 @@ fn replacing_multiple_authored_tangent_fields_requires_an_explicit_selection_pol
         target,
         replacement(vertex_options()),
         PostProcessControl::default(),
-        |cause| matches!(cause, TangentCause::MultipleTangentFields),
+        |cause| matches!(cause, PostProcessCause::MultipleTangentFields),
     ));
 }
 
@@ -1378,7 +1406,7 @@ fn dependent_normal_and_tangent_morph_deltas_reject_while_position_only_is_prese
                 target,
                 replacement(vertex_options()),
                 PostProcessControl::default(),
-                |cause| matches!(cause, TangentCause::MorphDeltas { semantic: actual } if *actual == semantic),
+                |cause| matches!(cause, PostProcessCause::MorphDependency(actual) if *actual == semantic),
             )
         };
         assert!(
@@ -1423,9 +1451,7 @@ fn preserve_returns_before_morph_rejection_but_replace_rejects_the_same_input() 
         |cause| {
             matches!(
                 cause,
-                TangentCause::MorphDeltas {
-                    semantic: MorphDeltaSemantic::Normal
-                }
+                PostProcessCause::MorphDependency(MorphDeltaSemantic::Normal)
             )
         },
     ));

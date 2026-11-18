@@ -34,9 +34,9 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, NormalCause, NormalOptions, PostProcessControl, PostProcessResourceEvidence,
-    PostProcessRunDisposition, PostProcessRunError, SpaceConversionCause, SpaceConversionIssue,
-    SpaceConversionOptions, convert_scene_space, generate_normals,
+    ExistingNormals, NormalOptions, PostProcessCause, PostProcessControl, PostProcessOperation,
+    PostProcessResourceEvidence, PostProcessRunDisposition, PostProcessRunError,
+    SpaceConversionIssue, SpaceConversionOptions, convert_scene_space, generate_normals,
 };
 
 const FORMAT: &str = "dev.baozi.test.space-deformation-animation";
@@ -634,11 +634,17 @@ fn normal_edits_reject_dependent_morph_deltas_without_publishing() {
                 PostProcessControl::default(),
             );
             let failure = result.expect_err("dependent morph delta must reject normal replacement");
-            assert!(matches!(
-                &failure,
-                PostProcessRunError::Normals { failure }
-                    if matches!(failure.cause(), NormalCause::MorphDeltas { semantic: actual } if *actual == semantic)
-            ));
+            assert!(
+                matches!(
+                    &failure,
+                    PostProcessRunError::Rejected {
+                        operation: PostProcessOperation::GenerateNormals { target: actual_target, .. },
+                        cause: PostProcessCause::MorphDependency(actual),
+                        ..
+                    } if *actual_target == target && *actual == semantic
+                ),
+                "normal replacement must retain the target and morph dependency: {failure:?}"
+            );
             assert_eq!(scene.generation(), generation);
             assert_eq!(snapshot(&scene).digest(), before.digest());
             assert!(import_evidence.matches_scene(&scene));
@@ -1223,17 +1229,15 @@ fn numeric_failures_retain_typed_dense_locations_and_the_complete_unchanged_inpu
         let after = snapshot(&input);
         assert_eq!(after.digest(), before.digest(), "{fixture:?}");
         assert_eq!(after.preview(), before.preview(), "{fixture:?}");
-        let PostProcessRunError::SpaceConversion { failure } = &failure else {
-            panic!("expected a typed space-conversion failure for {fixture:?}");
-        };
-        let SpaceConversionCause::Issue { issue } = failure.cause() else {
-            panic!(
-                "expected numeric issue for {fixture:?}: {:?}",
-                failure.cause()
-            );
+        let PostProcessRunError::Rejected {
+            operation: PostProcessOperation::ConvertSpace { .. },
+            cause: PostProcessCause::Space(issue),
+            resources,
+        } = &failure
+        else {
+            panic!("expected a typed space-conversion issue for {fixture:?}: {failure:?}");
         };
         assert_eq!(*issue, expected, "{fixture:?}");
-        let resources = failure.resources().unwrap();
         assert_finished(resources);
     }
 }

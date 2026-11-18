@@ -17,8 +17,8 @@ use baozi_import::{
 };
 use baozi_io::AssetPath;
 use baozi_postprocess::{
-    ExistingNormals, GeometryFieldEffects, GeometryNumericIssue, NormalCause, NormalIssue,
-    NormalMode, NormalOptions, PostProcessControl, PostProcessOperation, PostProcessReport,
+    ExistingNormals, GeometryFieldEffects, GeometryNumericIssue, NormalIssue, NormalMode,
+    NormalOptions, PostProcessCause, PostProcessControl, PostProcessOperation, PostProcessReport,
     PostProcessRunDisposition, PostProcessRunError, generate_normals,
 };
 
@@ -411,13 +411,14 @@ fn reject(fixture: &Fixture, mode: NormalMode) -> NormalIssue {
         .next()
         .unwrap()
         .id();
+    let options = NormalOptions {
+        mode,
+        ..NormalOptions::default()
+    };
     let failure = generate_normals(
         &mut scene,
         target,
-        NormalOptions {
-            mode,
-            ..NormalOptions::default()
-        },
+        options,
         baozi_postprocess::TangentPolicy::Preserve,
         PostProcessControl::default(),
     )
@@ -427,13 +428,18 @@ fn reject(fixture: &Fixture, mode: NormalMode) -> NormalIssue {
     let primitive = scene.primitive(target).unwrap();
     assert_positions(primitive, fixture);
     assert!(primitive.normals(AttributeDomain::Corner).is_none());
-    let PostProcessRunError::Normals { failure } = &failure else {
-        panic!("typed normal failure");
+    let PostProcessRunError::Rejected {
+        operation,
+        cause: PostProcessCause::Normal(issue),
+        ..
+    } = &failure
+    else {
+        panic!("expected a numerical normal rejection: {failure:?}");
     };
-    assert!(failure.resources().is_some());
-    let NormalCause::Issue { issue } = failure.cause() else {
-        panic!("numeric issue: {failure:?}");
-    };
+    assert_eq!(
+        *operation,
+        PostProcessOperation::GenerateNormals { target, options }
+    );
     issue.clone()
 }
 

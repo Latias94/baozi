@@ -1,19 +1,20 @@
 //! One source-bound edit, complete evidence and a consuming direct finish.
 
-use crate::operation::runtime::{
-    DirectEditTransaction, EditInvocationError, REJECTION_CODE, final_progress,
-};
+use crate::operation::runtime::{DirectEditTransaction, EditInvocationError, final_progress};
 use crate::operation::{PostProcessDimension, PostProcessOwner};
 #[cfg(test)]
 use crate::prepare::cleanup_tests::{self, Branch, Event};
-use crate::{PostProcessControlCause, PostProcessResourceEvidence};
+use crate::{
+    PostProcessCause, PostProcessOperation, PostProcessResourceEvidence, PostProcessRunError,
+};
 use baozi_core::__scene_integration::integration::{
-    SceneEditCompileError, SceneEditDirectCompletion, SceneEditGenerationRejection,
-    SceneEditRejection, SceneGeometryEditCandidate, SceneSpaceConversionIssue,
+    SceneEditDirectCompletion, SceneEditGenerationRejection, SceneEditRejection,
+    SceneGeometryEditCandidate,
 };
 use baozi_core::SceneValidationLimits;
 use baozi_operation::{
-    StoreCompletionError, StorePreparationFailureClass, StoreRuntimeError, StoreTerminalCause,
+    ControlCause, StoreCompletionError, StorePreparationFailure, StorePreparationFailureClass,
+    StoreTerminalCause,
 };
 
 pub(crate) struct PreparedEdit<'a> {
@@ -25,75 +26,16 @@ pub(crate) struct PreparedEdit<'a> {
     pub(crate) limits: SceneValidationLimits,
 }
 
-#[derive(Debug)]
-pub(crate) enum EditCause {
-    Runtime {
-        source: StoreRuntimeError<PostProcessDimension>,
-    },
-    Control {
-        cause: PostProcessControlCause,
-    },
-    FinalControl,
-    TangentDependency,
-    Limit {
-        resource: &'static str,
-        unit: crate::SceneEditLimitUnit,
-        actual: u64,
-        maximum: u64,
-    },
-    CompileInvalidTarget,
-    CompileSemanticRead,
-    CompileInvalidSource,
-    PrecisionLoss {
-        semantic: baozi_core::AttributeSemanticKind,
-    },
-    MorphDependency {
-        semantic: baozi_core::MorphDeltaSemantic,
-    },
-    SpaceIssue {
-        issue: SceneSpaceConversionIssue,
-    },
-    SourceSpace {
-        source: baozi_core::SourceSpaceError,
-    },
-    Publication,
-    PublicationRejected {
-        class: StorePreparationFailureClass,
-        code: u32,
-    },
-    GenerationExhausted {
-        code: u32,
-    },
-}
-
-impl EditCause {
-    fn control(cause: baozi_operation::ControlCause) -> Self {
-        Self::Control {
-            cause: crate::error::project_control_cause(cause),
-        }
-    }
-}
-impl From<StoreRuntimeError<PostProcessDimension>> for EditCause {
-    fn from(source: StoreRuntimeError<PostProcessDimension>) -> Self {
-        match source {
-            StoreRuntimeError::Control(cause) => Self::control(cause),
-            source => Self::Runtime { source },
-        }
-    }
-}
-
 #[allow(
     clippy::large_enum_variant,
     reason = "semantic rejection preserves its original inline cause and resources without allocating"
 )]
 pub(crate) enum EditFailure {
     Invocation,
-    Semantic(EditSemanticFailure),
-}
-
-pub(crate) struct EditSemanticFailure {
-    pub(crate) cause: EditCause,
-    pub(crate) resources: Option<PostProcessResourceEvidence>,
+    Rejected {
+        cause: PostProcessCause,
+        resources: PostProcessResourceEvidence,
+    },
 }
 
 impl EditFailure {
@@ -109,11 +51,22 @@ impl EditFailure {
         Self::Invocation
     }
 
-    fn terminal(cause: EditCause, resources: PostProcessResourceEvidence) -> Self {
-        Self::Semantic(EditSemanticFailure {
-            cause,
-            resources: Some(resources),
-        })
+    pub(crate) fn into_error(
+        self,
+        operation: PostProcessOperation,
+        invocation_error: Option<EditInvocationError>,
+    ) -> PostProcessRunError {
+        match self {
+            Self::Invocation => PostProcessRunError::Invocation {
+                operation,
+                failure: invocation_error.expect("the entry owns its original invocation error"),
+            },
+            Self::Rejected { cause, resources } => PostProcessRunError::Rejected {
+                operation,
+                cause,
+                resources,
+            },
+        }
     }
 }
 
@@ -171,10 +124,10 @@ pub(crate) fn finish_changed<'scene, C, E>(
         Ok(candidate) => candidate,
         Err(rejection) => {
             let code = rejection.stable_code();
-            let cause = core_requested(&rejection);
+            let cause = PostProcessCause::from(rejection);
             #[cfg(test)]
             cleanup_tests::record(Event::Preparing(Branch::Rejected));
-            return finish_no_output(transaction, Some(code), Some(cause), invocation_error);
+            return finish_no_output(transaction, Some((code, cause)), invocation_error);
         }
     };
     #[cfg(test)]
@@ -195,19 +148,14 @@ pub(crate) fn finish_changed<'scene, C, E>(
         completed.control_cause.clone(),
     );
     if let StoreTerminalCause::Failure(failure) = completed.terminal_cause {
-        let cause = if let Some(cause) = completed.runtime_cause {
-            EditCause::from(cause)
-        } else if failure.code() == SceneEditGenerationRejection.stable_code() {
-            EditCause::GenerationExhausted {
-                code: failure.code(),
-            }
-        } else {
-            EditCause::Publication
-        };
-        return Err(EditFailure::terminal(
-            terminal_cause(cause, completed.terminal_cause, completed.control_cause),
+        return Err(EditFailure::Rejected {
+            cause: terminal_cause(
+                failure,
+                completed.runtime_cause.map(PostProcessCause::from),
+                completed.control_cause,
+            ),
             resources,
-        ));
+        });
     }
     let evidence = completed
         .evidence
@@ -222,25 +170,13 @@ pub(crate) fn finish_changed<'scene, C, E>(
     clippy::result_large_err,
     reason = "completion moves original bounded causes and resources without allocating wrappers"
 )]
-pub(crate) fn finish_read_only<E>(
+pub(crate) fn finish_no_output<E>(
     transaction: DirectEditTransaction<'_>,
-    requested: Option<u32>,
+    requested: Option<(u32, PostProcessCause)>,
     invocation_error: &mut Option<EditInvocationError>,
 ) -> EditResult<E> {
-    finish_no_output(transaction, requested, None, invocation_error)
-}
-
-#[allow(
-    clippy::result_large_err,
-    reason = "completion moves original bounded causes and resources without allocating wrappers"
-)]
-fn finish_no_output<E>(
-    transaction: DirectEditTransaction<'_>,
-    requested: Option<u32>,
-    original: Option<EditCause>,
-    invocation_error: &mut Option<EditInvocationError>,
-) -> EditResult<E> {
-    let finished = match transaction.finish_without_output(requested, final_progress()) {
+    let code = requested.as_ref().map(|(code, _)| *code);
+    let finished = match transaction.finish_without_output(code, final_progress()) {
         Ok(finished) => finished,
         Err(cause) => {
             return Err(EditFailure::invocation(
@@ -255,101 +191,74 @@ fn finish_no_output<E>(
         PostProcessResourceEvidence::from_usage(finished.resources, finished.control_cause.clone());
     match finished.terminal_cause {
         StoreTerminalCause::Success => Ok(EditTerminal::Unchanged { resources }),
-        cause @ StoreTerminalCause::Failure(_) => Err(EditFailure::terminal(
-            terminal_cause(
-                original.unwrap_or(EditCause::Publication),
-                cause,
+        StoreTerminalCause::Failure(failure) => Err(EditFailure::Rejected {
+            cause: terminal_cause(
+                failure,
+                requested.map(|(_, cause)| cause),
                 finished.control_cause,
             ),
             resources,
-        )),
+        }),
     }
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "completion moves original bounded causes and resources without allocating wrappers"
-)]
-pub(crate) fn reject_operation<E>(
-    transaction: DirectEditTransaction<'_>,
-    invocation_error: &mut Option<EditInvocationError>,
-) -> EditResult<E> {
-    finish_no_output(transaction, Some(REJECTION_CODE), None, invocation_error)
-}
-
-fn core_requested(cause: &SceneEditRejection<PostProcessDimension>) -> EditCause {
-    match cause {
-        SceneEditRejection::TangentDependency => EditCause::TangentDependency,
-        SceneEditRejection::Limit {
-            resource,
-            unit,
-            actual,
-            maximum,
-        } => EditCause::Limit {
-            resource,
-            unit: *unit,
-            actual: *actual,
-            maximum: *maximum,
-        },
-        SceneEditRejection::Compile(source) => match source {
-            SceneEditCompileError::InvalidTarget => EditCause::CompileInvalidTarget,
-            SceneEditCompileError::SemanticRead => EditCause::CompileSemanticRead,
-            SceneEditCompileError::InvalidSource => EditCause::CompileInvalidSource,
-        },
-        SceneEditRejection::Runtime(cause) => cause.clone().into(),
-        SceneEditRejection::PrecisionLoss { semantic } => EditCause::PrecisionLoss {
-            semantic: *semantic,
-        },
-        SceneEditRejection::Space(issue) => EditCause::SpaceIssue { issue: *issue },
-        SceneEditRejection::SourceSpace(source) => EditCause::SourceSpace { source: *source },
-        SceneEditRejection::MorphDependency { semantic } => EditCause::MorphDependency {
-            semantic: *semantic,
-        },
+impl From<SceneEditRejection<PostProcessDimension>> for PostProcessCause {
+    fn from(cause: SceneEditRejection<PostProcessDimension>) -> Self {
+        match cause {
+            SceneEditRejection::TangentDependency => Self::InvalidatedTangent,
+            SceneEditRejection::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            } => Self::Limit {
+                resource,
+                unit,
+                actual,
+                maximum,
+            },
+            SceneEditRejection::Compile(source) => Self::Compile(source),
+            SceneEditRejection::Runtime(cause) => cause.into(),
+            SceneEditRejection::PrecisionLoss { semantic } => Self::PrecisionLoss(semantic),
+            SceneEditRejection::Space(issue) => Self::Space(issue),
+            SceneEditRejection::SourceSpace(source) => Self::SourceSpace(source),
+            SceneEditRejection::MorphDependency { semantic } => Self::MorphDependency(semantic),
+        }
     }
 }
 
 fn terminal_cause(
-    cause: EditCause,
-    terminal: StoreTerminalCause,
-    control: Option<baozi_operation::ControlCause>,
-) -> EditCause {
-    match terminal {
-        StoreTerminalCause::Failure(failure)
-            if failure.class() == StorePreparationFailureClass::Control =>
-        {
-            match control {
-                Some(control) => EditCause::control(control),
-                None => match cause {
-                    cause @ EditCause::Control { .. } => cause,
-                    _ => EditCause::FinalControl,
-                },
-            }
+    failure: StorePreparationFailure,
+    original: Option<PostProcessCause>,
+    control: Option<ControlCause>,
+) -> PostProcessCause {
+    let class = failure.class();
+    let code = failure.code();
+    if class == StorePreparationFailureClass::Control {
+        if let Some(control) = control {
+            return PostProcessCause::Control(control);
         }
-        StoreTerminalCause::Failure(failure) => match cause {
-            EditCause::Publication => EditCause::PublicationRejected {
-                class: failure.class(),
-                code: failure.code(),
-            },
-            cause => cause,
-        },
-        StoreTerminalCause::Success => cause,
+        return original
+            .filter(|cause| matches!(cause, PostProcessCause::Control(_)))
+            .unwrap_or(PostProcessCause::PublicationRejected { class, code });
     }
+    original.unwrap_or_else(|| {
+        if code == SceneEditGenerationRejection.stable_code() {
+            PostProcessCause::GenerationExhausted { code }
+        } else {
+            PostProcessCause::PublicationRejected { class, code }
+        }
+    })
 }
 
 #[cfg(test)]
 mod error_tests {
     use super::*;
-    use baozi_core::__scene_integration::integration::SceneEditCompileError;
-
-    fn semantic(rejection: &SceneEditRejection<PostProcessDimension>) -> EditSemanticFailure {
-        EditSemanticFailure {
-            cause: core_requested(rejection),
-            resources: None,
-        }
-    }
+    use crate::SceneEditCompileError;
+    use baozi_operation::StoreRuntimeError;
 
     #[test]
-    fn known_edit_limits_reach_each_public_operation_cause() {
+    fn core_limits_retain_resource_unit_and_actual_values() {
         use crate::SceneEditLimitUnit;
 
         for (resource, unit) in [
@@ -362,46 +271,20 @@ mod error_tests {
                 actual: 1_025,
                 maximum: 1_024,
             };
-            let preparation = crate::PreparationFailure::from(semantic(&rejection));
+            let cause = PostProcessCause::from(rejection);
             assert!(matches!(
-                preparation.cause(),
-                crate::PreparationCause::Limit {
+                cause,
+                PostProcessCause::Limit {
                     resource: actual_resource,
                     unit: actual_unit,
                     actual: 1_025,
                     maximum: 1_024,
-                } if *actual_resource == resource && *actual_unit == unit
+                } if actual_resource == resource && actual_unit == unit
             ));
-            let triangulation = crate::TriangulationFailure::from(semantic(&rejection));
-            assert!(matches!(
-                triangulation.cause(),
-                crate::TriangulationCause::Limit { unit: actual, .. } if *actual == unit
-            ));
-            let normals = crate::NormalFailure::from(semantic(&rejection));
-            assert!(matches!(
-                normals.cause(),
-                crate::NormalCause::Limit { unit: actual, .. } if *actual == unit
-            ));
-            let tangents = crate::TangentFailure::from(semantic(&rejection));
-            assert!(matches!(
-                tangents.cause(),
-                crate::TangentCause::Limit { unit: actual, .. } if *actual == unit
-            ));
-            let space = crate::SpaceConversionFailure::from(semantic(&rejection));
-            assert!(matches!(
-                space.cause(),
-                crate::SpaceConversionCause::Limit { unit: actual, .. } if *actual == unit
-            ));
-            let expected = format!("Scene-edit {resource} value 1025 exceeds limit 1024 ({unit})");
-            for message in [
-                preparation.to_string(),
-                triangulation.to_string(),
-                normals.to_string(),
-                tangents.to_string(),
-                space.to_string(),
-            ] {
-                assert_eq!(message, expected);
-            }
+            assert_eq!(
+                cause.to_string(),
+                format!("Scene-edit {resource} value 1025 exceeds limit 1024 ({unit})")
+            );
         }
     }
 
@@ -409,12 +292,15 @@ mod error_tests {
     fn compile_rejections_retain_the_specific_source_reason() {
         for source in [
             SceneEditCompileError::InvalidTarget,
-            SceneEditCompileError::SemanticRead,
             SceneEditCompileError::InvalidSource,
         ] {
             let rejection = SceneEditRejection::Compile(source);
-            let failure = crate::PreparationFailure::from(semantic(&rejection));
-            assert_eq!(failure.to_string(), source.to_string());
+            let cause = PostProcessCause::from(rejection);
+            assert_eq!(
+                std::error::Error::source(&cause)
+                    .and_then(|error| error.downcast_ref::<SceneEditCompileError>()),
+                Some(&source)
+            );
         }
     }
 
@@ -422,15 +308,17 @@ mod error_tests {
     fn source_space_rejection_keeps_its_owned_detailed_reason() {
         let (mut scene, import) = crate::test_fixtures::canonical_triangle_import().into_parts();
         let generation = scene.generation();
-        let result = crate::convert_scene_space(
-            &mut scene,
-            crate::SpaceConversionOptions::default(),
-            crate::PostProcessControl::default(),
+        let options = crate::SpaceConversionOptions::default();
+        let failure =
+            crate::convert_scene_space(&mut scene, options, crate::PostProcessControl::default())
+                .unwrap_err();
+        assert_eq!(
+            failure.operation(),
+            PostProcessOperation::ConvertSpace {
+                input_generation: generation,
+                options
+            },
         );
-        let failure = match result {
-            Err(crate::PostProcessRunError::SpaceConversion { failure }) => failure,
-            _ => panic!("the source rejection must keep terminal evidence"),
-        };
         assert_eq!(scene.generation(), generation);
         assert!(import.matches_scene(&scene));
         drop(scene);
@@ -438,17 +326,20 @@ mod error_tests {
         let expected = baozi_core::SourceSpaceError::MissingSourceConvention {
             field: baozi_core::SceneSpaceField::Handedness,
         };
-        assert!(matches!(
-            failure.cause(),
-            crate::SpaceConversionCause::Source { source } if *source == expected
-        ));
+        let PostProcessRunError::Rejected {
+            cause, resources, ..
+        } = failure
+        else {
+            panic!("the source rejection must keep its cause and actual terminal usage")
+        };
+        assert!(matches!(cause, PostProcessCause::SourceSpace(source) if source == expected));
         assert_eq!(
-            std::error::Error::source(failure.cause())
+            std::error::Error::source(&cause)
                 .unwrap()
                 .downcast_ref::<baozi_core::SourceSpaceError>(),
             Some(&expected)
         );
-        assert!(failure.resources().is_some());
+        assert!(resources.consumed_work_actions() > 0);
     }
 
     #[test]
@@ -480,8 +371,8 @@ mod error_tests {
             &mut invocation_error,
             |transaction, candidate| transaction.complete_geometry(candidate, final_progress()),
         );
-        let failure = match result {
-            Err(EditFailure::Semantic(failure)) => crate::PreparationFailure::from(failure),
+        let (cause, resources) = match result {
+            Err(EditFailure::Rejected { cause, resources }) => (cause, resources),
             _ => panic!("work rejection must retain its first cause and terminal facts"),
         };
         assert!(invocation_error.is_none());
@@ -490,12 +381,11 @@ mod error_tests {
         drop(scene);
         drop(import);
         assert!(matches!(
-            failure.cause(),
-            crate::PreparationCause::Runtime(StoreRuntimeError::Ledger(
+            cause,
+            PostProcessCause::Runtime(StoreRuntimeError::Ledger(
                 baozi_operation::LedgerCause::LimitExceeded { .. }
             ))
         ));
-        let resources = failure.resources().unwrap();
         assert_eq!(resources.attempted_work_actions(), 1);
         assert_eq!(resources.consumed_work_actions(), 0);
         assert_eq!(
@@ -551,8 +441,10 @@ mod error_tests {
             crate::PostProcessControl::default()
                 .with_progress_observer(|_| baozi_operation::ProgressDecision::Cancel),
         );
-        let failure = match result {
-            Err(crate::PostProcessRunError::Preparation { failure }) => failure,
+        let (cause, resources) = match result {
+            Err(PostProcessRunError::Rejected {
+                cause, resources, ..
+            }) => (cause, resources),
             _ => panic!("the second sparse swap must retain its actual work denial"),
         };
         assert_eq!(scene.generation(), generation);
@@ -568,15 +460,14 @@ mod error_tests {
         // The Ledger detail is invocation-local; public resource totals also include the
         // preceding read-only discovery. Preserve that original domain instead of rewriting it.
         assert!(
-            matches!(failure.cause(), crate::PreparationCause::Runtime(StoreRuntimeError::Ledger(baozi_operation::LedgerCause::LimitExceeded {
+            matches!(&cause, PostProcessCause::Runtime(StoreRuntimeError::Ledger(baozi_operation::LedgerCause::LimitExceeded {
             dimension: PostProcessDimension::Work,
             class: baozi_operation::CounterClass::Attempted,
             value,
             limit,
         })) if *value == *limit + 1 && *limit < required - 1),
-            "actual={failure:?}; required={required}"
+            "actual={cause:?}; required={required}"
         );
-        let resources = failure.resources().unwrap();
         assert_eq!(resources.attempted_work_actions(), required);
         assert_eq!(resources.consumed_work_actions(), required - 1);
         assert_eq!(
@@ -656,8 +547,8 @@ mod error_tests {
             &mut invocation_error,
             |transaction, candidate| transaction.complete_geometry(candidate, final_progress()),
         );
-        let failure = match result {
-            Err(EditFailure::Semantic(failure)) => crate::PreparationFailure::from(failure),
+        let (cause, resources) = match result {
+            Err(EditFailure::Rejected { cause, resources }) => (cause, resources),
             _ => panic!("real report storage rejection must retain its original ledger cause"),
         };
         assert!(invocation_error.is_none());
@@ -669,8 +560,8 @@ mod error_tests {
         drop(scene);
         drop(import);
         assert!(matches!(
-            failure.cause(),
-            crate::PreparationCause::Runtime(StoreRuntimeError::Ledger(
+            &cause,
+            PostProcessCause::Runtime(StoreRuntimeError::Ledger(
                 LedgerCause::LimitExceeded {
                     dimension: PostProcessDimension::OutcomeEvidence,
                     class: CounterClass::Live,
@@ -679,8 +570,7 @@ mod error_tests {
                 }
             )) if *value > 0
         ));
-        assert!(std::error::Error::source(failure.cause()).is_some());
-        let resources = failure.resources().unwrap();
+        assert!(std::error::Error::source(&cause).is_some());
         assert!(resources.peak_staging_bytes() > 0);
         assert!(resources.peak_live_bytes() >= resources.peak_staging_bytes());
         assert!(resources.consumed_work_actions() > 0);
@@ -689,18 +579,5 @@ mod error_tests {
             resources.consumed_work_actions()
         );
         assert_eq!(resources.terminal_control_cause(), None);
-    }
-
-    #[test]
-    fn unknown_transaction_rejections_explicitly_report_unavailable_detail() {
-        for message in [
-            crate::PreparationCause::Transaction.to_string(),
-            crate::TriangulationCause::CoreRejected.to_string(),
-            crate::NormalCause::CoreRejected.to_string(),
-            crate::TangentCause::CoreRejected.to_string(),
-            crate::SpaceConversionCause::CoreRejected.to_string(),
-        ] {
-            assert!(message.contains("detail unavailable"), "{message}");
-        }
     }
 }

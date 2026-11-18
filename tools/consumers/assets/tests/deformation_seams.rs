@@ -4,15 +4,15 @@ use baozi::{
     AnimationTarget, AssetPath, AttributeData, AttributeDomain, AttributeElement,
     AttributeSemanticRef, Axis, DiagnosticSeverity, EntityMetadataOwner, FrontFaceWinding,
     GltfImportOptions, GltfSceneSelection, Handedness, ImportConfigOverlay, ImportOperationControl,
-    ImportRequest, ImportRequestLayer, Importer, Mat4, MaterialAssignment, MemoryAssetIo,
-    MorphDeltaSemantic, OptionCompileLimits, SourceIdentityRef, SourceObjectKind,
-    SourceObjectLocatorRef, SourceScopeSelectionOutcome, SourceScopeSelectionRequest, TargetSpace,
-    TopologyKind, ValidatedScene,
+    ImportRequest, ImportRequestLayer, Importer, LedgerEvidenceError, LedgerLimitsError, Mat4,
+    MaterialAssignment, MemoryAssetIo, MorphDeltaSemantic, OptionCompileLimits, SourceIdentityRef,
+    SourceObjectKind, SourceObjectLocatorRef, SourceScopeSelectionOutcome,
+    SourceScopeSelectionRequest, TargetSpace, TopologyKind, ValidatedScene,
     postprocess::{
-        GeometryFieldEffects, NormalMode, NormalOptions, NormalOrientation, PostProcessControl,
-        PostProcessOutcome, PostProcessRunError, SpaceConversionOptions, TangentPolicy,
-        TrianglePreparationOptions, convert_scene_space, generate_normals, list_vertices,
-        prepare_triangles,
+        GeometryFieldEffects, NormalMode, NormalOptions, NormalOrientation, PostProcessCause,
+        PostProcessControl, PostProcessInvocationCause, PostProcessOperation, PostProcessOutcome,
+        PostProcessRunError, SpaceConversionOptions, TangentPolicy, TrianglePreparationOptions,
+        convert_scene_space, generate_normals, list_vertices, prepare_triangles,
     },
 };
 use baozi_asset_consumer::{
@@ -1618,28 +1618,36 @@ fn static_completion_budget_denial_keeps_the_real_producer_failure_and_input() -
         assert!(primitive.normals(AttributeDomain::Vertex).is_none());
         assert!(primitive.normals(AttributeDomain::Corner).is_none());
         for error in [failure.as_ref(), &rejected] {
-            let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
-            let mut budget_denied = false;
-            while let Some(current) = cause {
-                budget_denied |= matches!(
-                    current.downcast_ref::<baozi::postprocess::LedgerCause<
-                        baozi::postprocess::PostProcessDimension,
-                    >>(),
-                    Some(baozi::postprocess::LedgerCause::LimitExceeded { value, limit, .. })
-                        if *limit == 1 && value > limit
-                );
-                budget_denied |= matches!(
-                    current.downcast_ref::<baozi::postprocess::PreparationCause>(),
-                    Some(baozi::postprocess::PreparationCause::Limit { actual, maximum, .. })
-                        if *maximum == 1 && actual > maximum
-                );
-                budget_denied |= matches!(
-                    current.downcast_ref::<baozi::LedgerEvidenceError>(),
-                    Some(baozi::LedgerEvidenceError::LimitExceeded { value, limit, .. })
-                        if *limit == 1 && value > limit
-                );
-                cause = current.source();
-            }
+            assert!(matches!(
+                error.operation(),
+                PostProcessOperation::PrepareTriangles { options, .. } if options.budgets == budgets
+            ));
+            let budget_denied = match error {
+                PostProcessRunError::Rejected {
+                    cause:
+                        PostProcessCause::Limit {
+                            resource: "preparation work",
+                            actual,
+                            maximum: 1,
+                            ..
+                        },
+                    ..
+                } => budgets.max_work_actions == 1 && *actual > 1,
+                PostProcessRunError::Invocation { failure, .. } => {
+                    budgets.storage_bytes == 1
+                        && matches!(
+                            failure.cause(),
+                            PostProcessInvocationCause::Limits(LedgerLimitsError::Evidence {
+                                cause: LedgerEvidenceError::LimitExceeded {
+                                    value,
+                                    limit: 1,
+                                    ..
+                                },
+                            }) if *value > 1
+                        )
+                }
+                _ => false,
+            };
             assert!(
                 budget_denied,
                 "the original budget cause must survive: {error:?}"
@@ -1695,15 +1703,16 @@ fn explicit_normal_replacement_keeps_dependent_authored_morph_rejection() -> Res
     )
     .unwrap_err();
     for error in [failure.as_ref(), &rejected] {
-        let PostProcessRunError::Preparation { failure: reason } = error else {
+        let PostProcessRunError::Rejected {
+            operation: PostProcessOperation::PrepareTriangles { .. },
+            cause: PostProcessCause::MorphDependency(MorphDeltaSemantic::Normal),
+            resources,
+        } = error
+        else {
             panic!("expected original preparation failure: {error:?}");
         };
-        assert!(matches!(
-            reason.cause(),
-            baozi::postprocess::PreparationCause::MorphDependency(MorphDeltaSemantic::Normal)
-        ));
         assert!(
-            reason.resources().is_some(),
+            resources.consumed_work_actions() > 0,
             "dependent-delta rejection retains terminal evidence"
         );
     }

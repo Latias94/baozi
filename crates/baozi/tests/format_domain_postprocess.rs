@@ -1,9 +1,9 @@
 #![cfg(all(feature = "format-ply", feature = "postprocess"))]
 
 use baozi::postprocess::{
-    GeometryFieldEffects, PostProcessControl, PostProcessOutcome, PostProcessRunDisposition,
-    PostProcessRunError, PrimitiveCorner, PrimitiveFace, TriangulationCause, list_vertices,
-    triangulate_primitive,
+    GeometryFieldEffects, PostProcessCause, PostProcessControl, PostProcessOperation,
+    PostProcessOutcome, PostProcessRunDisposition, PostProcessRunError, PrimitiveCorner,
+    PrimitiveFace, list_vertices, triangulate_primitive,
 };
 use baozi::{
     AttributeData, AttributeDomain, AttributeElement, AttributeSemanticRef, ImportReport, Importer,
@@ -453,12 +453,17 @@ fn ply_rejection_on_the_second_polygon_recovers_the_original_scene_and_all_domai
         2,
         CORNER_UVS.as_flattened(),
     );
-    let PostProcessRunError::Triangulation { failure } = error else {
-        panic!("the rejection must retain its typed triangulation cause");
+    assert_eq!(
+        error.operation(),
+        PostProcessOperation::Triangulate { target }
+    );
+    let PostProcessRunError::Rejected {
+        cause: PostProcessCause::Polygon { face: 1, .. },
+        resources,
+        ..
+    } = error
+    else {
+        panic!("the rejection must retain the cause from the second polygon: {error:?}");
     };
-    assert!(matches!(
-        failure.cause(),
-        TriangulationCause::Polygon { face: 1, .. }
-    ));
-    assert!(failure.resources().is_some());
+    assert!(resources.consumed_work_actions() > 0);
 }

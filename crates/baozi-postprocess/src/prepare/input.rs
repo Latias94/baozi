@@ -3,11 +3,11 @@
     reason = "resource failures propagate inline without rejection-path allocation"
 )]
 
-use super::{
-    NormalOrientation, PreparationCause, Selection, TangentPolicy, TrianglePreparationOptions,
-};
+use super::{NormalOrientation, Selection, TangentPolicy, TrianglePreparationOptions};
 use crate::operation::runtime::{ActiveRuntime, ScratchVec, run_unit};
-use crate::{ExistingNormals, ExistingTangents, NormalCause, NormalMode, TangentCause};
+use crate::{
+    ExistingNormals, ExistingTangents, NormalMode, PostProcessCause, SceneEditCompileError,
+};
 use baozi_core::__scene_integration::integration::{
     SceneGeometryReplacement, SceneTriangleOrigins,
 };
@@ -133,7 +133,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
     selection: Selection<'_>,
     options: TrianglePreparationOptions,
     operation: &mut ActiveRuntime<'_>,
-) -> Result<ScratchVec<PreparedPrimitive>, PreparationCause> {
+) -> Result<ScratchVec<PreparedPrimitive>, PostProcessCause> {
     let super::lean::Discovery {
         first,
         mut selected,
@@ -224,26 +224,24 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
         };
         let positions = positions
             .filter(|a| a.domain() == AttributeDomain::Vertex && a.lanes() == 3 && floating(*a))
-            .ok_or(PreparationCause::Normal(NormalCause::Positions))?;
+            .ok_or(PostProcessCause::Positions)?;
         let generate_normal = options
             .normals
             .is_some_and(|o| normal_count == 0 || o.existing == ExistingNormals::Replace);
         if generate_normal && normal_count > 1 {
-            return Err(PreparationCause::Normal(NormalCause::MultipleNormalFields));
+            return Err(PostProcessCause::MultipleNormalFields);
         }
         let generate_tangent = tangent_options
             .is_some_and(|t| tangent_count == 0 || t.existing == ExistingTangents::Replace);
         if (generate_tangent || options.tangents == TangentPolicy::Remove) && tangent_count > 1 {
-            return Err(PreparationCause::Tangent(
-                TangentCause::MultipleTangentFields,
-            ));
+            return Err(PostProcessCause::MultipleTangentFields);
         }
         if generate_normal
             && tangent_count != 0
             && !generate_tangent
             && options.tangents != TangentPolicy::Remove
         {
-            return Err(PreparationCause::InvalidatedTangent);
+            return Err(PostProcessCause::InvalidatedTangent);
         }
         let remove_tangents = tangent_count != 0 && options.tangents == TangentPolicy::Remove;
         let origins = if topology == TopologyKind::TriangleList {
@@ -251,17 +249,13 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
         } else if topology == TopologyKind::Polygons {
             let polygon = crate::triangulate::input::projected(
                 positions,
-                sizes.ok_or(PreparationCause::Triangulation(
-                    crate::TriangulationCause::CoreRejected,
-                ))?,
+                sizes.ok_or(SceneEditCompileError::InvalidSource)?,
                 indices,
                 operation,
-            )
-            .map_err(PreparationCause::Triangulation)?;
-            Some(
-                crate::triangulate::input::build_origins(polygon, operation)
-                    .map_err(PreparationCause::Triangulation)?,
-            )
+            )?;
+            Some(crate::triangulate::input::build_origins(
+                polygon, operation,
+            )?)
         } else {
             let mut triangles = ScratchVec::new(operation, faces as usize)?;
             let mut face_offsets = ScratchVec::new(operation, faces as usize + 1)?;
@@ -284,9 +278,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
         let count = origins
             .as_ref()
             .map_or(corners as usize, |o| o.triangles.values().len() * 3);
-        let output_corners = u32::try_from(count).map_err(|_| {
-            PreparationCause::Triangulation(crate::TriangulationCause::SizeOverflow)
-        })?;
+        let output_corners = u32::try_from(count).map_err(|_| PostProcessCause::SizeOverflow)?;
         let projected_indices = if let Some(origins) = &origins {
             let mut projected = ScratchVec::new(operation, count)?;
             for triangle in origins.triangles.values() {
@@ -317,10 +309,10 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
             match smoothing {
                 Some(a) => {
                     if a.domain() != AttributeDomain::Face {
-                        return Err(PreparationCause::Normal(NormalCause::SmoothingGroups));
+                        return Err(PostProcessCause::SmoothingGroups);
                     }
                     let AttributeData::DenseU32 { lanes: 1, values } = a.data() else {
-                        return Err(PreparationCause::Normal(NormalCause::SmoothingGroups));
+                        return Err(PostProcessCause::SmoothingGroups);
                     };
                     if let Some(origins) = &origins {
                         let mut projected = ScratchVec::new(operation, count / 3)?;
@@ -350,10 +342,7 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
                 options.normals.expect("requested normals").mode,
                 normal_wide || is_wide(positions),
             );
-            Some(
-                crate::normals::input::generate(source, operation)
-                    .map_err(|e| PreparationCause::Normal(e.into()))?,
-            )
+            Some(crate::normals::input::generate(source, operation)?)
         } else {
             None
         };
@@ -371,13 +360,11 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
                     match winding {
                         FrontFaceWinding::Clockwise => true,
                         FrontFaceWinding::CounterClockwise => false,
-                        _ => return Err(PreparationCause::UnknownFrontFace),
+                        _ => return Err(PostProcessCause::UnknownFrontFace),
                     }
                 }
             };
-            normals
-                .orient(reverse, operation)
-                .map_err(|e| PreparationCause::Normal(e.into()))?;
+            normals.orient(reverse, operation)?;
         }
         let normal_domain = normals.as_ref().map_or_else(
             || tangent_options.map_or(AttributeDomain::Corner, |t| t.normal_domain),
@@ -392,20 +379,20 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
                 t.uv_domain,
                 AttributeDomain::Vertex | AttributeDomain::Corner
             ) {
-                return Err(PreparationCause::Tangent(TangentCause::UnsupportedDomain));
+                return Err(PostProcessCause::UnsupportedTangentDomain);
             }
             let selected_uv = run_unit(operation, || {
                 primitive.attribute(AttributeSemanticRef::Texcoord(t.uv_set), t.uv_domain)
             })?;
             let uvs = selected_uv
                 .filter(|a| a.lanes() == 2 && floating(*a))
-                .ok_or(PreparationCause::Tangent(TangentCause::UvField))?;
+                .ok_or(PostProcessCause::UvField)?;
             let source_normal = match &normals {
                 Some(n) => crate::tangents::input::ProjectedNormals::Generated(n),
                 None => crate::tangents::input::ProjectedNormals::Authored(
                     selected_normal
                         .filter(|a| a.lanes() == 3 && floating(*a))
-                        .ok_or(PreparationCause::Tangent(TangentCause::NormalField))?,
+                        .ok_or(PostProcessCause::NormalField)?,
                 ),
             };
             let source = crate::tangents::input::TangentInput::projected(
@@ -420,12 +407,8 @@ pub(super) fn prepare<'scene, I: Iterator<Item = PrimitiveRef<'scene>> + Clone>(
                 }),
                 tangent_wide,
                 operation,
-            )
-            .map_err(|e| PreparationCause::Tangent(e.into()))?;
-            Some(
-                crate::tangents::input::generate(source, operation)
-                    .map_err(|e| PreparationCause::Tangent(e.into()))?,
-            )
+            )?;
+            Some(crate::tangents::input::generate(source, operation)?)
         } else {
             None
         };

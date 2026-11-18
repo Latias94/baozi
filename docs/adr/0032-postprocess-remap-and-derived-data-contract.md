@@ -165,8 +165,13 @@ ledger or candidate. These are actual unchanged exits, not retries after changed
 
 ### Invocation Errors and Resource Evidence
 
-`PostProcessRunError::Invocation` owns `PostProcessInvocationFailure` when no qualified terminal
-resource facts are available. Its `cause()` preserves the original source chain:
+`PostProcessRunError` identifies the requested `PostProcessOperation` through `operation()`.
+`Rejected` owns one `PostProcessCause` and the observed resource usage. Binding, numerical
+adapters and Core construction each supply their typed cause to the same consuming finish.
+The report retains any later terminal control in its resource observations.
+
+`Invocation` owns `PostProcessInvocationFailure` when qualified terminal resource facts are
+unavailable. Its `cause()` preserves the original source chain.
 
 | Cause | Original evidence |
 | --- | --- |

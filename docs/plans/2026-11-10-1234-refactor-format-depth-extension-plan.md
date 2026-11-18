@@ -1705,6 +1705,15 @@ Do not delete layered borrowed adapters merely because they are verbose: prove t
 
 **Dependencies:** U1–U8.
 
+**2026-11-18 checkpoint.** Postprocess now carries the requested operation and
+one typed cause through its existing completion. Workspace tests, doctests,
+strict checks and independent consumers pass. Twelve offline package
+configurations run from ten archives with 613 matching Rust files. Two rounds of
+110 paths pass the semantic checks. Baozi is within 1.2x on 69 and 67 paths and
+all five RSS cases pass 3x. OBJ1 Prepare in file and memory mode and STL1 Import
+in memory mode still exceed 3x in both rounds. U9 remains open under the
+original goal. [Current measurements and verification](../reviews/2026-11-18-single-postprocess-cause.md)
+
 **Current checkpoint (2026-11-13):** The [direct source report](../reviews/2026-11-13-direct-numeric-sources.md)
 and [active-reader report](../reviews/2026-11-13-gltf-active-reader.md) record the implemented
 common input and actual glTF/external calls, complete transport deletion, measured costs and
