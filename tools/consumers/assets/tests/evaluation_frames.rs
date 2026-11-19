@@ -350,25 +350,29 @@ fn empty_zero_or_cancelling_skin_rows_have_no_successful_lit_frame() -> Result<(
 }
 
 #[test]
-fn active_position_morphs_require_explicit_normal_delta_coverage() -> Result<()> {
+fn omitted_normal_delta_matches_explicit_zero_with_an_active_position_morph() -> Result<()> {
     let mut asset = one_joint_morph(1.0);
+    edit_draw(&mut asset, |draw| {
+        draw.morphs
+            .iter_mut()
+            .find(|stream| stream.semantic == MorphDeltaSemantic::Normal)
+            .unwrap()
+            .values[0] = [0.0; 3];
+    });
+    let explicit = sampled(&asset, FramePolicy::FrozenWeight)?;
     edit_draw(&mut asset, |draw| {
         draw.morphs
             .retain(|stream| stream.semantic != MorphDeltaSemantic::Normal);
     });
-    frame_failure(&asset, FrameFailure::MissingMorphShadingDeltas);
-    sampled(&asset, FramePolicy::PositionOnly)?;
-    asset.mesh_morph_weights[0][0] = 0.0;
-    sampled(&asset, FramePolicy::FrozenWeight)?;
-    asset.mesh_morph_weights[0][0] = 0.5;
-    edit_draw(&mut asset, |draw| {
-        draw.morphs.push(MorphStream {
-            target: 0,
-            semantic: MorphDeltaSemantic::Normal,
-            values: vec![[0.0; 3]],
-        });
-    });
-    sampled(&asset, FramePolicy::FrozenWeight)?;
+    let omitted = sampled(&asset, FramePolicy::FrozenWeight)?;
+    let explicit = &explicit.draws[0];
+    let omitted = &omitted.draws[0];
+    assert_eq!(omitted.positions, explicit.positions);
+    assert_eq!(omitted.world_positions, explicit.world_positions);
+    assert_eq!(omitted.world_normals, explicit.world_normals);
+    assert_eq!(omitted.world_tangents, explicit.world_tangents);
+    assert_eq!(omitted.world_orientations, explicit.world_orientations);
+    frame(omitted, [1.0, 0.0, 0.0], [0.0, -0.6, 0.8, 1.0], 1);
     Ok(())
 }
 

@@ -31,7 +31,7 @@ pub enum SampleTime {
 pub enum FramePolicy {
     /// Evaluate positions only. Success makes no claim about deformed shading.
     PositionOnly,
-    /// Authored morph shading deltas followed by the frozen-weight linear-blend frame.
+    /// Apply morph deltas to the supplied base fields, then evaluate the frozen-weight frame.
     FrozenWeight,
     /// Evaluate deformed normals and orientation only; do not request authored tangents.
     /// Suitable for untextured lighting that does not consume a tangent frame.
@@ -104,7 +104,6 @@ pub enum FrameFailure {
     MissingNormal,
     UnsupportedTangentEncoding,
     InvalidHandedness,
-    MissingMorphShadingDeltas,
     UnsupportedTangentMorphNormalMap,
     MixedFrameOrientation,
 }
@@ -252,7 +251,7 @@ pub struct EvaluatedDraw {
     pub positions: Vec<[f64; 3]>,
     /// World XYZ from the full weighted homogeneous skin equation, without division by W.
     pub world_positions: Vec<[f64; 3]>,
-    /// Normalized inverse-transpose normals; absent source fields remain absent.
+    /// Normalized inverse-transpose normals from the supplied base field, when present.
     pub world_normals: Option<Vec<[f64; 3]>>,
     /// Orthogonalized tangents with reflected SignInW handedness, only for FrozenWeight.
     pub world_tangents: Option<Vec<[f64; 4]>>,
@@ -279,11 +278,11 @@ pub struct EvaluatedAsset {
 /// Singular or numerically rank-deficient instance transforms return a named failure. An inverse
 /// whose two-sided residual cannot meet the F64 reference accuracy limit is a numeric failure.
 ///
-/// FrozenWeight applies authored Position/Normal/Tangent morph deltas before skinning. Its
-/// per-vertex linear map uses every influence in original row order, without normalization.
-/// This frozen-weight approximation does not differentiate spatial weight gradients. Active
-/// position morphs require Normal delta coverage when source normals exist. Missing or
-/// degenerate shading data fails the entire requested evaluation; no bind-pose fallback exists.
+/// FrozenWeight applies retained Position/Normal/Tangent morph deltas before skinning. Omitted
+/// deltas contribute zero to the supplied base fields, including explicit base-normal edits.
+/// The per-vertex linear map uses every original influence weight in row order. The approximation
+/// treats those weights as locally constant. A missing normal for a requested tangent or
+/// degenerate shading data fails the entire requested evaluation.
 /// Projected unit tangent directions with maximum component at most 64 * F64 epsilon are
 /// numerically degenerate. Reflections change tangent handedness, not source normal bits.
 /// FrozenWeightNormalsOnly and TriangleUvDerivative explicitly omit authored tangent output
@@ -1183,24 +1182,12 @@ fn validate_frames(
             }
         }
     }
-    let mut normal_coverage = budget.filled(weights.len(), false, Storage::Scratch)?;
-    for stream in &draw.morphs {
-        budget.work(1)?;
-        if stream.semantic == MorphDeltaSemantic::Normal {
-            normal_coverage[stream.target] = true;
-        }
-    }
-    for stream in &draw.morphs {
-        budget.work(1)?;
-        if weights[stream.target] == 0.0 {
-            continue;
-        }
-        let missing_normals = normals
-            && stream.semantic == MorphDeltaSemantic::Position
-            && !normal_coverage[stream.target];
-        let tangent_conflict = policy == FramePolicy::TriangleUvDerivative
-            && stream.semantic == MorphDeltaSemantic::Tangent;
-        if missing_normals || tangent_conflict {
+    if policy == FramePolicy::TriangleUvDerivative {
+        for stream in &draw.morphs {
+            budget.work(1)?;
+            if stream.semantic != MorphDeltaSemantic::Tangent || weights[stream.target] == 0.0 {
+                continue;
+            }
             for (vertex, delta) in stream.values.iter().enumerate() {
                 budget.work(1)?;
                 if delta.iter().any(|value| *value != 0.0) {
@@ -1209,12 +1196,7 @@ fn validate_frames(
                         draw: draw_index,
                         vertex,
                     };
-                    let reason = if missing_normals {
-                        FrameFailure::MissingMorphShadingDeltas
-                    } else {
-                        FrameFailure::UnsupportedTangentMorphNormalMap
-                    };
-                    return Err(location.error(reason));
+                    return Err(location.error(FrameFailure::UnsupportedTangentMorphNormalMap));
                 }
             }
         }

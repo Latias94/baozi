@@ -16,9 +16,9 @@ use baozi::{
     },
 };
 use baozi_asset_consumer::{
-    ApplicationAsset, ChannelTarget, EvaluationError, EvaluationLimits, EvaluationRequest,
-    FrameFailure, FramePolicy, NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options,
-    Output, Result, SampleTime, evaluate, process,
+    ApplicationAsset, ChannelTarget, EvaluationLimits, EvaluationRequest, FramePolicy,
+    NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options, Output, Result, SampleTime,
+    evaluate, process,
 };
 use serde_json::json;
 
@@ -1381,7 +1381,7 @@ fn authored_nongeometric_normals_are_preserved_with_their_bits() -> Result<()> {
 }
 
 #[test]
-fn implicit_flat_morph_rejection_recovers_the_original_report_and_position_path() -> Result<()> {
+fn implicit_flat_rejects_morphs_while_explicit_flat_supplies_frozen_base_normals() -> Result<()> {
     let io = folded_policy_io(serde_json::from_slice(&folded_quad_gltf()?)?, None)?;
     let error = run_folded(&io, NormalIntent::SourceFormat).unwrap_err();
     let failure = error.downcast::<NormalPolicyFailure>().unwrap();
@@ -1454,27 +1454,30 @@ fn implicit_flat_morph_rejection_recovers_the_original_report_and_position_path(
         },
     )?
     .asset;
+    let base_vertices = &edited.draws()[0].vertices;
     for frames in [
         FramePolicy::FrozenWeight,
         FramePolicy::FrozenWeightNormalsOnly,
         FramePolicy::TriangleUvDerivative,
     ] {
-        assert!(matches!(
-            evaluate(
-                &edited,
-                None,
-                SampleTime::Declared(0.0),
-                EvaluationRequest {
-                    frames,
-                    limits: EvaluationLimits::default(),
-                    cancellation: None,
-                }
-            ),
-            Err(EvaluationError::Frame {
-                reason: FrameFailure::MissingMorphShadingDeltas,
-                ..
-            })
-        ));
+        let evaluation = evaluate(
+            &edited,
+            None,
+            SampleTime::Declared(0.0),
+            EvaluationRequest {
+                frames,
+                limits: EvaluationLimits::default(),
+                cancellation: None,
+            },
+        )?;
+        let draw = &evaluation.draws[0];
+        assert_eq!(draw.world_positions[0], [-12.5, 137.5, -6.25]);
+        assert_ne!(draw.world_positions[0], base_vertices[0].position);
+        let normals = draw.world_normals.as_ref().unwrap();
+        assert_eq!(normals.len(), base_vertices.len());
+        for (normal, vertex) in normals.iter().zip(base_vertices) {
+            assert_eq!(*normal, vertex.normal.unwrap());
+        }
     }
     Ok(())
 }

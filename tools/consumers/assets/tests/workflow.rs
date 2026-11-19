@@ -10,8 +10,9 @@ use baozi::{
     },
 };
 use baozi_asset_consumer::{
-    ChannelTarget, NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options, Result, process,
-    process_file,
+    ApplicationAsset, ChannelTarget, EvaluationLimits, EvaluationRequest, FramePolicy, MorphStream,
+    NormalIntent, NormalPolicyCause, NormalPolicyFailure, Options, Result, SampleTime, evaluate,
+    process, process_file,
 };
 use baozi_native_io_candidate::{FileSystemAssetIo, NativeDirectoryCapability};
 use serde_json::Value;
@@ -416,7 +417,7 @@ fn unchanged_morph_primitives_keep_source_json_after_edits_and_scene_drop() -> R
             },
         )?;
         // process_file has destroyed every Scene before returning these owned values.
-        let asset = output.asset;
+        let mut asset = output.asset;
         assert_eq!(asset.vertex_count(), 30);
         assert_eq!(asset.draws().len(), 2);
         assert_eq!(asset.draws()[0].vertices.len(), 21);
@@ -428,6 +429,7 @@ fn unchanged_morph_primitives_keep_source_json_after_edits_and_scene_drop() -> R
         assert_eq!(asset.mesh_morph_weights[asset.instances[0].mesh], [0.5]);
         assert!(asset.instances[0].morph_weights.is_none());
         for draw in asset.draws() {
+            assert_eq!(draw.morphs.len(), 1);
             let delta = draw
                 .morphs
                 .iter()
@@ -462,6 +464,46 @@ fn unchanged_morph_primitives_keep_source_json_after_edits_and_scene_drop() -> R
             value["license"],
             "CC BY-4.0 (https://creativecommons.org/licenses/by/4.0/)"
         );
+
+        let sample_frames = |asset: &ApplicationAsset| {
+            evaluate(
+                asset,
+                None,
+                SampleTime::Declared(0.0),
+                EvaluationRequest {
+                    frames: FramePolicy::FrozenWeightNormalsOnly,
+                    limits: EvaluationLimits::default(),
+                    cancellation: None,
+                },
+            )
+        };
+        let omitted = sample_frames(&asset)?;
+        let mut draws = asset.take_draws();
+        for draw in &mut draws {
+            draw.morphs.push(MorphStream {
+                target: 0,
+                semantic: MorphDeltaSemantic::Normal,
+                values: vec![[0.0; 3]; draw.vertices.len()],
+            });
+        }
+        asset.replace_draws(draws)?;
+        let explicit = sample_frames(&asset)?;
+        assert_eq!(omitted.draws.len(), 2);
+        assert_eq!(omitted.draws.len(), explicit.draws.len());
+        for (index, (omitted, explicit)) in omitted.draws.iter().zip(&explicit.draws).enumerate() {
+            assert_eq!(omitted.positions, explicit.positions);
+            assert_eq!(omitted.world_positions, explicit.world_positions);
+            assert_eq!(omitted.world_normals, explicit.world_normals);
+            assert_eq!(omitted.world_orientations, explicit.world_orientations);
+            assert_eq!(
+                omitted.world_positions.len(),
+                asset.draws()[index].vertices.len()
+            );
+            assert_eq!(
+                omitted.world_normals.as_ref().unwrap().len(),
+                omitted.world_positions.len()
+            );
+        }
     }
     Ok(())
 }

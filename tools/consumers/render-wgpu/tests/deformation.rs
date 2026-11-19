@@ -1,9 +1,13 @@
 mod common;
-use baozi::{AttributeDomain, AuthoredTransform, Mat4, ShadingModel, SkinMatrixSpaces};
+use std::path::Path;
+
+use baozi::{
+    AttributeDomain, AuthoredTransform, Mat4, ShadingModel, SkinMatrixSpaces, TargetSpace,
+};
 use baozi_asset_consumer::{
     ApplicationAsset, EvaluationError, EvaluationLimits, EvaluationRequest, FrameFailure,
-    FramePolicy, Influences, Instance, Node, SampleTime, Skin, TangentBasis, TangentConventions,
-    TangentEncoding, evaluate,
+    FramePolicy, Influences, Instance, Node, Options, Result, SampleTime, Skin, TangentBasis,
+    TangentConventions, TangentEncoding, evaluate, process_file,
 };
 use baozi_render_wgpu::{
     Control, Error,
@@ -205,6 +209,42 @@ fn static_nonuniform_reflection_uses_only_evaluator_frame_authority() {
         ),
         Err(Error::ExplicitFramesRequired { .. })
     ));
+}
+
+#[test]
+fn original_morph_primitives_prepare_lit_draws_with_omitted_normal_deltas() -> Result<()> {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets/fixtures");
+    let asset = process_file(
+        &fixtures,
+        "upstream/Models/MorphPrimitivesTest/glTF/MorphPrimitivesTest.gltf",
+        Options {
+            target: TargetSpace::STANDARD,
+            ..Options::default()
+        },
+    )?
+    .asset;
+    let evaluation = evaluate(
+        &asset,
+        None,
+        SampleTime::Declared(0.0),
+        EvaluationRequest {
+            frames: FramePolicy::FrozenWeightNormalsOnly,
+            limits: EvaluationLimits::default(),
+            cancellation: None,
+        },
+    )?;
+    let frames = evaluated_frames(&evaluation)?;
+    let plan = DevicePlan::prepare(
+        &asset,
+        &evaluation,
+        &frames,
+        DeviceLimits::default(),
+        Control::default(),
+    )?;
+    assert_eq!(plan.chunks().len(), 2);
+    assert_eq!(plan.chunks()[0].indices.len(), 24 * 3);
+    assert_eq!(plan.chunks()[1].indices.len(), 8 * 3);
+    Ok(())
 }
 
 #[test]

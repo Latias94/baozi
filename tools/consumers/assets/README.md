@@ -49,11 +49,11 @@ through this same boundary. No postprocess report or success subset is fabricate
 registered format, tangent, morph and bound-skin decisions precede the one preparation
 invocation in canonical mesh/primitive order; unsupported input is not retried.
 
-A static generated base field does not supply geometric flat normals after morphing or
-skinning. Preserve plus PositionOnly evaluation remains available. An explicit base-normal
-edit does not manufacture missing Normal morph deltas: every normal-consuming evaluator
-mode still rejects active nonzero Position deltas without the required Normal coverage.
-Authored-normal deformation retains the evaluator's existing frozen-weight contract.
+An explicit base-normal edit supplies the base field for frozen-weight evaluation. An omitted
+Normal delta contributes zero, so evaluation carries that field through the skin and node
+transforms as a shading normal. Geometric flat normals for the deformed surface would require
+computing them from the deformed positions. Use `Preserve` with `PositionOnly` to evaluate
+positions when the base field is absent.
 Unbound influence rows and unused skins alone do not trigger the implicit-flat skin exclusion.
 
 Preserving a tangent invalidated by normal generation remains an error. A caller can request
@@ -293,12 +293,12 @@ quaternion results return named failures. Inversion tests numerical rank relativ
 both inverse multiplication residuals and translation cancellation before publishing positions;
 an inverse that cannot meet the F64 reference accuracy limit returns a named numeric failure.
 Output owns F64 local/world transforms, effective morph weights and per-instance draw positions.
-`PositionOnly` returns no shading frames. `FrozenWeight` additionally applies authored normal and
-tangent morph deltas before the complete per-vertex weighted linear skin map; normals use its
-checked inverse transpose, tangents are orthogonalized, and tangent W includes reflection parity.
-This frozen-weight approximation does not differentiate spatial weight gradients. Missing active
-morph shading deltas, singular maps, degenerate frames and mixed element orientation fail the
-requested result without a bind-pose fallback. Source influence rows and samples are unchanged.
+`PositionOnly` returns no shading frames. `FrozenWeight` additionally applies retained normal and
+tangent morph deltas to the supplied base fields before the complete per-vertex weighted linear
+skin map. Omitted deltas contribute zero. Normals use its checked inverse transpose, tangents are
+orthogonalized, and tangent W includes reflection parity. The approximation treats skin weights as
+locally constant. A missing normal for a requested tangent, a singular map, a degenerate frame,
+or mixed element orientation fails the requested evaluation.
 
 `FrozenWeightNormalsOnly` explicitly requests normals/orientation without certifying unused authored
 tangents. The unchanged untextured AnimatedMorphCube needs this policy: one source tangent is
