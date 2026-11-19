@@ -23,7 +23,7 @@ mod tests;
 
 pub(in crate::canonical_scene::store) use cursor::NodeSceneAppearanceCursor;
 pub(in crate::canonical_scene::store) use payload::{
-    NodeSceneAppearanceBindingScalars, NodeSceneAppearanceMaterialFactors,
+    MaterialFactorBits, NodeSceneAppearanceBindingScalars, NodeSceneAppearanceMaterialFactors,
 };
 
 // These widths describe the existing snapshot transcript, not duplicate retained pools.
@@ -191,8 +191,8 @@ impl<'scene> NodeSceneAppearanceMaterial<'scene> {
         self.factor_offset
     }
 
-    /// Projects the unchanged transcript order one scalar at a time from the actual factors.
-    pub(in crate::canonical_scene::store) fn factor_values(
+    /// Projects the exact scalar bits in transcript order from the actual factors.
+    pub(in crate::canonical_scene::store) fn factor_bits(
         &self,
     ) -> NodeSceneAppearanceMaterialFactors<'scene> {
         NodeSceneAppearanceMaterialFactors::new(&self.stored.factors)

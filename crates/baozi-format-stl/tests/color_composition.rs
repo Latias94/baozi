@@ -1,6 +1,6 @@
 mod common;
 
-use baozi_core::{AlphaMode, AttributeData, AttributeDomain, AttributeSemanticRef, Color};
+use baozi_core::{AlphaMode, AttributeData, AttributeDomain, AttributeSemanticRef};
 use baozi_import::ImportReport;
 use common::{BinaryFacet, binary_stl, import_bytes};
 use std::error::Error;
@@ -12,10 +12,6 @@ fn facet(attribute: u16) -> BinaryFacet {
         attribute,
         ..BinaryFacet::unit_triangle()
     }
-}
-
-fn color_components(color: Color) -> [f32; 4] {
-    [color.r, color.g, color.b, color.a]
 }
 
 fn assert_rgba(actual: [f32; 4], expected: [f32; 4]) {
@@ -49,13 +45,14 @@ fn assert_composition(
     assert_eq!(material.alpha_mode(), expected_alpha);
     let factors = material.factors();
     assert!(factors.legacy().is_none());
-    let base_color = color_components(
-        factors
-            .pbr_metallic_roughness()
-            .expect("STL base-color factors")
-            .base_color(),
-    );
-    assert_rgba(base_color, expected_material);
+    let (base_rgb, base_alpha) = factors
+        .pbr_metallic_roughness()
+        .expect("STL base-color factors")
+        .base_color();
+    for (actual, expected) in base_rgb.into_iter().zip(expected_material) {
+        assert!((actual - expected).abs() <= 1e-6);
+    }
+    assert_eq!(base_alpha, f64::from(expected_material[3]));
 
     let colors = primitive.attribute(AttributeSemanticRef::Color(0), AttributeDomain::Face);
     assert_eq!(colors.is_some(), has_face_colors);
@@ -81,8 +78,12 @@ fn assert_composition(
         if has_face_colors {
             assert_rgba(face_color, expected);
         }
-        let combined = std::array::from_fn(|lane| base_color[lane] * face_color[lane]);
-        assert_rgba(combined, expected);
+        for lane in 0..3 {
+            let combined = base_rgb[lane] * face_color[lane];
+            assert!((combined - expected[lane]).abs() <= 1e-6, "RGB lane {lane}");
+        }
+        let combined_alpha = base_alpha * f64::from(face_color[3]);
+        assert!((combined_alpha - f64::from(expected[3])).abs() <= 1e-6);
     }
 }
 

@@ -2,8 +2,8 @@
 
 use baozi::{
     AnimationExtrapolation, AnimationInterpolation, AnimationTarget, AnimationTimeDomain,
-    AttributeData, AttributeDomain, AuthoredTransformKind, Color, ColorInterpretation, Importer,
-    Mat4, MipmapFilter, MorphDeltaData, MorphDeltaSemantic, Quat, SceneLookupError, ShadingModel,
+    AttributeData, AttributeDomain, AuthoredTransformKind, ColorInterpretation, Importer, Mat4,
+    MipmapFilter, MorphDeltaData, MorphDeltaSemantic, Quat, SceneLookupError, ShadingModel,
     SkinMatrixSpace, TexelFilter, TextureAddressMode, TextureChannelSwizzle, TextureRole,
     TextureTransform, TopologyKind, ValidatedScene, Vec3,
 };
@@ -533,8 +533,8 @@ fn assert_appearance(scene: &ValidatedScene) {
     );
     assert_eq!(materials[1].factors().emission().factor(), Vec3::ZERO);
     for (index, color, metallic, roughness) in [
-        (0, Color::linear_rgba(0.25, 0.5, 0.75, 1.0), 0.125, 0.875),
-        (1, Color::linear_rgba(1.0, 0.5, 0.25, 0.75), 0.5, 0.25),
+        (0, ([0.25, 0.5, 0.75], 1.0), 0.125, 0.875),
+        (1, ([1.0, 0.5, 0.25], 0.75), 0.5, 0.25),
     ] {
         let material = materials[index];
         assert_eq!(material.shading_model(), ShadingModel::PbrMetallicRoughness);

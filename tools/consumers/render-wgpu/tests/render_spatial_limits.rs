@@ -1,8 +1,8 @@
 mod common;
 
 use baozi::{
-    CameraProjection, Color, LightKindCategory, LocalAxes, MaterialFactors,
-    PbrMetallicRoughnessFactors, ShadingModel,
+    CameraProjection, LightKindCategory, LocalAxes, MaterialFactors, PbrMetallicRoughnessFactors,
+    ShadingModel,
 };
 use baozi_asset_consumer::{
     ApplicationAsset, EvaluationLimits, EvaluationRequest, FramePolicy, SampleTime, evaluate,
@@ -57,17 +57,7 @@ fn gray_plane() -> ApplicationAsset {
     let mut asset = common::asset(3);
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(
-            Color {
-                r: 0.5,
-                g: 0.5,
-                b: 0.5,
-                a: 1.0,
-            },
-            0.0,
-            1.0,
-        )
-        .unwrap(),
+        PbrMetallicRoughnessFactors::try_new([0.5; 3], 1.0, 0.0, 1.0).unwrap(),
     ));
     asset
 }
@@ -195,7 +185,7 @@ fn perspective_view_normalizes_a_component_scaled_world_delta() {
     }
     asset.replace_draws(draws).unwrap();
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(Color::WHITE, 1.0, 1.0).unwrap(),
+        PbrMetallicRoughnessFactors::try_new([1.0; 3], 1.0, 1.0, 1.0).unwrap(),
     ));
     let mut world = IDENTITY;
     world[3][2] = 1e20;

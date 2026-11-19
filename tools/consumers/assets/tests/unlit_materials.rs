@@ -292,8 +292,7 @@ fn optional_and_required_unlit_survive_conversion_and_source_owner_destruction()
                 .factors
                 .pbr_metallic_roughness()
                 .ok_or("missing fallback PBR")?;
-            let base = pbr.base_color();
-            assert_eq!([base.r, base.g, base.b, base.a], [0.8, 0.4, 0.2, 0.6]);
+            assert_eq!(pbr.base_color(), ([0.8, 0.4, 0.2], 0.6));
             assert_eq!((pbr.metallic(), pbr.roughness()), (0.625, 0.375));
             let emissive = material.factors.emission().factor();
             assert_eq!([emissive.x, emissive.y, emissive.z], [0.125, 0.25, 0.5]);
@@ -380,8 +379,7 @@ fn unlit_base_factor_and_plain_texture_keep_default_material_state() -> Result<(
         assert_eq!(material.alpha_mode, AlphaMode::Opaque);
         assert!(!material.double_sided);
         let pbr = material.factors.pbr_metallic_roughness().unwrap();
-        let base = pbr.base_color();
-        assert_eq!([base.r, base.g, base.b, base.a], [0.25, 0.5, 0.75, 0.5]);
+        assert_eq!(pbr.base_color(), ([0.25, 0.5, 0.75], 0.5));
         assert_eq!((pbr.metallic(), pbr.roughness()), (1.0, 1.0));
         assert_eq!(asset.images.len(), usize::from(textured));
         assert_eq!(material.bindings.len(), usize::from(textured));

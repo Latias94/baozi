@@ -982,11 +982,7 @@ mod tests {
     fn opacity_factors_keep_the_closed_unit_interval() {
         for opacity in [-0.5, 1.5] {
             assert_eq!(
-                PbrMetallicRoughnessFactors::try_new(
-                    Color::linear_rgba(1.0, 1.0, 1.0, opacity),
-                    1.0,
-                    1.0,
-                ),
+                PbrMetallicRoughnessFactors::try_new([1.0; 3], f64::from(opacity), 1.0, 1.0),
                 Err(MaterialFactorError::OutsideUnitInterval {
                     field: MaterialFactorField::PbrBaseColor,
                 })
@@ -1044,12 +1040,8 @@ mod tests {
             })
         );
 
-        let pbr = PbrMetallicRoughnessFactors::try_new(
-            Color::linear_rgba(0.7, 0.6, 0.5, 1.0),
-            0.25,
-            0.75,
-        )
-        .expect("PBR factors should be valid");
+        let pbr = PbrMetallicRoughnessFactors::try_new([0.7, 0.6, 0.5], 1.0, 0.25, 0.75)
+            .expect("PBR factors should be valid");
         let legacy = LegacyMaterialFactors::try_new(
             Vec3::new(0.1, 0.1, 0.1),
             Vec3::new(0.7, 0.6, 0.5),
@@ -1172,7 +1164,7 @@ mod tests {
     #[test]
     fn semantic_value_boundaries_fail_closed() {
         assert_eq!(
-            PbrMetallicRoughnessFactors::try_new(Color::WHITE, f32::NAN, 0.5),
+            PbrMetallicRoughnessFactors::try_new([1.0; 3], 1.0, f32::NAN, 0.5),
             Err(MaterialFactorError::NonFinite {
                 field: MaterialFactorField::Metallic,
             })

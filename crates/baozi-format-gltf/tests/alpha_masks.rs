@@ -9,19 +9,25 @@ use common::{
 use serde_json::{Value, json};
 
 #[test]
-fn authored_mask_threshold_round_trips_and_rejects_opaque_alpha_above_one() -> TestResult<()> {
+fn authored_mask_base_alpha_and_cutoff_round_trip_without_narrowing() -> TestResult<()> {
     for unlit in [false, true] {
-        for (cutoff, opaque_alpha_survives) in [
-            (1.0_f64, true),
-            (1.00000001, false),
-            (1.5, false),
-            (1e100, false),
+        for (alpha, cutoff, survives) in [
+            (0.7_f64, 0.7_f64.next_down(), true),
+            (0.7, 0.7, true),
+            (0.7, 0.7_f64.next_up(), false),
+            (0.75, 0.75, true),
+            (1.0, 1.0, true),
+            (1.0, 1.00000001, false),
+            (1.0, 1.5, false),
+            (1.0, 1e100, false),
+            (-0.0, 0.0, true),
+            (0.0, 1e-50, false),
         ] {
             let mut document: Value = serde_json::from_slice(&common::data_uri_gltf())?;
             document["materials"][0] = json!({
                 "alphaMode": "MASK",
                 "alphaCutoff": cutoff,
-                "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.0]}
+                "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, alpha]}
             });
             if unlit {
                 document["extensionsUsed"] = json!(["KHR_materials_unlit"]);
@@ -56,15 +62,14 @@ fn authored_mask_threshold_round_trips_and_rejects_opaque_alpha_above_one() -> T
                     panic!("authored mask must remain a mask");
                 };
                 assert_eq!(threshold.get().to_bits(), cutoff.to_bits());
-                let alpha = material
+                let (rgb, actual_alpha) = material
                     .factors()
                     .pbr_metallic_roughness()
                     .unwrap()
-                    .base_color()
-                    .a;
-                assert_eq!(alpha, 1.0);
-                // The renderer discards fragments whose alpha is below the retained threshold.
-                assert_eq!(f64::from(alpha) >= threshold.get(), opaque_alpha_survives);
+                    .base_color();
+                assert_eq!(rgb, [1.0; 3]);
+                assert_eq!(actual_alpha.to_bits(), alpha.to_bits());
+                assert_eq!(actual_alpha >= threshold.get(), survives);
             }
         }
     }
@@ -78,6 +83,8 @@ fn negative_mask_cutoff_and_out_of_range_opacity_are_invalid_documents() -> Test
         json!({"alphaMode": "MASK", "alphaCutoff": -1e-50}),
         json!({"alphaMode": "MASK", "alphaCutoff": 1.5,
             "pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.5]}}),
+        json!({"pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, 1.00000001]}}),
+        json!({"pbrMetallicRoughness": {"baseColorFactor": [1.0, 1.0, 1.0, -1e-50]}}),
     ] {
         let mut document: Value = serde_json::from_slice(&common::data_uri_gltf())?;
         document["materials"][0] = material;

@@ -574,12 +574,9 @@ fn every_factor_presence_counts_only_authored_cells_and_survives_actual_writes()
     let empty = MaterialFactors::empty();
     let emission =
         EmissionFactors::try_new(Vec3::new(-0.0, f32::from_bits(1), 0.0), Some(-0.0)).unwrap();
-    let metallic = PbrMetallicRoughnessFactors::try_new(
-        Color::linear_rgba(-0.0, f32::from_bits(1), 0.5, 1.0),
-        -0.0,
-        0.25,
-    )
-    .unwrap();
+    let metallic =
+        PbrMetallicRoughnessFactors::try_new([-0.0, f32::from_bits(1), 0.5], 0.7, -0.0, 0.25)
+            .unwrap();
     let specular = PbrSpecularGlossinessFactors::try_new(Color::WHITE, Vec3::ZERO, -0.0).unwrap();
     let legacy =
         LegacyMaterialFactors::try_new(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, -0.0, 0.0)

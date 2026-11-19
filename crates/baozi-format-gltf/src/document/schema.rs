@@ -506,7 +506,7 @@ pub(crate) struct Sheen {
     pub(crate) roughness_texture: Option<texture::Info>,
 }
 pub(crate) struct Pbr {
-    pub(crate) base_color_factor: [f32; 4],
+    pub(crate) base_color_factor: ([f32; 3], f64),
     pub(crate) metallic_factor: f32,
     pub(crate) roughness_factor: f32,
     pub(crate) base_color_texture: Option<texture::Info>,

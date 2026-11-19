@@ -1,4 +1,4 @@
-//! Small borrowed iterators project inline domain values into the unchanged snapshot order.
+//! Small borrowed iterators project inline domain values in snapshot order.
 //! Absent optional factor groups emit canonical positive zero; authored component bits remain exact.
 
 use std::fmt;
@@ -6,6 +6,12 @@ use std::iter::FusedIterator;
 use std::ops::Range;
 
 use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::canonical_scene::store) enum MaterialFactorBits {
+    F32(u32),
+    F64(u64),
+}
 
 #[derive(Clone)]
 #[must_use = "the factor iterator must be consumed or deliberately discarded"]
@@ -28,12 +34,12 @@ impl<'scene> NodeSceneAppearanceMaterialFactors<'scene> {
 }
 
 impl Iterator for NodeSceneAppearanceMaterialFactors<'_> {
-    type Item = f32;
+    type Item = MaterialFactorBits;
 
     fn next(&mut self) -> Option<Self::Item> {
         self.remaining
             .next()
-            .map(|index| factor_scalar(self.factors, index))
+            .map(|index| factor_bits(self.factors, index))
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -45,7 +51,7 @@ impl DoubleEndedIterator for NodeSceneAppearanceMaterialFactors<'_> {
     fn next_back(&mut self) -> Option<Self::Item> {
         self.remaining
             .next_back()
-            .map(|index| factor_scalar(self.factors, index))
+            .map(|index| factor_bits(self.factors, index))
     }
 }
 
@@ -58,21 +64,26 @@ impl fmt::Debug for NodeSceneAppearanceMaterialFactors<'_> {
     }
 }
 
-fn factor_scalar(factors: &MaterialFactors, index: usize) -> f32 {
-    match index {
+fn factor_bits(factors: &MaterialFactors, index: usize) -> MaterialFactorBits {
+    let scalar = match index {
         0 => factors.emission().factor().x,
         1 => factors.emission().factor().y,
         2 => factors.emission().factor().z,
-        3..=8 => factors
+        3..=5 => factors
             .pbr_metallic_roughness()
-            .map_or(0.0, |value| match index {
-                3 => value.base_color().r,
-                4 => value.base_color().g,
-                5 => value.base_color().b,
-                6 => value.base_color().a,
-                7 => value.metallic(),
-                _ => value.roughness(),
-            }),
+            .map_or(0.0, |value| value.base_color().0[index - 3]),
+        6 => {
+            let alpha = factors
+                .pbr_metallic_roughness()
+                .map_or(0.0, |value| value.base_color().1);
+            return MaterialFactorBits::F64(alpha.to_bits());
+        }
+        7 => factors
+            .pbr_metallic_roughness()
+            .map_or(0.0, |value| value.metallic()),
+        8 => factors
+            .pbr_metallic_roughness()
+            .map_or(0.0, |value| value.roughness()),
         9..=16 => factors
             .pbr_specular_glossiness()
             .map_or(0.0, |value| match index {
@@ -111,7 +122,8 @@ fn factor_scalar(factors: &MaterialFactors, index: usize) -> f32 {
         38 => factors.sheen().map_or(0.0, |value| value.roughness()),
         39 => factors.emission().strength().unwrap_or(0.0),
         _ => unreachable!("the private factor iterator selects only the declared transcript width"),
-    }
+    };
+    MaterialFactorBits::F32(scalar.to_bits())
 }
 
 #[derive(Clone)]

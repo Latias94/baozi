@@ -29,8 +29,7 @@ fn assert_generated_default(scene: &ValidatedScene, material: MaterialRef<'_>) -
     assert_eq!(material.binding_count(), 0);
     let factors = material.factors();
     let pbr = factors.pbr_metallic_roughness().unwrap();
-    let color = pbr.base_color();
-    assert_eq!([color.r, color.g, color.b, color.a], [1.0; 4]);
+    assert_eq!(pbr.base_color(), ([1.0; 3], 1.0));
     assert_eq!([pbr.metallic(), pbr.roughness()], [1.0; 2]);
     let emissive = factors.emission().factor();
     assert_eq!([emissive.x, emissive.y, emissive.z], [0.0; 3]);

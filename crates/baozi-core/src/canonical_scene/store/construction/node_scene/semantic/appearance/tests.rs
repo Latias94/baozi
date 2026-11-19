@@ -40,12 +40,7 @@ fn rich_factors() -> MaterialFactors {
                 .unwrap(),
         )
         .with_pbr_metallic_roughness(Some(
-            PbrMetallicRoughnessFactors::try_new(
-                Color::linear_rgba(0.125, -0.0, 0.25, 1.0),
-                -0.0,
-                0.75,
-            )
-            .unwrap(),
+            PbrMetallicRoughnessFactors::try_new([0.125, -0.0, 0.25], 0.7, -0.0, 0.75).unwrap(),
         ))
         .with_pbr_specular_glossiness(Some(
             PbrSpecularGlossinessFactors::try_new(
@@ -304,7 +299,7 @@ fn selected_views_borrow_actual_rows_bytes_and_text_without_allocating() {
 #[test]
 fn scalar_projections_preserve_snapshot_order_bits_and_exact_exhaustion() {
     let storage = fixture();
-    let expected: [f32; 40] = [
+    let mut expected = [
         -0.0,
         f32::from_bits(1),
         2.0,
@@ -345,19 +340,28 @@ fn scalar_projections_preserve_snapshot_order_bits_and_exact_exhaustion() {
         0.25,
         0.375,
         f32::MAX,
-    ];
+    ]
+    .map(|value: f32| MaterialFactorBits::F32(value.to_bits()));
+    expected[6] = MaterialFactorBits::F64(0.7_f64.to_bits());
     let allocations = allocation_counter::measure(|| {
         let material = tables(&storage).material_at(1).unwrap();
-        let mut factors = material.factor_values();
+        let mut factors = material.factor_bits();
         assert!(factors.clone().finish().is_err());
         assert_eq!(factors.len(), expected.len());
-        for value in expected {
-            assert_eq!(factors.next().unwrap().to_bits(), value.to_bits());
+        for bits in expected {
+            assert_eq!(factors.next(), Some(bits));
         }
         assert_eq!(factors.next(), None);
         factors.finish().unwrap();
         let absent = tables(&storage).material_at(0).unwrap();
-        assert!(absent.factor_values().all(|value| value.to_bits() == 0));
+        for (slot, bits) in absent.factor_bits().enumerate() {
+            let expected = if slot == 6 {
+                MaterialFactorBits::F64(0)
+            } else {
+                MaterialFactorBits::F32(0)
+            };
+            assert_eq!(bits, expected, "slot {slot}");
+        }
         let binding = tables(&storage).binding_at(1).unwrap();
         let mut scalars = binding.semantic_values();
         assert!(scalars.clone().finish().is_err());
@@ -416,14 +420,18 @@ fn optional_lobe_projection_pads_absence_and_preserves_each_authored_zero_slot()
             name: None,
         });
         let material = tables(&storage).material_at(0).unwrap();
-        assert_eq!(material.factor_values().len(), 40);
-        for (slot, value) in material.factor_values().enumerate() {
-            let expected = if slots.contains(&slot) {
-                -0.0_f32
+        assert_eq!(material.factor_bits().len(), 40);
+        let expected_bits = |slot| {
+            if slot == 6 {
+                MaterialFactorBits::F64(0)
+            } else if slots.contains(&slot) {
+                MaterialFactorBits::F32((-0.0_f32).to_bits())
             } else {
-                0.0_f32
-            };
-            assert_eq!(value.to_bits(), expected.to_bits(), "slot {slot}");
+                MaterialFactorBits::F32(0)
+            }
+        };
+        for (slot, bits) in material.factor_bits().enumerate() {
+            assert_eq!(bits, expected_bits(slot), "slot {slot}");
         }
         assert_eq!(
             material.factors().emission().effective_strength().to_bits(),
@@ -433,14 +441,9 @@ fn optional_lobe_projection_pads_absence_and_preserves_each_authored_zero_slot()
                 1.0_f32.to_bits()
             }
         );
-        let mut reverse = material.factor_values();
+        let mut reverse = material.factor_bits();
         for slot in (0..40).rev() {
-            let expected = if slots.contains(&slot) {
-                -0.0_f32
-            } else {
-                0.0_f32
-            };
-            assert_eq!(reverse.next_back().unwrap().to_bits(), expected.to_bits());
+            assert_eq!(reverse.next_back(), Some(expected_bits(slot)));
         }
         assert!(reverse.next_back().is_none());
         reverse.finish().unwrap();

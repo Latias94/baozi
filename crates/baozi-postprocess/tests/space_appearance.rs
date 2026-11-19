@@ -70,12 +70,7 @@ fn factors(material: usize, thickness: f32) -> MaterialFactors {
     let (metallic, specular, legacy) = match material {
         0 => (
             Some(
-                PbrMetallicRoughnessFactors::try_new(
-                    Color::linear_rgba(-0.0, 0.125, 0.5, 1.0),
-                    -0.0,
-                    0.75,
-                )
-                .unwrap(),
+                PbrMetallicRoughnessFactors::try_new([-0.0, 0.125, 0.5], 0.7, -0.0, 0.75).unwrap(),
             ),
             Some(
                 PbrSpecularGlossinessFactors::try_new(
@@ -99,14 +94,7 @@ fn factors(material: usize, thickness: f32) -> MaterialFactors {
         ),
         1 => (None, None, None),
         2 => (
-            Some(
-                PbrMetallicRoughnessFactors::try_new(
-                    Color::linear_rgba(0.0, 0.0, 0.0, 0.0),
-                    0.0,
-                    0.0,
-                )
-                .unwrap(),
-            ),
+            Some(PbrMetallicRoughnessFactors::try_new([0.0; 3], 0.0, 0.0, 0.0).unwrap()),
             None,
             None,
         ),
@@ -326,11 +314,13 @@ fn assert_factors(actual: MaterialFactors, expected: MaterialFactors) {
         actual.pbr_metallic_roughness(),
         expected.pbr_metallic_roughness(),
     ) {
-        let ac = a.base_color();
-        let ec = e.base_color();
+        let (actual_rgb, actual_alpha) = a.base_color();
+        let (expected_rgb, expected_alpha) = e.base_color();
+        assert_bits(&actual_rgb, &expected_rgb);
+        assert_eq!(actual_alpha.to_bits(), expected_alpha.to_bits());
         assert_bits(
-            &[ac.r, ac.g, ac.b, ac.a, a.metallic(), a.roughness()],
-            &[ec.r, ec.g, ec.b, ec.a, e.metallic(), e.roughness()],
+            &[a.metallic(), a.roughness()],
+            &[e.metallic(), e.roughness()],
         );
     }
     if let (Some(a), Some(e)) = (

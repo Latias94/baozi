@@ -89,7 +89,7 @@ impl CompiledMaterial {
             return Err(unsupported("transmission or thickness"));
         }
         let pbr = m.factors.pbr_metallic_roughness().unwrap_or_default();
-        let base = pbr.base_color();
+        let (base_rgb, base_alpha) = pbr.base_color();
         let mut out = Self {
             source,
             unlit,
@@ -120,35 +120,36 @@ impl CompiledMaterial {
                 [c.x, c.y, c.z]
             })
             .unwrap_or([0.0; 3]);
-        // Round the comparison threshold upward for F32 fragment alpha in [0, 1].
-        let cutoff = m.alpha_mode.mask_cutoff().unwrap_or(0.0);
-        let cutoff = cutoff.min(f64::from(1.0_f32.next_up()));
-        let mut fragment_cutoff = cutoff as f32;
-        if f64::from(fragment_cutoff) < cutoff {
-            fragment_cutoff = fragment_cutoff.next_up();
+        let blend_alpha = if m.alpha_mode == AlphaMode::Blend {
+            base_alpha
+        } else {
+            1.0
+        };
+        for (offset, value) in [
+            (0, f64::from(base_rgb[0])),
+            (4, f64::from(base_rgb[1])),
+            (8, f64::from(base_rgb[2])),
+            (12, blend_alpha),
+            (16, emission[0]),
+            (20, emission[1]),
+            (24, emission[2]),
+            (28, f64::from(pbr.metallic())),
+            (32, f64::from(pbr.roughness())),
+            (36, f64::from(coat.map_or(0.0, |c| c.factor()))),
+            (40, f64::from(coat.map_or(0.0, |c| c.roughness()))),
+            (48, f64::from(color[0])),
+            (52, f64::from(color[1])),
+            (56, f64::from(color[2])),
+            (60, f64::from(sheen.map_or(0.0, |s| s.roughness()))),
+        ] {
+            f32_at(&mut out.bytes, offset, uniform_scalar(value, offset / 4)?);
         }
-        for (i, value) in [
-            f64::from(base.r),
-            f64::from(base.g),
-            f64::from(base.b),
-            f64::from(base.a),
-            emission[0],
-            emission[1],
-            emission[2],
-            f64::from(pbr.metallic()),
-            f64::from(pbr.roughness()),
-            f64::from(coat.map_or(0.0, |c| c.factor())),
-            f64::from(coat.map_or(0.0, |c| c.roughness())),
-            f64::from(fragment_cutoff),
-            f64::from(color[0]),
-            f64::from(color[1]),
-            f64::from(color[2]),
-            f64::from(sheen.map_or(0.0, |s| s.roughness())),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            f32_at(&mut out.bytes, 4 * i, uniform_scalar(value, i)?);
+        if let AlphaMode::Mask(cutoff) = m.alpha_mode {
+            u32_at(
+                &mut out.bytes,
+                44,
+                mask_cutoff_bits(base_alpha, cutoff.get()),
+            );
         }
         u32_at(&mut out.bytes, 64, u32::from(unlit));
         u32_at(
@@ -322,6 +323,26 @@ impl CompiledMaterial {
         [self.slots[NORMAL], self.slots[COAT_NORMAL]]
             .into_iter()
             .flatten()
+    }
+}
+
+fn mask_cutoff_bits(base_alpha: f64, cutoff: f64) -> u32 {
+    if cutoff == 0.0 {
+        return 0;
+    }
+    if cutoff > base_alpha {
+        return 1.0_f32.next_up().to_bits();
+    }
+    // Find the least F32 vertex/texture alpha that covers the cutoff. A fused
+    // comparison handles division rounded to an F32 boundary, even at F64 subnormals.
+    let threshold = (cutoff / base_alpha) as f32;
+    if f64::from(threshold)
+        .mul_add(base_alpha, -cutoff)
+        .is_sign_negative()
+    {
+        threshold.next_up().to_bits()
+    } else {
+        threshold.to_bits()
     }
 }
 

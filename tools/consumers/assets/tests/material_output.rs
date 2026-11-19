@@ -490,8 +490,7 @@ fn complete_material_uv_and_sampling_closure_survives_all_source_owners() -> Res
             .factors
             .pbr_metallic_roughness()
             .ok_or("missing PBR factors")?;
-        let base = pbr.base_color();
-        assert_eq!([base.r, base.g, base.b, base.a], [0.125, 0.25, 0.5, 0.75]);
+        assert_eq!(pbr.base_color(), ([0.125, 0.25, 0.5], 0.75));
         assert_eq!((pbr.metallic(), pbr.roughness()), (0.625, 0.375));
         let emissive = material.factors.emission().factor();
         assert_eq!([emissive.x, emissive.y, emissive.z], [0.25, 0.5, 0.75]);
@@ -613,8 +612,7 @@ fn implicit_and_authored_defaults_keep_distinct_assignments_after_copy_and_drop(
             .factors
             .pbr_metallic_roughness()
             .ok_or("missing default PBR factors")?;
-        let base = pbr.base_color();
-        assert_eq!([base.r, base.g, base.b, base.a], [1.0; 4]);
+        assert_eq!(pbr.base_color(), ([1.0; 3], 1.0));
         assert_eq!((pbr.metallic(), pbr.roughness()), (1.0, 1.0));
         let emissive = material.factors.emission().factor();
         assert_eq!([emissive.x, emissive.y, emissive.z], [0.0; 3]);

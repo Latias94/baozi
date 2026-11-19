@@ -65,22 +65,51 @@ pub fn asset(vertices: usize) -> ApplicationAsset {
         alpha_mode: AlphaMode::Opaque,
         double_sided: false,
         factors: MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-            PbrMetallicRoughnessFactors::try_new(
-                Color {
-                    r: 0.25,
-                    g: 0.5,
-                    b: 0.75,
-                    a: 1.0,
-                },
-                0.0,
-                1.0,
-            )
-            .unwrap(),
+            PbrMetallicRoughnessFactors::try_new([0.25, 0.5, 0.75], 1.0, 0.0, 1.0).unwrap(),
         )),
         bindings: vec![],
     }];
     asset
 }
+pub fn gltf_unlit_asset(base_alpha: f64, mask_cutoff: Option<f64>) -> ApplicationAsset {
+    use serde_json::json;
+    use std::sync::Arc;
+
+    let positions = [-0.75_f32, -0.75, 0.0, 0.75, -0.75, 0.0, 0.0, 0.75, 0.0];
+    let bytes: Vec<_> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
+    let mut document = json!({
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_materials_unlit"],
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+        "materials": [{
+            "extensions": {"KHR_materials_unlit": {}},
+            "pbrMetallicRoughness": {"baseColorFactor": [0.25, 0.5, 0.75, base_alpha]}
+        }],
+        "buffers": [{"uri": "mesh.bin", "byteLength": 36}],
+        "bufferViews": [{"buffer": 0, "byteLength": 36}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [-0.75, -0.75, 0], "max": [0.75, 0.75, 0]}]
+    });
+    if let Some(cutoff) = mask_cutoff {
+        document["materials"][0]["alphaMode"] = json!("MASK");
+        document["materials"][0]["alphaCutoff"] = json!(cutoff);
+    }
+    let io = MemoryAssetIo::new();
+    let path = AssetPath::new("scene.gltf").unwrap();
+    io.try_insert(
+        path.clone(),
+        Arc::from(serde_json::to_vec(&document).unwrap()),
+    )
+    .unwrap();
+    io.try_insert(AssetPath::new("mesh.bin").unwrap(), Arc::from(bytes))
+        .unwrap();
+    let report = Importer::new().unwrap().read_asset(&io, path).unwrap();
+    ApplicationAsset::from_scene(report.scene()).unwrap()
+}
+
 pub fn evaluated(asset: &ApplicationAsset) -> EvaluatedAsset {
     evaluate(
         asset,

@@ -443,7 +443,11 @@ fn encode_gltf_source(
             encoder,
             factors.pbr_metallic_roughness(),
             |encoder, group| {
-                encode_color(encoder, group.base_color());
+                let (rgb, alpha) = group.base_color();
+                for component in rgb {
+                    encoder.f32(component);
+                }
+                encoder.f64(alpha);
                 encoder.f32(group.metallic());
                 encoder.f32(group.roughness());
             },
@@ -1123,12 +1127,8 @@ fn with_gltf_capability_input<R>(
         MaterialFactors::empty()
             .with_emission(EmissionFactors::try_new(Vec3::new(0.1, 0.2, 0.3), Some(2.0)).unwrap())
             .with_pbr_metallic_roughness(Some(
-                PbrMetallicRoughnessFactors::try_new(
-                    Color::linear_rgba(0.8, 0.7, 0.6, 0.5),
-                    0.25,
-                    0.75,
-                )
-                .expect("mutated glTF metallic-roughness factors must be canonical"),
+                PbrMetallicRoughnessFactors::try_new([0.8, 0.7, 0.6], 0.5, 0.25, 0.75)
+                    .expect("mutated glTF metallic-roughness factors must be canonical"),
             ))
             .with_pbr_specular_glossiness(Some(
                 PbrSpecularGlossinessFactors::try_new(

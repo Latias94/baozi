@@ -826,8 +826,7 @@ fn selected_gltf_depth_survives_topology_only_preparation_and_detached_buffers()
         .factors
         .pbr_metallic_roughness()
         .ok_or("missing selected PBR factors")?;
-    let color = pbr.base_color();
-    assert_eq!([color.r, color.g, color.b, color.a], [0.25, 0.5, 0.75, 1.0]);
+    assert_eq!(pbr.base_color(), ([0.25, 0.5, 0.75], 1.0));
     assert_eq!((pbr.metallic(), pbr.roughness()), (0.25, 0.75));
     assert_eq!(asset.draws()[0].material, MaterialAssignment::Authored(0));
     assert_eq!(asset.mesh_morph_weights, [vec![0.5]]);

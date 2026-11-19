@@ -298,7 +298,7 @@ fn unlit_preserves_alpha_double_sided_and_vertex_color_semantics() -> TestResult
             .pbr_metallic_roughness()
             .unwrap()
             .base_color();
-        assert_eq!([base.r, base.g, base.b, base.a], [0.8, 0.1, 0.2, 0.7]);
+        assert_eq!(base, ([0.8, 0.1, 0.2], 0.7));
         let color = primitive
             .attribute(AttributeSemanticRef::Color(0), AttributeDomain::Vertex)
             .unwrap();
@@ -344,19 +344,10 @@ fn unlit_retains_all_pbr_factors_bindings_and_selected_fallback_resources() -> T
         assert_eq!(scene.image_count(), 5);
         assert_eq!(scene.sampler_count(), 1);
         let pbr = material.factors().pbr_metallic_roughness().unwrap();
-        let color = pbr.base_color();
-        assert_eq!(
-            [
-                color.r,
-                color.g,
-                color.b,
-                color.a,
-                pbr.metallic(),
-                pbr.roughness(),
-            ]
-            .map(f32::to_bits),
-            [0.8_f32, 0.1, 0.2, 0.7, 0.5, 0.25].map(f32::to_bits),
-        );
+        let (rgb, alpha) = pbr.base_color();
+        assert_eq!(rgb.map(f32::to_bits), [0.8_f32, 0.1, 0.2].map(f32::to_bits));
+        assert_eq!(alpha.to_bits(), 0.7_f64.to_bits());
+        assert_eq!([pbr.metallic(), pbr.roughness()], [0.5, 0.25]);
         let emissive = material.factors().emission().factor();
         assert_eq!([emissive.x, emissive.y, emissive.z], [0.2, 0.4, 0.6]);
         let expected_bindings = [

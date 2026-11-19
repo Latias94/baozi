@@ -209,8 +209,8 @@ fn assert_owned_projection(asset: &ApplicationAsset, scene_index: usize) -> Resu
             .factors
             .pbr_metallic_roughness()
             .ok_or("selected material lost its PBR factors")?;
-        let color = pbr.base_color();
-        assert_eq!([color.r, color.g, color.b, color.a], COLORS[source_mesh]);
+        let [r, g, b, alpha] = COLORS[source_mesh];
+        assert_eq!(pbr.base_color(), ([r, g, b], f64::from(alpha)));
         assert_eq!((pbr.metallic(), pbr.roughness()), (0.25, 0.75));
         let name = if dense == 0 {
             &shared_name

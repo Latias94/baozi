@@ -45,29 +45,43 @@ pub enum MaterialFactorError {
 /// glTF-style metallic/roughness factors with no texture identity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PbrMetallicRoughnessFactors {
-    base_color: Color,
+    base_rgb: [f32; 3],
+    base_alpha: f64,
     metallic: f32,
     roughness: f32,
 }
 
 impl PbrMetallicRoughnessFactors {
+    /// Constructs unit-interval factors from linear RGB and an F64 alpha.
     pub fn try_new(
-        base_color: Color,
+        base_rgb: [f32; 3],
+        base_alpha: f64,
         metallic: f32,
         roughness: f32,
     ) -> Result<Self, MaterialFactorError> {
-        validate_unit_color(base_color, MaterialFactorField::PbrBaseColor)?;
+        let field = MaterialFactorField::PbrBaseColor;
+        for component in base_rgb {
+            validate_unit_factor(component, field)?;
+        }
+        if !base_alpha.is_finite() {
+            return Err(MaterialFactorError::NonFinite { field });
+        }
+        if !(0.0..=1.0).contains(&base_alpha) {
+            return Err(MaterialFactorError::OutsideUnitInterval { field });
+        }
         validate_unit_factor(metallic, MaterialFactorField::Metallic)?;
         validate_unit_factor(roughness, MaterialFactorField::Roughness)?;
         Ok(Self {
-            base_color,
+            base_rgb,
+            base_alpha,
             metallic,
             roughness,
         })
     }
 
-    pub const fn base_color(self) -> Color {
-        self.base_color
+    /// Returns linear RGB and the retained base alpha in their original widths.
+    pub const fn base_color(self) -> ([f32; 3], f64) {
+        (self.base_rgb, self.base_alpha)
     }
 
     pub const fn metallic(self) -> f32 {
@@ -82,7 +96,8 @@ impl PbrMetallicRoughnessFactors {
 impl Default for PbrMetallicRoughnessFactors {
     fn default() -> Self {
         Self {
-            base_color: Color::WHITE,
+            base_rgb: [1.0; 3],
+            base_alpha: 1.0,
             metallic: 1.0,
             roughness: 1.0,
         }
@@ -433,16 +448,12 @@ impl MaterialFactors {
     /// Concrete presence and bit correspondence, independent of snapshot projection.
     pub(crate) fn same_bits(self, other: Self) -> bool {
         let metallic_roughness = |value: PbrMetallicRoughnessFactors| {
-            let color = value.base_color;
-            [
-                color.r,
-                color.g,
-                color.b,
-                color.a,
-                value.metallic,
-                value.roughness,
-            ]
-            .map(f32::to_bits)
+            (
+                value.base_rgb.map(f32::to_bits),
+                value.base_alpha.to_bits(),
+                value.metallic.to_bits(),
+                value.roughness.to_bits(),
+            )
         };
         let specular_glossiness = |value: PbrSpecularGlossinessFactors| {
             let color = value.diffuse;

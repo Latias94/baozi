@@ -17,17 +17,7 @@ fn morph_lit_and_normal_map_readback_uses_evaluated_world_frame() {
     let mut asset = common::asset(3);
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(
-            Color {
-                r: 0.5,
-                g: 0.5,
-                b: 0.5,
-                a: 1.0,
-            },
-            0.0,
-            1.0,
-        )
-        .unwrap(),
+        PbrMetallicRoughnessFactors::try_new([0.5; 3], 1.0, 0.0, 1.0).unwrap(),
     ));
     asset.mesh_morph_weights[0] = vec![0.0];
     let normal = 1.0 / 2.0f32.sqrt();

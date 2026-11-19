@@ -7,8 +7,8 @@ use baozi_gltf_conformance_consumer::{
     compile, import_embedded, import_from_io, register, selected_fixtures,
 };
 use baozi_import::{
-    DependencyPolicyError, ImportCause, ImportEvidence, ImportPhase,
-    ImportRunError, ScopeAbortCause, SourceScopeEntityKind, SourceScopeSelectionRequest,
+    DependencyPolicyError, ImportCause, ImportEvidence, ImportPhase, ImportRunError,
+    ScopeAbortCause, SourceScopeEntityKind, SourceScopeSelectionRequest,
 };
 use baozi_io::{AssetPath, MemoryAssetIo};
 use std::error::Error;
@@ -458,10 +458,7 @@ fn emission_unlit_uv_transform_and_encoded_image_have_independent_source_expecta
     assert_eq!(emission.effective_rgb(), [1.0, 4.0, 6.0]);
     assert_eq!(radiant, ShadingModel::PbrMetallicRoughness);
     assert_eq!(ink, ShadingModel::Unlit);
-    assert_eq!(
-        [color.r, color.g, color.b, color.a],
-        [0.75, 0.25, 0.125, 0.5]
-    );
+    assert_eq!(color, ([0.75, 0.25, 0.125], 0.5));
     assert_eq!(uv_set, 0);
     assert_eq!(offset, [0.25, -0.5]);
     assert_eq!(scale, [2.0, 0.5]);

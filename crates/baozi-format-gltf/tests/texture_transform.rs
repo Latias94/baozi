@@ -116,19 +116,10 @@ fn direct_uv_indices_preserve_transform_bits_and_material_factors() -> TestResul
         assert!(diagnostics.is_empty());
         let material = report.scene().materials().next().unwrap();
         let factors = material.factors().pbr_metallic_roughness().unwrap();
-        let color = factors.base_color();
-        assert_eq!(
-            [
-                color.r,
-                color.g,
-                color.b,
-                color.a,
-                factors.metallic(),
-                factors.roughness()
-            ]
-            .map(f32::to_bits),
-            [0.8_f32, 0.1, 0.2, 0.7, 0.5, 0.25].map(f32::to_bits),
-        );
+        let (rgb, alpha) = factors.base_color();
+        assert_eq!(rgb.map(f32::to_bits), [0.8_f32, 0.1, 0.2].map(f32::to_bits));
+        assert_eq!(alpha.to_bits(), 0.7_f64.to_bits());
+        assert_eq!([factors.metallic(), factors.roughness()], [0.5, 0.25]);
         assert_eq!(material.binding_count(), 5);
         for binding in material.bindings() {
             assert_eq!(binding.uv_set(), uv_set);

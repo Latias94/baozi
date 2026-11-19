@@ -1,8 +1,8 @@
 mod common;
 
 use baozi::{
-    Color, LightKindCategory, MaterialFactors, PbrMetallicRoughnessFactors, ShadingModel,
-    SheenFactors, Vec3,
+    LightKindCategory, MaterialFactors, PbrMetallicRoughnessFactors, ShadingModel, SheenFactors,
+    Vec3,
 };
 use baozi_asset_consumer::{
     ApplicationAsset, EvaluationLimits, EvaluationRequest, FramePolicy, SampleTime, evaluate,
@@ -79,7 +79,7 @@ fn bounded_scaling_white_grazing_sheen_is_nonnegative_without_clamping_hdr_radia
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty()
         .with_pbr_metallic_roughness(Some(
-            PbrMetallicRoughnessFactors::try_new(Color::WHITE, 0.0, 1.0).unwrap(),
+            PbrMetallicRoughnessFactors::try_new([1.0; 3], 1.0, 0.0, 1.0).unwrap(),
         ))
         .with_sheen(Some(
             SheenFactors::try_new(Vec3::new(1.0, 1.0, 1.0), 0.045).unwrap(),
@@ -114,17 +114,7 @@ fn bounded_scaling_white_grazing_sheen_is_nonnegative_without_clamping_hdr_radia
 
     // Base changes cannot leak through a layer whose substrate weight is zero.
     asset.materials[0].factors = source.with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(
-            Color {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 1.0,
-            },
-            1.0,
-            1.0,
-        )
-        .unwrap(),
+        PbrMetallicRoughnessFactors::try_new([0.0; 3], 1.0, 1.0, 1.0).unwrap(),
     ));
     region(&render(&renderer, &asset, parallel), 1.1654963, 0.005);
     region(&render(&renderer, &asset, aligned), 0.0, 1e-6);

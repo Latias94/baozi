@@ -10,7 +10,7 @@ use crate::GltfFailure;
 use crate::document::KHR_TEXTURE_TRANSFORM;
 use crate::document::schema as json;
 use baozi_import::authoring::{
-    AlphaMode, AuthoringRange, ClearcoatFactors, Color, ColorInterpretation, EmissionFactors,
+    AlphaMode, AuthoringRange, ClearcoatFactors, ColorInterpretation, EmissionFactors,
     MaterialFactors, MaterialLocalId, PbrMetallicRoughnessFactors, ShadingModel, SheenFactors,
     TextureBlendOperation, TextureChannel, TextureChannelSwizzle, TextureRole, TextureSourceKey,
     TextureStrength, TextureTransform, Vec2, Vec3,
@@ -135,7 +135,6 @@ pub(super) fn preflight<'scope>(
             .transpose()?;
         let pbr = &material.pbr_metallic_roughness;
         let factors = compile_factors(
-            ctx,
             pbr.base_color_factor,
             pbr.metallic_factor,
             pbr.roughness_factor,
@@ -273,19 +272,14 @@ pub(super) fn preflight<'scope>(
 }
 
 fn compile_factors(
-    _ctx: &mut ParseContext<'_, '_>,
-    base: [f32; 4],
+    (base_rgb, base_alpha): ([f32; 3], f64),
     metallic: f32,
     roughness: f32,
     emissive: [f32; 3],
     strength: Option<f32>,
 ) -> Result<MaterialFactors> {
-    let pbr = PbrMetallicRoughnessFactors::try_new(
-        Color::linear_rgba(base[0], base[1], base[2], base[3]),
-        metallic,
-        roughness,
-    )
-    .map_err(|_| gltf_parse_error("glTF material factors are outside canonical bounds"))?;
+    let pbr = PbrMetallicRoughnessFactors::try_new(base_rgb, base_alpha, metallic, roughness)
+        .map_err(|_| gltf_parse_error("glTF material factors are outside canonical bounds"))?;
     let emission =
         EmissionFactors::try_new(Vec3::new(emissive[0], emissive[1], emissive[2]), strength)
             .map_err(|_| gltf_parse_error("glTF material factors are outside canonical bounds"))?;
@@ -481,7 +475,8 @@ pub(super) fn add_default_authoring<'scope>(
         count,
         "gltf-authoring-default-material-id",
     )?);
-    let factors = compile_factors(ctx, [1.0; 4], 1.0, 1.0, [0.0; 3], None)?;
+    let factors = MaterialFactors::empty()
+        .with_pbr_metallic_roughness(Some(PbrMetallicRoughnessFactors::default()));
     storage.materials.try_push_reserved(MaterialStorage {
         shading_model: ShadingModel::PbrMetallicRoughness,
         name: None,

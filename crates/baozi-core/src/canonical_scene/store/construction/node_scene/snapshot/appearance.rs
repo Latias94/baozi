@@ -4,7 +4,7 @@ use crate::appearance::{
 };
 use crate::image::{MipmapFilter, SamplerState, TexelFilter, TextureAddressMode};
 
-use super::super::semantic::NodeSceneAppearanceCursor;
+use super::super::semantic::appearance::{MaterialFactorBits, NodeSceneAppearanceCursor};
 use super::{
     CanonicalDigestEncoder, NodeSceneSnapshotError, PRESENCE_ABSENT, PRESENCE_PRESENT, PreviewSink,
     SnapshotWorkMeter, TAG_COLLECTION_TOTAL, TAG_MATERIAL, TAG_MATERIALS, TAG_PRESENCE,
@@ -66,6 +66,7 @@ const TAG_TRANSMISSION_PRESENCE: u8 = 231;
 const TAG_THICKNESS_PRESENCE: u8 = 232;
 const TAG_SHEEN_PRESENCE: u8 = 233;
 const TAG_SAMPLER_IMPLICIT_DEFAULT: u8 = 234;
+const TAG_F64_BITS: u8 = 235;
 
 const SNAPSHOT_PAYLOAD_CHUNK_BYTES: usize = 4 * 1024;
 
@@ -284,8 +285,8 @@ fn write_materials(
         let alpha = *material.alpha_mode();
         let alpha_mode = encode_alpha_mode(alpha);
         let factors = material.factors();
-        let mut factor_values = material.factor_values();
-        let factor_count = factor_values.len();
+        let mut factor_bits = material.factor_bits();
+        let factor_count = factor_bits.len();
         transcript.write_tag(TAG_MATERIAL)?;
         transcript.tagged_usize(TAG_REFERENCE, material.source_index())?;
         transcript.tagged_u8(TAG_SHADING_MODEL, shading_model)?;
@@ -329,8 +330,16 @@ fn write_materials(
         transcript.tagged_usize(TAG_BINDING_OFFSET, material.binding_offset())?;
         transcript.tagged_usize(TAG_COLLECTION_TOTAL, material.binding_count())?;
         transcript.tagged_usize(TAG_FACTOR_OFFSET, material.factor_offset())?;
-        write_metered_f32_bits(transcript, work, TAG_FACTOR_VALUES, factor_values.by_ref())?;
-        factor_values
+        transcript.write_tag(TAG_FACTOR_VALUES)?;
+        transcript.tagged_usize(TAG_COLLECTION_TOTAL, factor_count)?;
+        for bits in factor_bits.by_ref() {
+            work.observe()?;
+            match bits {
+                MaterialFactorBits::F32(bits) => transcript.tagged_u32(TAG_F32_BITS, bits)?,
+                MaterialFactorBits::F64(bits) => transcript.tagged_u64(TAG_F64_BITS, bits)?,
+            }
+        }
+        factor_bits
             .finish()
             .map_err(super::map_snapshot_invariant)?;
         totals.material_factor_scalars = add_bytes(
@@ -408,8 +417,15 @@ fn write_materials(
             },
         );
         preview.begin_geometry_leaf(render, "factors", true, factor_count);
-        for (ordinal, value) in material.factor_values().enumerate() {
-            preview.geometry_f32_bits(render, ordinal, value.to_bits())?;
+        for (ordinal, bits) in material.factor_bits().enumerate() {
+            match bits {
+                MaterialFactorBits::F32(bits) => {
+                    preview.geometry_f32_bits(render, ordinal, bits)?
+                }
+                MaterialFactorBits::F64(bits) => {
+                    preview.geometry_f64_bits(render, ordinal, bits)?
+                }
+            }
         }
         preview.end_geometry_leaf(render);
         preview.geometry_field_word(render, "name", material.name().unwrap_or("absent"));

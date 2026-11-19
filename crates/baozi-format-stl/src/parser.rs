@@ -142,8 +142,13 @@ fn default_material(
     } else {
         material_color.unwrap_or(Color::WHITE)
     };
-    let pbr_factors = PbrMetallicRoughnessFactors::try_new(base_color, 0.0, 1.0)
-        .map_err(|_| canonical_contract_failure(context, "stl-default-material-factors"))?;
+    let pbr_factors = PbrMetallicRoughnessFactors::try_new(
+        [base_color.r, base_color.g, base_color.b],
+        f64::from(base_color.a),
+        0.0,
+        1.0,
+    )
+    .map_err(|_| canonical_contract_failure(context, "stl-default-material-factors"))?;
     let material_factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(pbr_factors));
     let material = MaterialAuthoring::try_from_parts(
         AuthoringRange::new(0, 0),

@@ -191,8 +191,9 @@ shadow masks, and engine-specific baking products. A format maps the actual sema
 role or reports unsupported/loss. Historical slot names are never behavioral authority.
 
 PBR base/diffuse/specular colors, metallic, roughness, glossiness, and opacity use the closed unit
-interval. Alpha cutoff is a finite, nonnegative F64 threshold. A cutoff above one masks even a
-fragment whose alpha is exactly one. The Scene retains the authored value without clamping.
+interval. Metallic-roughness base RGB uses F32, and base alpha uses F64. Alpha cutoff is a
+finite, nonnegative F64 threshold. A cutoff above one masks even a fragment whose alpha is
+exactly one. The Scene retains the authored base alpha and cutoff without clamping.
 Emissive and legacy ambient/diffuse/specular/emissive values are finite and nonnegative and may
 exceed one to preserve high-dynamic-range source truth; legacy shininess is finite and nonnegative.
 Canonical construction never clamps a source value into range.
@@ -231,10 +232,10 @@ dependencies. Core can still retain legitimate cross-format Unlit fallback facto
 
 Actual row layout accounts for inline optional fields once. Semantic scalar admission counts only
 present groups and strength, while the snapshot projects forty fixed slots with explicit group
-presence and positive-zero padding for absence. The first thirty-nine scalar positions retain their
-existing meaning; authored strength occupies the final slot. Presence and raw bits affect the full
-digest even when preview is disabled. The draft-v1 snapshot retains these semantics; historical
-measurements remain bound to their original source and encoding.
+presence and positive-zero padding for absence. The base alpha slot uses F64 bits, and the other
+slots use F32 bits. Authored emission strength occupies the final slot. Presence and raw bits
+contribute to the full digest even when preview is disabled. These semantics apply to the draft-v1
+snapshot. Historical measurements remain bound to their original source and encoding.
 
 `AppearanceStorage` is an inline root in `SceneTables` with two independently retained shared
 children. `AppearanceRows` owns exactly five Vec tables: images, samplers, textures, bindings, and

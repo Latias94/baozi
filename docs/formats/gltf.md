@@ -139,11 +139,13 @@ document. Fresh target/sanitizer and archive-consumer evidence belongs to the
 - Selected `extras` values, including document/asset, scene, buffer/view/accessor, animation sampler,
   and nested schema sites, retained as exact `application/json` bytes under source-object metadata
   owners. Source objects without a canonical entity keep their own identity and metadata.
-- PBR metallic-roughness material factors.
-- Alpha masks retain their finite, nonnegative `alphaCutoff` in F64. With the inclusive
-  `alpha >= alphaCutoff` coverage rule, alpha one passes cutoff one and fails cutoffs
-  `1.00000001` and `1.5`. Base-color alpha and other opacity factors remain in the closed unit
-  interval. A renderer projects this comparison to the precision of its fragment alpha.
+- PBR metallic-roughness retains `baseColorFactor` as linear F32 RGB and F64 alpha. The alpha
+  remains in the closed unit interval and survives Scene reads, snapshots and detached output.
+- Alpha masks retain their finite, nonnegative `alphaCutoff` in F64. Coverage is inclusive.
+  A base alpha of `0.7` passes cutoff `0.7` when vertex and texture alpha are both one.
+  Cutoffs `1.00000001` and `1.5` discard all fragments. A renderer can use the retained base
+  alpha and cutoff to derive a comparison threshold for the vertex and texture alpha product.
+  [Khronos alpha coverage](https://github.com/KhronosGroup/glTF/blob/8e798b02d254cea97659a333cfcb20875b62bdd4/specification/2.0/Specification.adoc#alpha-coverage)
 - Typed `KHR_materials_emissive_strength`: raw emission RGB and independently authored strength
   survive reads, snapshots, conversion and owned application output. An absent extension retains
   `None`; an empty object retains explicit default strength one. Effective emission is derived in

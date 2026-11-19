@@ -105,7 +105,8 @@ active closure, even if the binding strength is nonzero. Source presence and
 explicit-zero factors remain distinct and unchanged.
 
 Base RGB multiplies typed factor, sampled linear RGB, binding strength and linear
-vertex RGB. Base alpha multiplies factor, mapped alpha and vertex alpha separately.
+vertex RGB. Blend alpha multiplies the base factor, vertex alpha and mapped texture
+alpha. Missing vertex color and inactive or RGB-only texture bindings supply alpha one.
 MR samples use the public metallic/roughness swizzle; emission effective material
 strength and binding strength apply exactly once. The lit model is Lambert plus
 single-scatter GGX, Schlick Fresnel and height-correlated Smith visibility, with
@@ -168,8 +169,12 @@ the independent raw BRDF 5240.180562185577 gives normalized radiance
 is a diagnostic frame failure. The policy preserves finite HDR radiance; it does
 not clamp output RGB to one.
 
-Opaque/Mask precede Blend. Mask keeps alpha equal to cutoff. Blend uses straight
-RGB SrcAlpha/OneMinusSrcAlpha and alpha One/OneMinusSrcAlpha, depth test on,
+Opaque/Mask precede Blend. The mask compiler uses the retained F64 base alpha and
+cutoff to find the least F32 vertex and texture alpha product that covers the cutoff.
+Cutoff zero covers all fragments, and cutoffs above the base factor cover none.
+The shader compares packed threshold bits, which distinguish a positive subnormal
+cutoff from zero. Blend uses straight RGB SrcAlpha/OneMinusSrcAlpha and alpha
+One/OneMinusSrcAlpha, depth test on,
 depth writes off, stable application triangle order. This is submission-order
 transparency, not an intersecting-surface sorting solution. Raster front faces
 account for instance/deformation and camera reflection. Backface shading negates

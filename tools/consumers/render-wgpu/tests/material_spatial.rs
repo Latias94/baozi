@@ -1,25 +1,76 @@
 mod common;
 use baozi::*;
 use baozi_asset_consumer::{Binding, Image, Sampler, Texture};
-use baozi_render_wgpu::{Error, material::*, spatial::*};
+use baozi_render_wgpu::{
+    Control, Error,
+    device::{DeviceLimits, DevicePlan},
+    material::*,
+    spatial::*,
+};
 
 #[test]
 fn mask_uniform_preserves_inclusive_alpha_coverage() {
     let mut asset = common::asset(3);
-    for (cutoff, alpha) in [
-        (1.0, 1.0_f32),
-        (1.00000001, 1.0),
-        (1.5, 1.0),
-        (1e100, 1.0),
-        (0.50000001, 0.5),
-        (0.50000001, 0.5_f32.next_up()),
+    for (base_alpha, cutoff, expected) in [
+        (Some(0.7), 0.7_f64.next_down(), 1.0_f32),
+        (Some(0.7), 0.7, 1.0),
+        (Some(0.7), 0.7_f64.next_up(), 1.0_f32.next_up()),
+        (Some(0.75), 0.75, 1.0),
+        (Some(0.7), 0.35, 0.5),
+        (Some(0.7), 0.35_f64.next_up(), 0.5_f32.next_up()),
+        (Some(0.7), 0.175, 0.25),
+        // The exact product of F64 0.1 and 0.75 lies just below this cutoff.
+        (Some(0.1), 0.07500000000000001, 0.75_f32.next_up()),
+        (None, 1.0, 1.0),
+        (None, 1.00000001, 1.0_f32.next_up()),
+        (None, 1.5, 1.0_f32.next_up()),
+        (None, 1e100, 1.0_f32.next_up()),
+        (None, 0.50000001, 0.5_f32.next_up()),
+        (Some(-0.0), -0.0, 0.0),
+        (Some(0.0), 1e-50, 1.0_f32.next_up()),
+        (None, 1e-50, f32::from_bits(1)),
+        (
+            Some(f64::from_bits(10)),
+            f64::from_bits(7),
+            0.7_f32.next_up(),
+        ),
     ] {
+        asset.materials[0].factors =
+            MaterialFactors::empty().with_pbr_metallic_roughness(base_alpha.map(|alpha| {
+                PbrMetallicRoughnessFactors::try_new([1.0; 3], alpha, 0.0, 1.0).unwrap()
+            }));
         asset.materials[0].alpha_mode = AlphaMode::mask(cutoff).unwrap();
         let compiled = CompiledMaterial::compile(&asset, Some(0)).unwrap();
         assert_eq!(compiled.alpha_mode.mask_cutoff(), Some(cutoff));
-        let uniform_cutoff = f32::from_le_bytes(compiled.bytes[44..48].try_into().unwrap());
-        assert!(uniform_cutoff.is_finite());
-        assert_eq!(alpha >= uniform_cutoff, f64::from(alpha) >= cutoff);
+        let cutoff_bits = u32::from_le_bytes(compiled.bytes[44..48].try_into().unwrap());
+        assert_eq!(cutoff_bits, expected.to_bits(), "{base_alpha:?} / {cutoff}");
+    }
+}
+
+#[test]
+fn gltf_mask_cutoff_reaches_device_plan_after_detachment() {
+    let alpha = 0.7_f64;
+    for (cutoff, expected) in [(alpha, 1.0_f32), (alpha.next_up(), 1.0_f32.next_up())] {
+        let asset = common::gltf_unlit_asset(alpha, Some(cutoff));
+        let (_, detached_alpha) = asset.materials[0]
+            .factors
+            .pbr_metallic_roughness()
+            .unwrap()
+            .base_color();
+        assert_eq!(detached_alpha.to_bits(), alpha.to_bits());
+        let evaluation = common::evaluated(&asset);
+        let plan = DevicePlan::prepare(
+            &asset,
+            &evaluation,
+            &[],
+            DeviceLimits::default(),
+            Control::default(),
+        )
+        .unwrap();
+        let compiled = &plan.materials()[0];
+        assert_eq!(compiled.alpha_mode.mask_cutoff(), Some(cutoff));
+        let cutoff_bits = u32::from_le_bytes(compiled.bytes[44..48].try_into().unwrap());
+        assert_eq!(cutoff_bits, expected.to_bits());
     }
 }
 

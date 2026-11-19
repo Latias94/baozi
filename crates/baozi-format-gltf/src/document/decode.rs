@@ -1384,7 +1384,7 @@ impl<'scope> Decoder<'scope> {
 
     fn default_pbr() -> Pbr {
         Pbr {
-            base_color_factor: [1.; 4],
+            base_color_factor: ([1.; 3], 1.),
             metallic_factor: 1.,
             roughness_factor: 1.,
             base_color_texture: None,
@@ -1402,7 +1402,10 @@ impl<'scope> Decoder<'scope> {
         let mut row = Self::default_pbr();
         self.object(ctx, token, |d, ctx, key, value| {
             match key.member {
-                Some(BaseColorFactor) => row.base_color_factor = d.fixed(ctx, value)?,
+                Some(BaseColorFactor) => {
+                    let [r, g, b, alpha] = d.fixed_numbers(ctx, value)?;
+                    row.base_color_factor = ([r as f32, g as f32, b as f32], alpha);
+                }
                 Some(MetallicFactor) => row.metallic_factor = d.float(ctx, value)?,
                 Some(RoughnessFactor) => row.roughness_factor = d.float(ctx, value)?,
                 Some(BaseColorTexture) => {

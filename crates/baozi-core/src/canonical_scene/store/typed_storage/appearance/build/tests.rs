@@ -107,8 +107,7 @@ struct BuiltAppearance {
 fn full_factors() -> MaterialFactors {
     let tiny = f32::from_bits(1);
     let metallic =
-        PbrMetallicRoughnessFactors::try_new(Color::linear_rgba(-0.0, tiny, 0.5, 1.0), -0.0, 0.25)
-            .unwrap();
+        PbrMetallicRoughnessFactors::try_new([-0.0, tiny, 0.5], 0.7, -0.0, 0.25).unwrap();
     let specular = PbrSpecularGlossinessFactors::try_new(
         Color::linear_rgba(0.1, 0.2, 0.3, -0.0),
         Vec3::new(tiny, 0.0, -0.0),
@@ -305,7 +304,10 @@ fn assert_factor_bits(actual: MaterialFactors, expected: MaterialFactors) {
         expected.pbr_metallic_roughness(),
     ) {
         (Some(a), Some(e)) => {
-            assert_eq!(color_bits(a.base_color()), color_bits(e.base_color()));
+            let (actual_rgb, actual_alpha) = a.base_color();
+            let (expected_rgb, expected_alpha) = e.base_color();
+            assert_eq!(actual_rgb.map(f32::to_bits), expected_rgb.map(f32::to_bits));
+            assert_eq!(actual_alpha.to_bits(), expected_alpha.to_bits());
             assert_eq!(a.metallic().to_bits(), e.metallic().to_bits());
             assert_eq!(a.roughness().to_bits(), e.roughness().to_bits());
         }

@@ -120,12 +120,7 @@ fn factors(thickness: f32) -> MaterialFactors {
             EmissionFactors::try_new(Vec3::new(-0.0, 2.0, f32::from_bits(1)), None).unwrap(),
         )
         .with_pbr_metallic_roughness(Some(
-            PbrMetallicRoughnessFactors::try_new(
-                Color::linear_rgba(-0.0, 0.125, 0.5, 1.0),
-                -0.0,
-                0.75,
-            )
-            .unwrap(),
+            PbrMetallicRoughnessFactors::try_new([-0.0, 0.125, 0.5], 0.7, -0.0, 0.75).unwrap(),
         ))
         .with_pbr_specular_glossiness(Some(
             PbrSpecularGlossinessFactors::try_new(
@@ -417,7 +412,7 @@ fn explicit_zero_factor_groups_retain_presence_distinct_from_absence() {
         MaterialFactors::empty().with_thickness(Some(ThicknessFactors::default())),
         MaterialFactors::empty().with_sheen(Some(SheenFactors::default())),
         MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-            PbrMetallicRoughnessFactors::try_new(black, 0.0, 0.0).unwrap(),
+            PbrMetallicRoughnessFactors::try_new([0.0; 3], 0.0, 0.0, 0.0).unwrap(),
         )),
         MaterialFactors::empty().with_pbr_specular_glossiness(Some(
             PbrSpecularGlossinessFactors::try_new(black, Vec3::ZERO, 0.0).unwrap(),

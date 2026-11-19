@@ -13,11 +13,11 @@ use baozi_render_wgpu::{
     spatial::LightFrame,
 };
 
-fn lit_plane(base: Color, metallic: f32) -> ApplicationAsset {
+fn lit_plane(base_rgb: [f32; 3], metallic: f32) -> ApplicationAsset {
     let mut asset = common::asset(3);
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(base, metallic, 1.0).unwrap(),
+        PbrMetallicRoughnessFactors::try_new(base_rgb, 1.0, metallic, 1.0).unwrap(),
     ));
     asset
 }
@@ -129,12 +129,7 @@ fn region(frame: &RenderedFrame, expected: [f32; 4], tolerance: f32) {
 #[ignore = "requires explicit named Vulkan/DX12 adapter; missing adapter fails"]
 fn covered_hdr_failure_survives_overdraw_and_a_fresh_render_is_clean() {
     let renderer = common::renderer();
-    let black = Color {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 1.0,
-    };
+    let black = [0.0; 3];
     let mut asset = lit_plane(black, 1.0);
     let mut draws = asset.take_draws();
     for vertex in &mut draws[0].vertices {
@@ -197,12 +192,7 @@ fn covered_hdr_failure_survives_overdraw_and_a_fresh_render_is_clean() {
 #[ignore = "requires explicit named Vulkan/DX12 adapter; missing adapter fails"]
 fn sampled_emission_swizzle_transfer_strength_and_zero_indirect_ao() {
     let renderer = common::renderer();
-    let gray = Color {
-        r: 0.5,
-        g: 0.5,
-        b: 0.5,
-        a: 1.0,
-    };
+    let gray = [0.5; 3];
     let mut asset = lit_plane(gray, 0.0);
     constant_uv(&mut asset);
     asset.materials[0].factors = asset.materials[0]
@@ -266,12 +256,7 @@ fn sampled_emission_swizzle_transfer_strength_and_zero_indirect_ao() {
 #[ignore = "requires explicit named Vulkan/DX12 adapter; missing adapter fails"]
 fn sampled_clearcoat_factor_and_roughness_use_independent_transforms_and_channels() {
     let renderer = common::renderer();
-    let black = Color {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 1.0,
-    };
+    let black = [0.0; 3];
     let mut asset = lit_plane(black, 1.0);
     constant_uv(&mut asset);
     asset.materials[0].factors = asset.materials[0]
@@ -332,12 +317,7 @@ fn sampled_clearcoat_factor_and_roughness_use_independent_transforms_and_channel
 #[ignore = "requires explicit named Vulkan/DX12 adapter; missing adapter fails"]
 fn sampled_sheen_color_and_roughness_match_independent_charlie_literals() {
     let renderer = common::renderer();
-    let black = Color {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 1.0,
-    };
+    let black = [0.0; 3];
     let mut asset = lit_plane(black, 1.0);
     constant_uv(&mut asset);
     let mut draws = asset.take_draws();
@@ -411,12 +391,7 @@ fn sampled_sheen_color_and_roughness_match_independent_charlie_literals() {
 #[ignore = "requires explicit named Vulkan/DX12 adapter; missing adapter fails"]
 fn spot_equal_cone_edges_smooth_cone_and_range_boundaries_reach_the_shader() {
     let renderer = common::renderer();
-    let gray = Color {
-        r: 0.5,
-        g: 0.5,
-        b: 0.5,
-        a: 1.0,
-    };
+    let gray = [0.5; 3];
     let mut asset = lit_plane(gray, 0.0);
     asset.space.unit_scale_to_meters = Some(0.5);
     let spot = LightFrame {
@@ -515,12 +490,7 @@ fn spot_equal_cone_edges_smooth_cone_and_range_boundaries_reach_the_shader() {
 #[ignore = "requires explicit named Vulkan/DX12 adapter; missing adapter fails"]
 fn shared_spot_definition_uses_reflected_local_axes_placements_and_scene_units() {
     let renderer = common::renderer();
-    let gray = Color {
-        r: 0.5,
-        g: 0.5,
-        b: 0.5,
-        a: 1.0,
-    };
+    let gray = [0.5; 3];
     let mut asset = lit_plane(gray, 0.0);
     asset.space.unit_scale_to_meters = Some(0.5);
     let axes = LocalAxes::try_new(Axis::NegativeZ, Axis::PositiveY, Axis::PositiveX).unwrap();

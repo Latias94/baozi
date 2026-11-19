@@ -75,7 +75,7 @@ fn region(frame: &RenderedFrame, expected: [f32; 4], tolerance: f32) {
 }
 fn white(asset: &mut ApplicationAsset) {
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(Color::WHITE, 0.0, 1.0).unwrap(),
+        PbrMetallicRoughnessFactors::try_new([1.0; 3], 1.0, 0.0, 1.0).unwrap(),
     ));
 }
 fn uv(asset: &mut ApplicationAsset, set: u32, values: Vec<[f64; 2]>) {
@@ -141,17 +141,7 @@ fn uv1_transform_swizzle_strength_alpha_and_actual_jpeg_upload() {
     asset.images[0].encoded_bytes = common::png(1, 1, &[51, 102, 204, 153]);
     asset.materials[0].bindings[0].strength = TextureStrength::try_new(0.25).unwrap();
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(
-            Color {
-                r: 0.5,
-                g: 0.25,
-                b: 0.125,
-                a: 0.5,
-            },
-            0.0,
-            1.0,
-        )
-        .unwrap(),
+        PbrMetallicRoughnessFactors::try_new([0.5, 0.25, 0.125], 0.5, 0.0, 1.0).unwrap(),
     ));
     let mut draws = asset.take_draws();
     draws[0]
@@ -164,19 +154,29 @@ fn uv1_transform_swizzle_strength_alpha_and_actual_jpeg_upload() {
         [0.025, 0.025, 0.025, 1.0],
         0.002,
     );
-    // 0.6*0.5*0.8 equals 0.24 within F32. Use an unambiguous adjacent policy boundary.
-    asset.materials[0].alpha_mode = AlphaMode::mask(0.239).unwrap();
-    region(
-        &render(&renderer, &asset, &[], false),
-        [0.025, 0.025, 0.025, 1.0],
-        0.002,
-    );
-    asset.materials[0].alpha_mode = AlphaMode::mask(0.241).unwrap();
-    region(
-        &render(&renderer, &asset, &[], false),
-        [0.0, 0.0, 0.0, 1.0],
-        0.002,
-    );
+    // The product 0.6*0.5*0.8 is near 0.24. Omitting either variable alpha passes 0.241.
+    for (vertex_alpha, channels, cutoff, survives) in [
+        (Some(0.8), TextureChannelSwizzle::RGBA, 0.239, true),
+        (Some(0.8), TextureChannelSwizzle::RGBA, 0.241, false),
+        (None, TextureChannelSwizzle::RGBA, 0.241, true),
+        (Some(0.8), TextureChannelSwizzle::RGB, 0.241, true),
+        (Some(-0.0), TextureChannelSwizzle::RGBA, 0.0, true),
+        (Some(-0.0), TextureChannelSwizzle::RGBA, 1e-50, false),
+    ] {
+        let mut draws = asset.take_draws();
+        for vertex in &mut draws[0].vertices {
+            vertex.color = vertex_alpha.map(|alpha| [1.0, 1.0, 1.0, alpha]);
+        }
+        asset.replace_draws(draws).unwrap();
+        asset.materials[0].bindings[0].channel_mapping = channels;
+        asset.materials[0].alpha_mode = AlphaMode::mask(cutoff).unwrap();
+        let expected = if survives {
+            [0.025, 0.025, 0.025, 1.0]
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        };
+        region(&render(&renderer, &asset, &[], false), expected, 0.002);
+    }
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 100)
         .encode(&[128, 128, 128], 1, 1, image::ExtendedColorType::Rgb8)
@@ -225,7 +225,7 @@ fn shared_image_color_data_and_distinct_sampler_state_reach_gpu() {
     });
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(Color::WHITE, 0.5, 0.25).unwrap(),
+        PbrMetallicRoughnessFactors::try_new([1.0; 3], 1.0, 0.5, 0.25).unwrap(),
     ));
     asset.materials[0].bindings = vec![
         common::binding(
@@ -326,17 +326,7 @@ fn four_active_uv_sets_preserve_all_packed_varying_lanes() {
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty()
         .with_pbr_metallic_roughness(Some(
-            PbrMetallicRoughnessFactors::try_new(
-                Color {
-                    r: 0.5,
-                    g: 0.5,
-                    b: 0.5,
-                    a: 1.0,
-                },
-                0.0,
-                1.0,
-            )
-            .unwrap(),
+            PbrMetallicRoughnessFactors::try_new([0.5; 3], 1.0, 0.0, 1.0).unwrap(),
         ))
         .with_emission(EmissionFactors::try_new(Vec3::new(0.25, 0.5, 0.75), None).unwrap())
         .with_clearcoat(Some(ClearcoatFactors::try_new(0.5, 1.0).unwrap()));
@@ -442,17 +432,7 @@ fn mirrored_base_and_independent_coat_normal_frames_split_stably() {
     ));
     asset.materials[0].factors = MaterialFactors::empty()
         .with_pbr_metallic_roughness(Some(
-            PbrMetallicRoughnessFactors::try_new(
-                Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                },
-                1.0,
-                1.0,
-            )
-            .unwrap(),
+            PbrMetallicRoughnessFactors::try_new([0.0; 3], 1.0, 1.0, 1.0).unwrap(),
         ))
         .with_clearcoat(Some(ClearcoatFactors::try_new(0.5, 1.0).unwrap()));
     let independent = render(&renderer, &asset, &[light([0.0, 0.0, -1.0])], false);
@@ -595,17 +575,7 @@ fn zero_transmission_and_thickness_keep_retained_images_and_uvs_inactive_on_gpu(
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty()
         .with_pbr_metallic_roughness(Some(
-            PbrMetallicRoughnessFactors::try_new(
-                Color {
-                    r: 0.5,
-                    g: 0.5,
-                    b: 0.5,
-                    a: 1.0,
-                },
-                0.0,
-                1.0,
-            )
-            .unwrap(),
+            PbrMetallicRoughnessFactors::try_new([0.5; 3], 1.0, 0.0, 1.0).unwrap(),
         ))
         .with_transmission(Some(TransmissionFactors::try_new(0.0).unwrap()))
         .with_thickness(Some(ThicknessFactors::try_new(0.0).unwrap()));

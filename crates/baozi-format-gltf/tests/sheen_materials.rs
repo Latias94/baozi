@@ -247,18 +247,8 @@ fn sparse_selected_material_ranges_preserve_all_ten_slots_and_shared_resources()
     assert!(materials[1].factors().clearcoat().is_none());
     assert!(materials[1].factors().sheen().is_none());
     let mr = materials[0].factors().pbr_metallic_roughness().unwrap();
-    let base = mr.base_color();
-    assert_eq!(
-        [
-            base.r,
-            base.g,
-            base.b,
-            base.a,
-            mr.metallic(),
-            mr.roughness()
-        ],
-        [0.25, 0.5, 0.75, 1.0, 0.375, 0.625]
-    );
+    assert_eq!(mr.base_color(), ([0.25, 0.5, 0.75], 1.0));
+    assert_eq!([mr.metallic(), mr.roughness()], [0.375, 0.625]);
     let expected: [(
         TextureRole,
         &str,

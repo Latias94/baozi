@@ -1,40 +1,67 @@
 use super::*;
 use crate::appearance::{
-    ClearcoatFactors, EmissionFactors, SheenFactors, ThicknessFactors, TransmissionFactors,
+    ClearcoatFactors, EmissionFactors, PbrMetallicRoughnessFactors, SheenFactors, ThicknessFactors,
+    TransmissionFactors,
 };
 use crate::{AttributeData, AttributeSemanticRef, ValidatedScene};
 
 #[test]
-fn mask_threshold_uses_its_full_precision_in_the_scene_snapshot() {
+fn mask_base_alpha_and_cutoff_use_their_full_precision_in_the_scene_snapshot() {
     let cutoff = 1.00000001_f64;
-    let materials = [MaterialAuthoring::try_from_semantics(
-        AuthoringRange::new(0, 0),
-        MaterialSemantics::new(
-            ShadingModel::Unlit,
-            AlphaMode::mask(cutoff).unwrap(),
-            false,
-            MaterialFactors::empty(),
-        ),
-    )
-    .unwrap()];
-    let parts = build_scene_with_appearance_and_geometry(
-        &[],
-        &[],
-        AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
-        GeometryAuthoringBatch::empty(),
-    );
-    let (_, transcript) =
-        capture_node_scene_with_test_transcript(&parts.scene, snapshot_limits(16_384, 64), None)
-            .unwrap();
-    let mut expected = vec![143, 1, 144];
-    expected.extend_from_slice(&cutoff.to_bits().to_le_bytes());
-    assert!(transcript.complete);
-    assert!(
-        transcript
-            .bytes
-            .windows(expected.len())
-            .any(|row| row == expected)
-    );
+    let mut digests = Vec::new();
+    for alpha in [0.7_f64, 0.7_f64.next_up()] {
+        let base_rgb = [0.25, 0.5, 0.75];
+        let pbr = PbrMetallicRoughnessFactors::try_new(base_rgb, alpha, 1.0, 1.0).unwrap();
+        let materials = [MaterialAuthoring::try_from_semantics(
+            AuthoringRange::new(0, 0),
+            MaterialSemantics::new(
+                ShadingModel::Unlit,
+                AlphaMode::mask(cutoff).unwrap(),
+                false,
+                MaterialFactors::empty().with_pbr_metallic_roughness(Some(pbr)),
+            ),
+        )
+        .unwrap()];
+        let parts = build_scene_with_appearance_and_geometry(
+            &[],
+            &[],
+            AppearanceAuthoringBatch::new(&[], &[], &[], &[], &materials),
+            GeometryAuthoringBatch::empty(),
+        );
+        let (snapshot, transcript) = capture_node_scene_with_test_transcript(
+            &parts.scene,
+            snapshot_limits(16_384, 64),
+            None,
+        )
+        .unwrap();
+        let mut expected_cutoff = vec![143, 1, 144];
+        expected_cutoff.extend_from_slice(&cutoff.to_bits().to_le_bytes());
+        let mut expected_factors = vec![150, 11];
+        expected_factors.extend_from_slice(&40_u64.to_le_bytes());
+        for component in [0.0_f32; 3].into_iter().chain(base_rgb) {
+            expected_factors.push(165);
+            expected_factors.extend_from_slice(&component.to_bits().to_le_bytes());
+        }
+        expected_factors.push(235);
+        expected_factors.extend_from_slice(&alpha.to_bits().to_le_bytes());
+        assert!(transcript.complete);
+        for expected in [expected_cutoff, expected_factors] {
+            assert!(
+                transcript
+                    .bytes
+                    .windows(expected.len())
+                    .any(|row| row == expected)
+            );
+        }
+        assert!(
+            snapshot
+                .preview
+                .text
+                .contains(&format!("{:#018x}", alpha.to_bits()))
+        );
+        digests.push(snapshot.digest);
+    }
+    assert_ne!(digests[0], digests[1]);
 }
 
 #[test]
@@ -128,6 +155,11 @@ fn material_factor_presence_and_strength_have_independent_complete_snapshot_fram
         expected.extend_from_slice(&[150, 11]);
         expected.extend_from_slice(&40_u64.to_le_bytes());
         for slot in 0..40 {
+            if slot == 6 {
+                expected.push(235);
+                expected.extend_from_slice(&0_u64.to_le_bytes());
+                continue;
+            }
             let value = if slot == 39 {
                 strength
             } else if negative_zero_slot == Some(slot) {

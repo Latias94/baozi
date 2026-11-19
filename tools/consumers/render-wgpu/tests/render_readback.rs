@@ -77,27 +77,7 @@ fn render(
 fn static_public_import_after_scene_io_drop_and_asset_drop() {
     let renderer = renderer();
     let uploaded = {
-        let asset = {
-            let io = MemoryAssetIo::new();
-            let importer = Importer::new().unwrap();
-            let positions = [-0.75f32, -0.75, 0.0, 0.75, -0.75, 0.0, 0.0, 0.75, 0.0];
-            let bytes: Vec<_> = positions.into_iter().flat_map(f32::to_le_bytes).collect();
-            let doc = serde_json::json!({ "asset":{"version":"2.0"},"extensionsUsed":["KHR_materials_unlit"],"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
-                "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"materials":[{"extensions":{"KHR_materials_unlit":{}},"pbrMetallicRoughness":{"baseColorFactor":[0.25,0.5,0.75,1.0]}}],
-                "buffers":[{"uri":"mesh.bin","byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],
-                "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-0.75,-0.75,0],"max":[0.75,0.75,0]}] });
-            io.try_insert(
-                AssetPath::new("scene.gltf").unwrap(),
-                Arc::from(serde_json::to_vec(&doc).unwrap()),
-            )
-            .unwrap();
-            io.try_insert(AssetPath::new("mesh.bin").unwrap(), Arc::from(bytes))
-                .unwrap();
-            let report = importer
-                .read_asset(&io, AssetPath::new("scene.gltf").unwrap())
-                .unwrap();
-            ApplicationAsset::from_scene(report.scene()).unwrap()
-        }; // All import authority, Scene and IO are gone before device preparation.
+        let asset = common::gltf_unlit_asset(1.0, None);
         let evaluated = common::evaluated(&asset);
         let plan = DevicePlan::prepare(
             &asset,
@@ -122,6 +102,41 @@ fn static_public_import_after_scene_io_drop_and_asset_drop() {
         [0.25, 0.5, 0.75, 1.0],
         0.002,
     );
+}
+
+#[test]
+#[ignore = "requires explicit named adapter; run the documented qualification command"]
+fn gltf_mask_pixels_preserve_equal_decimals_and_adjacent_cutoffs() {
+    let renderer = renderer();
+    let opaque = common::gltf_unlit_asset(1.0, None);
+    let opaque = render(&renderer, &opaque, DeviceLimits::default(), &[]);
+    let color = [0.25, 0.5, 0.75, 1.0];
+    let clear = [0.0, 0.0, 0.0, 1.0];
+    region(&opaque, color, 0.002);
+
+    for (alpha, cutoff, survives) in [
+        (0.7_f64, 0.7_f64.next_down(), true),
+        (0.7, 0.7, true),
+        (0.7, 0.7_f64.next_up(), false),
+        (0.75, 0.75, true),
+        (1.0, 1.0, true),
+        (1.0, 1.00000001, false),
+        (1.0, 1.5, false),
+        (0.0, 0.0, true),
+        (0.0, 1e-50, false),
+    ] {
+        let asset = common::gltf_unlit_asset(alpha, Some(cutoff));
+        let frame = render(&renderer, &asset, DeviceLimits::default(), &[]);
+        if survives {
+            assert_eq!(frame.linear_rgba, opaque.linear_rgba, "{alpha} / {cutoff}");
+        } else {
+            assert!(
+                frame.linear_rgba.iter().all(|&pixel| pixel == clear),
+                "{alpha} / {cutoff}"
+            );
+        }
+        assert!(frame.diagnostics.iter().all(|&code| code == 0));
+    }
 }
 
 #[test]
@@ -184,17 +199,7 @@ fn analytic_mr_coat_sheen_emission_and_stable_alpha_order() {
     let mut asset = common::asset(3);
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(
-            Color {
-                r: 0.5,
-                g: 0.5,
-                b: 0.5,
-                a: 1.0,
-            },
-            0.0,
-            1.0,
-        )
-        .unwrap(),
+        PbrMetallicRoughnessFactors::try_new([0.5; 3], 1.0, 0.0, 1.0).unwrap(),
     ));
     let light = LightFrame {
         position: [0.0; 3],
@@ -213,7 +218,7 @@ fn analytic_mr_coat_sheen_emission_and_stable_alpha_order() {
         0.003,
     );
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(Color::WHITE, 1.0, 1.0).unwrap(),
+        PbrMetallicRoughnessFactors::try_new([1.0; 3], 1.0, 1.0, 1.0).unwrap(),
     ));
     region(
         &render(&renderer, &asset, DeviceLimits::default(), &[light]),
@@ -221,17 +226,7 @@ fn analytic_mr_coat_sheen_emission_and_stable_alpha_order() {
         0.003,
     );
     asset.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(
-            Color {
-                r: 0.5,
-                g: 0.5,
-                b: 0.5,
-                a: 1.0,
-            },
-            0.0,
-            1.0,
-        )
-        .unwrap(),
+        PbrMetallicRoughnessFactors::try_new([0.5; 3], 1.0, 0.0, 1.0).unwrap(),
     ));
     let point = LightFrame {
         position: [0.0, 0.0, 2.0],
@@ -308,7 +303,7 @@ fn analytic_mr_coat_sheen_emission_and_stable_alpha_order() {
     alpha.replace_draws(draws).unwrap();
     alpha.materials[0].alpha_mode = AlphaMode::Blend;
     alpha.materials[0].factors = MaterialFactors::empty().with_pbr_metallic_roughness(Some(
-        PbrMetallicRoughnessFactors::try_new(Color::WHITE, 0.0, 1.0).unwrap(),
+        PbrMetallicRoughnessFactors::try_new([1.0; 3], 1.0, 0.0, 1.0).unwrap(),
     ));
     region(
         &render(
@@ -338,17 +333,7 @@ fn literal_charlie_and_coat_over_sheen_without_production_cpu_oracle() {
     asset.materials[0].shading_model = ShadingModel::PbrMetallicRoughness;
     asset.materials[0].factors = MaterialFactors::empty()
         .with_pbr_metallic_roughness(Some(
-            PbrMetallicRoughnessFactors::try_new(
-                Color {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 1.0,
-                },
-                1.0,
-                1.0,
-            )
-            .unwrap(),
+            PbrMetallicRoughnessFactors::try_new([0.0; 3], 1.0, 1.0, 1.0).unwrap(),
         ))
         .with_sheen(Some(
             SheenFactors::try_new(Vec3::new(1.0, 1.0, 1.0), 1.0).unwrap(),
